@@ -1,0 +1,36 @@
+{
+  "name": "aro-mgmt-for-copilot",
+  "displayName": "Aro Management for Copilot",
+  "description": "Management workflows for the Aro Copilot agent ecosystem.",
+  "version": "0.0.0",
+  "publisher": "UtopikPrompt",
+  "engines": {
+    "vscode": "^1.111.0"
+  },
+  "categories": [
+    "AI",
+    "Chat"
+  ],
+  "keywords": [
+    "copilot",
+    "agents",
+    "management"
+  ],
+  "extensionDependencies": [
+    "UtopikPrompt.aro-agents-for-copilot",
+    "UtopikPrompt.aro-skills-for-copilot"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/UtopikPrompt/aro-mgmt-for-copilot.git"
+  },
+  "scripts": {
+    "test": "node --test",
+    "lint": "node scripts/validate.mjs",
+    "package": "vsce package"
+  },
+  "contributes": {},
+  "devDependencies": {
+    "@vscode/vsce": "^3.9.1"
+  }
+}
