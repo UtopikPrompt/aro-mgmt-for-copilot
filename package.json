@@ -16,6 +16,12 @@
     "agents",
     "management"
   ],
+  "main": "./src/extension.js",
+  "activationEvents": [
+    "onCommand:aro-mgmt.openDiagnostics",
+    "onCommand:aro-mgmt.runHealthCheck",
+    "onCommand:aro-mgmt.copyDiagnostics"
+  ],
   "extensionDependencies": [
     "UtopikPrompt.aro-agents-for-copilot",
     "UtopikPrompt.aro-skills-for-copilot"
@@ -27,9 +33,25 @@
   "scripts": {
     "test": "node --test",
     "lint": "node scripts/validate.mjs",
+    "vscode:prepublish": "npm test && npm run lint",
     "package": "vsce package"
   },
-  "contributes": {},
+  "contributes": {
+    "commands": [
+      {
+        "command": "aro-mgmt.openDiagnostics",
+        "title": "Aro Management: Open Diagnostics"
+      },
+      {
+        "command": "aro-mgmt.runHealthCheck",
+        "title": "Aro Management: Run Health Check"
+      },
+      {
+        "command": "aro-mgmt.copyDiagnostics",
+        "title": "Aro Management: Copy Diagnostics"
+      }
+    ]
+  },
   "devDependencies": {
     "@vscode/vsce": "^3.9.1"
   }
