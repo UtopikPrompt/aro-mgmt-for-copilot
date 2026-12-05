@@ -18,6 +18,8 @@
   ],
   "main": "./src/extension.js",
   "activationEvents": [
+    "onStartupFinished",
+    "onView:aro-mgmt.agentManagement",
     "onCommand:aro-mgmt.openDiagnostics",
     "onCommand:aro-mgmt.runHealthCheck",
     "onCommand:aro-mgmt.copyDiagnostics"
@@ -49,8 +51,45 @@
       {
         "command": "aro-mgmt.copyDiagnostics",
         "title": "Aro Management: Copy Diagnostics"
+      },
+      {
+        "command": "aro-mgmt.showAgentContent",
+        "title": "Aro Management: Show Agent Content",
+        "icon": "$(open-preview)"
       }
-    ]
+    ],
+    "menus": {
+      "view/item/context": [
+        {
+          "command": "aro-mgmt.showAgentContent",
+          "when": "view == aro-mgmt.agentManagement && viewItem == agent",
+          "group": "inline"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "aro-mgmt.showAgentContent",
+          "when": "false"
+        }
+      ]
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "aro-mgmt",
+          "title": "Aro Management",
+          "icon": "resources/aro-management.svg"
+        }
+      ]
+    },
+    "views": {
+      "aro-mgmt": [
+        {
+          "id": "aro-mgmt.agentManagement",
+          "name": "Agents"
+        }
+      ]
+    }
   },
   "devDependencies": {
     "@vscode/vsce": "^3.9.1"

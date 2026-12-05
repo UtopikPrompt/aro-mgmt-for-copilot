@@ -6,8 +6,26 @@
       "type": "extensionHost",
       "request": "launch",
       "args": [
-        "--extensionDevelopmentPath=${workspaceFolder}"
+        "--extensionDevelopmentPath=${workspaceFolder}",
+        "--extensionDevelopmentPath=${workspaceFolder}/../aro-agents-for-copilot",
+        "--extensionDevelopmentPath=${workspaceFolder}/../aro-skills-for-copilot"
       ],
+      "outFiles": [
+        "${workspaceFolder}/src/**/*.js"
+      ]
+    },
+    {
+      "name": "Debug Aro Management Extension (trace warnings)",
+      "type": "extensionHost",
+      "request": "launch",
+      "args": [
+        "--extensionDevelopmentPath=${workspaceFolder}",
+        "--extensionDevelopmentPath=${workspaceFolder}/../aro-agents-for-copilot",
+        "--extensionDevelopmentPath=${workspaceFolder}/../aro-skills-for-copilot"
+      ],
+      "env": {
+        "NODE_OPTIONS": "--trace-warnings"
+      },
       "outFiles": [
         "${workspaceFolder}/src/**/*.js"
       ]
