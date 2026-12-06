@@ -30,6 +30,7 @@
     "onCommand:aro-mgmt.runHealthCheck",
     "onCommand:aro-mgmt.copyDiagnostics",
     "onCommand:aro-mgmt.openModelSettings",
+    "onCommand:aro-mgmt.openAgentCatalog",
     "onCommand:aro-mgmt.configureOpenRouterApiKey",
     "onCommand:aro-mgmt.refreshBenchmarks",
     "onCommand:aro-mgmt.configureBenchmarkSource"
@@ -71,6 +72,11 @@
         "command": "aro-mgmt.openModelSettings",
         "title": "Aro Management: Open Model Settings",
         "icon": "$(gear)"
+      },
+      {
+        "command": "aro-mgmt.openAgentCatalog",
+        "title": "Aro Management: Open Agent Catalog",
+        "icon": "$(organization)"
       },
       {
         "command": "aro-mgmt.configureOpenRouterApiKey",

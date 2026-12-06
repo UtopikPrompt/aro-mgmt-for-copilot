@@ -8,10 +8,13 @@ const {
   getAgents,
   getDisabledContextKey,
   groupAgentsByDomain,
+  groupAgentsByProvider,
   isAlwaysEnabled,
   MODEL_POLICY_KEY,
   WORKSPACE_MODEL_POLICY_KEY,
   AGENT_CATALOG_KEY,
+  AGENT_CATALOG_CLASSIFIER_MODEL_KEY,
+  AGENT_CATALOG_CLASSIFIER_PROMPT_KEY,
   BENCHMARK_CACHE_KEY,
   OPENROUTER_API_KEY_SECRET,
   HUGGINGFACE_API_KEY_SECRET,
@@ -33,6 +36,7 @@ async function activate(context) {
   const output = vscode.window.createOutputChannel("Aro Management");
   const treeChanges = new vscode.EventEmitter();
   let modelSettingsState = null;
+  let agentCatalogState = null;
   const benchmarkApiKeyStatus = {
     openrouter: false,
     "artificial-analysis": false,
@@ -128,6 +132,91 @@ async function activate(context) {
   function getAgentCatalog() {
     const catalog = context.globalState.get(AGENT_CATALOG_KEY, {});
     return catalog && typeof catalog === "object" ? catalog : {};
+  }
+
+  async function classifyAgentsWithLanguageModel(agentTargets, modelId, customPrompt = "") {
+    if (!Array.isArray(agentTargets) || agentTargets.length === 0) {
+      throw new Error("No agents selected for classification.");
+    }
+    const models = await vscode.lm.selectChatModels();
+    const model = models.find((item) => item.id === modelId) ?? models[0];
+    if (!model) {
+      throw new Error("No language model is available.");
+    }
+
+    const inventory = agentTargets.map((agent) => ({
+      id: agent.id,
+      name: agent.name,
+      domain: agent.domain,
+      description: readAgentSourceDescription(agent.source),
+      provenance: agent.provenance,
+    }));
+    const catalog = getAgentCatalog();
+    const defaultInstructions = [
+      "Classify these VS Code agents into concise human-readable domains.",
+      "Use stable domains such as Orchestrator, Code, Infra, Gov, Business, General, or a specific domain only when clearly justified.",
+      "Return a JSON object with exactly this shape:",
+      '{"entries":[{"id":"agent-id","domain":"Domain","description":"Short evidence summary","source":"Aro"}]}',
+      "Do not include markdown, comments, or agents not in the inventory.",
+      "Preserve the agent id exactly.",
+    ].join("\n");
+    const prompt = [
+      typeof customPrompt === "string" && customPrompt.trim()
+        ? customPrompt.trim()
+        : defaultInstructions,
+      "Output requirements: return only a valid JSON object with exactly this shape:",
+      '{"entries":[{"id":"agent-id","domain":"Domain","description":"Short evidence summary","source":"Aro"}]}',
+      "Preserve each agent id exactly and do not include agents outside the inventory.",
+      JSON.stringify({ inventory, existingCatalog: catalog }, null, 2),
+    ].join("\n\n");
+
+    const cancellation = new vscode.CancellationTokenSource();
+    let text = "";
+    try {
+      const response = await model.sendRequest(
+        [vscode.LanguageModelChatMessage.User(prompt)],
+        {},
+        cancellation.token,
+      );
+      for await (const chunk of response.text) {
+        text += typeof chunk === "string" ? chunk : chunk.value ?? "";
+      }
+    } finally {
+      cancellation.dispose();
+    }
+    const jsonStart = text.indexOf("{");
+    const jsonEnd = text.lastIndexOf("}");
+    if (jsonStart < 0 || jsonEnd < jsonStart) {
+      throw new Error("Classifier returned no JSON result.");
+    }
+    const parsed = JSON.parse(text.slice(jsonStart, jsonEnd + 1));
+    if (!parsed || !Array.isArray(parsed.entries)) {
+      throw new Error("Classifier returned an invalid response.");
+    }
+    const allowedIds = new Set(inventory.map((agent) => agent.id));
+    return parsed.entries
+      .filter((entry) =>
+        entry
+        && typeof entry.id === "string"
+        && allowedIds.has(entry.id)
+        && typeof entry.domain === "string"
+        && entry.domain.trim(),
+      )
+      .map((entry) => ({
+        id: entry.id,
+        domain: entry.domain.trim(),
+        description: typeof entry.description === "string" ? entry.description : "",
+        source: "Aro",
+      }));
+  }
+
+  function readAgentSourceDescription(source) {
+    if (typeof source !== "string") return "";
+    const frontmatter = source.match(/^---\s*\r?\n([\s\S]*?)\r?\n---(?:\s*\r?\n|$)/)?.[1] ?? "";
+    return frontmatter
+      .match(/^description:\s*(.*)$/m)?.[1]
+      ?.replace(/^["']|["']$/g, "")
+      .trim() ?? "";
   }
 
   function getBenchmarkCache() {
@@ -419,12 +508,23 @@ async function activate(context) {
     const catalog = getAgentCatalog();
     return agents.map((agent) => {
       const entry = catalog[agent.id];
+      const provider = agent.manageable === false
+        ? (agent.provenance === "Workspace agent" ? "Workspace" : "User")
+        : (typeof entry?.source === "string" && entry.source.trim()
+          ? entry.source.trim()
+          : "Aro");
       if (!entry || typeof entry.domain !== "string" || !entry.domain.trim()) {
-        return agent.domain === "Orchestrator"
-          ? agent
-          : { ...agent, domain: "Miscellaneous" };
+        return {
+          ...agent,
+          domain: agent.domain || "Miscellaneous",
+          provider,
+        };
       }
-      return { ...agent, domain: entry.domain.trim() };
+      return {
+        ...agent,
+        domain: entry.domain.trim(),
+        provider,
+      };
     });
   }
 
@@ -500,10 +600,11 @@ async function activate(context) {
           };
         }
         let available = [];
-        const benchmarkCache = getBenchmarkCache();
-        const benchmarkStatus = benchmarkCache.fetchedAt
-          ? `Benchmarks cached ${benchmarkCache.fetchedAt}`
-          : "Benchmark cache empty";
+        try {
+          available = await vscode.lm.selectChatModels();
+        } catch {
+          available = [];
+        }
         const match = available.find((model) =>
           model.id === resolved.id && model.vendor === resolved.vendor,
         );
@@ -531,6 +632,230 @@ async function activate(context) {
       .replaceAll('"', "&quot;");
   }
 
+  async function openAgentCatalog() {
+    if (agentCatalogState?.panel) {
+      agentCatalogState.panel.reveal(vscode.ViewColumn.Active);
+      return;
+    }
+    const panel = vscode.window.createWebviewPanel(
+      "aro-mgmt.agentCatalog",
+      "Aro Agent Catalog Settings",
+      vscode.ViewColumn.Active,
+      { enableScripts: true, retainContextWhenHidden: true },
+    );
+    let availableModels = [];
+    let classifierModelId = context.globalState.get(
+      AGENT_CATALOG_CLASSIFIER_MODEL_KEY,
+      "",
+    );
+    const defaultClassifierPrompt = [
+      "Classify these VS Code agents into concise human-readable domains.",
+      "Use stable domains such as Orchestrator, Code, Infra, Gov, Business, General, or a specific domain only when clearly justified.",
+      "Use agent names, descriptions, tools, and provenance as evidence.",
+    ].join("\n");
+    let classifierPrompt = context.globalState.get(
+      AGENT_CATALOG_CLASSIFIER_PROMPT_KEY,
+      defaultClassifierPrompt,
+    );
+
+    function render() {
+      if (!classifierModelId && availableModels.length > 0) {
+        classifierModelId = availableModels[0].id;
+      }
+      const modelOptions = availableModels
+        .slice()
+        .sort((left, right) => `${left.name ?? left.id}`.localeCompare(right.name ?? right.id))
+        .map((model) =>
+          `<option value="${escapeHtml(model.id)}" ${model.id === classifierModelId ? "selected" : ""}>${escapeHtml(model.name ?? model.id)} (${escapeHtml(model.vendor)})</option>`,
+        )
+        .join("");
+
+      panel.webview.html = `<!doctype html>
+        <html>
+          <head>
+            <style>
+              :root { color-scheme: light dark; }
+              body {
+                margin: 0;
+                padding: 20px;
+                font-family: var(--vscode-font-family);
+                color: var(--vscode-foreground);
+                background: var(--vscode-editor-background);
+                font-size: 13px;
+              }
+              .page { max-width: 980px; margin: 0 auto; }
+              .page-header { margin-bottom: 16px; }
+              .page-header h1 { margin: 0 0 4px; }
+              .page-header p { margin: 0; color: var(--vscode-descriptionForeground); }
+              .settings {
+                display: grid;
+                grid-template-columns: 1fr;
+                gap: 10px;
+                padding: 12px;
+                border: 1px solid var(--vscode-widget-border);
+                border-radius: 6px;
+                margin-bottom: 16px;
+              }
+              label { display: grid; gap: 5px; color: var(--vscode-descriptionForeground); font-size: 12px; font-weight: 600; }
+              select, textarea {
+                box-sizing: border-box;
+                width: 100%;
+                border: 1px solid var(--vscode-input-border, var(--vscode-widget-border));
+                border-radius: 4px;
+                background: var(--vscode-input-background);
+                color: var(--vscode-input-foreground);
+                padding: 5px 8px;
+              }
+              select { min-height: 30px; }
+              textarea { min-height: 260px; resize: vertical; font-family: var(--vscode-editor-font-family); line-height: 1.45; }
+              select { background: var(--vscode-dropdown-background); color: var(--vscode-dropdown-foreground); }
+              .action {
+                border: 0;
+                border-radius: 5px;
+                min-height: 30px;
+                padding: 6px 12px;
+                cursor: pointer;
+                background: var(--vscode-button-secondaryBackground);
+                color: var(--vscode-button-secondaryForeground);
+              }
+              .action.primary { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
+              .catalog-actions { display: flex; gap: 8px; margin-top: 14px; }
+              @media (max-width: 760px) {
+                .settings { grid-template-columns: 1fr; }
+              }
+            </style>
+          </head>
+          <body>
+            <main class="page">
+              <header class="page-header">
+                <h1>Agent Catalog Settings</h1>
+                <p>Configure the model and instructions used to classify agent domains.</p>
+              </header>
+              <section class="settings">
+                <label>
+                  Classifier model
+                  <select id="classifier-model">
+                    ${modelOptions || '<option value="">No chat models available</option>'}
+                  </select>
+                </label>
+                <label>
+                  Classification prompt
+                  <textarea id="classifier-prompt">${escapeHtml(classifierPrompt)}</textarea>
+                </label>
+              </section>
+              <div class="catalog-actions">
+                <button class="action primary" id="save-settings">Save settings</button>
+                <button class="action" id="reset-prompt">Reset prompt</button>
+                <button class="action" id="classify" ${availableModels.length ? "" : "disabled"}>Classify catalog</button>
+              </div>
+            </main>
+            <script>
+              const vscode = acquireVsCodeApi();
+              const saveSettings = () => vscode.postMessage({
+                type: "saveSettings",
+                modelId: document.getElementById("classifier-model").value,
+                prompt: document.getElementById("classifier-prompt").value,
+              });
+              document.getElementById("save-settings").addEventListener("click", saveSettings);
+              document.getElementById("classify").addEventListener("click", () => {
+                vscode.postMessage({
+                  type: "classify",
+                  modelId: document.getElementById("classifier-model").value,
+                  prompt: document.getElementById("classifier-prompt").value,
+                });
+              });
+              document.getElementById("reset-prompt").addEventListener("click", () => {
+                vscode.postMessage({ type: "resetPrompt" });
+              });
+            </script>
+          </body>
+        </html>`;
+    }
+
+    panel.webview.onDidReceiveMessage(async (message) => {
+      if (message.type === "saveSettings") {
+        classifierModelId = typeof message.modelId === "string" ? message.modelId : "";
+        classifierPrompt = typeof message.prompt === "string" ? message.prompt : "";
+        await context.globalState.update(AGENT_CATALOG_CLASSIFIER_MODEL_KEY, classifierModelId);
+        await context.globalState.update(AGENT_CATALOG_CLASSIFIER_PROMPT_KEY, classifierPrompt);
+        render();
+        void vscode.window.showInformationMessage("Saved Agent Catalog settings.");
+        return;
+      }
+      if (message.type === "resetPrompt") {
+        classifierPrompt = defaultClassifierPrompt;
+        await context.globalState.update(AGENT_CATALOG_CLASSIFIER_PROMPT_KEY, classifierPrompt);
+        render();
+        return;
+      }
+      if (message.type === "classify") {
+        let targets;
+        try {
+          targets = applyAgentCatalog(
+            getAgents(vscode, context.globalState.get(DISABLED_AGENTS_KEY, [])),
+          );
+        } catch {
+          targets = [];
+        }
+        if (targets.length === 0) {
+          void vscode.window.showWarningMessage("No agents are available for classification.");
+          return;
+        }
+        try {
+          const entries = await vscode.window.withProgress(
+            { location: vscode.ProgressLocation.Notification, title: "Classifying agent domains", cancellable: false },
+            () => classifyAgentsWithLanguageModel(
+              targets,
+              message.modelId,
+              typeof message.prompt === "string" ? message.prompt : classifierPrompt,
+            ),
+          );
+          if (entries.length === 0) throw new Error("The classifier returned no valid entries.");
+          const catalog = getAgentCatalog();
+          for (const entry of entries) {
+            const existing = catalog[entry.id];
+            catalog[entry.id] = {
+              domain: entry.domain,
+              description: entry.description,
+              source: typeof existing?.source === "string" && existing.source.trim() ? existing.source.trim() : "Aro",
+            };
+          }
+          await context.globalState.update(AGENT_CATALOG_KEY, catalog);
+          await context.globalState.update(AGENT_CATALOG_CLASSIFIER_MODEL_KEY, message.modelId);
+          await context.globalState.update(
+            AGENT_CATALOG_CLASSIFIER_PROMPT_KEY,
+            typeof message.prompt === "string" ? message.prompt : classifierPrompt,
+          );
+          classifierModelId = message.modelId;
+          classifierPrompt = typeof message.prompt === "string" ? message.prompt : classifierPrompt;
+          treeChanges.fire();
+          render();
+          void vscode.window.showInformationMessage(`Classified ${entries.length} agent${entries.length === 1 ? "" : "s"}.`);
+        } catch (error) {
+          void vscode.window.showErrorMessage(`Could not classify the agent catalog: ${error.message}`);
+        }
+        return;
+      }
+    });
+
+    render();
+    void (async () => {
+      try {
+        availableModels = await vscode.lm.selectChatModels();
+        if (!classifierModelId && availableModels.length > 0) {
+          classifierModelId = availableModels[0].id;
+        }
+      } catch {
+        availableModels = [];
+      }
+      render();
+    })();
+    agentCatalogState = { panel };
+    panel.onDidDispose(() => {
+      if (agentCatalogState?.panel === panel) agentCatalogState = null;
+    });
+  }
+
   async function openModelSettings(selection) {
     if (modelSettingsState?.panel) {
       modelSettingsState.panel.reveal(vscode.ViewColumn.Active);
@@ -551,7 +876,7 @@ async function activate(context) {
     } catch {
       agents = [];
     }
-    const groups = groupAgentsByDomain(agents);
+    let groups = groupAgentsByDomain(agents);
     let policy = getModelPolicy();
     let activeTargetType = ["system", "workspace"].includes(selection?.targetType)
       ? selection.targetType
@@ -574,7 +899,7 @@ async function activate(context) {
         name: model.name ?? model.id,
       }));
 
-    const tabs = [
+    let tabs = [
       { label: "System", targetType: "system", targetId: "system" },
       { label: "Workspace", targetType: "workspace", targetId: getWorkspaceKey() },
       ...groups.domains.map((group) => ({
@@ -584,7 +909,7 @@ async function activate(context) {
       })),
     ];
 
-    const agentsByDomain = {};
+    let agentsByDomain = {};
     for (const group of groups.domains) {
       agentsByDomain[group.name] = group.members.map((agent) => ({
         id: agent.id,
@@ -596,7 +921,7 @@ async function activate(context) {
         domain: agent.domain,
       }));
     }
-    const agentsById = new Map();
+    let agentsById = new Map();
     for (const agent of agents) {
       agentsById.set(agent.id, agent);
     }
@@ -670,6 +995,10 @@ async function activate(context) {
 
     function render() {
       const map = currentMap();
+      const benchmarkCache = getBenchmarkCache();
+      const benchmarkStatus = benchmarkCache.fetchedAt
+        ? `Benchmarks cached ${benchmarkCache.fetchedAt}`
+        : "Benchmark cache empty";
       const tabButtons = tabs.map((tab) => {
         const active = tab.targetType === activeTargetType
           && tab.targetId === activeTargetId;
@@ -905,6 +1234,10 @@ async function activate(context) {
                 display: flex;
                 gap: 8px;
                 margin-top: 14px;
+              }
+              .actions.wide,
+              .form-grid .actions.wide {
+                grid-column: 1 / -1;
               }
               .agents {
                 list-style: none;
@@ -1399,14 +1732,47 @@ async function activate(context) {
         title: "Open Model Settings",
       };
 
-      const agentCatalog = sectionNode("Agent Catalog", "organization", [
-        statusNode("Managed agents", String(ownedAgents.length), "verified"),
-        statusNode("External agents", String(externalAgents.length), "link-external"),
-        ...agents.slice(0, 100).map((agent) => toAgentNode(agent, {
-          checkable: agent.manageable !== false,
-          description: agent.manageable === false ? "External · discovered" : agent.provenance ?? "Configured",
-        })),
-      ]);
+      const catalogDomains = new Set(
+        agents.map((agent) => agent.domain || "Miscellaneous"),
+      );
+      const agentCatalog = sectionNode(
+        "Agent Catalog",
+        "organization",
+        [
+          (() => {
+            const settings = statusNode(
+              "Settings",
+              `${ownedAgents.length} managed · ${externalAgents.length} external · ${catalogDomains.size} domains`,
+              "gear",
+            );
+            settings.command = {
+              command: "aro-mgmt.openAgentCatalog",
+              title: "Open Agent Catalog Settings",
+            };
+            return settings;
+          })(),
+          ...groupAgentsByProvider(agents).map((provider) => {
+            const providerIcon = provider.name === "Aro"
+              ? "extensions"
+              : provider.name === "Workspace"
+                ? "folder"
+                : provider.name === "User"
+                  ? "account"
+                  : "plug";
+            return sectionNode(
+              provider.name,
+              providerIcon,
+              provider.members.map((agent) => toAgentNode(agent, {
+                checkable: agent.manageable !== false,
+                description: agent.manageable === false
+                  ? "External · discovered"
+                  : agent.domain || "Miscellaneous",
+              })),
+            );
+          }),
+        ],
+      );
+      agentCatalog.contextValue = "agentCatalog";
 
       const benchmarks = sectionNode("Benchmarks", "database", [
         statusNode(
@@ -1508,6 +1874,7 @@ async function activate(context) {
     ...registerAgentCatalogTools(),
     ...registerBenchmarkTools(),
     vscode.commands.registerCommand("aro-mgmt.openModelSettings", openModelSettings),
+    vscode.commands.registerCommand("aro-mgmt.openAgentCatalog", openAgentCatalog),
     vscode.commands.registerCommand("aro-mgmt.configureOpenRouterApiKey", async () => {
       const apiKey = await vscode.window.showInputBox({
         prompt: "Enter an OpenRouter API key for benchmark refresh",

@@ -9,6 +9,8 @@ const MODEL_POLICY_KEY = "aro-mgmt.modelPolicy.v1";
 const WORKSPACE_MODEL_POLICY_KEY = "aro-mgmt.workspaceModelPolicies.v1";
 const DIFFICULTIES = ["easy", "standard", "complex"];
 const AGENT_CATALOG_KEY = "aro-mgmt.agentCatalog.v1";
+const AGENT_CATALOG_CLASSIFIER_MODEL_KEY = "aro-mgmt.agentCatalogClassifierModel";
+const AGENT_CATALOG_CLASSIFIER_PROMPT_KEY = "aro-mgmt.agentCatalogClassifierPrompt";
 const BENCHMARK_CACHE_KEY = "aro-mgmt.benchmarkCache.v1";
 const OPENROUTER_API_KEY_SECRET = "aro-mgmt.openRouterApiKey";
 const HUGGINGFACE_API_KEY_SECRET = "aro-mgmt.huggingFaceApiKey";
@@ -268,14 +270,21 @@ const ALWAYS_ENABLED_AGENT_IDS = ["Aro"];
 const ORCHESTRATOR_DOMAIN = "Orchestrator";
 const MISCELLANEOUS_DOMAIN = "Miscellaneous";
 
+const SPECIAL_DOMAINS = {
+  Aro: "Orchestrator",
+  AroJudge: "Orchestrator",
+  AgentOptimizer: "Orchestrator",
+  ContextSummarizer: "Orchestrator",
+  Brainstorm: "General",
+};
+
 function isAlwaysEnabled(agentId) {
   return ALWAYS_ENABLED_AGENT_IDS.includes(agentId);
 }
 
-function getAgentDomain(agentId) {
-  if (isAlwaysEnabled(agentId)) {
-    return ORCHESTRATOR_DOMAIN;
-  }
+function getAgentDomain(agentId, source = "", name = "") {
+  if (SPECIAL_DOMAINS[agentId]) return SPECIAL_DOMAINS[agentId];
+  if (isAlwaysEnabled(agentId)) return ORCHESTRATOR_DOMAIN;
   return MISCELLANEOUS_DOMAIN;
 }
 
@@ -295,6 +304,25 @@ function groupAgentsByDomain(agents) {
   return { orchestrator, domains };
 }
 
+function groupAgentsByProvider(agents) {
+  const getProviderName = (agent) => {
+    if (agent.provenance === "Workspace agent") return "Workspace";
+    if (agent.provenance === "User agent") return "User";
+    if (typeof agent.provider === "string" && agent.provider.trim()) {
+      return agent.provider.trim();
+    }
+    return "Aro";
+  };
+  const providerNames = [...new Set(agents.map(getProviderName))]
+    .sort((left, right) => left.localeCompare(right));
+  return providerNames.map((providerName) => ({
+    name: providerName,
+    members: agents
+      .filter((agent) => getProviderName(agent) === providerName)
+      .sort((left, right) => left.name.localeCompare(right.name)),
+  }));
+}
+
 function getAgents(vscode, disabledAgentIds = []) {
   const extension = vscode.extensions.getExtension(AGENT_EXTENSION_ID);
   if (!extension) {
@@ -309,10 +337,11 @@ function getAgents(vscode, disabledAgentIds = []) {
     const id = getAgentId(agentPath);
     const filePath = path.join(extension.extensionPath, agentPath);
     const source = fs.readFileSync(filePath, "utf8");
+    const name = getAgentDisplayName(parseAgentName(source, id), id);
     agentsById.set(id, {
       id,
-      name: getAgentDisplayName(parseAgentName(source, id), id),
-      domain: getAgentDomain(id),
+      name,
+      domain: getAgentDomain(id, source, name),
       enabled: isAlwaysEnabled(id) || !disabled.has(id),
       filePath,
       source,
@@ -340,10 +369,11 @@ function getAgents(vscode, disabledAgentIds = []) {
         if (agentsById.has(id)) continue;
         const workspaceAgent = externalDirectories.indexOf(directory)
           < externalDirectories.length - 1;
+        const name = getAgentDisplayName(parseAgentName(source, id), id);
         agentsById.set(id, {
           id,
-          name: getAgentDisplayName(parseAgentName(source, id), id),
-          domain: getAgentDomain(id),
+          name,
+          domain: getAgentDomain(id, source, name),
           enabled: isAlwaysEnabled(id) || !disabled.has(id),
           filePath,
           source,
@@ -369,6 +399,8 @@ module.exports = {
   MODEL_POLICY_KEY,
   WORKSPACE_MODEL_POLICY_KEY,
   AGENT_CATALOG_KEY,
+  AGENT_CATALOG_CLASSIFIER_MODEL_KEY,
+  AGENT_CATALOG_CLASSIFIER_PROMPT_KEY,
   BENCHMARK_CACHE_KEY,
   OPENROUTER_API_KEY_SECRET,
   BENCHMARK_SOURCE_CONFIG_KEY,
@@ -383,6 +415,7 @@ module.exports = {
   getAgentDisplayName,
   getAgentDomain,
   groupAgentsByDomain,
+  groupAgentsByProvider,
   isAlwaysEnabled,
   normalizeModelCandidate,
   normalizeDifficultyMap,

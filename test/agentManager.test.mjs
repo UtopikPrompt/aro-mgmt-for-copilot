@@ -13,6 +13,7 @@ const {
   getDisabledContextKey,
   getAgentDomain,
   groupAgentsByDomain,
+  groupAgentsByProvider,
   normalizeModelPolicy,
   resolveModelPolicy,
   normalizeBenchmarkSnapshot,
@@ -50,10 +51,16 @@ test("routing history is normalized and summarized", () => {
   assert.equal(summary.resolvedModelVerified, 1);
 });
 
-test("agent domain grouping uses stable fallback names", () => {
+test("agent domain fallback uses no filename-prefix inference", () => {
   assert.equal(getAgentDomain("CodeNextJsSpecialist"), "Miscellaneous");
   assert.equal(getAgentDomain("InfraKubernetesEngineer"), "Miscellaneous");
+  assert.equal(getAgentDomain("GovGithubAgent"), "Miscellaneous");
+  assert.equal(getAgentDomain("BusinessKnowledgeExpert"), "Miscellaneous");
   assert.equal(getAgentDomain("Aro"), "Orchestrator");
+  assert.equal(
+    getAgentDomain("CustomAgent", "---\ndescription: Specialized Kubernetes infrastructure operations\n---"),
+    "Miscellaneous",
+  );
 });
 
 test("model policy resolves domain, workspace, and system defaults", () => {
@@ -134,6 +141,20 @@ test("agents are grouped by domain with Aro kept separate", () => {
   assert.deepEqual(infra.members.map((item) => item.id), ["InfraKubernetesEngineer"]);
   assert.equal(groups.domains.some((group) => group.name === "Business"), false);
   assert.equal(getDisabledContextKey("Aro"), "aroMgmt.agentDisabled.Aro");
+});
+
+test("agents are grouped by provider with stable provider names", () => {
+  const groups = groupAgentsByProvider([
+    { id: "Aro", name: "Aro", provider: "Aro" },
+    { id: "CodeGeneralist", name: "Code Generalist", provider: "Aro" },
+    { id: "WorkspaceAgent", name: "Workspace Agent", provenance: "Workspace agent" },
+    { id: "UserAgent", name: "User Agent", provenance: "User agent" },
+  ]);
+
+  assert.deepEqual(groups.map((group) => group.name), ["Aro", "User", "Workspace"]);
+  assert.deepEqual(groups[0].members.map((item) => item.id), ["Aro", "CodeGeneralist"]);
+  assert.deepEqual(groups[1].members.map((item) => item.id), ["UserAgent"]);
+  assert.deepEqual(groups[2].members.map((item) => item.id), ["WorkspaceAgent"]);
 });
 
 test("getAgents keeps Aro enabled and assigns domains", () => {
