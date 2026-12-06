@@ -20,9 +20,11 @@
   "activationEvents": [
     "onStartupFinished",
     "onView:aro-mgmt.agentManagement",
+    "onLanguageModelTool:aroGetModelPolicy",
     "onCommand:aro-mgmt.openDiagnostics",
     "onCommand:aro-mgmt.runHealthCheck",
-    "onCommand:aro-mgmt.copyDiagnostics"
+    "onCommand:aro-mgmt.copyDiagnostics",
+    "onCommand:aro-mgmt.openModelSettings"
   ],
   "extensionDependencies": [
     "UtopikPrompt.aro-agents-for-copilot",
@@ -56,6 +58,36 @@
         "command": "aro-mgmt.showAgentContent",
         "title": "Aro Management: Show Agent Content",
         "icon": "$(open-preview)"
+      },
+      {
+        "command": "aro-mgmt.openModelSettings",
+        "title": "Aro Management: Open Model Settings",
+        "icon": "$(gear)"
+      }
+    ],
+    "languageModelTools": [
+      {
+        "name": "aroGetModelPolicy",
+        "displayName": "Read Aro model policy",
+        "toolReferenceName": "aroGetModelPolicy",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Read the resolved domain or system model policy.",
+        "modelDescription": "Read the resolved model policy for a domain and difficulty. Resolution is domain default, then system default. Returns the exact configured model ID and vendor when eligible in the current chat-model inventory. It does not change agent frontmatter or bypass routing.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "domain": {
+              "type": "string",
+              "maxLength": 300
+            },
+            "difficulty": {
+              "type": "string",
+              "enum": ["easy", "standard", "complex"]
+            }
+          },
+          "required": ["difficulty"],
+          "additionalProperties": false
+        }
       }
     ],
     "menus": {

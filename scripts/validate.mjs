@@ -8,6 +8,7 @@ const requiredCommands = [
   "aro-mgmt.runHealthCheck",
   "aro-mgmt.copyDiagnostics",
   "aro-mgmt.showAgentContent",
+  "aro-mgmt.openModelSettings",
 ];
 
 if (!dependencies.includes("UtopikPrompt.aro-agents-for-copilot")) {
