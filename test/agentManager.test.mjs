@@ -15,27 +15,56 @@ const {
   groupAgentsByDomain,
   normalizeModelPolicy,
   resolveModelPolicy,
+  normalizeBenchmarkSnapshot,
+  benchmarkCandidates,
+  normalizeBenchmarkSourceConfig,
   parseAgentName,
-  parseAgentGroup,
+  normalizeRoutingHistory,
+  summarizeRoutingHistory,
 } = require("../src/agentManager.js");
 
-test("agent frontmatter supplies grouping instead of filename prefixes", () => {
-  assert.equal(
-    getAgentDomain("CodeNextJsSpecialist", "---\naro.group: Frontend\nname: CodeNextJsSpecialist\n---"),
-    "Frontend",
-  );
-  assert.equal(
-    getAgentDomain("InfraKubernetesEngineer", "---\naro.group: Platform\nname: InfraKubernetesEngineer\n---"),
-    "Platform",
-  );
-  assert.equal(getAgentDomain("Aro", "---\naro.group: Orchestrator\nname: Aro\n---"), "Orchestrator");
-  assert.equal(parseAgentGroup("---\naro.group: \"Code\"\nname: Test\n---"), "Code");
+test("benchmark source config is normalized", () => {
+  const config = normalizeBenchmarkSourceConfig({
+    openrouter: { enabled: true, lastRefresh: "2026-12-06T00:00:00Z" },
+    huggingface: { enabled: true },
+    "swe-bench": { enabled: true },
+  });
+  assert.equal(config.openrouter.enabled, true);
+  assert.equal(config.openrouter.authRequired, true);
+  assert.equal(config["artificial-analysis"].authRequired, true);
+  assert.equal(config.huggingface.enabled, false);
+  assert.equal(config["swe-bench"].enabled, false);
+  assert.equal(config.huggingface.authRequired, false);
 });
 
-test("model policy resolves domain and system defaults", () => {
+test("routing history is normalized and summarized", () => {
+  const history = normalizeRoutingHistory([
+    { difficulty: "standard", outcome: "approved", workerName: "Worker", resolvedModelVerified: true },
+    { difficulty: "complex", outcome: "needs_revision", workerName: "Worker", resolvedModelVerified: false },
+  ]);
+  assert.equal(history.length, 2);
+  const summary = summarizeRoutingHistory(history);
+  assert.equal(summary.total, 2);
+  assert.equal(summary.approved, 1);
+  assert.equal(summary.needs_revision, 1);
+  assert.equal(summary.resolvedModelVerified, 1);
+});
+
+test("agent domain grouping uses stable fallback names", () => {
+  assert.equal(getAgentDomain("CodeNextJsSpecialist"), "Miscellaneous");
+  assert.equal(getAgentDomain("InfraKubernetesEngineer"), "Miscellaneous");
+  assert.equal(getAgentDomain("Aro"), "Orchestrator");
+});
+
+test("model policy resolves domain, workspace, and system defaults", () => {
   const policy = normalizeModelPolicy({
     system: {
       standard: { id: "system", vendor: "copilot", name: "System" },
+    },
+    workspaces: {
+      "C:\\repo": {
+        standard: { id: "workspace", vendor: "copilot", name: "Workspace" },
+      },
     },
     domains: {
       Code: {
@@ -44,22 +73,44 @@ test("model policy resolves domain and system defaults", () => {
     },
   });
 
+  test("benchmark candidates only match eligible Copilot models", () => {
+    const snapshot = normalizeBenchmarkSnapshot({
+      fetchedAt: "2026-12-06T00:00:00Z",
+      items: [
+        { model_id: "copilot/gpt-strong", name: "GPT Strong", score: 95, rank: 1, task_type: "engineering" },
+        { model_id: "copilot/cheap", name: "Cheap Model", score: 70, rank: 2, task_type: "engineering" },
+      ],
+    });
+    const candidates = benchmarkCandidates(
+      snapshot,
+      [
+        { id: "copilot/gpt-strong", name: "GPT Strong", vendor: "copilot" },
+        { id: "copilot/other", name: "Other Model", vendor: "copilot" },
+      ],
+      "engineering",
+    );
+    assert.equal(candidates[0].id, "copilot/gpt-strong");
+    assert.equal(candidates[0].score, 95);
+    assert.equal(candidates[1].score, null);
+  });
+
   assert.equal(resolveModelPolicy(policy, {
     domain: "Code",
     difficulty: "standard",
   }).source, "domain");
   assert.equal(resolveModelPolicy(policy, {
     domain: "Gov / Docs",
+    workspaceId: "C:\\repo",
     difficulty: "standard",
-  }).source, "system");
+  }).source, "workspace");
 });
 
 test("agent ids and names are derived from contributed agent files", () => {
   assert.equal(getAgentId("./agents/CodeGeneralist.agent.md"), "CodeGeneralist");
   assert.equal(getAgentId("C:\\Users\\Steeve\\.copilot\\agents\\test.agent.md"), "test");
   assert.equal(getAgentId("C:\\Users\\Steeve\\.copilot\\agents\\test.md"), "test");
-  assert.equal(getAgentDisplayName("CodeGeneralist", "CodeGeneralist"), "Generalist");
-  assert.equal(getAgentDisplayName("Code Next.js Specialist", "CodeNextJsSpecialist"), "Next.js Specialist");
+  assert.equal(getAgentDisplayName("CodeGeneralist", "CodeGeneralist"), "CodeGeneralist");
+  assert.equal(getAgentDisplayName("Code Next.js Specialist", "CodeNextJsSpecialist"), "Code Next.js Specialist");
   assert.equal(getAgentDisplayName("Aro", "Aro"), "Aro");
   assert.equal(
     parseAgentName("---\nname: \"Code Generalist\"\n---\nInstructions", "fallback"),
@@ -78,7 +129,9 @@ test("agents are grouped by domain with Aro kept separate", () => {
 
   assert.deepEqual(groups.orchestrator.map((item) => item.id), ["Aro"]);
   const code = groups.domains.find((group) => group.name === "Code");
+  const infra = groups.domains.find((group) => group.name === "Infra");
   assert.deepEqual(code.members.map((item) => item.id), ["CodeGeneralist"]);
+  assert.deepEqual(infra.members.map((item) => item.id), ["InfraKubernetesEngineer"]);
   assert.equal(groups.domains.some((group) => group.name === "Business"), false);
   assert.equal(getDisabledContextKey("Aro"), "aroMgmt.agentDisabled.Aro");
 });
@@ -87,10 +140,10 @@ test("getAgents keeps Aro enabled and assigns domains", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aro-mgmt-"));
   try {
     fs.mkdirSync(path.join(dir, "agents"));
-    fs.writeFileSync(path.join(dir, "agents", "Aro.agent.md"), "---\naro.group: Orchestrator\nname: Aro\n---\n");
+    fs.writeFileSync(path.join(dir, "agents", "Aro.agent.md"), "---\nname: Aro\n---\n");
     fs.writeFileSync(
       path.join(dir, "agents", "CodeGeneralist.agent.md"),
-      "---\naro.group: Custom Code\nname: Code Generalist\n---\n",
+      "---\nname: Code Generalist\n---\n",
     );
     const vscode = {
       extensions: {
@@ -114,7 +167,7 @@ test("getAgents keeps Aro enabled and assigns domains", () => {
     assert.equal(aro.enabled, true);
     assert.equal(aro.domain, "Orchestrator");
     assert.equal(code.enabled, false);
-    assert.equal(code.domain, "Custom Code");
+    assert.equal(code.domain, "Miscellaneous");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

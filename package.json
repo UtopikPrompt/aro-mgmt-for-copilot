@@ -21,10 +21,18 @@
     "onStartupFinished",
     "onView:aro-mgmt.agentManagement",
     "onLanguageModelTool:aroGetModelPolicy",
+    "onLanguageModelTool:aroGetAgentCatalog",
+    "onLanguageModelTool:aroUpdateAgentCatalog",
+    "onLanguageModelTool:aroGetModelRecommendation",
+    "onLanguageModelTool:aroRefreshBenchmarkData",
+    "onLanguageModelTool:aroRecordRoutingOutcome",
     "onCommand:aro-mgmt.openDiagnostics",
     "onCommand:aro-mgmt.runHealthCheck",
     "onCommand:aro-mgmt.copyDiagnostics",
-    "onCommand:aro-mgmt.openModelSettings"
+    "onCommand:aro-mgmt.openModelSettings",
+    "onCommand:aro-mgmt.configureOpenRouterApiKey",
+    "onCommand:aro-mgmt.refreshBenchmarks",
+    "onCommand:aro-mgmt.configureBenchmarkSource"
   ],
   "extensionDependencies": [
     "UtopikPrompt.aro-agents-for-copilot",
@@ -63,16 +71,145 @@
         "command": "aro-mgmt.openModelSettings",
         "title": "Aro Management: Open Model Settings",
         "icon": "$(gear)"
+      },
+      {
+        "command": "aro-mgmt.configureOpenRouterApiKey",
+        "title": "Aro Management: Configure OpenRouter Benchmark API Key"
+      },
+      {
+        "command": "aro-mgmt.refreshBenchmarks",
+        "title": "Aro Management: Refresh Benchmark Cache",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "aro-mgmt.configureBenchmarkSource",
+        "title": "Aro Management: Configure Benchmark Source",
+        "icon": "$(gear)"
       }
     ],
     "languageModelTools": [
+      {
+        "name": "aroRecordRoutingOutcome",
+        "displayName": "Record Aro routing outcome",
+        "toolReferenceName": "aroRecordRoutingOutcome",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Record a verified Aro worker or Judge outcome.",
+        "modelDescription": "Store a bounded routing outcome for workspace-level health reporting. Do not store prompt or response content.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "difficulty": {
+              "type": "string",
+              "enum": ["easy", "standard", "complex"]
+            },
+            "domain": { "type": "string" },
+            "agentId": { "type": "string" },
+            "workerName": { "type": "string" },
+            "judgeVerdict": { "type": "string" },
+            "outcome": {
+              "type": "string",
+              "enum": ["approved", "needs_revision", "rejected", "needs_input"]
+            },
+            "requestedModelId": { "type": "string" },
+            "resolvedModelVerified": { "type": "boolean" }
+          },
+          "required": ["difficulty", "outcome"],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "aroGetModelRecommendation",
+        "displayName": "Read Aro model recommendations",
+        "toolReferenceName": "aroGetModelRecommendation",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Read cached benchmark rankings and eligible Copilot model candidates.",
+        "modelDescription": "Read cached benchmark candidates for an activity and difficulty, filtered to eligible Copilot chat models. It uses cached evidence only and does not send prompts or prove runtime model resolution.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "activity": {
+              "type": "string",
+              "enum": ["implement", "analyze", "review", "document", "operate"]
+            },
+            "difficulty": {
+              "type": "string",
+              "enum": ["easy", "standard", "complex"]
+            },
+            "taskType": {
+              "type": "string",
+              "enum": ["intelligence", "engineering", "finance-and-accounting", "strategy-and-ops", "legal", "healthcare-and-medical", "economics", "cyber", "multilingual", "decision", "search"]
+            },
+            "eligibleModelIds": {
+              "type": "array",
+              "items": { "type": "string" }
+            }
+          },
+          "required": ["difficulty"],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "aroRefreshBenchmarkData",
+        "displayName": "Refresh Aro benchmark data",
+        "toolReferenceName": "aroRefreshBenchmarkData",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Refresh the cached OpenRouter benchmark snapshot.",
+        "modelDescription": "Refresh cached benchmark data through OpenRouter if an API key is configured. It does not route prompts or send task content.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "aroGetAgentCatalog",
+        "displayName": "Read Aro agent catalog",
+        "toolReferenceName": "aroGetAgentCatalog",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Read agents and display-domain assignments discovered by Aro Management.",
+        "modelDescription": "Read the management catalog of extension, workspace, and user agents. It is an inventory preference, not proof of current Copilot runtime exposure.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "aroUpdateAgentCatalog",
+        "displayName": "Update Aro agent catalog",
+        "toolReferenceName": "aroUpdateAgentCatalog",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Update display-domain assignments for discovered agents.",
+        "modelDescription": "Update only agent display-domain catalog entries. Do not edit or disable agents. Aro should verify the agent description and current inventory before updating.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "entries": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": { "type": "string" },
+                  "domain": { "type": "string" },
+                  "description": { "type": "string" },
+                  "source": { "type": "string" }
+                },
+                "required": ["id", "domain"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": ["entries"],
+          "additionalProperties": false
+        }
+      },
       {
         "name": "aroGetModelPolicy",
         "displayName": "Read Aro model policy",
         "toolReferenceName": "aroGetModelPolicy",
         "canBeReferencedInPrompt": true,
         "userDescription": "Read the resolved domain or system model policy.",
-        "modelDescription": "Read the resolved model policy for a domain and difficulty. Resolution is domain default, then system default. Returns the exact configured model ID and vendor when eligible in the current chat-model inventory. It does not change agent frontmatter or bypass routing.",
+        "modelDescription": "Read the resolved model policy for a domain and difficulty. Resolution is domain default, then workspace default, then system default. Returns the exact configured model ID and vendor when eligible in the current chat-model inventory. It does not change agent frontmatter or bypass routing.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -95,6 +232,16 @@
         {
           "command": "aro-mgmt.showAgentContent",
           "when": "view == aro-mgmt.agentManagement && viewItem == agent",
+          "group": "inline"
+        },
+        {
+          "command": "aro-mgmt.refreshBenchmarks",
+          "when": "view == aro-mgmt.agentManagement && viewItem == benchmarks",
+          "group": "inline"
+        },
+        {
+          "command": "aro-mgmt.configureBenchmarkSource",
+          "when": "view == aro-mgmt.agentManagement && viewItem == benchmarkSource",
           "group": "inline"
         }
       ],

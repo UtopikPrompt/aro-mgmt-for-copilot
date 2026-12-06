@@ -10,22 +10,42 @@ const {
   groupAgentsByDomain,
   isAlwaysEnabled,
   MODEL_POLICY_KEY,
+  WORKSPACE_MODEL_POLICY_KEY,
+  AGENT_CATALOG_KEY,
+  BENCHMARK_CACHE_KEY,
+  OPENROUTER_API_KEY_SECRET,
+  HUGGINGFACE_API_KEY_SECRET,
+  ARTIFICIAL_ANALYSIS_API_KEY_SECRET,
+  BENCHMARK_SOURCE_CONFIG_KEY,
+  ROUTING_HISTORY_KEY,
+  BENCHMARK_SOURCES,
   normalizeModelPolicy,
   normalizeDifficultyMap,
   resolveModelPolicy,
+  benchmarkCandidates,
+  normalizeBenchmarkSourceConfig,
+  summarizeRoutingHistory,
+  normalizeRoutingHistory,
+  normalizeRoutingRecord,
 } = require("./agentManager");
 
 async function activate(context) {
   const output = vscode.window.createOutputChannel("Aro Management");
   const treeChanges = new vscode.EventEmitter();
   let modelSettingsState = null;
+  const benchmarkApiKeyStatus = {
+    openrouter: false,
+    "artificial-analysis": false,
+    huggingface: false,
+    "swe-bench": true,
+  };
   const agentExtension = vscode.extensions.getExtension(AGENT_EXTENSION_ID);
   const disabledAgents = context.globalState.get(DISABLED_AGENTS_KEY, []);
 
   if (agentExtension) {
     let agents = [];
     try {
-      agents = getAgents(vscode, disabledAgents);
+      agents = applyAgentCatalog(getAgents(vscode, disabledAgents));
     } catch {
       agents = (agentExtension.packageJSON?.contributes?.chatAgents ?? []).map((agent) => ({
         id: getAgentId(agent.path),
@@ -40,6 +60,23 @@ async function activate(context) {
       );
     }
   }
+
+  benchmarkApiKeyStatus.openrouter = Boolean(
+    await context.secrets.get(OPENROUTER_API_KEY_SECRET),
+  );
+  benchmarkApiKeyStatus.huggingface = Boolean(
+    await context.secrets.get(HUGGINGFACE_API_KEY_SECRET),
+  );
+  benchmarkApiKeyStatus["artificial-analysis"] = Boolean(
+    await context.secrets.get(ARTIFICIAL_ANALYSIS_API_KEY_SECRET),
+  );
+  const sourceConfig = getBenchmarkSourceConfig();
+  for (const sourceId of ["openrouter", "artificial-analysis"]) {
+    if (!benchmarkApiKeyStatus[sourceId] && sourceConfig[sourceId]?.enabled) {
+      sourceConfig[sourceId].enabled = false;
+    }
+  }
+  await context.globalState.update(BENCHMARK_SOURCE_CONFIG_KEY, sourceConfig);
 
   function refreshDiagnostics(showOutput = true) {
     const text = collectDiagnostics(vscode);
@@ -68,7 +105,376 @@ async function activate(context) {
   }
 
   function getModelPolicy() {
-    return normalizeModelPolicy(context.globalState.get(MODEL_POLICY_KEY));
+    const globalPolicy = normalizeModelPolicy(
+      context.globalState.get(MODEL_POLICY_KEY),
+    );
+    const workspaceKey = getWorkspaceKey();
+    const workspacePolicies = context.workspaceState.get(
+      WORKSPACE_MODEL_POLICY_KEY,
+      {},
+    );
+    const workspacePolicy = normalizeDifficultyMap(
+      workspacePolicies?.[workspaceKey],
+    );
+    return {
+      system: globalPolicy.system,
+      domains: globalPolicy.domains,
+      workspaces: workspacePolicy
+        ? { [workspaceKey]: workspacePolicy }
+        : {},
+    };
+  }
+
+  function getAgentCatalog() {
+    const catalog = context.globalState.get(AGENT_CATALOG_KEY, {});
+    return catalog && typeof catalog === "object" ? catalog : {};
+  }
+
+  function getBenchmarkCache() {
+    return context.globalState.get(BENCHMARK_CACHE_KEY, {
+      fetchedAt: null,
+      items: [],
+    });
+  }
+
+  function getBenchmarkSourceConfig() {
+    return normalizeBenchmarkSourceConfig(
+      context.globalState.get(BENCHMARK_SOURCE_CONFIG_KEY, {}),
+    );
+  }
+
+  async function configureBenchmarkSource(sourceId) {
+    if (typeof sourceId === "object" && sourceId) {
+      sourceId = sourceId.benchmarkSourceId
+        ?? sourceId.label?.toString().toLowerCase();
+    }
+    if (sourceId === "hugging face") sourceId = "huggingface";
+    const sourceConfig = getBenchmarkSourceConfig();
+    const builtIn = BENCHMARK_SOURCES.find((item) => item.id === sourceId);
+    const source = builtIn ? { ...builtIn, ...sourceConfig[sourceId] } : null;
+    if (!source) throw new Error("Unknown benchmark source.");
+    const secretKey = source.id === "openrouter"
+      ? OPENROUTER_API_KEY_SECRET
+      : source.id === "artificial-analysis"
+        ? ARTIFICIAL_ANALYSIS_API_KEY_SECRET
+        : HUGGINGFACE_API_KEY_SECRET;
+    if (source.auth === "none") {
+      void vscode.window.showInformationMessage(`${source.name} is public and does not require an API key.`);
+      return;
+    }
+    const existingKey = await context.secrets.get(secretKey);
+    const picked = await vscode.window.showQuickPick([
+      { label: "Configure API key", value: "configure-key" },
+      ...(existingKey ? [{ label: "Clear API key", value: "clear-key" }] : []),
+    ], { placeHolder: `${source.name} API key` });
+    if (!picked) return;
+    if (picked.value === "clear-key") {
+      await context.secrets.delete(secretKey);
+      benchmarkApiKeyStatus[sourceId] = false;
+      if (sourceId === "openrouter" || sourceId === "artificial-analysis") {
+        const updatedConfig = getBenchmarkSourceConfig();
+        updatedConfig[sourceId].enabled = false;
+        await context.globalState.update(BENCHMARK_SOURCE_CONFIG_KEY, updatedConfig);
+      }
+      treeChanges.fire();
+      void vscode.window.showInformationMessage(`${source.name} API key cleared.`);
+      return;
+    }
+    const apiKey = await vscode.window.showInputBox({
+      prompt: `Enter the ${source.name} API key`,
+      password: true,
+    });
+    if (apiKey === undefined) return;
+    if (!apiKey.trim()) {
+      await context.secrets.delete(secretKey);
+      benchmarkApiKeyStatus[sourceId] = false;
+      if (sourceId === "openrouter" || sourceId === "artificial-analysis") {
+        const updatedConfig = getBenchmarkSourceConfig();
+        updatedConfig[sourceId].enabled = false;
+        await context.globalState.update(BENCHMARK_SOURCE_CONFIG_KEY, updatedConfig);
+      }
+    } else {
+      await context.secrets.store(secretKey, apiKey.trim());
+      benchmarkApiKeyStatus[sourceId] = true;
+    }
+    treeChanges.fire();
+    void vscode.window.showInformationMessage(`${source.name} API key saved.`);
+  }
+
+  async function toggleBenchmarkSource(sourceId, enabled) {
+    if (!BENCHMARK_SOURCES.some((source) => source.id === sourceId)) return;
+    if (["openrouter", "artificial-analysis"].includes(sourceId) && enabled) {
+      const secretKey = sourceId === "openrouter"
+        ? OPENROUTER_API_KEY_SECRET
+        : ARTIFICIAL_ANALYSIS_API_KEY_SECRET;
+      const apiKey = await context.secrets.get(secretKey);
+      if (!apiKey) {
+        benchmarkApiKeyStatus[sourceId] = false;
+        const sourceName = BENCHMARK_SOURCES.find((source) => source.id === sourceId)?.name;
+        void vscode.window.showWarningMessage(
+          `Configure an ${sourceName} API key before enabling this source.`,
+        );
+        return;
+      }
+      benchmarkApiKeyStatus[sourceId] = true;
+    }
+    const config = getBenchmarkSourceConfig();
+    for (const source of BENCHMARK_SOURCES) {
+      config[source.id].enabled = source.id === sourceId && enabled;
+    }
+    await context.globalState.update(BENCHMARK_SOURCE_CONFIG_KEY, config);
+    treeChanges.fire();
+  }
+
+  async function refreshOpenRouterBenchmarks() {
+    const sourceConfig = getBenchmarkSourceConfig();
+    const enabledSources = BENCHMARK_SOURCES.filter(
+      (source) => sourceConfig[source.id]?.enabled,
+    );
+    if (enabledSources.length === 0) {
+      return {
+        ok: false,
+        reason: "no-enabled-source",
+        message: "Enable at least one benchmark source.",
+      };
+    }
+
+    const fetchedAt = new Date().toISOString();
+    const normalizedItems = [];
+    const sourceResults = {};
+
+    for (const source of enabledSources) {
+      try {
+        let items = [];
+        if (source.id === "openrouter") {
+          const apiKey = await context.secrets.get(OPENROUTER_API_KEY_SECRET);
+          if (!apiKey) throw new Error("OpenRouter API key is not configured.");
+          const response = await fetch("https://openrouter.ai/api/v1/benchmarks", {
+            headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
+          });
+          if (!response.ok) throw new Error(`HTTP ${response.status}: ${await response.text()}`);
+          const body = await response.json();
+          items = (Array.isArray(body?.items) ? body.items : body?.data ?? [])
+            .map((item) => ({
+              ...item,
+              source: "OpenRouter",
+            }));
+        } else if (source.id === "artificial-analysis") {
+          const apiKey = await context.secrets.get(ARTIFICIAL_ANALYSIS_API_KEY_SECRET);
+          if (!apiKey) throw new Error("Artificial Analysis API key is not configured.");
+          const response = await fetch("https://artificialanalysis.ai/api/v2/language/models", {
+            headers: { "x-api-key": apiKey, Accept: "application/json" },
+          });
+          if (!response.ok) throw new Error(`HTTP ${response.status}: ${await response.text()}`);
+          const body = await response.json();
+          items = (Array.isArray(body?.data) ? body.data : body?.models ?? [])
+            .map((item) => ({
+              model_id: item.slug ?? item.id ?? item.model_id,
+              name: item.name ?? item.model_name ?? item.slug,
+              intelligence_index: item.intelligence_index,
+              coding_index: item.coding_index,
+              score: item.score,
+              rank: item.rank,
+              task_type: "engineering",
+              source: "Artificial Analysis",
+            }));
+        } else if (source.id === "huggingface") {
+          const apiKey = await context.secrets.get(HUGGINGFACE_API_KEY_SECRET);
+          const datasetIds = [
+            "SWE-bench/SWE-bench_Verified",
+            "openai/gsm8k",
+          ];
+          for (const datasetId of datasetIds) {
+            const response = await fetch(
+              `https://huggingface.co/api/datasets/${datasetId}/leaderboard`,
+              {
+                headers: apiKey
+                  ? { Authorization: `Bearer ${apiKey}`, Accept: "application/json" }
+                  : { Accept: "application/json" },
+              },
+            );
+            if (!response.ok) continue;
+            const body = await response.json();
+            const rows = Array.isArray(body) ? body : body?.leaderboard ?? body?.rows ?? body?.data ?? [];
+            items.push(...rows.map((item) => ({
+              model_id: item.model_id ?? item.modelId ?? item.model,
+              name: item.model_name ?? item.name ?? item.model_id ?? item.model,
+              score: item.value ?? item.score ?? item.value,
+              rank: item.rank,
+              task_type: datasetId.includes("livecode") ? "engineering" : "intelligence",
+              source: "Hugging Face",
+            })));
+          }
+        } else if (source.id === "swe-bench") {
+          const response = await fetch(
+            "https://raw.githubusercontent.com/SWE-bench/swe-bench.github.io/master/data/leaderboards.json",
+            { headers: { Accept: "application/json" } },
+          );
+          if (!response.ok) throw new Error(`HTTP ${response.status}: ${await response.text()}`);
+          const body = await response.json();
+          const boards = Array.isArray(body) ? body : Object.values(body);
+          for (const board of boards) {
+            const rows = Array.isArray(board)
+              ? board
+              : board?.leaderboard ?? board?.models ?? board?.data ?? [];
+            if (!Array.isArray(rows)) continue;
+            items.push(...rows.map((item) => ({
+              model_id: item.model_id ?? item.modelId ?? item.model ?? item.name,
+              name: item.model_name ?? item.model ?? item.name,
+              score: item.score ?? item.resolved ?? item.value,
+              rank: item.rank,
+              task_type: "engineering",
+              source: "SWE-bench",
+            })));
+          }
+        }
+
+        sourceResults[source.id] = { ok: true, count: items.length };
+        sourceConfig[source.id].lastRefresh = fetchedAt;
+        sourceConfig[source.id].lastError = null;
+        normalizedItems.push(...items);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        sourceResults[source.id] = { ok: false, count: 0, message };
+        sourceConfig[source.id].lastError = message;
+      }
+    }
+
+    await context.globalState.update(BENCHMARK_SOURCE_CONFIG_KEY, sourceConfig);
+    const snapshot = {
+      fetchedAt,
+      items: normalizedItems,
+    };
+    await context.globalState.update(BENCHMARK_CACHE_KEY, snapshot);
+    treeChanges.fire();
+    const successful = Object.values(sourceResults).filter((result) => result.ok).length;
+    return {
+      ok: successful > 0,
+      count: normalizedItems.length,
+      sourceResults,
+      snapshot,
+      reason: successful === 0 ? "all-sources-failed" : undefined,
+    };
+  }
+
+  function registerBenchmarkTools() {
+    return [
+      vscode.lm.registerTool("aroGetModelRecommendation", {
+        async invoke({ input }) {
+          const taskType = typeof input.taskType === "string"
+            ? input.taskType
+            : "";
+          const eligibleModels = await vscode.lm.selectChatModels();
+          const limited = Array.isArray(input.eligibleModelIds)
+            ? eligibleModels.filter((model) =>
+                input.eligibleModelIds.includes(model.id),
+              )
+            : eligibleModels;
+          const candidates = benchmarkCandidates(
+            getBenchmarkCache(),
+            limited,
+            taskType,
+          );
+          const cache = getBenchmarkCache();
+          return {
+            difficulty: input.difficulty ?? "standard",
+            taskType,
+            cacheTimestamp: cache.fetchedAt,
+            cacheItemCount: Array.isArray(cache.items) ? cache.items.length : 0,
+            candidates,
+            status: cache.fetchedAt
+              ? "cached-benchmark-data"
+              : "benchmark-cache-empty",
+          };
+        },
+      }),
+      vscode.lm.registerTool("aroRefreshBenchmarkData", {
+        async invoke() {
+          return refreshOpenRouterBenchmarks();
+        },
+      }),
+    ];
+  }
+
+  function registerRoutingTools() {
+    return vscode.lm.registerTool("aroRecordRoutingOutcome", {
+      async invoke({ input }) {
+        const record = normalizeRoutingRecord({
+          ...input,
+          timestamp: new Date().toISOString(),
+        });
+        if (!record) throw new Error("Invalid routing outcome.");
+        const current = normalizeRoutingHistory(
+          context.workspaceState.get(ROUTING_HISTORY_KEY, []),
+        );
+        const next = [...current, record].slice(-100);
+        await context.workspaceState.update(ROUTING_HISTORY_KEY, next);
+        treeChanges.fire();
+        return { recorded: true, total: next.length };
+      },
+    });
+  }
+
+  function applyAgentCatalog(agents) {
+    const catalog = getAgentCatalog();
+    return agents.map((agent) => {
+      const entry = catalog[agent.id];
+      if (!entry || typeof entry.domain !== "string" || !entry.domain.trim()) {
+        return agent.domain === "Orchestrator"
+          ? agent
+          : { ...agent, domain: "Miscellaneous" };
+      }
+      return { ...agent, domain: entry.domain.trim() };
+    });
+  }
+
+  function registerAgentCatalogTools() {
+    return [
+      vscode.lm.registerTool("aroGetAgentCatalog", {
+        async invoke() {
+          const agents = applyAgentCatalog(
+            getAgents(vscode, context.globalState.get(DISABLED_AGENTS_KEY, [])),
+          );
+          const catalog = getAgentCatalog();
+          return {
+            agents: applyAgentCatalog(agents).map((agent) => ({
+              id: agent.id,
+              name: agent.name,
+              domain: agent.domain,
+              description: agent.source?.match(/^---[\s\S]*?description:\s*(.+)$/m)?.[1]?.trim() ?? "",
+              catalogEntry: catalog[agent.id] ?? null,
+            })),
+          };
+        },
+      }),
+      vscode.lm.registerTool("aroUpdateAgentCatalog", {
+        async invoke({ input }) {
+          if (!Array.isArray(input.entries)) throw new Error("Invalid catalog entries.");
+          const next = { ...getAgentCatalog() };
+          for (const entry of input.entries) {
+            if (!entry || typeof entry.id !== "string" || !entry.id) continue;
+            if (typeof entry.domain !== "string" || !entry.domain.trim()) continue;
+            next[entry.id] = {
+              domain: entry.domain.trim(),
+              description: typeof entry.description === "string" ? entry.description : "",
+              source: typeof entry.source === "string" ? entry.source : "Aro",
+            };
+          }
+          await context.globalState.update(AGENT_CATALOG_KEY, next);
+          treeChanges.fire();
+          return { updated: Object.keys(next).length };
+        },
+      }),
+    ];
+  }
+
+  function getWorkspaceKey() {
+    const folders = vscode.workspace.workspaceFolders ?? [];
+    if (folders.length === 1) return folders[0].uri.fsPath;
+    if (folders.length > 1) {
+      return folders.map((folder) => folder.uri.fsPath).sort().join("|");
+    }
+    return "single-workspace";
   }
 
   function registerModelPolicyTool() {
@@ -82,7 +488,10 @@ async function activate(context) {
         if (!["easy", "standard", "complex"].includes(input.difficulty)) {
           throw new Error("Invalid difficulty.");
         }
-        const resolved = resolveModelPolicy(getModelPolicy(), input);
+        const resolved = resolveModelPolicy(getModelPolicy(), {
+          ...input,
+          workspaceId: getWorkspaceKey(),
+        });
         if (resolved.source === "none") {
           return {
             difficulty: input.difficulty,
@@ -90,7 +499,11 @@ async function activate(context) {
             eligible: false,
           };
         }
-        const available = await vscode.lm.selectChatModels();
+        let available = [];
+        const benchmarkCache = getBenchmarkCache();
+        const benchmarkStatus = benchmarkCache.fetchedAt
+          ? `Benchmarks cached ${benchmarkCache.fetchedAt}`
+          : "Benchmark cache empty";
         const match = available.find((model) =>
           model.id === resolved.id && model.vendor === resolved.vendor,
         );
@@ -130,19 +543,25 @@ async function activate(context) {
       vscode.ViewColumn.Active,
       { enableScripts: true, retainContextWhenHidden: true },
     );
-    const available = await vscode.lm.selectChatModels();
+    let available = [];
     const disabledAgents = context.globalState.get(DISABLED_AGENTS_KEY, []);
     let agents;
     try {
-      agents = getAgents(vscode, disabledAgents);
+      agents = applyAgentCatalog(getAgents(vscode, disabledAgents));
     } catch {
       agents = [];
     }
     const groups = groupAgentsByDomain(agents);
     let policy = getModelPolicy();
-    let activeTargetType = selection?.targetType === "system" ? "system" : "domain";
+    let activeTargetType = ["system", "workspace"].includes(selection?.targetType)
+      ? selection.targetType
+      : "domain";
     let activeTargetId = selection?.targetId
-      || (activeTargetType === "system" ? "system" : "Code");
+      || (activeTargetType === "system"
+        ? "system"
+        : activeTargetType === "workspace"
+          ? getWorkspaceKey()
+          : "Code");
 
     const modelOptions = available
       .slice()
@@ -157,6 +576,7 @@ async function activate(context) {
 
     const tabs = [
       { label: "System", targetType: "system", targetId: "system" },
+      { label: "Workspace", targetType: "workspace", targetId: getWorkspaceKey() },
       ...groups.domains.map((group) => ({
         label: group.name,
         targetType: "domain",
@@ -171,6 +591,8 @@ async function activate(context) {
         name: agent.name,
         enabled: agent.enabled,
         filePath: agent.filePath,
+        provenance: agent.provenance,
+        runtimeStatus: agent.runtimeStatus,
         domain: agent.domain,
       }));
     }
@@ -192,6 +614,10 @@ async function activate(context) {
         activeTargetType = "system";
         activeTargetId = "system";
         selectedAgent = null;
+      } else if (selection?.targetType === "workspace") {
+        activeTargetType = "workspace";
+        activeTargetId = getWorkspaceKey();
+        selectedAgent = null;
       } else if (selection?.targetId) {
         activeTargetType = "domain";
         activeTargetId = selection.targetId;
@@ -210,6 +636,9 @@ async function activate(context) {
 
     function currentMap() {
       if (activeTargetType === "system") return policy.system;
+      if (activeTargetType === "workspace") {
+        return policy.workspaces?.[getWorkspaceKey()] ?? {};
+      }
       return policy.domains[activeTargetId] ?? {};
     }
 
@@ -233,6 +662,8 @@ async function activate(context) {
         description: readFrontmatter("description"),
         model: readFrontmatter("model"),
         tools: readFrontmatter("tools"),
+        provenance: agent.provenance,
+        runtimeStatus: agent.runtimeStatus,
         source,
       };
     }
@@ -253,6 +684,8 @@ async function activate(context) {
             enabled: agent.enabled,
             filePath: agent.filePath,
             domain: agent.domain,
+            provenance: agent.provenance,
+            runtimeStatus: agent.runtimeStatus,
           }));
 
       const agentRows = childAgents.length > 0
@@ -260,7 +693,7 @@ async function activate(context) {
             <li class="agent-row ${selectedAgent?.id === agent.id ? "selected" : ""}" data-agent-id="${escapeHtml(agent.id)}" tabindex="0" role="button" aria-expanded="${selectedAgent?.id === agent.id}">
               <span class="status ${agent.enabled ? "enabled" : "disabled"}"></span>
               <span>${escapeHtml(agent.name)}</span>
-              <span class="agent-id">${escapeHtml(agent.id)}</span>
+              <span class="agent-id">${escapeHtml(agent.provenance || agent.id)}</span>
             </li>`).join("")
         : '<li class="empty">No agents in this group.</li>';
 
@@ -273,8 +706,10 @@ async function activate(context) {
         }).join("");
         const label = difficulty[0].toUpperCase() + difficulty.slice(1);
         const inheritance = activeTargetType === "domain"
-          ? "Inherit system default"
-          : "Not configured";
+          ? "Inherit workspace/system default"
+          : activeTargetType === "workspace"
+            ? "Inherit system default"
+            : "Not configured";
         return `
           <label class="difficulty">
             <span>${label}</span>
@@ -287,7 +722,9 @@ async function activate(context) {
 
       const activeLabel = activeTargetType === "system"
         ? "System"
-        : activeTargetId;
+        : activeTargetType === "workspace"
+          ? "Workspace"
+          : activeTargetId;
 
       const detailHtml = selectedAgent
         ? (() => {
@@ -314,6 +751,14 @@ async function activate(context) {
                   <label>
                     <span>Model</span>
                     <input type="text" value="${escapeHtml(details.model || "Inherited / harness default")}" readonly>
+                  </label>
+                  <label>
+                    <span>Source</span>
+                    <input type="text" value="${escapeHtml(details.provenance || "Unknown")}" readonly>
+                  </label>
+                  <label>
+                    <span>Runtime status</span>
+                    <input type="text" value="${escapeHtml(details.runtimeStatus || "Not verified")}" readonly>
                   </label>
                   <label class="wide">
                     <span>Description</span>
@@ -420,6 +865,11 @@ async function activate(context) {
                 margin: 0;
                 font-size: 14px;
                 font-weight: 600;
+              }
+              .policy-status {
+                color: var(--vscode-descriptionForeground);
+                font-size: 12px;
+                text-align: right;
               }
               .difficulty-grid {
                 display: grid;
@@ -633,13 +1083,14 @@ async function activate(context) {
               <section class="settings">
                 <div class="settings-header">
                   <h2>${escapeHtml(activeLabel)} models</h2>
+                  <span class="policy-status">${escapeHtml(benchmarkStatus)} · Configured policy · Runtime resolution not verified</span>
                 </div>
                 <div class="difficulty-grid">
                   ${difficultyRows}
                 </div>
                 <div class="actions">
                   <button class="action primary" id="save">Save</button>
-                  <button class="action" id="reset">${activeTargetType === "domain" ? "Reset to system default" : "Reset"}</button>
+                  <button class="action" id="reset">${activeTargetType === "domain" ? "Reset to workspace/system default" : activeTargetType === "workspace" ? "Reset to system default" : "Reset"}</button>
                 </div>
               </section>
               <header class="agents-header">
@@ -705,10 +1156,14 @@ async function activate(context) {
 
     panel.webview.onDidReceiveMessage(async (message) => {
       if (message.type === "select") {
-        activeTargetType = message.targetType === "system" ? "system" : "domain";
+        activeTargetType = ["system", "workspace"].includes(message.targetType)
+          ? message.targetType
+          : "domain";
         activeTargetId = activeTargetType === "system"
           ? "system"
-          : message.targetId;
+          : activeTargetType === "workspace"
+            ? getWorkspaceKey()
+            : message.targetId;
         selectedAgent = null;
         render();
         return;
@@ -721,26 +1176,53 @@ async function activate(context) {
         return;
       }
       if (message.type === "save") {
-        const stored = getModelPolicy();
         if (message.targetType === "system") {
+          const stored = normalizeModelPolicy(
+            context.globalState.get(MODEL_POLICY_KEY),
+          );
           stored.system = normalizeDifficultyMap(message.models);
+          await context.globalState.update(MODEL_POLICY_KEY, stored);
+        } else if (message.targetType === "workspace") {
+          const workspaceKey = getWorkspaceKey();
+          const stored = context.workspaceState.get(
+            WORKSPACE_MODEL_POLICY_KEY,
+            {},
+          );
+          stored[workspaceKey] = normalizeDifficultyMap(message.models);
+          await context.workspaceState.update(WORKSPACE_MODEL_POLICY_KEY, stored);
         } else {
+          const stored = normalizeModelPolicy(
+            context.globalState.get(MODEL_POLICY_KEY),
+          );
           stored.domains[message.targetId] = normalizeDifficultyMap(message.models);
+          await context.globalState.update(MODEL_POLICY_KEY, stored);
         }
-        await context.globalState.update(MODEL_POLICY_KEY, stored);
         policy = getModelPolicy();
         render();
         treeChanges.fire();
         void vscode.window.showInformationMessage("Saved model settings.");
       }
       if (message.type === "reset") {
-        const stored = getModelPolicy();
         if (message.targetType === "system") {
+          const stored = normalizeModelPolicy(
+            context.globalState.get(MODEL_POLICY_KEY),
+          );
           stored.system = {};
+          await context.globalState.update(MODEL_POLICY_KEY, stored);
+        } else if (message.targetType === "workspace") {
+          const stored = context.workspaceState.get(
+            WORKSPACE_MODEL_POLICY_KEY,
+            {},
+          );
+          delete stored[getWorkspaceKey()];
+          await context.workspaceState.update(WORKSPACE_MODEL_POLICY_KEY, stored);
         } else {
+          const stored = normalizeModelPolicy(
+            context.globalState.get(MODEL_POLICY_KEY),
+          );
           delete stored.domains[message.targetId];
+          await context.globalState.update(MODEL_POLICY_KEY, stored);
         }
-        await context.globalState.update(MODEL_POLICY_KEY, stored);
         policy = getModelPolicy();
         render();
         treeChanges.fire();
@@ -749,6 +1231,16 @@ async function activate(context) {
     });
 
     render();
+    void (async () => {
+      try {
+        available = await vscode.lm.selectChatModels();
+      } catch {
+        available = [];
+      }
+      if (modelSettingsState?.panel === panel) {
+        render();
+      }
+    })();
     modelSettingsState = {
       panel,
       select: applySelection,
@@ -789,6 +1281,9 @@ async function activate(context) {
     onDidChangeTreeData: treeChanges.event,
     getTreeItem: (element) => element,
     getChildren(element) {
+      if (element?.children) {
+        return element.children;
+      }
       if (element?.modelMembers) {
         return element.modelMembers;
       }
@@ -802,13 +1297,11 @@ async function activate(context) {
         return [];
       }
 
-      let groups;
+      let agents;
       try {
-        const agents = getAgents(
-          vscode,
-          context.globalState.get(DISABLED_AGENTS_KEY, []),
+        agents = applyAgentCatalog(
+          getAgents(vscode, context.globalState.get(DISABLED_AGENTS_KEY, [])),
         );
-        groups = groupAgentsByDomain(agents);
       } catch (error) {
         const unavailable = new vscode.TreeItem(
           "Agents unavailable",
@@ -818,41 +1311,147 @@ async function activate(context) {
         unavailable.iconPath = new vscode.ThemeIcon("warning");
         return [unavailable];
       }
+      const routingHistory = normalizeRoutingHistory(
+        context.workspaceState.get(ROUTING_HISTORY_KEY, []),
+      );
+      const health = summarizeRoutingHistory(routingHistory);
+      const benchmarkCache = getBenchmarkCache();
+      const policy = getModelPolicy();
+      const workspaceKey = getWorkspaceKey();
+      const workspacePolicy = policy.workspaces?.[workspaceKey] ?? {};
+      const ownedAgents = agents.filter((agent) => agent.manageable !== false);
+      const externalAgents = agents.filter((agent) => agent.manageable === false);
 
-      const orchestrator = groups.orchestrator.map((agent) =>
-        toAgentNode(agent, { checkable: false, description: "Orchestrator, always enabled" }),
-      );
-      const domains = groups.domains.map((group) => {
-        const header = new vscode.TreeItem(group.name, vscode.TreeItemCollapsibleState.Expanded);
-        header.members = group.members;
-        header.contextValue = "domain";
-        header.command = {
-          command: "aro-mgmt.openModelSettings",
-          title: `Configure ${group.name}`,
-          arguments: [{
-            title: `${group.name} domain`,
-            targetType: "domain",
-            targetId: group.name,
-          }],
-        };
-        return header;
-      });
-      const systemHeader = new vscode.TreeItem(
-        "System defaults",
-        vscode.TreeItemCollapsibleState.None,
-      );
-      systemHeader.contextValue = "system";
-      systemHeader.command = {
-        command: "aro-mgmt.openModelSettings",
-        title: "Configure System defaults",
-        arguments: [{
-          title: "System defaults",
-          targetType: "system",
-          targetId: "system",
-        }],
+      const statusNode = (label, description, icon) => {
+        const item = new vscode.TreeItem(label, vscode.TreeItemCollapsibleState.None);
+        item.description = description;
+        if (icon) {
+          item.iconPath = new vscode.ThemeIcon(icon);
+        }
+        return item;
       };
-      systemHeader.iconPath = new vscode.ThemeIcon("gear");
-      return [...orchestrator, ...domains, systemHeader];
+      const sectionNode = (label, icon, children) => {
+        const item = new vscode.TreeItem(label, vscode.TreeItemCollapsibleState.Collapsed);
+        item.iconPath = new vscode.ThemeIcon(icon);
+        item.children = children;
+        return item;
+      };
+
+      const overview = sectionNode("Overview", "dashboard", [
+        statusNode("Aro", "Dispatcher, always enabled", "robot"),
+        statusNode("Workspace", vscode.workspace.name ?? workspaceKey, "folder"),
+        statusNode("Agents", `${ownedAgents.length} managed · ${externalAgents.length} external`, "organization"),
+        statusNode(
+          "Routing health",
+          `${health.approved}/${health.total} approved · ${health.needs_revision} revisions · ${health.rejected} rejected`,
+          health.total === 0 ? "circle-outline" : health.rejected > 0 ? "warning" : "pass",
+        ),
+        statusNode(
+          "Benchmarks",
+          benchmarkCache.fetchedAt
+            ? `${benchmarkCache.items.length} cached · ${benchmarkCache.fetchedAt}`
+            : "Cache empty",
+          benchmarkCache.fetchedAt ? "database" : "circle-outline",
+        ),
+      ]);
+
+      const recentRouting = routingHistory.slice(-8).reverse().map((record) => {
+        const item = new vscode.TreeItem(
+          record.workerName || record.agentId || "Unknown worker",
+          vscode.TreeItemCollapsibleState.None,
+        );
+        item.description = `${record.outcome} · ${record.difficulty} · ${record.domain}`;
+        item.tooltip = [
+          `Judge: ${record.judgeVerdict || "not recorded"}`,
+          `Requested model: ${record.requestedModelId || "not recorded"}`,
+          `Resolved model verified: ${record.resolvedModelVerified ? "yes" : "no"}`,
+          `Time: ${record.timestamp}`,
+        ].join("\n");
+        item.iconPath = new vscode.ThemeIcon(
+          record.outcome === "approved"
+            ? "pass"
+            : record.outcome === "rejected"
+              ? "error"
+              : record.outcome === "needs_revision"
+                ? "warning"
+                : "circle-outline",
+        );
+        return item;
+      });
+      const routingHealth = sectionNode("Routing Health", "pulse", [
+        statusNode("Total outcomes", String(health.total), "list-unordered"),
+        statusNode("Approved", String(health.approved), "pass"),
+        statusNode("Needs revision", String(health.needs_revision), "warning"),
+        statusNode("Rejected", String(health.rejected), "error"),
+        statusNode("Needs input", String(health.needs_input), "question"),
+        statusNode("Verified model resolution", String(health.resolvedModelVerified), "verified"),
+        ...recentRouting,
+      ]);
+
+      const modelPolicy = sectionNode("Model Policy", "settings-gear", [
+        statusNode("System defaults", `${Object.keys(policy.system).length} difficulty levels`, "globe"),
+        statusNode("Workspace defaults", `${Object.keys(workspacePolicy).length} difficulty levels`, "folder"),
+        statusNode("Domain defaults", `${Object.keys(policy.domains).length} domains`, "library"),
+        statusNode("Configured policy", "Domain → Workspace → System", "arrow-both"),
+      ]);
+      modelPolicy.command = {
+        command: "aro-mgmt.openModelSettings",
+        title: "Open Model Settings",
+      };
+
+      const agentCatalog = sectionNode("Agent Catalog", "organization", [
+        statusNode("Managed agents", String(ownedAgents.length), "verified"),
+        statusNode("External agents", String(externalAgents.length), "link-external"),
+        ...agents.slice(0, 100).map((agent) => toAgentNode(agent, {
+          checkable: agent.manageable !== false,
+          description: agent.manageable === false ? "External · discovered" : agent.provenance ?? "Configured",
+        })),
+      ]);
+
+      const benchmarks = sectionNode("Benchmarks", "database", [
+        statusNode(
+          "Cache",
+          benchmarkCache.fetchedAt
+            ? `${benchmarkCache.items.length} items · ${benchmarkCache.fetchedAt}`
+            : "Empty",
+          benchmarkCache.fetchedAt ? "database" : "circle-outline",
+        ),
+        (() => {
+          const sourceConfig = getBenchmarkSourceConfig();
+          const sources = sectionNode("Sources", "cloud", BENCHMARK_SOURCES.map((sourceDefinition) => {
+            const sourceId = sourceDefinition.id;
+            const source = BENCHMARK_SOURCES.find((item) => item.id === sourceId);
+            const config = sourceConfig[sourceId];
+            const sourceNode = statusNode(
+              source.name,
+              config.enabled ? "Enabled" : "Disabled",
+              null,
+            );
+            sourceNode.benchmarkSource = {
+              id: sourceId,
+              enabled: config.enabled,
+            };
+            sourceNode.contextValue = "benchmarkSource";
+            sourceNode.benchmarkSourceId = sourceId;
+            sourceNode.checkboxState = config.enabled
+              ? vscode.TreeItemCheckboxState.Checked
+              : vscode.TreeItemCheckboxState.Unchecked;
+            sourceNode.description = [
+              config.enabled ? "Enabled" : "Disabled",
+              benchmarkApiKeyStatus[sourceId]
+                ? "Key configured"
+                : source.auth === "secret"
+                  ? "Key required"
+                  : "Key optional",
+            ].join(" · ");
+            return sourceNode;
+          }));
+          return sources;
+        })(),
+      ]);
+      benchmarks.contextValue = "benchmarks";
+
+      return [overview, routingHealth, modelPolicy, agentCatalog, benchmarks];
     },
   };
 
@@ -860,7 +1459,16 @@ async function activate(context) {
     treeDataProvider: agentManagerTree,
   });
   agentTreeView.onDidChangeCheckboxState(async (event) => {
+    let benchmarkSourceChange = null;
     for (const [element, state] of event.items) {
+      if (element.benchmarkSource) {
+        const enabled = state === vscode.TreeItemCheckboxState.Checked;
+        benchmarkSourceChange = {
+          sourceId: element.benchmarkSource.id,
+          enabled,
+        };
+        continue;
+      }
       if (!element.agent
         || element.agent.manageable === false
         || isAlwaysEnabled(element.agent.id)) {
@@ -876,6 +1484,19 @@ async function activate(context) {
         treeChanges.fire();
       }
     }
+    if (benchmarkSourceChange) {
+      try {
+        await toggleBenchmarkSource(
+          benchmarkSourceChange.sourceId,
+          benchmarkSourceChange.enabled,
+        );
+      } catch (error) {
+        vscode.window.showErrorMessage(
+          `Could not update benchmark source: ${error.message}`,
+        );
+        treeChanges.fire();
+      }
+    }
   });
 
   context.subscriptions.push(
@@ -883,7 +1504,48 @@ async function activate(context) {
     treeChanges,
     agentTreeView,
     registerModelPolicyTool(),
+    registerRoutingTools(),
+    ...registerAgentCatalogTools(),
+    ...registerBenchmarkTools(),
     vscode.commands.registerCommand("aro-mgmt.openModelSettings", openModelSettings),
+    vscode.commands.registerCommand("aro-mgmt.configureOpenRouterApiKey", async () => {
+      const apiKey = await vscode.window.showInputBox({
+        prompt: "Enter an OpenRouter API key for benchmark refresh",
+        password: true,
+      });
+      if (apiKey === undefined) return;
+      if (!apiKey.trim()) {
+        await context.secrets.delete(OPENROUTER_API_KEY_SECRET);
+        benchmarkApiKeyStatus.openrouter = false;
+        const sourceConfig = getBenchmarkSourceConfig();
+        sourceConfig.openrouter.enabled = false;
+        await context.globalState.update(BENCHMARK_SOURCE_CONFIG_KEY, sourceConfig);
+        treeChanges.fire();
+        void vscode.window.showInformationMessage("OpenRouter benchmark API key cleared.");
+        return;
+      }
+      await context.secrets.store(OPENROUTER_API_KEY_SECRET, apiKey.trim());
+      benchmarkApiKeyStatus.openrouter = true;
+      treeChanges.fire();
+      void vscode.window.showInformationMessage("OpenRouter benchmark API key saved.");
+    }),
+    vscode.commands.registerCommand("aro-mgmt.refreshBenchmarks", async () => {
+      const result = await refreshOpenRouterBenchmarks();
+      treeChanges.fire();
+      if (result.ok) {
+        void vscode.window.showInformationMessage(
+          `Benchmark cache refreshed with ${result.count} items.`,
+        );
+      } else {
+        void vscode.window.showWarningMessage(
+          `Benchmark refresh unavailable: ${result.message ?? result.reason}`,
+        );
+      }
+      return result;
+    }),
+    vscode.commands.registerCommand("aro-mgmt.configureBenchmarkSource", async (sourceId) => {
+      await configureBenchmarkSource(sourceId);
+    }),
     vscode.commands.registerCommand("aro-mgmt.openDiagnostics", () => {
       refreshDiagnostics(true);
     }),

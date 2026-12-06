@@ -22,6 +22,13 @@ these commands from the Command Palette:
 - **Aro Management: Open Diagnostics** - Shows the Aro runtime and workspace diagnostic report.
 - **Aro Management: Run Health Check** - Checks required Aro and Copilot extensions.
 - **Aro Management: Copy Diagnostics** - Copies the diagnostic report to the clipboard.
-- **Aro Management: Open Model Settings** - Opens the unified group/model page for System and Domain policies. Each group has a horizontal tab, a child-agent list, and Easy/Standard/Complex model controls.
+- **Aro Management: Open Model Settings** - Opens the unified System, Workspace, and Domain policy page. Each tab has a child-agent list and Easy/Standard/Complex model controls.
+- **Aro Management: Configure OpenRouter Benchmark API Key** - Stores an OpenRouter key in VS Code SecretStorage for cached benchmark refresh.
+- **Aro Management: Refresh Benchmark Cache** - Downloads and caches benchmark rankings; failures leave existing policy behavior unchanged.
+- **Aro Management: Configure Benchmark Source** - Enables/disables a source and stores or clears its API key.
+- **Aro Management: Add Benchmark Source** - Adds a custom named endpoint with optional API-key authentication.
+- **Aro Management: Remove Benchmark Source** - Removes a custom source and its secret.
 
-The **Agents** view in the **Aro Management** Activity Bar container lists agents contributed by the Aro extension plus external agents found in workspace `.github/agents` folders and the user's `~/.copilot/agents` folder. Agents use the `aro.group` frontmatter field owned by each agent definition. Domain and display grouping no longer depend on filename prefixes. External agents are read-only in the panel and cannot be disabled by Aro Management. Domain headers have model settings for Easy, Standard, and Complex tasks. Resolution is Domain default, then System default. **Aro** is listed under **Orchestrator** and cannot be disabled.
+The **Agents** view in the **Aro Management** Activity Bar container lists agents contributed by the Aro extension plus external agents found in workspace `.github/agents` folders and the user's `~/.copilot/agents` folder. Groups are discovered from catalog data rather than hardcoded filename prefixes. Agent routing uses Copilot `description`, tools, and available subagent state. External agents are read-only in the panel and cannot be disabled by Aro Management. System, workspace, and domain policies provide Easy, Standard, and Complex model settings. Resolution is Domain, then Workspace, then System default. **Aro** is listed under **Orchestrator** and cannot be disabled.
+
+Agent rows distinguish **Aro extension / configured** entries from **workspace/user discovered** entries. The panel does not claim that a discovered agent is currently active in Copilot or that a configured model is resolved at runtime. Model settings are policy preferences; runtime availability and resolution must be verified by Copilot.

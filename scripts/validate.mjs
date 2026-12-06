@@ -9,7 +9,25 @@ const requiredCommands = [
   "aro-mgmt.copyDiagnostics",
   "aro-mgmt.showAgentContent",
   "aro-mgmt.openModelSettings",
+  "aro-mgmt.configureOpenRouterApiKey",
+  "aro-mgmt.refreshBenchmarks",
+  "aro-mgmt.configureBenchmarkSource",
 ];
+const requiredTools = [
+  "aroGetModelPolicy",
+  "aroGetAgentCatalog",
+  "aroUpdateAgentCatalog",
+  "aroGetModelRecommendation",
+  "aroRefreshBenchmarkData",
+  "aroRecordRoutingOutcome",
+];
+const tools = manifest.contributes?.languageModelTools ?? [];
+for (const tool of requiredTools) {
+  if (!tools.some((entry) => entry.name === tool)) {
+    console.error(`Missing language model tool: ${tool}`);
+    process.exit(1);
+  }
+}
 
 if (!dependencies.includes("UtopikPrompt.aro-agents-for-copilot")) {
   console.error("Missing aro-agents-for-copilot extension dependency.");

@@ -6,7 +6,15 @@ const AGENT_EXTENSION_ID = "UtopikPrompt.aro-agents-for-copilot";
 const DISABLED_AGENTS_KEY = "aro-mgmt.disabledAgents";
 const DISABLED_CONTEXT_PREFIX = "aroMgmt.agentDisabled.";
 const MODEL_POLICY_KEY = "aro-mgmt.modelPolicy.v1";
+const WORKSPACE_MODEL_POLICY_KEY = "aro-mgmt.workspaceModelPolicies.v1";
 const DIFFICULTIES = ["easy", "standard", "complex"];
+const AGENT_CATALOG_KEY = "aro-mgmt.agentCatalog.v1";
+const BENCHMARK_CACHE_KEY = "aro-mgmt.benchmarkCache.v1";
+const OPENROUTER_API_KEY_SECRET = "aro-mgmt.openRouterApiKey";
+const HUGGINGFACE_API_KEY_SECRET = "aro-mgmt.huggingFaceApiKey";
+const ARTIFICIAL_ANALYSIS_API_KEY_SECRET = "aro-mgmt.artificialAnalysisApiKey";
+const BENCHMARK_SOURCE_CONFIG_KEY = "aro-mgmt.benchmarkSources.v1";
+const ROUTING_HISTORY_KEY = "aro-mgmt.routingHistory.v1";
 
 function getAgentId(agentPath) {
   return path.basename(agentPath)
@@ -24,23 +32,8 @@ function parseAgentName(source, fallbackName) {
   return nameLine?.replace(/^["']|["']$/g, "") || fallbackName;
 }
 
-function parseAgentGroup(source) {
-  const frontmatter = source.match(/^---\s*\r?\n([\s\S]*?)\r?\n---(?:\s*\r?\n|$)/)?.[1];
-  const groupLine = frontmatter?.match(/^aro\.group:\s*(.*?)\s*$/m)?.[1];
-  return groupLine?.replace(/^["']|["']$/g, "").trim() || null;
-}
-
-const AGENT_DISPLAY_PREFIXES = ["Code", "Infra", "Gov", "Business", "Project"];
-
 function getAgentDisplayName(name, id) {
-  const sourceName = name || id;
-  const prefix = AGENT_DISPLAY_PREFIXES.find((candidate) =>
-    sourceName.startsWith(candidate),
-  );
-  if (!prefix) {
-    return sourceName;
-  }
-  return sourceName.slice(prefix.length).replace(/^[_\s-]+/, "") || sourceName;
+  return name || id;
 }
 
 function normalizeModelCandidate(candidate) {
@@ -75,10 +68,15 @@ function normalizeModelPolicy(value) {
   const normalized = {
     system: normalizeDifficultyMap(policy.system),
     domains: {},
+    workspaces: {},
   };
   for (const [domain, map] of Object.entries(policy.domains && typeof policy.domains === "object" ? policy.domains : {})) {
     const normalizedMap = normalizeDifficultyMap(map);
     if (Object.keys(normalizedMap).length > 0) normalized.domains[domain] = normalizedMap;
+  }
+  for (const [workspaceId, map] of Object.entries(policy.workspaces && typeof policy.workspaces === "object" ? policy.workspaces : {})) {
+    const normalizedMap = normalizeDifficultyMap(map);
+    if (Object.keys(normalizedMap).length > 0) normalized.workspaces[workspaceId] = normalizedMap;
   }
   return normalized;
 }
@@ -92,64 +90,202 @@ function resolveModelPolicy(policy, target) {
   if (domainMap?.[difficulty]) {
     return { source: "domain", difficulty, ...domainMap[difficulty] };
   }
+  const workspaceMap = target?.workspaceId
+    ? normalized.workspaces[target.workspaceId]
+    : null;
+  if (workspaceMap?.[difficulty]) {
+    return { source: "workspace", difficulty, ...workspaceMap[difficulty] };
+  }
   if (normalized.system[difficulty]) {
     return { source: "system", difficulty, ...normalized.system[difficulty] };
   }
   return { source: "none", difficulty, configured: false };
 }
 
+function normalizeBenchmarkSnapshot(value) {
+  const snapshot = value && typeof value === "object" ? value : {};
+  const rawItems = Array.isArray(snapshot.items)
+    ? snapshot.items
+    : Array.isArray(snapshot.data)
+      ? snapshot.data
+      : [];
+  const items = rawItems.map((item) => {
+    const modelId = item.model_id
+      ?? item.modelId
+      ?? item.slug
+      ?? item.id
+      ?? item.model
+      ?? "";
+    const name = item.name
+      ?? item.model_name
+      ?? item.model
+      ?? modelId;
+    const score = Number(item.score
+      ?? item.value
+      ?? item.intelligence_index
+      ?? item.engineering_index
+      ?? item.coding_index);
+    return {
+      modelId: typeof modelId === "string" ? modelId : "",
+      name: typeof name === "string" ? name : "",
+      score: Number.isFinite(score) ? score : null,
+      rank: Number.isFinite(Number(item.rank)) ? Number(item.rank) : null,
+      taskType: typeof item.task_type === "string" ? item.task_type : "",
+      source: typeof item.source === "string" ? item.source : "OpenRouter",
+    };
+  }).filter((item) => item.modelId || item.name);
+  return {
+    fetchedAt: typeof snapshot.fetchedAt === "string" ? snapshot.fetchedAt : null,
+    items,
+  };
+}
+
+const BENCHMARK_SOURCES = [
+  { id: "openrouter", name: "OpenRouter", auth: "secret", refreshable: true },
+  { id: "artificial-analysis", name: "Artificial Analysis", auth: "secret", refreshable: true },
+  { id: "huggingface", name: "Hugging Face", auth: "optional-secret", refreshable: true },
+  { id: "swe-bench", name: "SWE-bench", auth: "none", refreshable: true },
+];
+
+function normalizeBenchmarkSourceConfig(value) {
+  const config = value && typeof value === "object" ? value : {};
+  const normalized = {};
+  let selectedSourceId = null;
+  for (const source of BENCHMARK_SOURCES) {
+    const entry = config[source.id];
+    const enabled = entry?.enabled === true && selectedSourceId === null;
+    if (enabled) selectedSourceId = source.id;
+    normalized[source.id] = {
+      enabled,
+      authRequired: source.auth !== "optional-secret",
+      endpoint: typeof entry?.endpoint === "string" ? entry.endpoint : "",
+      lastRefresh: typeof entry?.lastRefresh === "string" ? entry.lastRefresh : null,
+      lastError: typeof entry?.lastError === "string" ? entry.lastError : null,
+    };
+  }
+  for (const [id, entry] of Object.entries(config)) {
+    if (BENCHMARK_SOURCES.some((source) => source.id === id)) continue;
+    if (!entry || typeof entry !== "object") continue;
+    normalized[id] = {
+      name: typeof entry.name === "string" ? entry.name : id,
+      enabled: entry.enabled === true,
+      authRequired: entry.authRequired === true,
+      endpoint: typeof entry.endpoint === "string" ? entry.endpoint : "",
+      lastRefresh: typeof entry.lastRefresh === "string" ? entry.lastRefresh : null,
+      lastError: typeof entry.lastError === "string" ? entry.lastError : null,
+      custom: true,
+    };
+  }
+  return normalized;
+}
+
+function benchmarkCandidates(snapshot, eligibleModels, taskType = "") {
+  const normalized = normalizeBenchmarkSnapshot(snapshot);
+  const wantedTask = taskType.toLowerCase();
+  const ranked = eligibleModels.map((model) => {
+    const modelId = String(model.id ?? "");
+    const modelName = String(model.name ?? model.id ?? "");
+    const match = normalized.items
+      .filter((item) => !wantedTask
+        || !item.taskType
+        || item.taskType.toLowerCase() === wantedTask)
+      .filter((item) => {
+        const candidates = [item.modelId, item.name].map((value) => value.toLowerCase());
+        return candidates.some((value) =>
+          value && (
+            modelId.toLowerCase().includes(value)
+            || value.includes(modelId.toLowerCase())
+            || modelName.toLowerCase().includes(value)
+            || value.includes(modelName.toLowerCase())
+          ),
+        );
+      })
+      .sort((left, right) => (right.score ?? -1) - (left.score ?? -1))[0];
+    return {
+      id: modelId,
+      name: modelName,
+      vendor: model.vendor ?? "",
+      score: match?.score ?? null,
+      rank: match?.rank ?? null,
+      benchmarkSource: match?.source ?? null,
+      benchmarkTaskType: match?.taskType || wantedTask || null,
+    };
+  }).sort((left, right) =>
+    (right.score ?? -1) - (left.score ?? -1)
+    || left.name.localeCompare(right.name),
+  );
+  return ranked;
+}
+
+function normalizeRoutingRecord(record) {
+  if (!record || typeof record !== "object") return null;
+  const difficulty = ["easy", "standard", "complex"].includes(record.difficulty)
+    ? record.difficulty
+    : "standard";
+  const outcome = ["approved", "needs_revision", "rejected", "needs_input"].includes(record.outcome)
+    ? record.outcome
+    : "unknown";
+  return {
+    timestamp: typeof record.timestamp === "string" ? record.timestamp : new Date().toISOString(),
+    difficulty,
+    domain: typeof record.domain === "string" ? record.domain : "Unknown",
+    agentId: typeof record.agentId === "string" ? record.agentId : "",
+    workerName: typeof record.workerName === "string" ? record.workerName : "",
+    judgeVerdict: typeof record.judgeVerdict === "string" ? record.judgeVerdict : "",
+    outcome,
+    requestedModelId: typeof record.requestedModelId === "string" ? record.requestedModelId : "",
+    resolvedModelVerified: record.resolvedModelVerified === true,
+  };
+}
+
+function normalizeRoutingHistory(value) {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map(normalizeRoutingRecord)
+    .filter(Boolean)
+    .slice(-100);
+}
+
+function summarizeRoutingHistory(history) {
+  const records = normalizeRoutingHistory(history);
+  const counts = {
+    total: records.length,
+    approved: 0,
+    needs_revision: 0,
+    rejected: 0,
+    needs_input: 0,
+    unknown: 0,
+    resolvedModelVerified: 0,
+  };
+  for (const record of records) {
+    counts[record.outcome] = (counts[record.outcome] ?? 0) + 1;
+    if (record.resolvedModelVerified) counts.resolvedModelVerified++;
+  }
+  return counts;
+}
+
 const ALWAYS_ENABLED_AGENT_IDS = ["Aro"];
 const ORCHESTRATOR_DOMAIN = "Orchestrator";
 const MISCELLANEOUS_DOMAIN = "Miscellaneous";
-
-const LEGACY_AGENT_DOMAINS = [
-  { name: "Code", pattern: /^Code/ },
-  { name: "Infra", pattern: /^Infra/ },
-  { name: "Gov / Docs", pattern: /^(Gov|DocsGovernance)/ },
-  { name: "Business", pattern: /^Business/ },
-  { name: "Project assessment", pattern: /^Project/ },
-  { name: MISCELLANEOUS_DOMAIN, pattern: /.*/ },
-];
-const DOMAIN_ORDER = [
-  "Code",
-  "Infra",
-  "Gov / Docs",
-  "Business",
-  "Project assessment",
-  MISCELLANEOUS_DOMAIN,
-];
 
 function isAlwaysEnabled(agentId) {
   return ALWAYS_ENABLED_AGENT_IDS.includes(agentId);
 }
 
-function getAgentDomain(agentId, source) {
+function getAgentDomain(agentId) {
   if (isAlwaysEnabled(agentId)) {
     return ORCHESTRATOR_DOMAIN;
   }
-  const configured = parseAgentGroup(source);
-  if (configured) {
-    return configured;
-  }
-  return LEGACY_AGENT_DOMAINS.find((domain) => domain.pattern.test(agentId)).name;
+  return MISCELLANEOUS_DOMAIN;
 }
 
 function groupAgentsByDomain(agents) {
   const orchestrator = agents.filter((agent) => isAlwaysEnabled(agent.id));
-  const domainNames = [];
-  for (const name of DOMAIN_ORDER) {
-    if (agents.some((agent) => agent.domain === name)) domainNames.push(name);
-  }
-  for (const agent of agents) {
-    if (!isAlwaysEnabled(agent.id)
-      && !domainNames.includes(agent.domain)
-      && agent.domain !== MISCELLANEOUS_DOMAIN) {
-      domainNames.push(agent.domain);
-    }
-  }
-  if (agents.some((agent) => agent.domain === MISCELLANEOUS_DOMAIN)) {
-    domainNames.push(MISCELLANEOUS_DOMAIN);
-  }
+  const domainNames = [...new Set(
+    agents
+      .filter((agent) => !isAlwaysEnabled(agent.id))
+      .map((agent) => agent.domain || MISCELLANEOUS_DOMAIN),
+  )].sort((left, right) => left.localeCompare(right));
   const domains = domainNames.map((domainName) => {
     const members = agents
       .filter((agent) => agent.domain === domainName && !isAlwaysEnabled(agent.id))
@@ -176,11 +312,13 @@ function getAgents(vscode, disabledAgentIds = []) {
     agentsById.set(id, {
       id,
       name: getAgentDisplayName(parseAgentName(source, id), id),
-      domain: getAgentDomain(id, source),
+      domain: getAgentDomain(id),
       enabled: isAlwaysEnabled(id) || !disabled.has(id),
       filePath,
       source,
       manageable: true,
+      provenance: "Aro extension",
+      runtimeStatus: "Configured",
     });
   }
 
@@ -200,14 +338,18 @@ function getAgents(vscode, disabledAgentIds = []) {
         const id = getAgentId(entry.name);
         if (!id) continue;
         if (agentsById.has(id)) continue;
+        const workspaceAgent = externalDirectories.indexOf(directory)
+          < externalDirectories.length - 1;
         agentsById.set(id, {
           id,
           name: getAgentDisplayName(parseAgentName(source, id), id),
-          domain: getAgentDomain(id, source),
+          domain: getAgentDomain(id),
           enabled: isAlwaysEnabled(id) || !disabled.has(id),
           filePath,
           source,
           manageable: false,
+          provenance: workspaceAgent ? "Workspace agent" : "User agent",
+          runtimeStatus: "Discovered on disk",
         });
       }
     } catch (error) {
@@ -225,6 +367,15 @@ module.exports = {
   AGENT_EXTENSION_ID,
   DISABLED_AGENTS_KEY,
   MODEL_POLICY_KEY,
+  WORKSPACE_MODEL_POLICY_KEY,
+  AGENT_CATALOG_KEY,
+  BENCHMARK_CACHE_KEY,
+  OPENROUTER_API_KEY_SECRET,
+  BENCHMARK_SOURCE_CONFIG_KEY,
+  HUGGINGFACE_API_KEY_SECRET,
+  ARTIFICIAL_ANALYSIS_API_KEY_SECRET,
+  BENCHMARK_SOURCES,
+  ROUTING_HISTORY_KEY,
   DIFFICULTIES,
   getAgentId,
   getAgents,
@@ -237,6 +388,11 @@ module.exports = {
   normalizeDifficultyMap,
   normalizeModelPolicy,
   resolveModelPolicy,
+  normalizeBenchmarkSnapshot,
+  benchmarkCandidates,
+  normalizeBenchmarkSourceConfig,
+  normalizeRoutingRecord,
+  normalizeRoutingHistory,
+  summarizeRoutingHistory,
   parseAgentName,
-  parseAgentGroup,
 };
