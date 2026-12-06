@@ -18,6 +18,8 @@ const {
   resolveModelPolicy,
   normalizeBenchmarkSnapshot,
   benchmarkCandidates,
+  benchmarkTaskTypeForDomain,
+  benchmarkRecommendation,
   normalizeBenchmarkSourceConfig,
   parseAgentName,
   normalizeRoutingHistory,
@@ -80,27 +82,6 @@ test("model policy resolves domain, workspace, and system defaults", () => {
     },
   });
 
-  test("benchmark candidates only match eligible Copilot models", () => {
-    const snapshot = normalizeBenchmarkSnapshot({
-      fetchedAt: "2026-12-06T00:00:00Z",
-      items: [
-        { model_id: "copilot/gpt-strong", name: "GPT Strong", score: 95, rank: 1, task_type: "engineering" },
-        { model_id: "copilot/cheap", name: "Cheap Model", score: 70, rank: 2, task_type: "engineering" },
-      ],
-    });
-    const candidates = benchmarkCandidates(
-      snapshot,
-      [
-        { id: "copilot/gpt-strong", name: "GPT Strong", vendor: "copilot" },
-        { id: "copilot/other", name: "Other Model", vendor: "copilot" },
-      ],
-      "engineering",
-    );
-    assert.equal(candidates[0].id, "copilot/gpt-strong");
-    assert.equal(candidates[0].score, 95);
-    assert.equal(candidates[1].score, null);
-  });
-
   assert.equal(resolveModelPolicy(policy, {
     domain: "Code",
     difficulty: "standard",
@@ -110,6 +91,81 @@ test("model policy resolves domain, workspace, and system defaults", () => {
     workspaceId: "C:\\repo",
     difficulty: "standard",
   }).source, "workspace");
+});
+
+test("benchmark candidates only match eligible Copilot models", () => {
+  const snapshot = normalizeBenchmarkSnapshot({
+    fetchedAt: "2026-12-06T00:00:00Z",
+    items: [
+      { model_id: "copilot/gpt-strong", name: "GPT Strong", score: 95, rank: 1, task_type: "engineering" },
+      { model_id: "copilot/cheap", name: "Cheap Model", score: 70, rank: 2, task_type: "engineering" },
+    ],
+  });
+  const candidates = benchmarkCandidates(
+    snapshot,
+    [
+      { id: "copilot/gpt-strong", name: "GPT Strong", vendor: "copilot" },
+      { id: "copilot/other", name: "Other Model", vendor: "copilot" },
+    ],
+    "engineering",
+  );
+  assert.equal(candidates[0].id, "copilot/gpt-strong");
+  assert.equal(candidates[0].score, 95);
+  assert.equal(candidates[1].score, null);
+});
+
+test("benchmark candidates normalize common model-family aliases", () => {
+  const snapshot = normalizeBenchmarkSnapshot({
+    fetchedAt: "2026-12-06T00:00:00Z",
+    items: [
+      { model_id: "anthropic/claude-sonnet", name: "Claude Sonnet", score: 88, rank: 2, task_type: "engineering" },
+      { model_id: "openai/gpt-5-codex", name: "GPT 5 Codex", score: 92, rank: 1, task_type: "engineering" },
+    ],
+  });
+  const candidates = benchmarkCandidates(
+    snapshot,
+    [
+      { id: "claude-fable-5.1", name: "Claude Fable 5.1", vendor: "copilot" },
+      { id: "gpt-5.3-codex", name: "GPT-5.3-Codex", vendor: "copilot" },
+      { id: "auto", name: "Auto", vendor: "copilot" },
+    ],
+    "engineering",
+  );
+  assert.equal(candidates.find((item) => item.id === "claude-fable-5.1").score, 88);
+  assert.equal(candidates.find((item) => item.id === "gpt-5.3-codex").score, 92);
+  assert.equal(candidates.find((item) => item.id === "auto").score, null);
+});
+
+test("Hugging Face cache entries without task metadata are labeled as mixed", () => {
+  const snapshot = normalizeBenchmarkSnapshot({
+    fetchedAt: "2026-12-06T00:00:00Z",
+    items: [
+      { model_id: "example/model", name: "Example Model", score: 90, rank: 1, source: "Hugging Face" },
+    ],
+  });
+  assert.equal(snapshot.items[0].taskType, "mixed: SWE-bench / GSM8K");
+});
+
+test("benchmark recommendations vary by difficulty and domain task type", () => {
+  assert.equal(benchmarkTaskTypeForDomain("Code"), "engineering");
+  assert.equal(benchmarkTaskTypeForDomain("Business"), "strategy-and-ops");
+  const snapshot = normalizeBenchmarkSnapshot({
+    fetchedAt: "2026-12-06T00:00:00Z",
+    items: [
+      { model_id: "gpt-small", name: "GPT Small", score: 70, rank: 3, task_type: "engineering" },
+      { model_id: "gpt-medium", name: "GPT Medium", score: 85, rank: 2, task_type: "engineering" },
+      { model_id: "gpt-large", name: "GPT Large", score: 95, rank: 1, task_type: "engineering" },
+      { model_id: "finance-model", name: "Finance Model", score: 80, rank: 1, task_type: "strategy-and-ops" },
+    ],
+  });
+  const models = [
+    { id: "gpt-small", name: "GPT Small", vendor: "copilot" },
+    { id: "gpt-medium", name: "GPT Medium", vendor: "copilot" },
+    { id: "gpt-large", name: "GPT Large", vendor: "copilot" },
+  ];
+  assert.equal(benchmarkRecommendation(snapshot, models, "Code", "easy").id, "gpt-small");
+  assert.equal(benchmarkRecommendation(snapshot, models, "Code", "standard").id, "gpt-medium");
+  assert.equal(benchmarkRecommendation(snapshot, models, "Code", "complex").id, "gpt-large");
 });
 
 test("agent ids and names are derived from contributed agent files", () => {

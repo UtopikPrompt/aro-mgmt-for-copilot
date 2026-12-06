@@ -127,13 +127,19 @@ function normalizeBenchmarkSnapshot(value) {
       ?? item.intelligence_index
       ?? item.engineering_index
       ?? item.coding_index);
+    const source = typeof item.source === "string" ? item.source : "OpenRouter";
+    const explicitTaskType = typeof item.task_type === "string"
+      ? item.task_type.trim()
+      : "";
+    const taskType = explicitTaskType
+      || (source === "Hugging Face" ? "mixed: SWE-bench / GSM8K" : "");
     return {
       modelId: typeof modelId === "string" ? modelId : "",
       name: typeof name === "string" ? name : "",
       score: Number.isFinite(score) ? score : null,
       rank: Number.isFinite(Number(item.rank)) ? Number(item.rank) : null,
-      taskType: typeof item.task_type === "string" ? item.task_type : "",
-      source: typeof item.source === "string" ? item.source : "OpenRouter",
+      taskType,
+      source,
     };
   }).filter((item) => item.modelId || item.name);
   return {
@@ -187,18 +193,32 @@ function benchmarkCandidates(snapshot, eligibleModels, taskType = "") {
   const ranked = eligibleModels.map((model) => {
     const modelId = String(model.id ?? "");
     const modelName = String(model.name ?? model.id ?? "");
+    const canonical = (value) => value
+      .toLowerCase()
+      .replace(/[_./]/g, "-")
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "");
+    const aliases = (value) => {
+      const key = canonical(value);
+      const names = [key];
+      if (key.includes("claude")) names.push("claude");
+      if (/gpt|codex/.test(key)) names.push("gpt", "codex");
+      if (/mai|code-2/.test(key)) names.push("mai", "mai-code");
+      if (key === "auto") names.push("auto");
+      return names;
+    };
     const match = normalized.items
       .filter((item) => !wantedTask
         || !item.taskType
         || item.taskType.toLowerCase() === wantedTask)
       .filter((item) => {
-        const candidates = [item.modelId, item.name].map((value) => value.toLowerCase());
-        return candidates.some((value) =>
-          value && (
-            modelId.toLowerCase().includes(value)
-            || value.includes(modelId.toLowerCase())
-            || modelName.toLowerCase().includes(value)
-            || value.includes(modelName.toLowerCase())
+        const benchmarkNames = [item.modelId, item.name].flatMap(aliases);
+        const modelNames = [modelId, modelName].flatMap(aliases);
+        return benchmarkNames.some((benchmarkName) =>
+          benchmarkName && modelNames.some((modelNameAlias) =>
+            benchmarkName === modelNameAlias
+            || benchmarkName.includes(modelNameAlias)
+            || modelNameAlias.includes(benchmarkName),
           ),
         );
       })
@@ -217,6 +237,37 @@ function benchmarkCandidates(snapshot, eligibleModels, taskType = "") {
     || left.name.localeCompare(right.name),
   );
   return ranked;
+}
+
+function benchmarkTaskTypeForDomain(domain) {
+  const normalized = String(domain || "").toLowerCase();
+  if (["code", "infra", "engineering"].includes(normalized)) return "engineering";
+  if (["business", "strategy", "finance", "strategy-and-ops", "finance-and-accounting"].includes(normalized)) {
+    return "strategy-and-ops";
+  }
+  if (["gov", "legal", "government", "documentation"].includes(normalized)) return "legal";
+  if (["healthcare", "medical"].includes(normalized)) return "healthcare-and-medical";
+  if (["economics", "economy"].includes(normalized)) return "economics";
+  if (["cyber", "security"].includes(normalized)) return "cyber";
+  if (["general", "orchestrator", "intelligence"].includes(normalized)) return "intelligence";
+  return "";
+}
+
+function benchmarkRecommendation(snapshot, eligibleModels, domain, difficulty) {
+  const taskType = benchmarkTaskTypeForDomain(domain);
+  const rankings = benchmarkCandidates(snapshot, eligibleModels, taskType);
+  const matched = rankings.filter((candidate) =>
+    candidate.score !== null
+    || candidate.rank !== null
+    || candidate.benchmarkSource,
+  );
+  const pool = matched.length > 0 ? matched : rankings;
+  if (pool.length === 0) return null;
+  if (difficulty === "complex") return pool[0];
+  if (difficulty === "easy") {
+    return pool[pool.length - 1];
+  }
+  return pool[Math.floor(pool.length / 2)] ?? pool[0];
 }
 
 function normalizeRoutingRecord(record) {
@@ -423,6 +474,8 @@ module.exports = {
   resolveModelPolicy,
   normalizeBenchmarkSnapshot,
   benchmarkCandidates,
+  benchmarkTaskTypeForDomain,
+  benchmarkRecommendation,
   normalizeBenchmarkSourceConfig,
   normalizeRoutingRecord,
   normalizeRoutingHistory,
