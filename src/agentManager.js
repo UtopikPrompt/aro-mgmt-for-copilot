@@ -396,6 +396,254 @@ function benchmarkRecommendation(snapshot, eligibleModels, domain, difficulty) {
   return pool[Math.floor(pool.length / 2)] ?? pool[0];
 }
 
+const DOMAIN_MODEL_ROUTING_MATRIX = {
+  "General": { easy: "Claude Haiku 5.5", standard: "Claude Sonnet 5.5", complex: "Gemini 4 Neon" },
+  "Code": { easy: "MAI Code 2 Flash", standard: "MAI Code 2", complex: "Claude Opus 5.5" },
+  "Engineering": { easy: "MAI Code 2 Flash", standard: "MAI Code 2", complex: "Claude Opus 5.5" },
+  "Infra": { easy: "GPT-6 Luna", standard: "GPT-6.2 Sol", complex: "Claude Opus 5.5" },
+  "Infrastructure": { easy: "GPT-6 Luna", standard: "GPT-6.2 Sol", complex: "Claude Opus 5.5" },
+  "Cyber": { easy: "GPT-6.2 Sol", standard: "Claude Opus 5.5", complex: "Claude Fable 5.2" },
+  "Security": { easy: "GPT-6.2 Sol", standard: "Claude Opus 5.5", complex: "Claude Fable 5.2" },
+  "Business": { easy: "Claude Haiku 5.5", standard: "Gemini 4 Neon", complex: "Claude Fable 5.2" },
+  "Strategy": { easy: "Claude Haiku 5.5", standard: "Gemini 4 Neon", complex: "Claude Fable 5.2" },
+  "Finance": { easy: "MAI Code 2 Flash", standard: "Gemini 4 Neon", complex: "Claude Fable 5.2" },
+  "Legal": { easy: "Claude Haiku 5.5", standard: "Claude Sonnet 5.5", complex: "Gemini 4 Neon" },
+  "Government": { easy: "Claude Haiku 5.5", standard: "Claude Sonnet 5.5", complex: "GPT-6.1 Terra" },
+  "Healthcare": { easy: "Claude Sonnet 5.5", standard: "GPT-6.1 Terra", complex: "Claude Fable 5.2" },
+  "Economics": { easy: "Claude Sonnet 5.5", standard: "Gemini 4 Neon", complex: "Claude Fable 5.2" },
+  "Agentic": { easy: "Gemini 4 Hydrogen", standard: "Claude Sonnet 5.5", complex: "Claude Opus 5.5" },
+  "Search": { easy: "Gemini 4 Hydrogen", standard: "Grok 4.7", complex: "GPT-6.2 Astra" },
+  "Multilingual": { easy: "Gemini 4 Hydrogen", standard: "Gemini 4 Neon", complex: "Gemini 4 Carbon" },
+  "Decision Support": { easy: "Claude Sonnet 5.5", standard: "Gemini 4 Neon", complex: "Claude Fable 5.2" },
+  "Frontend": { easy: "MAI Code 2 Flash", standard: "MAI Code 2", complex: "Claude Opus 5.5" },
+  "Backend": { easy: "MAI Code 2 Flash", standard: "GPT-6.2 Sol", complex: "Claude Opus 5.5" },
+  "Architecture": { easy: "Claude Sonnet 5.5", standard: "Claude Opus 5.5", complex: "Claude Fable 5.2" },
+  "Database": { easy: "GPT-6 Luna", standard: "GPT-6.2 Sol", complex: "Claude Opus 5.5" },
+  "Testing": { easy: "Claude Haiku 5.5", standard: "GPT-6.2 Sol", complex: "Claude Opus 5.5" },
+  "Release": { easy: "GPT-6 Luna", standard: "MAI Code 2 Flash", complex: "GPT-6.2 Sol" },
+  "Observability": { easy: "Claude Haiku 5.5", standard: "Claude Sonnet 5.5", complex: "Gemini 4 Neon" },
+  "Cloud": { easy: "GPT-6 Luna", standard: "GPT-6.2 Sol", complex: "Claude Opus 5.5" },
+  "Robotics": { easy: "MAI Code 2", standard: "GPT-6.2 Sol", complex: "Claude Fable 5.2" },
+  "Research": { easy: "Gemini 4 Hydrogen", standard: "Gemini 4 Carbon", complex: "Claude Fable 5.2" },
+  "Scientific R&D": { easy: "Claude Sonnet 5.5", standard: "GPT-6.2 Astra", complex: "Claude Fable 5.2" },
+  "Data": { easy: "MAI Code 2 Flash", standard: "MAI Code 2", complex: "Gemini 4 Neon" },
+  "Analytics": { easy: "MAI Code 2 Flash", standard: "MAI Code 2", complex: "Gemini 4 Neon" },
+  "Academic": { easy: "Claude Sonnet 5.5", standard: "Claude Opus 5.5", complex: "Claude Fable 5.2" },
+  "Project Management": { easy: "Claude Haiku 5.5", standard: "Claude Sonnet 5.5", complex: "Gemini 4 Neon" },
+  "Product Management": { easy: "Claude Haiku 5.5", standard: "Claude Sonnet 5.5", complex: "Gemini 4 Neon" },
+  "Operations": { easy: "GPT-6 Luna", standard: "GPT-6.2 Sol", complex: "Gemini 4 Neon" },
+  "Sales": { easy: "Claude Haiku 5.5", standard: "Claude Sonnet 5.5", complex: "Grok 4.7" },
+  "Marketing": { easy: "Claude Haiku 5.5", standard: "Claude Sonnet 5.5", complex: "Grok 4.7" },
+  "Human Resources": { easy: "Claude Haiku 5.5", standard: "Claude Sonnet 5.5", complex: "Claude Opus 5.5" },
+  "Privacy": { easy: "Claude Sonnet 5.5", standard: "GPT-6.1 Terra", complex: "Claude Opus 5.5" },
+  "Compliance": { easy: "Claude Sonnet 5.5", standard: "GPT-6.1 Terra", complex: "Claude Opus 5.5" },
+  "Customer Support": { easy: "GPT-6 Luna", standard: "Claude Haiku 5.5", complex: "Claude Sonnet 5.5" },
+  "Education": { easy: "MAI Code 2 Flash", standard: "Claude Sonnet 5.5", complex: "Claude Opus 5.5" },
+  "Translation": { easy: "Gemini 4 Hydrogen", standard: "Gemini 4 Neon", complex: "Gemini 4 Carbon" },
+  "Content": { easy: "Claude Haiku 5.5", standard: "Claude Sonnet 5.5", complex: "Claude Opus 5.5" },
+  "Accessibility": { easy: "MAI Code 2 Flash", standard: "MAI Code 2", complex: "Claude Opus 5.5" },
+  "Voice": { easy: "Gemini 4 Hydrogen", standard: "Gemini 4 Neon", complex: "Gemini 4 Carbon" },
+  "Multimedia": { easy: "Gemini 4 Hydrogen", standard: "Gemini 4 Neon", complex: "Gemini 4 Carbon" },
+  "Orchestrator": { easy: "Claude Haiku 5.5", standard: "Claude Sonnet 5.5", complex: "Gemini 4 Neon" },
+  "Miscellaneous": { easy: "Claude Haiku 5.5", standard: "Claude Sonnet 5.5", complex: "Claude Opus 5.5" },
+};
+
+function canonicalModelName(value) {
+  return String(value ?? "")
+    .toLowerCase()
+    .replace(/[_./]/g, "-")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
+}
+
+function resolveInitialModelAssignment(domain, difficulty, eligibleModels) {
+  const normalizedDomain = String(domain || "General");
+  const assignment = DOMAIN_MODEL_ROUTING_MATRIX[normalizedDomain]
+    ?? DOMAIN_MODEL_ROUTING_MATRIX["Miscellaneous"];
+  const requestedName = assignment[difficulty] ?? assignment.standard;
+  const requestedKey = canonicalModelName(requestedName);
+  const exactMatched = eligibleModels.find((model) =>
+    [model.id, model.name, model.family]
+      .map(canonicalModelName)
+      .filter(Boolean)
+      .some((candidate) => candidate === requestedKey),
+  );
+  if (exactMatched) return exactMatched;
+  const matched = eligibleModels.find((model) => {
+    const candidates = [model.id, model.name, model.family]
+      .map(canonicalModelName)
+      .filter(Boolean);
+    return candidates.some((candidate) =>
+      candidate === requestedKey
+      || candidate.includes(requestedKey)
+      || requestedKey.includes(candidate),
+    );
+  });
+  if (matched) return matched;
+  const priced = eligibleModels
+    .map((model) => ({ ...model, inputCost: getModelInputCost(model) }))
+    .sort((left, right) =>
+      (Number.isFinite(left.inputCost) ? left.inputCost : Number.MAX_SAFE_INTEGER)
+      - (Number.isFinite(right.inputCost) ? right.inputCost : Number.MAX_SAFE_INTEGER)
+      || left.name.localeCompare(right.name),
+    );
+  if (difficulty === "easy") return priced[0] ?? null;
+  if (difficulty === "complex") return priced[priced.length - 1] ?? null;
+  return priced[Math.floor(priced.length / 2)] ?? null;
+}
+
+const MODEL_INPUT_COST_SNAPSHOT = {
+  "claude-haiku-5-5": 0.10,
+  "claude-sonnet-5-5": 2.00,
+  "claude-sonnet-5": 2.00,
+  "claude-opus-5-5": 4.00,
+  "claude-fable-5-2": 8.00,
+  "claude-fable-5-1": 10.00,
+  "claude-fable-5": 10.00,
+  "gpt-6-luna": 0.10,
+  "gpt-6-1-terra": 1.00,
+  "gpt-6-2-sol": 2.00,
+  "gpt-6-1-sol": 2.00,
+  "gpt-6-2-astra": 8.00,
+  "gpt-6-astra": 10.00,
+  "gemini-4-hydrogen": 1.50,
+  "gemini-4-neon": 3.00,
+  "gemini-4-carbon": 4.00,
+  "mai-code-2-flash": 0.05,
+  "mai-code-2": 0.50,
+  "grok-4-7": 2.00,
+  "kimi-k3": 0,
+};
+
+function canonicalModelCostName(value) {
+  return String(value ?? "")
+    .toLowerCase()
+    .replace(/[_./]/g, "-")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
+}
+
+function getModelInputCost(model) {
+  if (Number.isFinite(Number(model?.inputCost))) {
+    return Number(model.inputCost);
+  }
+  const names = [model?.id, model?.name, model?.family]
+    .map(canonicalModelCostName)
+    .filter(Boolean);
+  for (const name of names) {
+    if (Object.prototype.hasOwnProperty.call(MODEL_INPUT_COST_SNAPSHOT, name)) {
+      return MODEL_INPUT_COST_SNAPSHOT[name];
+    }
+  }
+  for (const name of names) {
+    for (const [prefix, cost] of Object.entries(MODEL_INPUT_COST_SNAPSHOT)) {
+      if (name === prefix || name.includes(prefix) || prefix.includes(name)) {
+        return cost;
+      }
+    }
+  }
+  return null;
+}
+
+function adaptiveModelRecommendation({
+  history = [],
+  snapshot,
+  eligibleModels = [],
+  domain = "",
+  difficulty = "standard",
+  benchmarkFallback,
+}) {
+  const normalizedHistory = normalizeRoutingHistory(history);
+  const exact = normalizedHistory.filter((record) =>
+    record.domain === domain
+    && record.difficulty === difficulty
+    && (record.requestedModelId || record.requestedModelVerifiedId),
+  );
+  const pooled = normalizedHistory.filter((record) =>
+    (record.requestedModelId || record.requestedModelVerifiedId)
+    && (record.domain === domain || record.difficulty === difficulty)
+    && !exact.includes(record),
+  );
+
+  const candidateStats = eligibleModels.map((model) => {
+    const exactRecords = exact.filter((record) =>
+      record.requestedModelId === model.id
+      || record.requestedModelVerifiedId === model.id,
+    );
+    const pooledRecords = pooled.filter((record) =>
+      record.requestedModelId === model.id
+      || record.requestedModelVerifiedId === model.id,
+    );
+    const successes = exactRecords.filter((record) => record.outcome === "approved").length
+      + pooledRecords.filter((record) => record.outcome === "approved").length * 0.25;
+    const failures = exactRecords.filter((record) => record.outcome === "rejected").length
+      + pooledRecords.filter((record) => record.outcome === "rejected").length * 0.25;
+    const effectiveSamples = exactRecords.length + pooledRecords.length * 0.25;
+    const score = (successes + 1) / (effectiveSamples + 2);
+    return {
+      ...model,
+      inputCost: getModelInputCost(model),
+      exactSamples: exactRecords.length,
+      pooledSamples: pooledRecords.length,
+      effectiveSamples,
+      successes,
+      failures,
+      score,
+      evidenceSource: exactRecords.length
+        ? "exact"
+        : pooledRecords.length
+          ? "pooled"
+          : "none",
+    };
+  });
+
+  const learned = candidateStats
+    .filter((candidate) =>
+      candidate.exactSamples >= 2
+      || (difficulty !== "complex" && candidate.exactSamples >= 1),
+    )
+    .sort((left, right) => {
+      const scoreGap = right.score - left.score;
+      if (Math.abs(scoreGap) <= 0.03) {
+        const leftCost = left.inputCost;
+        const rightCost = right.inputCost;
+        if (Number.isFinite(leftCost) && Number.isFinite(rightCost) && leftCost !== rightCost) {
+          return leftCost - rightCost;
+        }
+      }
+      return scoreGap
+        || right.exactSamples - left.exactSamples
+        || left.name.localeCompare(right.name);
+    })[0];
+
+  const benchmark = benchmarkFallback === undefined
+    ? benchmarkRecommendation(snapshot, eligibleModels, domain, difficulty)
+    : benchmarkFallback;
+  const recommended = learned ?? benchmark;
+  return {
+    recommended,
+    mode: learned ? "learned" : benchmark ? "benchmark" : "none",
+    evidenceSource: learned ? learned.evidenceSource : benchmark?.benchmarkSource ?? "none",
+    exactSamples: learned?.exactSamples ?? 0,
+    pooledSamples: learned?.pooledSamples ?? 0,
+    score: learned?.score ?? benchmark?.score ?? null,
+    candidates: candidateStats.sort((left, right) =>
+      {
+        const scoreGap = right.score - left.score;
+        if (Math.abs(scoreGap) <= 0.03
+          && Number.isFinite(left.inputCost)
+          && Number.isFinite(right.inputCost)
+          && left.inputCost !== right.inputCost) {
+          return left.inputCost - right.inputCost;
+        }
+        return scoreGap
+          || right.exactSamples - left.exactSamples
+          || left.name.localeCompare(right.name);
+      }
+    ),
+  };
+}
+
 function normalizeRoutingRecord(record) {
   if (!record || typeof record !== "object") return null;
   const difficulty = ["easy", "standard", "complex"].includes(record.difficulty)
@@ -413,6 +661,11 @@ function normalizeRoutingRecord(record) {
     judgeVerdict: typeof record.judgeVerdict === "string" ? record.judgeVerdict : "",
     outcome,
     requestedModelId: typeof record.requestedModelId === "string" ? record.requestedModelId : "",
+    requestedModelVerifiedId: typeof record.requestedModelVerifiedId === "string"
+      ? record.requestedModelVerifiedId
+      : typeof record.resolvedModelId === "string"
+        ? record.resolvedModelId
+        : "",
     resolvedModelVerified: record.resolvedModelVerified === true,
   };
 }
@@ -603,6 +856,10 @@ module.exports = {
   benchmarkCandidates,
   benchmarkTaskTypeForDomain,
   benchmarkRecommendation,
+  adaptiveModelRecommendation,
+  getModelInputCost,
+  DOMAIN_MODEL_ROUTING_MATRIX,
+  resolveInitialModelAssignment,
   normalizeValsLeaderboardHtml,
   normalizeBenchmarkSourceConfig,
   normalizeRoutingRecord,

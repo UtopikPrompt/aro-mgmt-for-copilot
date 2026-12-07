@@ -20,6 +20,10 @@ const {
   benchmarkCandidates,
   benchmarkTaskTypeForDomain,
   benchmarkRecommendation,
+  adaptiveModelRecommendation,
+  getModelInputCost,
+  DOMAIN_MODEL_ROUTING_MATRIX,
+  resolveInitialModelAssignment,
   normalizeBenchmarkSourceConfig,
   normalizeValsLeaderboardHtml,
   BENCHMARK_SOURCES,
@@ -229,6 +233,80 @@ test("benchmark recommendations vary by difficulty and domain task type", () => 
   assert.equal(benchmarkRecommendation(snapshot, models, "Code", "easy").id, "gpt-small");
   assert.equal(benchmarkRecommendation(snapshot, models, "Code", "standard").id, "gpt-medium");
   assert.equal(benchmarkRecommendation(snapshot, models, "Code", "complex").id, "gpt-large");
+});
+
+test("adaptive recommendations require verified exact context before overriding benchmarks", () => {
+  const models = [
+    { id: "gpt-small", name: "GPT Small", vendor: "copilot" },
+    { id: "gpt-large", name: "GPT Large", vendor: "copilot" },
+  ];
+  const insufficient = adaptiveModelRecommendation({
+    history: [
+      { domain: "Code", difficulty: "complex", requestedModelId: "gpt-small", outcome: "approved" },
+    ],
+    eligibleModels: models,
+    domain: "Code",
+    difficulty: "complex",
+    benchmarkFallback: models[1],
+  });
+  assert.equal(insufficient.mode, "benchmark");
+  assert.equal(insufficient.recommended.id, "gpt-large");
+
+  const learned = adaptiveModelRecommendation({
+    history: [
+      { domain: "Code", difficulty: "complex", requestedModelId: "gpt-small", requestedModelVerifiedId: "gpt-small", outcome: "approved" },
+      { domain: "Code", difficulty: "complex", requestedModelId: "gpt-small", requestedModelVerifiedId: "gpt-small", outcome: "approved" },
+      { domain: "Code", difficulty: "complex", requestedModelId: "gpt-large", requestedModelVerifiedId: "gpt-large", outcome: "rejected" },
+    ],
+    eligibleModels: models,
+    domain: "Code",
+    difficulty: "complex",
+    benchmarkFallback: models[1],
+  });
+  assert.equal(learned.mode, "learned");
+  assert.equal(learned.recommended.id, "gpt-small");
+  assert.equal(learned.exactSamples, 2);
+});
+
+test("equivalent verified quality prefers lower input cost", () => {
+  const models = [
+    { id: "claude-opus-5-5", name: "Claude Opus 5.5", vendor: "copilot" },
+    { id: "mai-code-2", name: "MAI Code 2", vendor: "copilot" },
+  ];
+  const history = [
+    { domain: "Code", difficulty: "standard", requestedModelVerifiedId: "claude-opus-5-5", outcome: "approved" },
+    { domain: "Code", difficulty: "standard", requestedModelVerifiedId: "claude-opus-5-5", outcome: "approved" },
+    { domain: "Code", difficulty: "standard", requestedModelVerifiedId: "mai-code-2", outcome: "approved" },
+    { domain: "Code", difficulty: "standard", requestedModelVerifiedId: "mai-code-2", outcome: "approved" },
+  ];
+  const result = adaptiveModelRecommendation({
+    history,
+    eligibleModels: models,
+    domain: "Code",
+    difficulty: "standard",
+    benchmarkFallback: null,
+  });
+  assert.equal(result.mode, "learned");
+  assert.equal(result.recommended.id, "mai-code-2");
+  assert.equal(getModelInputCost(models[0]), 4);
+  assert.equal(getModelInputCost(models[1]), 0.5);
+});
+
+test("domain routing matrix supplies all complexity tiers", () => {
+  assert.equal(DOMAIN_MODEL_ROUTING_MATRIX.Code.easy, "MAI Code 2 Flash");
+  assert.equal(DOMAIN_MODEL_ROUTING_MATRIX.Code.standard, "MAI Code 2");
+  assert.equal(DOMAIN_MODEL_ROUTING_MATRIX.Code.complex, "Claude Opus 5.5");
+  assert.equal(DOMAIN_MODEL_ROUTING_MATRIX.Finance.easy, "MAI Code 2 Flash");
+  assert.equal(DOMAIN_MODEL_ROUTING_MATRIX.Legal.complex, "Gemini 4 Neon");
+  assert.equal(DOMAIN_MODEL_ROUTING_MATRIX["Customer Support"].standard, "Claude Haiku 5.5");
+  const models = [
+    { id: "mai-code-2-flash", name: "MAI Code 2 Flash", vendor: "copilot" },
+    { id: "mai-code-2", name: "MAI Code 2", vendor: "copilot" },
+    { id: "claude-opus-5-5", name: "Claude Opus 5.5", vendor: "copilot" },
+  ];
+  assert.equal(resolveInitialModelAssignment("Code", "easy", models).id, "mai-code-2-flash");
+  assert.equal(resolveInitialModelAssignment("Code", "standard", models).id, "mai-code-2");
+  assert.equal(resolveInitialModelAssignment("Code", "complex", models).id, "claude-opus-5-5");
 });
 
 test("agent ids and names are derived from contributed agent files", () => {

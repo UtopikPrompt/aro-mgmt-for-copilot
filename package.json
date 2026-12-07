@@ -32,6 +32,7 @@
     "onCommand:aro-mgmt.openModelSettings",
     "onCommand:aro-mgmt.openAgentCatalog",
     "onCommand:aro-mgmt.openBenchmarkCache",
+    "onCommand:aro-mgmt.openModelLearning",
     "onCommand:aro-mgmt.configureOpenRouterApiKey",
     "onCommand:aro-mgmt.refreshBenchmarks",
     "onCommand:aro-mgmt.configureBenchmarkSource"
@@ -85,6 +86,11 @@
         "icon": "$(database)"
       },
       {
+        "command": "aro-mgmt.openModelLearning",
+        "title": "Aro Management: Open Model Learning",
+        "icon": "$(graph)"
+      },
+      {
         "command": "aro-mgmt.configureOpenRouterApiKey",
         "title": "Aro Management: Configure OpenRouter Benchmark API Key"
       },
@@ -123,6 +129,8 @@
               "enum": ["approved", "needs_revision", "rejected", "needs_input"]
             },
             "requestedModelId": { "type": "string" },
+            "requestedModelVerifiedId": { "type": "string" },
+            "resolvedModelId": { "type": "string" },
             "resolvedModelVerified": { "type": "boolean" }
           },
           "required": ["difficulty", "outcome"],

@@ -22,7 +22,8 @@ these commands from the Command Palette:
 - **Aro Management: Open Diagnostics** - Shows the Aro runtime and workspace diagnostic report.
 - **Aro Management: Run Health Check** - Checks required Aro and Copilot extensions.
 - **Aro Management: Copy Diagnostics** - Copies the diagnostic report to the clipboard.
-- **Aro Management: Open Model Settings** - Opens the unified System, Workspace, and Domain policy page. Each tab has a child-agent list and Easy/Standard/Complex model controls.
+- **Aro Management: Open Model Settings** - Opens the unified System, Workspace, and Domain policy page with Easy/Standard/Complex model assignments.
+- **Aro Management: Open Model Learning** - Shows verified routing outcomes grouped by model, domain, and difficulty and allows resetting the workspace scorecard.
 - **Aro Management: Configure OpenRouter Benchmark API Key** - Stores an OpenRouter key in VS Code SecretStorage for cached benchmark refresh.
 - **Aro Management: Refresh Benchmark Cache** - Downloads and caches benchmark rankings; failures leave existing policy behavior unchanged.
 - **Aro Management: Configure Benchmark Source** - Enables/disables a source and stores or clears its API key.

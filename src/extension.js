@@ -31,6 +31,10 @@ const {
   normalizeBenchmarkSnapshot,
   benchmarkTaskTypeForDomain,
   benchmarkRecommendation: recommendBenchmarkModel,
+  adaptiveModelRecommendation,
+  getModelInputCost,
+  DOMAIN_MODEL_ROUTING_MATRIX,
+  resolveInitialModelAssignment,
   normalizeBenchmarkSourceConfig,
   summarizeRoutingHistory,
   normalizeRoutingHistory,
@@ -43,6 +47,7 @@ async function activate(context) {
   let modelSettingsState = null;
   let agentCatalogState = null;
   let benchmarkCacheState = null;
+  let modelLearningState = null;
   const benchmarkApiKeyStatus = {
     openrouter: false,
     "artificial-analysis": false,
@@ -702,22 +707,45 @@ async function activate(context) {
         if (!["easy", "standard", "complex"].includes(input.difficulty)) {
           throw new Error("Invalid difficulty.");
         }
-        const resolved = resolveModelPolicy(getModelPolicy(), {
+        let resolved = resolveModelPolicy(getModelPolicy(), {
           ...input,
           workspaceId: getWorkspaceKey(),
         });
-        if (resolved.source === "none") {
-          return {
-            difficulty: input.difficulty,
-            configured: false,
-            eligible: false,
-          };
-        }
         let available = [];
         try {
           available = await vscode.lm.selectChatModels();
         } catch {
           available = [];
+        }
+        const adaptive = adaptiveModelRecommendation({
+          history: normalizeRoutingHistory(
+            context.workspaceState.get(ROUTING_HISTORY_KEY, []),
+          ),
+          snapshot: getBenchmarkCache(),
+          eligibleModels: available,
+          domain: typeof input.domain === "string" ? input.domain : "General",
+          difficulty: input.difficulty,
+          benchmarkFallback: null,
+        });
+        if (adaptive.mode === "learned" && adaptive.recommended) {
+          resolved = {
+            source: "adaptive",
+            difficulty: input.difficulty,
+            id: adaptive.recommended.id,
+            vendor: adaptive.recommended.vendor,
+            name: adaptive.recommended.name,
+            configured: true,
+          };
+        }
+        if (!resolved || resolved.source === "none") {
+          return {
+            difficulty: input.difficulty,
+            configured: false,
+            eligible: false,
+            learningMode: adaptive.mode,
+            exactSamples: adaptive.exactSamples,
+            pooledSamples: adaptive.pooledSamples,
+          };
         }
         const match = available.find((model) =>
           model.id === resolved.id && model.vendor === resolved.vendor,
@@ -733,6 +761,10 @@ async function activate(context) {
           modelArgument: match
             ? `${resolved.vendor}/${resolved.id}`
             : undefined,
+          learningMode: adaptive.mode,
+          exactSamples: adaptive.exactSamples,
+          pooledSamples: adaptive.pooledSamples,
+          learningScore: adaptive.score,
         };
       },
     });
@@ -1489,6 +1521,153 @@ async function activate(context) {
     });
   }
 
+  async function openModelLearning() {
+    if (modelLearningState?.panel) {
+      modelLearningState.panel.reveal(vscode.ViewColumn.Active);
+      return;
+    }
+    const panel = vscode.window.createWebviewPanel(
+      "aro-mgmt.modelLearning",
+      "Aro Model Learning",
+      vscode.ViewColumn.Active,
+      { enableScripts: true, retainContextWhenHidden: true },
+    );
+
+    function render() {
+      const history = normalizeRoutingHistory(
+        context.workspaceState.get(ROUTING_HISTORY_KEY, []),
+      );
+      const modelGroups = new Map();
+      for (const record of history) {
+        const modelId = record.requestedModelVerifiedId
+          || record.requestedModelId
+          || "Unknown";
+        const key = `${modelId}|${record.domain}|${record.difficulty}`;
+        if (!modelGroups.has(key)) {
+          modelGroups.set(key, {
+            modelId,
+            domain: record.domain,
+            difficulty: record.difficulty,
+            approved: 0,
+            rejected: 0,
+            revision: 0,
+            needsInput: 0,
+            total: 0,
+            inputCost: getModelInputCost({ id: modelId }),
+          });
+        }
+        const row = modelGroups.get(key);
+        row.total++;
+        if (record.outcome === "approved") row.approved++;
+        if (record.outcome === "rejected") row.rejected++;
+        if (record.outcome === "needs_revision") row.revision++;
+        if (record.outcome === "needs_input") row.needsInput++;
+      }
+      const rows = [...modelGroups.values()]
+        .sort((left, right) =>
+          left.domain.localeCompare(right.domain)
+          || left.difficulty.localeCompare(right.difficulty)
+          || right.approved - left.approved
+          || left.modelId.localeCompare(right.modelId),
+        )
+        .map((row) => `
+          <tr>
+            <td><strong>${escapeHtml(row.modelId)}</strong></td>
+            <td>${escapeHtml(row.domain)}</td>
+            <td>${escapeHtml(row.difficulty)}</td>
+            <td>${row.total}</td>
+            <td>${row.approved}</td>
+            <td>${row.rejected}</td>
+            <td>${row.revision}</td>
+            <td>${row.needsInput}</td>
+            <td>${row.inputCost === null ? "Unknown" : `$${row.inputCost.toFixed(row.inputCost < 1 ? 2 : 2)} / 1M input`}</td>
+          </tr>`)
+        .join("");
+
+      panel.webview.html = `<!doctype html>
+        <html>
+          <head>
+            <style>
+              :root { color-scheme: light dark; }
+              body {
+                margin: 0;
+                padding: 20px;
+                font-family: var(--vscode-font-family);
+                color: var(--vscode-foreground);
+                background: var(--vscode-editor-background);
+                font-size: 13px;
+              }
+              .page { max-width: 980px; margin: 0 auto; }
+              .header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+              .header h1 { margin: 0; }
+              table { width: 100%; border-collapse: collapse; }
+              th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--vscode-widget-border); }
+              th { color: var(--vscode-descriptionForeground); }
+              .action {
+                border: 0;
+                border-radius: 5px;
+                min-height: 30px;
+                padding: 6px 12px;
+                cursor: pointer;
+                background: var(--vscode-button-secondaryBackground);
+                color: var(--vscode-button-secondaryForeground);
+              }
+            </style>
+          </head>
+          <body>
+            <main class="page">
+              <div class="header">
+                <h1>Model Learning</h1>
+                <button class="action" id="reset">Reset learning records</button>
+              </div>
+              <table>
+                <thead>
+                  <tr>
+                    <th>Verified model</th>
+                    <th>Domain</th>
+                    <th>Difficulty</th>
+                    <th>Total</th>
+                    <th>Approved</th>
+                    <th>Rejected</th>
+                    <th>Revision</th>
+                    <th>Needs input</th>
+                    <th>Input cost</th>
+                  </tr>
+                </thead>
+                <tbody>${rows || '<tr><td colspan="9">No verified routing outcomes recorded.</td></tr>'}</tbody>
+              </table>
+            </main>
+            <script>
+              const vscode = acquireVsCodeApi();
+              document.getElementById("reset").addEventListener("click", () => {
+                vscode.postMessage({ type: "resetLearning" });
+              });
+            </script>
+          </body>
+        </html>`;
+    }
+
+    panel.webview.onDidReceiveMessage(async (message) => {
+      if (message.type !== "resetLearning") return;
+      const confirmation = await vscode.window.showWarningMessage(
+        "Reset all routing and model-learning records?",
+        { modal: true },
+        "Reset",
+      );
+      if (confirmation !== "Reset") return;
+      await context.workspaceState.update(ROUTING_HISTORY_KEY, []);
+      treeChanges.fire();
+      render();
+      void vscode.window.showInformationMessage("Reset model-learning records.");
+    });
+
+    modelLearningState = { panel };
+    panel.onDidDispose(() => {
+      if (modelLearningState?.panel === panel) modelLearningState = null;
+    });
+    render();
+  }
+
   async function openModelSettings(selection) {
     if (modelSettingsState?.panel) {
       modelSettingsState.panel.reveal(vscode.ViewColumn.Active);
@@ -1637,84 +1816,134 @@ async function activate(context) {
       const recommendationDomain = activeTargetType === "domain"
         ? activeTargetId
         : "General";
-      const taskType = benchmarkTaskTypeForDomain(recommendationDomain);
-      const benchmarkRankings = benchmarkCandidates(
-        benchmarkCache,
-        modelOptions,
-        taskType,
+      const routingHistory = normalizeRoutingHistory(
+        context.workspaceState.get(ROUTING_HISTORY_KEY, []),
       );
-      const matchedBenchmarkRankings = benchmarkRankings.filter(
-        (candidate) => candidate.score !== null
-          || candidate.rank !== null
-          || candidate.benchmarkSource,
+      const learningRecords = routingHistory.filter((record) =>
+        record.requestedModelId
+        && record.domain === recommendationDomain
+        && record.difficulty,
       );
-      const benchmarkStatus = benchmarkCache.fetchedAt
-        ? `${benchmarkCache.items.length} benchmark items · ${matchedBenchmarkRankings.length} eligible model matches · ${benchmarkCache.fetchedAt}`
-        : "Benchmark cache empty";
-      const benchmarkRecommendation = {
-        easy: benchmarkRecommendationForDifficulty("easy"),
-        standard: benchmarkRecommendationForDifficulty("standard"),
-        complex: benchmarkRecommendationForDifficulty("complex"),
-      };
-      function benchmarkRecommendationForDifficulty(difficulty) {
-        return recommendBenchmarkModel(
-          benchmarkCache,
-          modelOptions,
-          recommendationDomain,
-          difficulty,
-        );
+      const adaptiveRecommendations = {};
+      function adaptiveRecommendationForDifficulty(difficulty) {
+        if (!adaptiveRecommendations[difficulty]) {
+          const routingHistory = normalizeRoutingHistory(
+            context.workspaceState.get(ROUTING_HISTORY_KEY, []),
+          );
+          adaptiveRecommendations[difficulty] = adaptiveModelRecommendation({
+            history: routingHistory,
+            snapshot: benchmarkCache,
+            eligibleModels: modelOptions,
+            domain: recommendationDomain,
+            difficulty,
+            benchmarkFallback: null,
+          });
+        }
+        return adaptiveRecommendations[difficulty];
       }
-      const rationaleRows = ["easy", "standard", "complex"].map((difficulty) => {
-        const candidate = benchmarkRecommendation[difficulty];
+      const learningSummaryRows = ["easy", "standard", "complex"].map((difficulty) => {
+        const adaptive = adaptiveRecommendationForDifficulty(difficulty);
+        const exactRecords = learningRecords.filter((record) =>
+          record.difficulty === difficulty,
+        );
+        const approved = exactRecords.filter((record) => record.outcome === "approved").length;
+        const rejected = exactRecords.filter((record) => record.outcome === "rejected").length;
+        return `
+          <tr>
+            <td>${escapeHtml(difficulty)}</td>
+            <td>${escapeHtml(adaptive?.mode ?? "benchmark")}</td>
+            <td>${approved + rejected}</td>
+            <td>${approved}</td>
+            <td>${rejected}</td>
+            <td>${escapeHtml(adaptive?.recommended?.name ?? adaptive?.recommended?.id ?? "None")}</td>
+          </tr>`;
+      }).join("");
+      const tabButtons = tabs.map((tab) => {
+        const active = tab.targetType === activeTargetType
+          && tab.targetId === activeTargetId;
+        return `<button class="tab ${active ? "active" : ""}" data-target-type="${escapeHtml(tab.targetType)}" data-target-id="${escapeHtml(tab.targetId)}">${escapeHtml(tab.label)}</button>`;
+      }).join("");
+      const difficultyRows = ["easy", "standard", "complex"].map((difficulty) => {
         const selected = map[difficulty];
+        const initialDomain = activeTargetType === "domain"
+          ? activeTargetId
+          : activeTargetType === "workspace"
+            ? "General"
+            : "General";
+        const initialRecommendation = resolveInitialModelAssignment(
+          initialDomain,
+          difficulty,
+          modelOptions,
+        );
+        const resolved = resolveModelPolicy(policy, {
+          domain: activeTargetType === "domain" ? activeTargetId : undefined,
+          difficulty,
+          workspaceId: getWorkspaceKey(),
+        });
+        const configuredModel = selected
+          ?? (resolved.source !== "none" ? resolved : null);
         const effective = selected?.id
           ? selected
-          : candidate;
+          : configuredModel?.id
+            ? configuredModel
+            : initialRecommendation;
+        const initialInputCost = Number.isFinite(initialRecommendation?.inputCost)
+          ? initialRecommendation.inputCost
+          : null;
         const options = modelOptions.map((model) => {
           const isSelected = effective?.id === model.id
             && effective?.vendor === model.vendor;
           return `<option value="${escapeHtml(`${model.vendor}/${model.id}`)}" ${isSelected ? "selected" : ""}>${escapeHtml(model.name)} (${escapeHtml(model.vendor)})</option>`;
         }).join("");
+        const adaptive = adaptiveRecommendationForDifficulty(difficulty);
+        const adaptiveRecords = learningRecords.filter((record) =>
+          record.difficulty === difficulty,
+        );
+        const approved = adaptiveRecords.filter((record) => record.outcome === "approved").length;
+        const rejected = adaptiveRecords.filter((record) => record.outcome === "rejected").length;
+        const needsRevision = adaptiveRecords.filter((record) => record.outcome === "needs_revision").length;
         const inheritance = activeTargetType === "domain"
           ? "Inherit workspace/system default"
           : activeTargetType === "workspace"
             ? "Inherit system default"
             : "Not configured";
-        const hasEvidence = candidate
-          && (candidate.score !== null
-            || candidate.rank !== null
-            || candidate.benchmarkSource);
+        const recommended = adaptive.recommended;
+        const recommendationHint = adaptive.mode === "learned"
+          ? `Learned · ${adaptive.exactSamples} exact outcomes`
+          : "No learned override";
+        const policySource = selected
+          ? (activeTargetType === "domain"
+              ? "Domain assignment"
+              : activeTargetType === "workspace"
+                ? "Workspace assignment"
+                : "System assignment")
+          : resolved.source === "domain"
+            ? "Inherited domain assignment"
+            : resolved.source === "workspace"
+              ? "Inherited workspace assignment"
+              : resolved.source === "system"
+                ? "Inherited system assignment"
+                : "Not configured";
         return `
-          <tr>
-            <td>${escapeHtml(difficulty)}</td>
-            <td>
-              <select data-difficulty="${difficulty}">
-                <option value="" ${candidate ? "" : "selected"}>${inheritance}</option>
-                ${options || '<option value="">No models available</option>'}
-              </select>
-            </td>
-            <td>${candidate?.rank !== null && candidate?.rank !== undefined ? escapeHtml(String(candidate.rank)) : "N/A"}</td>
-            <td>${candidate?.score !== null && candidate?.score !== undefined ? escapeHtml(String(candidate.score)) : "N/A"}</td>
-            <td>${escapeHtml(hasEvidence ? candidate.benchmarkSource ?? "Matched benchmark" : "No eligible benchmark match")}</td>
-          </tr>`;
-      }).join("");
-      const recommendedLabel = (difficulty) => {
-        const candidate = benchmarkRecommendation[difficulty];
-        if (!candidate) return "";
-        if (candidate.score === null && candidate.rank === null && !candidate.benchmarkSource) {
-          return " · No eligible benchmark match";
-        }
-        const details = [
-          candidate.rank !== null ? `rank ${candidate.rank}` : null,
-          candidate.score !== null ? `score ${candidate.score}` : null,
-          candidate.benchmarkSource ? `source ${candidate.benchmarkSource}` : null,
-        ].filter(Boolean).join(" · ");
-        return ` · Benchmark ${details || "matched"}${difficulty === "easy" ? " · lowest of matched ranks" : difficulty === "complex" ? " · strongest benchmark match" : " · balanced benchmark rank"} · cost not available`;
-      };
-      const tabButtons = tabs.map((tab) => {
-        const active = tab.targetType === activeTargetType
-          && tab.targetId === activeTargetId;
-        return `<button class="tab ${active ? "active" : ""}" data-target-type="${escapeHtml(tab.targetType)}" data-target-id="${escapeHtml(tab.targetId)}">${escapeHtml(tab.label)}</button>`;
+          <label class="difficulty">
+            <span>${difficulty[0].toUpperCase() + difficulty.slice(1)} · ${escapeHtml(recommendationHint)}</span>
+            <div class="difficulty-summary">
+              <strong>Policy</strong>
+              <span>${escapeHtml(policySource)}</span>
+              <strong>Configured model</strong>
+              <span>${escapeHtml(configuredModel?.name ?? configuredModel?.id ?? "Not configured")}</span>
+            </div>
+            <select data-difficulty="${difficulty}">
+              <option value="">${inheritance}</option>
+              ${options}
+            </select>
+            ${initialRecommendation
+              ? `<div class="difficulty-detail"><strong>Initial recommendation</strong><span>${escapeHtml(initialRecommendation.name ?? initialRecommendation.id)}</span><span>Input cost: ${escapeHtml(initialInputCost === null ? "Unknown" : `$${initialInputCost.toFixed(2)} / 1M`)}</span></div>`
+              : ""}
+            ${adaptive.mode === "learned" && recommended
+              ? `<div class="difficulty-detail learned"><strong>Adaptive override</strong><span>${escapeHtml(recommended.name ?? recommended.id)}</span><span>${adaptive.exactSamples} exact · ${adaptive.pooledSamples} pooled · score ${Number.isFinite(adaptive.score) ? adaptive.score.toFixed(3) : "N/A"}</span></div>`
+              : `<div class="difficulty-detail"><strong>Learning evidence</strong><span>${approved} approved · ${rejected} rejected · ${needsRevision} needs revision</span><span>No adaptive override until sufficient exact outcomes</span></div>`}
+          </label>`;
       }).join("");
 
       const activeLabel = activeTargetType === "system"
@@ -1722,6 +1951,11 @@ async function activate(context) {
         : activeTargetType === "workspace"
           ? "Workspace"
           : activeTargetId;
+      const policyResolutionText = activeTargetType === "domain"
+        ? `Resolution: ${activeTargetId} domain override, then workspace default, then system default`
+        : activeTargetType === "workspace"
+          ? "Resolution: workspace default, then system default"
+          : "Resolution: system default";
 
       panel.webview.html = `<!doctype html>
         <html>
@@ -1880,11 +2114,36 @@ async function activate(context) {
                 gap: 6px;
                 min-width: 0;
                 margin: 0;
+                padding: 10px;
+                border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
+                border-radius: 8px;
+                background: var(--vscode-editorWidget-background);
               }
               .difficulty span {
                 color: var(--vscode-descriptionForeground);
                 font-size: 12px;
                 font-weight: 600;
+              }
+              .difficulty-summary,
+              .difficulty-detail {
+                display: grid;
+                gap: 3px;
+                padding: 8px;
+                border-radius: 5px;
+                background: var(--vscode-editor-background);
+              }
+              .difficulty-summary strong,
+              .difficulty-detail strong {
+                color: var(--vscode-foreground);
+                font-size: 12px;
+              }
+              .difficulty-summary span,
+              .difficulty-detail span {
+                font-size: 11px;
+                font-weight: 400;
+              }
+              .difficulty-detail.learned {
+                border-left: 3px solid var(--vscode-charts-green);
               }
               select {
                 width: 100%;
@@ -2085,29 +2344,32 @@ async function activate(context) {
               <section class="settings">
                 <div class="settings-header">
                   <h2>${escapeHtml(activeLabel)} models</h2>
-                  <span class="policy-status">${escapeHtml(benchmarkStatus)} · Configured policy · Runtime resolution not verified · Cost not benchmarked</span>
+                  <span class="policy-status">${escapeHtml(policyResolutionText)} · Runtime resolution not verified</span>
+                </div>
+                <div class="difficulty-grid">
+                  ${difficultyRows}
                 </div>
                 <div class="benchmark-rationale">
                   <div class="benchmark-rationale-header">
-                    <h3>Benchmark rationale</h3>
-                    <span>Cost is not included in benchmark evidence</span>
+                    <h3>Adaptive learning</h3>
+                    <span>${escapeHtml(recommendationDomain)} · verified routing outcomes</span>
                   </div>
                   <table>
                     <thead>
                       <tr>
                         <th>Difficulty</th>
+                        <th>Mode</th>
+                        <th>Outcomes</th>
+                        <th>Approved</th>
+                        <th>Rejected</th>
                         <th>Recommended model</th>
-                        <th>Rank</th>
-                        <th>Score</th>
-                        <th>Evidence</th>
                       </tr>
                     </thead>
-                    <tbody>${rationaleRows}</tbody>
+                    <tbody>${learningSummaryRows}</tbody>
                   </table>
                 </div>
                 <div class="actions">
                   <button class="action primary" id="save">Save</button>
-                  <button class="action" id="apply-benchmarks" ${benchmarkRankings.length ? "" : "disabled"}>Apply benchmark recommendations</button>
                   <button class="action" id="reset">${activeTargetType === "domain" ? "Reset to workspace/system default" : activeTargetType === "workspace" ? "Reset to system default" : "Reset"}</button>
                 </div>
               </section>
@@ -2133,26 +2395,6 @@ async function activate(context) {
                   const label = select.options[select.selectedIndex].text;
                   models[select.dataset.difficulty] = { id, vendor, name: label };
                 }
-                vscode.postMessage({
-                  type: "save",
-                  targetType: ${JSON.stringify(activeTargetType)},
-                  targetId: ${JSON.stringify(activeTargetId)},
-                  models,
-                });
-              });
-              document.getElementById("apply-benchmarks").addEventListener("click", () => {
-                const models = ${JSON.stringify(Object.fromEntries(
-                  ["easy", "standard", "complex"].map((difficulty) => [
-                    difficulty,
-                    benchmarkRecommendation[difficulty]
-                      ? {
-                          id: benchmarkRecommendation[difficulty].id,
-                          vendor: benchmarkRecommendation[difficulty].vendor,
-                          name: benchmarkRecommendation[difficulty].name,
-                        }
-                      : null,
-                  ]).filter(([, candidate]) => candidate),
-                ))};
                 vscode.postMessage({
                   type: "save",
                   targetType: ${JSON.stringify(activeTargetType)},
@@ -2358,13 +2600,6 @@ async function activate(context) {
           `${health.approved}/${health.total} approved · ${health.needs_revision} revisions · ${health.rejected} rejected`,
           health.total === 0 ? "circle-outline" : health.rejected > 0 ? "warning" : "pass",
         ),
-        statusNode(
-          "Benchmarks",
-          benchmarkCache.fetchedAt
-            ? `${benchmarkCache.items.length} cached · ${benchmarkCache.fetchedAt}`
-            : "Cache empty",
-          benchmarkCache.fetchedAt ? "database" : "circle-outline",
-        ),
       ]);
 
       const recentRouting = routingHistory.slice(-8).reverse().map((record) => {
@@ -2397,6 +2632,23 @@ async function activate(context) {
         statusNode("Rejected", String(health.rejected), "error"),
         statusNode("Needs input", String(health.needs_input), "question"),
         statusNode("Verified model resolution", String(health.resolvedModelVerified), "verified"),
+        (() => {
+          const learning = statusNode(
+            "Model Learning",
+            `${routingHistory.filter((record) => record.requestedModelId).length} model outcomes`,
+            "graph",
+          );
+          learning.command = {
+            command: "aro-mgmt.openModelLearning",
+            title: "Open Model Learning",
+          };
+          return learning;
+        })(),
+        statusNode(
+          "Learning records",
+          `${routingHistory.filter((record) => record.requestedModelId).length} model outcomes · ${routingHistory.filter((record) => record.requestedModelVerifiedId).length} resolved models`,
+          "graph",
+        ),
         ...recentRouting,
       ]);
 
@@ -2454,70 +2706,7 @@ async function activate(context) {
       );
       agentCatalog.contextValue = "agentCatalog";
 
-      const benchmarks = sectionNode("Benchmarks", "database", [
-        (() => {
-          const cacheNode = new vscode.TreeItem(
-            "Cache",
-            vscode.TreeItemCollapsibleState.None,
-          );
-          cacheNode.description = benchmarkCache.fetchedAt
-            ? `${benchmarkCache.items.length} items · ${benchmarkCache.fetchedAt}`
-            : "Empty";
-          cacheNode.iconPath = new vscode.ThemeIcon(
-            benchmarkCache.fetchedAt ? "database" : "circle-outline",
-          );
-          cacheNode.command = {
-            command: "aro-mgmt.openBenchmarkCache",
-            title: "Open Benchmark Cache",
-          };
-          cacheNode.contextValue = "benchmarkCache";
-          return cacheNode;
-        })(),
-        (() => {
-          const sourceConfig = getBenchmarkSourceConfig();
-          const sources = sectionNode("Sources", "cloud", BENCHMARK_SOURCES.map((sourceDefinition) => {
-            const sourceId = sourceDefinition.id;
-            const source = BENCHMARK_SOURCES.find((item) => item.id === sourceId);
-            const config = sourceConfig[sourceId];
-            const sourceNode = statusNode(
-              source.name,
-              config.enabled ? "Enabled" : "Disabled",
-              null,
-            );
-            sourceNode.benchmarkSource = {
-              id: sourceId,
-              enabled: config.enabled,
-            };
-            sourceNode.contextValue = "benchmarkSource";
-            sourceNode.benchmarkSourceId = sourceId;
-            if (source.refreshable) {
-              sourceNode.checkboxState = config.enabled
-                ? vscode.TreeItemCheckboxState.Checked
-                : vscode.TreeItemCheckboxState.Unchecked;
-            }
-            sourceNode.description = [
-              config.enabled ? "Enabled" : "Disabled",
-              source.refreshable
-                ? (benchmarkApiKeyStatus[sourceId]
-                    ? "Key configured"
-                    : source.auth === "secret"
-                      ? "Key required"
-                      : "Key optional")
-                : "Reference",
-            ].join(" · ");
-            sourceNode.tooltip = [
-              source.name,
-              source.docsUrl ? `Documentation: ${source.docsUrl}` : null,
-              source.keyUrl ? `Get API key: ${source.keyUrl}` : "No API key required",
-            ].filter(Boolean).join("\n");
-            return sourceNode;
-          }));
-          return sources;
-        })(),
-      ]);
-      benchmarks.contextValue = "benchmarks";
-
-      return [overview, routingHealth, modelPolicy, agentCatalog, benchmarks];
+      return [overview, routingHealth, modelPolicy, agentCatalog];
     },
   };
 
@@ -2576,6 +2765,7 @@ async function activate(context) {
     vscode.commands.registerCommand("aro-mgmt.openModelSettings", openModelSettings),
     vscode.commands.registerCommand("aro-mgmt.openAgentCatalog", openAgentCatalog),
     vscode.commands.registerCommand("aro-mgmt.openBenchmarkCache", openBenchmarkCache),
+    vscode.commands.registerCommand("aro-mgmt.openModelLearning", openModelLearning),
     vscode.commands.registerCommand("aro-mgmt.configureOpenRouterApiKey", async () => {
       const apiKey = await vscode.window.showInputBox({
         prompt: "Enter an OpenRouter API key for benchmark refresh",

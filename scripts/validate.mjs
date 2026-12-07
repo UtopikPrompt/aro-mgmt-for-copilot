@@ -11,6 +11,7 @@ const requiredCommands = [
   "aro-mgmt.openModelSettings",
   "aro-mgmt.openAgentCatalog",
   "aro-mgmt.openBenchmarkCache",
+  "aro-mgmt.openModelLearning",
   "aro-mgmt.configureOpenRouterApiKey",
   "aro-mgmt.refreshBenchmarks",
   "aro-mgmt.configureBenchmarkSource",
