@@ -9,6 +9,8 @@ const requiredCommands = [
   "aro-mgmt.copyDiagnostics",
   "aro-mgmt.showAgentContent",
   "aro-mgmt.openModelSettings",
+  "aro-mgmt.openAgentCatalog",
+  "aro-mgmt.openBenchmarkCache",
   "aro-mgmt.configureOpenRouterApiKey",
   "aro-mgmt.refreshBenchmarks",
   "aro-mgmt.configureBenchmarkSource",

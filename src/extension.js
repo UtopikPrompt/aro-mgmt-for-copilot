@@ -21,11 +21,13 @@ const {
   ARTIFICIAL_ANALYSIS_API_KEY_SECRET,
   BENCHMARK_SOURCE_CONFIG_KEY,
   ROUTING_HISTORY_KEY,
+  PRIVATE_EVAL_KEY,
   BENCHMARK_SOURCES,
   normalizeModelPolicy,
   normalizeDifficultyMap,
   resolveModelPolicy,
   benchmarkCandidates,
+  normalizeValsLeaderboardHtml,
   normalizeBenchmarkSnapshot,
   benchmarkTaskTypeForDomain,
   benchmarkRecommendation: recommendBenchmarkModel,
@@ -228,7 +230,25 @@ async function activate(context) {
       fetchedAt: null,
       items: [],
     });
-    return normalizeBenchmarkSnapshot(snapshot);
+    const normalized = normalizeBenchmarkSnapshot(snapshot);
+    const privateEval = context.globalState.get(PRIVATE_EVAL_KEY, []);
+    const privateEvalCount = Array.isArray(privateEval) ? privateEval.length : 0;
+    if (Array.isArray(privateEval)) {
+      normalized.items.push(...privateEval
+        .filter((entry) => entry && typeof entry.modelId === "string")
+        .map((entry) => ({
+          modelId: entry.modelId,
+          name: entry.name || entry.modelId,
+          score: Number.isFinite(Number(entry.score)) ? Number(entry.score) : null,
+          rank: null,
+          taskType: typeof entry.taskType === "string" ? entry.taskType : "",
+          domain: typeof entry.domain === "string" ? entry.domain : "",
+          benchmarkId: typeof entry.benchmarkId === "string" ? entry.benchmarkId : "",
+          source: "Private Eval",
+        })),
+      );
+    }
+    return normalized;
   }
 
   function getBenchmarkSourceConfig() {
@@ -247,21 +267,49 @@ async function activate(context) {
     const builtIn = BENCHMARK_SOURCES.find((item) => item.id === sourceId);
     const source = builtIn ? { ...builtIn, ...sourceConfig[sourceId] } : null;
     if (!source) throw new Error("Unknown benchmark source.");
+    if (source.auth === "none") {
+      const picked = await vscode.window.showQuickPick([
+        ...(source.docsUrl
+          ? [{ label: "Open source documentation", description: source.docsUrl, value: "open-docs" }]
+          : []),
+        { label: "Close", value: "close" },
+      ], { placeHolder: `${source.name} information` });
+      if (picked?.value === "open-docs") {
+        await vscode.env.openExternal(vscode.Uri.parse(source.docsUrl));
+      }
+      return;
+    }
     const secretKey = source.id === "openrouter"
       ? OPENROUTER_API_KEY_SECRET
       : source.id === "artificial-analysis"
         ? ARTIFICIAL_ANALYSIS_API_KEY_SECRET
         : HUGGINGFACE_API_KEY_SECRET;
-    if (source.auth === "none") {
-      void vscode.window.showInformationMessage(`${source.name} is public and does not require an API key.`);
-      return;
-    }
     const existingKey = await context.secrets.get(secretKey);
     const picked = await vscode.window.showQuickPick([
-      { label: "Configure API key", value: "configure-key" },
+      ...(source.keyUrl
+        ? [{
+            label: "Get or manage API key",
+            description: source.keyUrl,
+            value: "open-key-page",
+          }]
+        : []),
+      {
+        label: "Configure API key",
+        value: "configure-key",
+      },
       ...(existingKey ? [{ label: "Clear API key", value: "clear-key" }] : []),
     ], { placeHolder: `${source.name} API key` });
     if (!picked) return;
+    if (picked.value === "open-key-page") {
+      await vscode.env.openExternal(vscode.Uri.parse(source.keyUrl));
+      const configure = await vscode.window.showQuickPick(
+        [{ label: "Configure API key", value: "configure-key" }],
+        { placeHolder: `${source.name} API key` },
+      );
+      if (configure?.value !== "configure-key") return;
+    } else if (picked.value !== "configure-key" && picked.value !== "clear-key") {
+      return;
+    }
     if (picked.value === "clear-key") {
       await context.secrets.delete(secretKey);
       benchmarkApiKeyStatus[sourceId] = false;
@@ -296,7 +344,8 @@ async function activate(context) {
   }
 
   async function toggleBenchmarkSource(sourceId, enabled) {
-    if (!BENCHMARK_SOURCES.some((source) => source.id === sourceId)) return;
+    const sourceDefinition = BENCHMARK_SOURCES.find((source) => source.id === sourceId);
+    if (!sourceDefinition || sourceDefinition.refreshable === false) return;
     if (["openrouter", "artificial-analysis"].includes(sourceId) && enabled) {
       const secretKey = sourceId === "openrouter"
         ? OPENROUTER_API_KEY_SECRET
@@ -323,7 +372,7 @@ async function activate(context) {
   async function refreshOpenRouterBenchmarks() {
     const sourceConfig = getBenchmarkSourceConfig();
     const enabledSources = BENCHMARK_SOURCES.filter(
-      (source) => sourceConfig[source.id]?.enabled,
+      (source) => source.refreshable && sourceConfig[source.id]?.enabled,
     );
     if (enabledSources.length === 0) {
       return {
@@ -361,21 +410,73 @@ async function activate(context) {
           });
           if (!response.ok) throw new Error(`HTTP ${response.status}: ${await response.text()}`);
           const body = await response.json();
-          items = (Array.isArray(body?.data) ? body.data : body?.models ?? [])
-            .map((item) => ({
-              model_id: item.slug ?? item.id ?? item.model_id,
-              name: item.name ?? item.model_name ?? item.slug,
-              intelligence_index: item.intelligence_index,
-              coding_index: item.coding_index,
-              score: item.score,
-              rank: item.rank,
-            task_type: item.coding_index !== undefined
-              ? "engineering"
-              : item.intelligence_index !== undefined
-                ? "intelligence"
-                : "uncategorized",
-              source: "Artificial Analysis",
-            }));
+          const models = Array.isArray(body?.data) ? body.data : body?.models ?? [];
+          const domainFields = [
+            ["engineering_index", "engineering", "Engineering"],
+            ["finance_and_accounting_index", "finance-and-accounting", "Finance and Accounting"],
+            ["strategy_and_ops_index", "strategy-and-ops", "Strategy and Operations"],
+            ["legal_index", "legal", "Legal"],
+            ["healthcare_index", "healthcare-and-medical", "Healthcare"],
+            ["economics_index", "economics", "Economics"],
+            ["cyber_index", "cyber", "Cyber"],
+            ["coding_index", "engineering", "Engineering"],
+            ["intelligence_index", "intelligence", "Intelligence"],
+          ];
+          for (const item of models) {
+            const modelId = item.slug ?? item.id ?? item.model_id;
+            const name = item.name ?? item.model_name ?? item.slug;
+            const overallScore = Number(item.score ?? item.overall_index);
+            for (const [field, taskType, domain] of domainFields) {
+              const score = Number(item[field]);
+              if (!Number.isFinite(score)) continue;
+              items.push({
+                model_id: modelId,
+                name,
+                score,
+                rank: item.rank,
+                task_type: taskType,
+                domain,
+                benchmark_id: item.slug ?? item.id ?? modelId,
+                source: "Artificial Analysis",
+              });
+            }
+            if (items.filter((record) => record.model_id === modelId).length === 0
+              && (Number.isFinite(overallScore) || Number.isFinite(Number(item.rank)))) {
+              items.push({
+                model_id: modelId,
+                name,
+                score: overallScore,
+                rank: item.rank,
+                task_type: "intelligence",
+                domain: "General",
+                benchmark_id: modelId,
+                source: "Artificial Analysis",
+              });
+            }
+          }
+        } else if (source.id === "vals-ai") {
+          const benchmarkPages = [
+            { id: "vals_index", domain: "General", taskType: "intelligence" },
+            { id: "vals_index_v2", domain: "General", taskType: "intelligence" },
+            { id: "finance_index", domain: "Finance", taskType: "finance-and-accounting" },
+            { id: "legal_index", domain: "Legal", taskType: "legal" },
+            { id: "science_index", domain: "Economics", taskType: "economics" },
+            { id: "medcode", domain: "Healthcare", taskType: "healthcare-and-medical" },
+            { id: "medscribe", domain: "Healthcare", taskType: "healthcare-and-medical" },
+            { id: "legal_bench", domain: "Legal", taskType: "legal" },
+            { id: "fabv2-1", domain: "Finance", taskType: "finance-and-accounting" },
+            { id: "terminal-bench-4", domain: "Engineering", taskType: "engineering" },
+            { id: "programbench", domain: "Engineering", taskType: "engineering" },
+          ];
+          for (const benchmark of benchmarkPages) {
+            const response = await fetch(
+              `https://www.vals.ai/benchmarks/${benchmark.id}`,
+              { headers: { Accept: "text/html" } },
+            );
+            if (!response.ok) continue;
+            const html = await response.text();
+            items.push(...normalizeValsLeaderboardHtml(html, benchmark));
+          }
         } else if (source.id === "huggingface") {
           const apiKey = await context.secrets.get(HUGGINGFACE_API_KEY_SECRET);
           const datasetIds = [
@@ -661,6 +762,7 @@ async function activate(context) {
       search: "",
       source: "all",
       taskType: "all",
+      domain: "all",
       availability: "all",
     };
 
@@ -720,11 +822,14 @@ async function activate(context) {
       const cache = normalizeBenchmarkSnapshot(getBenchmarkCache());
       const sourceCounts = {};
       const taskCounts = {};
+      const domainCounts = {};
       for (const item of cache.items) {
         const source = item.source || "Unknown";
         const taskType = item.taskType || "Unknown";
+        const domain = item.domain || "General";
         sourceCounts[source] = (sourceCounts[source] ?? 0) + 1;
         taskCounts[taskType] = (taskCounts[taskType] ?? 0) + 1;
+        domainCounts[domain] = (domainCounts[domain] ?? 0) + 1;
       }
       const visibleItems = cache.items.filter((item) => {
         const search = filters.search.trim().toLowerCase();
@@ -739,6 +844,7 @@ async function activate(context) {
         }
         if (filters.source !== "all" && (item.source || "Unknown") !== filters.source) return false;
         if (filters.taskType !== "all" && (item.taskType || "Unknown") !== filters.taskType) return false;
+        if (filters.domain !== "all" && (item.domain || "General") !== filters.domain) return false;
         if (filters.availability !== "all") {
           const available = isAvailableInHarness(item);
           if (filters.availability === "available" && !available) return false;
@@ -759,6 +865,21 @@ async function activate(context) {
           `<option value="${escapeHtml(taskType)}" ${filters.taskType === taskType ? "selected" : ""}>${escapeHtml(taskType)}</option>`,
         )
         .join("");
+      const domainOptions = [...new Set(cache.items.map((item) => item.domain || "General"))]
+        .sort((left, right) => left.localeCompare(right))
+        .map((domain) =>
+          `<option value="${escapeHtml(domain)}" ${filters.domain === domain ? "selected" : ""}>${escapeHtml(domain)}</option>`,
+        )
+        .join("");
+      const privateEval = context.globalState.get(PRIVATE_EVAL_KEY, []);
+      const privateEvalCount = Array.isArray(privateEval) ? privateEval.length : 0;
+      const modelOptions = availableModels
+        .slice()
+        .sort((left, right) => `${left.name ?? left.id}`.localeCompare(right.name ?? right.id))
+        .map((model) =>
+          `<option value="${escapeHtml(model.id)}">${escapeHtml(model.name ?? model.id)} (${escapeHtml(model.vendor)})</option>`,
+        )
+        .join("");
       const rows = visibleItems
         .slice()
         .sort((left, right) =>
@@ -768,11 +889,17 @@ async function activate(context) {
           || (left.name || left.modelId).localeCompare(right.name || right.modelId),
         )
         .map((item) => `
-          <tr>
+          <tr
+            data-search="${escapeHtml([item.name, item.modelId, item.source, item.taskType, item.domain].filter(Boolean).join(" ").toLowerCase())}"
+            data-source="${escapeHtml(item.source || "Unknown")}"
+            data-task="${escapeHtml(item.taskType || "Unknown")}"
+            data-domain="${escapeHtml(item.domain || "General")}"
+            data-available="${isAvailableInHarness(item) ? "true" : "false"}">
             <td><strong>${escapeHtml(item.name || item.modelId || "Unknown")}</strong><div class="cache-id">${escapeHtml(item.modelId)}</div></td>
             <td>${item.rank !== null ? escapeHtml(String(item.rank)) : "N/A"}</td>
             <td>${item.score !== null ? escapeHtml(String(item.score)) : "N/A"}</td>
             <td>${escapeHtml(item.taskType || "Unknown")}</td>
+            <td>${escapeHtml(item.domain || "General")}</td>
             <td>${escapeHtml(item.source || "Unknown")}</td>
             <td>${isAvailableInHarness(item) ? "Available" : "Not in harness"}</td>
           </tr>`,
@@ -799,6 +926,11 @@ async function activate(context) {
                 justify-content: space-between;
                 gap: 12px;
                 margin-bottom: 16px;
+              }
+              .page-header-actions {
+                display: flex;
+                align-items: center;
+                gap: 8px;
               }
               .page-header h1 { margin: 0 0 4px; }
               .page-header p { margin: 0; color: var(--vscode-descriptionForeground); }
@@ -857,6 +989,34 @@ async function activate(context) {
                 margin-top: 2px;
               }
               .actions { display: flex; justify-content: flex-end; margin-top: 12px; }
+              .private-eval {
+                display: grid;
+                grid-template-columns: repeat(5, minmax(120px, 1fr)) auto;
+                gap: 8px;
+                align-items: end;
+                margin-top: 14px;
+                padding: 10px;
+                border: 1px solid var(--vscode-widget-border);
+                border-radius: 6px;
+              }
+              .private-eval label {
+                display: grid;
+                gap: 5px;
+                color: var(--vscode-descriptionForeground);
+                font-size: 12px;
+                font-weight: 600;
+              }
+              .private-eval input,
+              .private-eval select {
+                box-sizing: border-box;
+                width: 100%;
+                min-height: 30px;
+                border: 1px solid var(--vscode-input-border, var(--vscode-widget-border));
+                border-radius: 4px;
+                background: var(--vscode-input-background);
+                color: var(--vscode-input-foreground);
+                padding: 5px 8px;
+              }
               .action {
                 border: 0;
                 border-radius: 5px;
@@ -869,6 +1029,7 @@ async function activate(context) {
               @media (max-width: 760px) {
                 .summary { grid-template-columns: 1fr; }
                 .filters { grid-template-columns: 1fr; }
+                .private-eval { grid-template-columns: 1fr; }
                 th:nth-child(2), td:nth-child(2),
                 th:nth-child(4), td:nth-child(4) { display: none; }
               }
@@ -881,12 +1042,15 @@ async function activate(context) {
                   <h1>Benchmark Cache</h1>
                   <p>${cache.fetchedAt ? escapeHtml(cache.fetchedAt) : "Cache empty"}</p>
                 </div>
+                <div class="page-header-actions">
+                  <button class="action" id="refresh">Refresh cache</button>
+                </div>
               </header>
               <section class="summary">
                 <div class="summary-card">
                   <span>Items</span>
                   <strong>${visibleItems.length} / ${cache.items.length}</strong>
-                  <span>${availableModels.length} exposed · ${availableCount} benchmark matches</span>
+                  <span>${availableModels.length} exposed · ${availableCount} benchmark matches · ${privateEvalCount} private evals</span>
                 </div>
                 <div class="summary-card">
                   <span>Sources</span>
@@ -919,6 +1083,13 @@ async function activate(context) {
                   </select>
                 </label>
                 <label>
+                  Domain
+                  <select id="cache-domain">
+                    <option value="all" ${filters.domain === "all" ? "selected" : ""}>All domains</option>
+                    ${domainOptions}
+                  </select>
+                </label>
+                <label>
                   Copilot harness
                   <select id="cache-availability">
                     <option value="all" ${filters.availability === "all" ? "selected" : ""}>All models</option>
@@ -927,6 +1098,39 @@ async function activate(context) {
                   </select>
                 </label>
               </section>
+              <section class="private-eval">
+                <label>
+                  Copilot model
+                  <select id="private-model">${modelOptions || '<option value="">No harness models available</option>'}</select>
+                </label>
+                <label>
+                  Domain
+                  <input id="private-domain" type="text" value="Code" list="private-domains">
+                </label>
+                <label>
+                  Task type
+                  <input id="private-task" type="text" value="engineering" list="private-task-types">
+                </label>
+                <label>
+                  Difficulty
+                  <select id="private-difficulty">
+                    <option value="easy">Easy</option>
+                    <option value="standard" selected>Standard</option>
+                    <option value="complex">Complex</option>
+                  </select>
+                </label>
+                <label>
+                  Eval score
+                  <input id="private-score" type="number" min="0" max="100" step="0.01" value="50">
+                </label>
+                <button class="action" id="save-private-eval" ${availableModels.length ? "" : "disabled"}>Save private eval</button>
+                <datalist id="private-domains">
+                  ${domainOptions}
+                </datalist>
+                <datalist id="private-task-types">
+                  ${taskOptions}
+                </datalist>
+              </section>
               <table>
                 <thead>
                   <tr>
@@ -934,31 +1138,54 @@ async function activate(context) {
                     <th>Rank</th>
                     <th>Score</th>
                     <th>Task type</th>
+                    <th>Domain</th>
                     <th>Source</th>
                     <th>Copilot harness</th>
                   </tr>
                 </thead>
-                <tbody>${rows || '<tr><td colspan="6">No benchmark items match the filters.</td></tr>'}</tbody>
+                <tbody>${rows || '<tr><td colspan="7">No benchmark items match the filters.</td></tr>'}</tbody>
               </table>
-              <div class="actions">
-                <button class="action" id="refresh">Refresh cache</button>
-              </div>
             </main>
             <script>
               const vscode = acquireVsCodeApi();
               const applyFilters = () => {
-                vscode.postMessage({
-                  type: "setFilters",
-                  search: document.getElementById("cache-search").value,
-                  source: document.getElementById("cache-source").value,
-                  taskType: document.getElementById("cache-task").value,
-                  availability: document.getElementById("cache-availability").value,
-                });
+                const search = document.getElementById("cache-search").value.trim().toLowerCase();
+                const source = document.getElementById("cache-source").value;
+                const taskType = document.getElementById("cache-task").value;
+                const domain = document.getElementById("cache-domain").value;
+                const availability = document.getElementById("cache-availability").value;
+                const rows = [...document.querySelectorAll("tbody tr[data-search]")];
+                let visible = 0;
+                for (const row of rows) {
+                  const matches =
+                    (!search || row.dataset.search.includes(search))
+                    && (source === "all" || row.dataset.source === source)
+                    && (taskType === "all" || row.dataset.task === taskType)
+                    && (domain === "all" || row.dataset.domain === domain)
+                    && (availability === "all"
+                      || (availability === "available" && row.dataset.available === "true")
+                      || (availability === "unavailable" && row.dataset.available === "false"));
+                  row.hidden = !matches;
+                  if (matches) visible++;
+                }
+                const itemCount = document.querySelector(".summary-card strong");
+                if (itemCount) itemCount.textContent = String(visible) + " / " + String(rows.length);
               };
               document.getElementById("cache-search").addEventListener("input", applyFilters);
               document.getElementById("cache-source").addEventListener("change", applyFilters);
               document.getElementById("cache-task").addEventListener("change", applyFilters);
+              document.getElementById("cache-domain").addEventListener("change", applyFilters);
               document.getElementById("cache-availability").addEventListener("change", applyFilters);
+              document.getElementById("save-private-eval").addEventListener("click", () => {
+                vscode.postMessage({
+                  type: "savePrivateEval",
+                  modelId: document.getElementById("private-model").value,
+                  domain: document.getElementById("private-domain").value,
+                  taskType: document.getElementById("private-task").value,
+                  difficulty: document.getElementById("private-difficulty").value,
+                  score: document.getElementById("private-score").value,
+                });
+              });
               document.getElementById("refresh").addEventListener("click", () => {
                 vscode.postMessage({ type: "refresh" });
               });
@@ -968,12 +1195,44 @@ async function activate(context) {
     }
 
     panel.webview.onDidReceiveMessage(async (message) => {
+      if (message.type === "savePrivateEval") {
+        const model = availableModels.find((item) => item.id === message.modelId);
+        const score = Number(message.score);
+        const domain = typeof message.domain === "string" ? message.domain.trim() : "";
+        if (!model || !domain || !Number.isFinite(score)) {
+          void vscode.window.showWarningMessage("Select a model and enter a valid private eval score.");
+          return;
+        }
+        const privateEval = context.globalState.get(PRIVATE_EVAL_KEY, []);
+        const next = Array.isArray(privateEval) ? privateEval.filter((entry) =>
+          !(entry.modelId === model.id
+            && entry.domain === domain
+            && entry.difficulty === message.difficulty),
+        ) : [];
+        next.push({
+          modelId: model.id,
+          name: model.name ?? model.id,
+          domain,
+          taskType: typeof message.taskType === "string" ? message.taskType.trim() : "",
+          difficulty: typeof message.difficulty === "string" ? message.difficulty : "standard",
+          benchmarkId: `private:${domain}:${message.difficulty}`,
+          score,
+          fetchedAt: new Date().toISOString(),
+        });
+        await context.globalState.update(PRIVATE_EVAL_KEY, next);
+        treeChanges.fire();
+        render();
+        void vscode.window.showInformationMessage(
+          `Saved private eval: ${model.name ?? model.id} · ${domain} · ${score}`,
+        );
+        return;
+      }
       if (message.type === "setFilters") {
         filters.search = typeof message.search === "string" ? message.search : "";
         filters.source = typeof message.source === "string" ? message.source : "all";
         filters.taskType = typeof message.taskType === "string" ? message.taskType : "all";
+        filters.domain = typeof message.domain === "string" ? message.domain : "all";
         filters.availability = typeof message.availability === "string" ? message.availability : "all";
-        render();
         return;
       }
       if (message.type !== "refresh") return;
@@ -2231,17 +2490,26 @@ async function activate(context) {
             };
             sourceNode.contextValue = "benchmarkSource";
             sourceNode.benchmarkSourceId = sourceId;
-            sourceNode.checkboxState = config.enabled
-              ? vscode.TreeItemCheckboxState.Checked
-              : vscode.TreeItemCheckboxState.Unchecked;
+            if (source.refreshable) {
+              sourceNode.checkboxState = config.enabled
+                ? vscode.TreeItemCheckboxState.Checked
+                : vscode.TreeItemCheckboxState.Unchecked;
+            }
             sourceNode.description = [
               config.enabled ? "Enabled" : "Disabled",
-              benchmarkApiKeyStatus[sourceId]
-                ? "Key configured"
-                : source.auth === "secret"
-                  ? "Key required"
-                  : "Key optional",
+              source.refreshable
+                ? (benchmarkApiKeyStatus[sourceId]
+                    ? "Key configured"
+                    : source.auth === "secret"
+                      ? "Key required"
+                      : "Key optional")
+                : "Reference",
             ].join(" · ");
+            sourceNode.tooltip = [
+              source.name,
+              source.docsUrl ? `Documentation: ${source.docsUrl}` : null,
+              source.keyUrl ? `Get API key: ${source.keyUrl}` : "No API key required",
+            ].filter(Boolean).join("\n");
             return sourceNode;
           }));
           return sources;

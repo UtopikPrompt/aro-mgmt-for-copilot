@@ -21,6 +21,8 @@ const {
   benchmarkTaskTypeForDomain,
   benchmarkRecommendation,
   normalizeBenchmarkSourceConfig,
+  normalizeValsLeaderboardHtml,
+  BENCHMARK_SOURCES,
   parseAgentName,
   normalizeRoutingHistory,
   summarizeRoutingHistory,
@@ -38,6 +40,47 @@ test("benchmark source config is normalized", () => {
   assert.equal(config.huggingface.enabled, false);
   assert.equal(config["swe-bench"].enabled, false);
   assert.equal(config.huggingface.authRequired, false);
+});
+
+test("reference sources do not displace refreshable benchmark sources", () => {
+  const config = normalizeBenchmarkSourceConfig({
+    "vals-ai": { enabled: true },
+  });
+  assert.equal(config.huggingface.enabled, false);
+  assert.equal(config["vals-ai"].enabled, true);
+  assert.equal(config.openrouter.enabled, false);
+});
+
+test("Vals AI refreshes public benchmark values and other sources remain references", () => {
+  const vals = BENCHMARK_SOURCES.find((source) => source.id === "vals-ai");
+  const arena = BENCHMARK_SOURCES.find((source) => source.id === "lmarena");
+  const benchlm = BENCHMARK_SOURCES.find((source) => source.id === "benchlm");
+  assert.equal(vals.refreshable, true);
+  assert.equal(vals.docsUrl, "https://www.vals.ai/benchmarks");
+  assert.equal(arena.refreshable, false);
+  assert.equal(arena.docsUrl, "https://lmarena.ai/?leaderboard");
+  assert.equal(benchlm.refreshable, false);
+  assert.equal(benchlm.docsUrl, "https://benchlm.ai/");
+});
+
+test("Vals AI leaderboard HTML is normalized into ranked benchmark records", () => {
+  const html = `
+    <table>
+      <tr><td>1</td><td class="model">Claude Fable 5.2</td><td class="num">70.06%</td></tr>
+      <tr><td>2</td><td class="model">Claude Sonnet 5.5</td><td class="num">69.45%</td></tr>
+    </table>
+  `;
+  const items = normalizeValsLeaderboardHtml(html, {
+    id: "vals_index",
+    domain: "General",
+    taskType: "intelligence",
+  });
+  assert.equal(items.length, 2);
+  assert.equal(items[0].name, "Claude Fable 5.2");
+  assert.equal(items[0].rank, 1);
+  assert.equal(items[0].score, 70.06);
+  assert.equal(items[0].domain, "General");
+  assert.equal(items[0].source, "Vals AI");
 });
 
 test("routing history is normalized and summarized", () => {
@@ -144,6 +187,26 @@ test("Hugging Face cache entries without task metadata are labeled as mixed", ()
     ],
   });
   assert.equal(snapshot.items[0].taskType, "mixed: SWE-bench / GSM8K");
+});
+
+test("benchmark snapshots preserve domain and private eval provenance", () => {
+  const snapshot = normalizeBenchmarkSnapshot({
+    fetchedAt: "2026-12-06T00:00:00Z",
+    items: [
+      {
+        model_id: "gpt-private",
+        name: "GPT Private",
+        score: 97,
+        domain: "Code",
+        task_type: "engineering",
+        benchmark_id: "private:Code:complex",
+        source: "Private Eval",
+      },
+    ],
+  });
+  assert.equal(snapshot.items[0].domain, "Code");
+  assert.equal(snapshot.items[0].benchmarkId, "private:Code:complex");
+  assert.equal(snapshot.items[0].source, "Private Eval");
 });
 
 test("benchmark recommendations vary by difficulty and domain task type", () => {

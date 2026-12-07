@@ -17,6 +17,7 @@ const HUGGINGFACE_API_KEY_SECRET = "aro-mgmt.huggingFaceApiKey";
 const ARTIFICIAL_ANALYSIS_API_KEY_SECRET = "aro-mgmt.artificialAnalysisApiKey";
 const BENCHMARK_SOURCE_CONFIG_KEY = "aro-mgmt.benchmarkSources.v1";
 const ROUTING_HISTORY_KEY = "aro-mgmt.routingHistory.v1";
+const PRIVATE_EVAL_KEY = "aro-mgmt.privateEval.v1";
 
 function getAgentId(agentPath) {
   return path.basename(agentPath)
@@ -133,12 +134,22 @@ function normalizeBenchmarkSnapshot(value) {
       : "";
     const taskType = explicitTaskType
       || (source === "Hugging Face" ? "mixed: SWE-bench / GSM8K" : "");
+    const domain = typeof item.domain === "string"
+      ? item.domain.trim()
+      : "";
+    const benchmarkId = typeof item.benchmark_id === "string"
+      ? item.benchmark_id
+      : typeof item.benchmarkId === "string"
+        ? item.benchmarkId
+        : "";
     return {
       modelId: typeof modelId === "string" ? modelId : "",
       name: typeof name === "string" ? name : "",
       score: Number.isFinite(score) ? score : null,
       rank: Number.isFinite(Number(item.rank)) ? Number(item.rank) : null,
       taskType,
+      domain,
+      benchmarkId,
       source,
     };
   }).filter((item) => item.modelId || item.name);
@@ -149,19 +160,82 @@ function normalizeBenchmarkSnapshot(value) {
 }
 
 const BENCHMARK_SOURCES = [
-  { id: "openrouter", name: "OpenRouter", auth: "secret", refreshable: true },
-  { id: "artificial-analysis", name: "Artificial Analysis", auth: "secret", refreshable: true },
-  { id: "huggingface", name: "Hugging Face", auth: "optional-secret", refreshable: true },
-  { id: "swe-bench", name: "SWE-bench", auth: "none", refreshable: true },
+  {
+    id: "openrouter",
+    name: "OpenRouter",
+    auth: "secret",
+    refreshable: true,
+    keyUrl: "https://openrouter.ai/settings/keys",
+    docsUrl: "https://openrouter.ai/benchmarks",
+  },
+  {
+    id: "artificial-analysis",
+    name: "Artificial Analysis",
+    auth: "secret",
+    refreshable: true,
+    keyUrl: "https://artificialanalysis.ai/data-api/docs",
+    docsUrl: "https://artificialanalysis.ai/data-api/docs",
+  },
+  {
+    id: "huggingface",
+    name: "Hugging Face",
+    auth: "optional-secret",
+    refreshable: true,
+    keyUrl: "https://huggingface.co/settings/tokens",
+    docsUrl: "https://huggingface.co/docs/hub/security-tokens",
+  },
+  {
+    id: "swe-bench",
+    name: "SWE-bench",
+    auth: "none",
+    refreshable: true,
+    keyUrl: "",
+    docsUrl: "https://www.swebench.com/",
+  },
+  {
+    id: "vals-ai",
+    name: "Vals AI",
+    auth: "none",
+    refreshable: true,
+    keyUrl: "",
+    docsUrl: "https://www.vals.ai/benchmarks",
+  },
+  {
+    id: "lmarena",
+    name: "LMArena",
+    auth: "none",
+    refreshable: false,
+    keyUrl: "",
+    docsUrl: "https://lmarena.ai/?leaderboard",
+  },
+  {
+    id: "benchlm",
+    name: "BenchLM",
+    auth: "none",
+    refreshable: false,
+    keyUrl: "",
+    docsUrl: "https://benchlm.ai/",
+  },
 ];
 
 function normalizeBenchmarkSourceConfig(value) {
   const config = value && typeof value === "object" ? value : {};
   const normalized = {};
   let selectedSourceId = null;
+  const refreshableSources = BENCHMARK_SOURCES.filter((source) => source.refreshable);
+  const hasConfiguredSelection = refreshableSources.some(
+    (source) => config[source.id]?.enabled === true,
+  );
   for (const source of BENCHMARK_SOURCES) {
     const entry = config[source.id];
-    const enabled = entry?.enabled === true && selectedSourceId === null;
+    let enabled = false;
+    if (source.refreshable && !selectedSourceId) {
+      if (entry?.enabled === true) {
+        enabled = true;
+      } else if (!hasConfiguredSelection && source.id === "huggingface") {
+        enabled = true;
+      }
+    }
     if (enabled) selectedSourceId = source.id;
     normalized[source.id] = {
       enabled,
@@ -222,7 +296,10 @@ function benchmarkCandidates(snapshot, eligibleModels, taskType = "") {
           ),
         );
       })
-      .sort((left, right) => (right.score ?? -1) - (left.score ?? -1))[0];
+      .sort((left, right) => {
+        const priority = (item) => item.source === "Private Eval" ? 2 : item.source === "Artificial Analysis" ? 1 : 0;
+        return priority(right) - priority(left) || (right.score ?? -1) - (left.score ?? -1);
+      })[0];
     return {
       id: modelId,
       name: modelName,
@@ -237,6 +314,55 @@ function benchmarkCandidates(snapshot, eligibleModels, taskType = "") {
     || left.name.localeCompare(right.name),
   );
   return ranked;
+}
+
+function normalizeValsLeaderboardHtml(html, benchmark) {
+  const textFromHtml = (value) => String(value ?? "")
+    .replace(/<br\s*\/?>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&#39;/gi, "'")
+    .replace(/&quot;/gi, '"')
+    .replace(/\s+/g, " ")
+    .trim();
+  const items = [];
+  for (const rowMatch of String(html).matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)) {
+    const cells = [];
+    for (const cellMatch of rowMatch[1].matchAll(/<(?:td|th)\b[^>]*>([\s\S]*?)<\/(?:td|th)>/gi)) {
+      cells.push(textFromHtml(cellMatch[1]));
+    }
+    if (cells.length < 2) continue;
+    const rank = /^(\d+)$/.exec(cells[0]) ? Number(cells[0]) : null;
+    const modelIndex = rank !== null ? 1 : cells.findIndex((cell) =>
+      /accuracy details|model:|claude|gpt|gemini|qwen|mistral|deepseek|kimi|grok|llama/i.test(cell),
+    );
+    if (modelIndex < 0) continue;
+    const name = cells[modelIndex];
+    if (!name || /^(model|accuracy|rank)$/i.test(name)) continue;
+    let score = null;
+    for (const cell of cells) {
+      const percentage = /([-+]?\d+(?:\.\d+)?)\s*%/.exec(cell);
+      if (percentage) {
+        score = Number(percentage[1]);
+        break;
+      }
+    }
+    if (score === null) continue;
+    items.push({
+      model_id: name,
+      name,
+      score,
+      rank,
+      task_type: benchmark.taskType,
+      domain: benchmark.domain,
+      benchmark_id: benchmark.id,
+      source: "Vals AI",
+    });
+  }
+  return items;
 }
 
 function benchmarkTaskTypeForDomain(domain) {
@@ -459,6 +585,7 @@ module.exports = {
   ARTIFICIAL_ANALYSIS_API_KEY_SECRET,
   BENCHMARK_SOURCES,
   ROUTING_HISTORY_KEY,
+  PRIVATE_EVAL_KEY,
   DIFFICULTIES,
   getAgentId,
   getAgents,
@@ -476,6 +603,7 @@ module.exports = {
   benchmarkCandidates,
   benchmarkTaskTypeForDomain,
   benchmarkRecommendation,
+  normalizeValsLeaderboardHtml,
   normalizeBenchmarkSourceConfig,
   normalizeRoutingRecord,
   normalizeRoutingHistory,

@@ -165,8 +165,8 @@
         "displayName": "Refresh Aro benchmark data",
         "toolReferenceName": "aroRefreshBenchmarkData",
         "canBeReferencedInPrompt": true,
-        "userDescription": "Refresh the cached OpenRouter benchmark snapshot.",
-        "modelDescription": "Refresh cached benchmark data through OpenRouter if an API key is configured. It does not route prompts or send task content.",
+        "userDescription": "Refresh the cached benchmark snapshot from enabled sources.",
+        "modelDescription": "Refresh cached benchmark data through enabled benchmark sources. It does not route prompts or send task content.",
         "inputSchema": {
           "type": "object",
           "properties": {},
