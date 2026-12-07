@@ -3,6 +3,46 @@ const path = require("node:path");
 const os = require("node:os");
 
 const AGENT_EXTENSION_ID = "UtopikPrompt.aro-agents-for-copilot";
+const MANAGEMENT_EXTENSION_ID = "UtopikPrompt.aro-mgmt-for-copilot";
+const RENAMED_AGENT_IDS = {
+  CodeArchitectureExpert: "ArchitectureExpert",
+  CodeComfyUICustomNodeSpecialist: "ComfyUICustomNodeSpecialist",
+  CodeContextSchemaAuditor: "ContextSchemaAuditor",
+  CodeDatabaseORMGenerator: "DatabaseORMGenerator",
+  CodeDesignSystemSpecialist: "DesignSystemSpecialist",
+  CodeExpressSpecialist: "ExpressSpecialist",
+  CodeFastApiSpecialist: "FastApiSpecialist",
+  CodeFrameworkDiagnostician: "FrameworkDiagnostician",
+  CodeGeneralist: "Generalist",
+  CodeGraphQLTRPCAgent: "GraphQLTRPCAgent",
+  CodeMockupWireframeSpecialist: "MockupWireframeSpecialist",
+  CodeNextJsSpecialist: "NextJsSpecialist",
+  CodeProductModernizationExpert: "ProductModernizationExpert",
+  CodeQualityGuardrailReviewer: "QualityGuardrailReviewer",
+  CodeReactViteSpecialist: "ReactViteSpecialist",
+  CodeRebuildEngineer: "RebuildEngineer",
+  CodeSpringBootSpecialist: "SpringBootSpecialist",
+  GovArchitectureRecordsExpert: "ArchitectureRecordsExpert",
+  GovDocumentationSuiteGenerator: "DocumentationSuiteGenerator",
+  GovGithubAgent: "GithubAgent",
+  GovGitWorkflowAgent: "GitWorkflowAgent",
+  GovOfficeDocumentGenerator: "OfficeDocumentGenerator",
+  GovWebResearchAgent: "WebResearchAgent",
+  InfraAzureDevOpsAgent: "AzureDevOpsAgent",
+  InfraCIDiagnostics: "CIDiagnostics",
+  InfraCloudDeploymentAgent: "CloudDeploymentAgent",
+  InfraDevContainerSpecialist: "DevContainerSpecialist",
+  InfraIaCGenerator: "IaCGenerator",
+  InfraKubernetesEngineer: "KubernetesEngineer",
+  InfraLLMInferenceSpecialist: "LLMInferenceSpecialist",
+  InfraMCPServerGenerator: "MCPServerGenerator",
+  InfraMonorepoManager: "MonorepoManager",
+  InfraObservabilitySpecialist: "ObservabilitySpecialist",
+  InfraPerformanceProfiler: "PerformanceProfiler",
+  InfraReleaseManager: "ReleaseManager",
+  InfraSecurityAuthAgent: "SecurityAuthAgent",
+  InfraTestInfrastructureGenerator: "TestInfrastructureGenerator",
+};
 const DISABLED_AGENTS_KEY = "aro-mgmt.disabledAgents";
 const DISABLED_CONTEXT_PREFIX = "aroMgmt.agentDisabled.";
 const MODEL_POLICY_KEY = "aro-mgmt.modelPolicy.v1";
@@ -23,6 +63,23 @@ function getAgentId(agentPath) {
   return path.basename(agentPath)
     .replace(/\.agent\.md$/i, "")
     .replace(/\.md$/i, "");
+}
+
+function migrateAgentIds(agentIds) {
+  if (!Array.isArray(agentIds)) return [];
+  return [...new Set(agentIds.map((id) => RENAMED_AGENT_IDS[id] ?? id))];
+}
+
+function migrateAgentCatalog(catalog) {
+  if (!catalog || typeof catalog !== "object" || Array.isArray(catalog)) return catalog;
+  let migrated = catalog;
+  for (const [oldId, newId] of Object.entries(RENAMED_AGENT_IDS)) {
+    if (!Object.hasOwn(migrated, oldId)) continue;
+    if (migrated === catalog) migrated = { ...catalog };
+    if (!Object.hasOwn(migrated, newId)) migrated[newId] = migrated[oldId];
+    delete migrated[oldId];
+  }
+  return migrated;
 }
 
 function getDisabledContextKey(agentId) {
@@ -627,19 +684,18 @@ function adaptiveModelRecommendation({
     exactSamples: learned?.exactSamples ?? 0,
     pooledSamples: learned?.pooledSamples ?? 0,
     score: learned?.score ?? benchmark?.score ?? null,
-    candidates: candidateStats.sort((left, right) =>
-      {
-        const scoreGap = right.score - left.score;
-        if (Math.abs(scoreGap) <= 0.03
-          && Number.isFinite(left.inputCost)
-          && Number.isFinite(right.inputCost)
-          && left.inputCost !== right.inputCost) {
-          return left.inputCost - right.inputCost;
-        }
-        return scoreGap
-          || right.exactSamples - left.exactSamples
-          || left.name.localeCompare(right.name);
+    candidates: candidateStats.sort((left, right) => {
+      const scoreGap = right.score - left.score;
+      if (Math.abs(scoreGap) <= 0.03
+        && Number.isFinite(left.inputCost)
+        && Number.isFinite(right.inputCost)
+        && left.inputCost !== right.inputCost) {
+        return left.inputCost - right.inputCost;
       }
+      return scoreGap
+        || right.exactSamples - left.exactSamples
+        || left.name.localeCompare(right.name);
+    }
     ),
   };
 }
@@ -741,7 +797,7 @@ function groupAgentsByProvider(agents) {
     if (typeof agent.provider === "string" && agent.provider.trim()) {
       return agent.provider.trim();
     }
-    return "Aro";
+    return "Other";
   };
   const providerNames = [...new Set(agents.map(getProviderName))]
     .sort((left, right) => left.localeCompare(right));
@@ -753,32 +809,78 @@ function groupAgentsByProvider(agents) {
   }));
 }
 
+function getExtensionProviderName(extension, extensionId) {
+  const packageJSON = extension?.packageJSON;
+  const displayName = typeof packageJSON?.displayName === "string"
+    ? packageJSON.displayName.trim()
+    : "";
+  if (displayName) return displayName;
+
+  const name = typeof packageJSON?.name === "string"
+    ? packageJSON.name.trim()
+    : "";
+  if (name) return name;
+
+  return extensionId;
+}
+
 function getAgents(vscode, disabledAgentIds = []) {
-  const extension = vscode.extensions.getExtension(AGENT_EXTENSION_ID);
-  if (!extension) {
+  const knownSources = [
+    {
+      extensionId: MANAGEMENT_EXTENSION_ID,
+      providerName: "Aro Management for Copilot",
+      extension: vscode.extensions.getExtension(MANAGEMENT_EXTENSION_ID),
+    },
+    {
+      extensionId: AGENT_EXTENSION_ID,
+      providerName: "Aro Agents for Copilot",
+      extension: vscode.extensions.getExtension(AGENT_EXTENSION_ID),
+    },
+  ].filter((source) => source.extension);
+  const installedSources = (vscode.extensions.all ?? [])
+    .map((extension) => ({
+      extensionId: extension.id,
+      extension,
+    }))
+    .filter(({ extension }) => (
+      Array.isArray(extension?.packageJSON?.contributes?.chatAgents)
+      && extension.packageJSON.contributes.chatAgents.length > 0
+    ));
+  const sourcesById = new Map();
+  for (const source of [...knownSources, ...installedSources]) {
+    if (!source.extensionId || sourcesById.has(source.extensionId)) continue;
+    sourcesById.set(source.extensionId, source);
+  }
+  const sources = [...sourcesById.values()];
+  if (!sources.some((source) => source.extensionId === AGENT_EXTENSION_ID)) {
     throw new Error(`Required extension is not installed: ${AGENT_EXTENSION_ID}`);
   }
 
   const disabled = new Set(disabledAgentIds);
-  const contributions = extension.packageJSON?.contributes?.chatAgents ?? [];
   const agentsById = new Map();
 
-  for (const { path: agentPath } of contributions) {
-    const id = getAgentId(agentPath);
-    const filePath = path.join(extension.extensionPath, agentPath);
-    const source = fs.readFileSync(filePath, "utf8");
-    const name = getAgentDisplayName(parseAgentName(source, id), id);
-    agentsById.set(id, {
-      id,
-      name,
-      domain: getAgentDomain(id, source, name),
-      enabled: isAlwaysEnabled(id) || !disabled.has(id),
-      filePath,
-      source,
-      manageable: true,
-      provenance: "Aro extension",
-      runtimeStatus: "Configured",
-    });
+  for (const { extension, extensionId, providerName } of sources) {
+    const provider = providerName || getExtensionProviderName(extension, extensionId);
+    const contributions = extension.packageJSON?.contributes?.chatAgents ?? [];
+    for (const { path: agentPath } of contributions) {
+      const id = getAgentId(agentPath);
+      if (agentsById.has(id)) continue;
+      const filePath = path.join(extension.extensionPath, agentPath);
+      const source = fs.readFileSync(filePath, "utf8");
+      const name = getAgentDisplayName(parseAgentName(source, id), id);
+      agentsById.set(id, {
+        id,
+        name,
+        domain: getAgentDomain(id, source, name),
+        enabled: isAlwaysEnabled(id) || !disabled.has(id),
+        filePath,
+        source,
+        provider,
+        manageable: true,
+        provenance: `${provider} extension`,
+        runtimeStatus: "Configured",
+      });
+    }
   }
 
   const userAgentsDirectory = path.join(os.homedir(), ".copilot", "agents");
@@ -825,6 +927,8 @@ function getAgents(vscode, disabledAgentIds = []) {
 
 module.exports = {
   AGENT_EXTENSION_ID,
+  MANAGEMENT_EXTENSION_ID,
+  RENAMED_AGENT_IDS,
   DISABLED_AGENTS_KEY,
   MODEL_POLICY_KEY,
   WORKSPACE_MODEL_POLICY_KEY,
@@ -841,12 +945,15 @@ module.exports = {
   PRIVATE_EVAL_KEY,
   DIFFICULTIES,
   getAgentId,
+  migrateAgentIds,
+  migrateAgentCatalog,
   getAgents,
   getDisabledContextKey,
   getAgentDisplayName,
   getAgentDomain,
   groupAgentsByDomain,
   groupAgentsByProvider,
+  getExtensionProviderName,
   isAlwaysEnabled,
   normalizeModelCandidate,
   normalizeDifficultyMap,

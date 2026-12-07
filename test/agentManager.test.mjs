@@ -8,12 +8,17 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const {
   getAgentId,
+  migrateAgentIds,
+  migrateAgentCatalog,
+  AGENT_EXTENSION_ID,
+  MANAGEMENT_EXTENSION_ID,
   getAgentDisplayName,
   getAgents,
   getDisabledContextKey,
   getAgentDomain,
   groupAgentsByDomain,
   groupAgentsByProvider,
+  getExtensionProviderName,
   normalizeModelPolicy,
   resolveModelPolicy,
   normalizeBenchmarkSnapshot,
@@ -101,9 +106,9 @@ test("routing history is normalized and summarized", () => {
 });
 
 test("agent domain fallback uses no filename-prefix inference", () => {
-  assert.equal(getAgentDomain("CodeNextJsSpecialist"), "Miscellaneous");
-  assert.equal(getAgentDomain("InfraKubernetesEngineer"), "Miscellaneous");
-  assert.equal(getAgentDomain("GovGithubAgent"), "Miscellaneous");
+  assert.equal(getAgentDomain("NextJsSpecialist"), "Miscellaneous");
+  assert.equal(getAgentDomain("KubernetesEngineer"), "Miscellaneous");
+  assert.equal(getAgentDomain("GithubAgent"), "Miscellaneous");
   assert.equal(getAgentDomain("BusinessKnowledgeExpert"), "Miscellaneous");
   assert.equal(getAgentDomain("Aro"), "Orchestrator");
   assert.equal(
@@ -310,83 +315,165 @@ test("domain routing matrix supplies all complexity tiers", () => {
 });
 
 test("agent ids and names are derived from contributed agent files", () => {
-  assert.equal(getAgentId("./agents/CodeGeneralist.agent.md"), "CodeGeneralist");
+  assert.equal(getAgentId("./agents/Generalist.agent.md"), "Generalist");
   assert.equal(getAgentId("C:\\Users\\Steeve\\.copilot\\agents\\test.agent.md"), "test");
   assert.equal(getAgentId("C:\\Users\\Steeve\\.copilot\\agents\\test.md"), "test");
-  assert.equal(getAgentDisplayName("CodeGeneralist", "CodeGeneralist"), "CodeGeneralist");
-  assert.equal(getAgentDisplayName("Code Next.js Specialist", "CodeNextJsSpecialist"), "Code Next.js Specialist");
+  assert.equal(getAgentDisplayName("General Coding Specialist", "Generalist"), "General Coding Specialist");
+  assert.equal(getAgentDisplayName("Next.js Specialist", "NextJsSpecialist"), "Next.js Specialist");
   assert.equal(getAgentDisplayName("Aro", "Aro"), "Aro");
   assert.equal(
-    parseAgentName("---\nname: \"Code Generalist\"\n---\nInstructions", "fallback"),
-    "Code Generalist",
+    parseAgentName("---\nname: \"General Coding Specialist\"\n---\nInstructions", "fallback"),
+    "General Coding Specialist",
   );
   assert.equal(parseAgentName("No frontmatter", "fallback"), "fallback");
+});
+
+test("renamed agent ids migrate disabled state and catalog entries", () => {
+  assert.deepEqual(
+    migrateAgentIds(["CodeGeneralist", "InfraKubernetesEngineer", "CustomAgent"]),
+    ["Generalist", "KubernetesEngineer", "CustomAgent"],
+  );
+  assert.deepEqual(
+    migrateAgentIds(["CodeGeneralist", "Generalist"]),
+    ["Generalist"],
+  );
+  assert.deepEqual(
+    migrateAgentCatalog({
+      CodeGeneralist: { domain: "Code" },
+      Generalist: { domain: "Existing" },
+      InfraKubernetesEngineer: { domain: "Kubernetes" },
+    }),
+    {
+      Generalist: { domain: "Existing" },
+      KubernetesEngineer: { domain: "Kubernetes" },
+    },
+  );
 });
 
 test("agents are grouped by domain with Aro kept separate", () => {
   const agent = (id, name, domain) => ({ id, name, domain, enabled: true });
   const groups = groupAgentsByDomain([
     agent("Aro", "Aro", "Orchestrator"),
-    agent("CodeGeneralist", "Code Generalist", "Code"),
-    agent("InfraKubernetesEngineer", "Kubernetes Engineer", "Infra"),
+    agent("Generalist", "General Coding Specialist", "Software"),
+    agent("KubernetesEngineer", "Kubernetes Specialist", "Cloud Native"),
   ]);
 
   assert.deepEqual(groups.orchestrator.map((item) => item.id), ["Aro"]);
-  const code = groups.domains.find((group) => group.name === "Code");
-  const infra = groups.domains.find((group) => group.name === "Infra");
-  assert.deepEqual(code.members.map((item) => item.id), ["CodeGeneralist"]);
-  assert.deepEqual(infra.members.map((item) => item.id), ["InfraKubernetesEngineer"]);
+  const software = groups.domains.find((group) => group.name === "Software");
+  const cloudNative = groups.domains.find((group) => group.name === "Cloud Native");
+  assert.deepEqual(software.members.map((item) => item.id), ["Generalist"]);
+  assert.deepEqual(cloudNative.members.map((item) => item.id), ["KubernetesEngineer"]);
   assert.equal(groups.domains.some((group) => group.name === "Business"), false);
   assert.equal(getDisabledContextKey("Aro"), "aroMgmt.agentDisabled.Aro");
 });
 
 test("agents are grouped by provider with stable provider names", () => {
   const groups = groupAgentsByProvider([
-    { id: "Aro", name: "Aro", provider: "Aro" },
-    { id: "CodeGeneralist", name: "Code Generalist", provider: "Aro" },
+    { id: "Aro", name: "Aro", provider: "Aro Management for Copilot" },
+    { id: "Generalist", name: "General Coding Specialist", provider: "Aro Agents for Copilot" },
     { id: "WorkspaceAgent", name: "Workspace Agent", provenance: "Workspace agent" },
     { id: "UserAgent", name: "User Agent", provenance: "User agent" },
   ]);
 
-  assert.deepEqual(groups.map((group) => group.name), ["Aro", "User", "Workspace"]);
-  assert.deepEqual(groups[0].members.map((item) => item.id), ["Aro", "CodeGeneralist"]);
-  assert.deepEqual(groups[1].members.map((item) => item.id), ["UserAgent"]);
-  assert.deepEqual(groups[2].members.map((item) => item.id), ["WorkspaceAgent"]);
+  assert.deepEqual(groups.map((group) => group.name), [
+    "Aro Agents for Copilot",
+    "Aro Management for Copilot",
+    "User",
+    "Workspace",
+  ]);
+  assert.deepEqual(groups[0].members.map((item) => item.id), ["Generalist"]);
+  assert.deepEqual(groups[1].members.map((item) => item.id), ["Aro"]);
+  assert.deepEqual(groups[2].members.map((item) => item.id), ["UserAgent"]);
+  assert.deepEqual(groups[3].members.map((item) => item.id), ["WorkspaceAgent"]);
 });
 
-test("getAgents keeps Aro enabled and assigns domains", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aro-mgmt-"));
+test("extension provider names come from the plugin manifest", () => {
+  assert.equal(
+    getExtensionProviderName(
+      { packageJSON: { displayName: "Aro Agents for Copilot", name: "aro-agents-for-copilot" } },
+      "UtopikPrompt.aro-agents-for-copilot",
+    ),
+    "Aro Agents for Copilot",
+  );
+  assert.equal(
+    getExtensionProviderName(
+      { packageJSON: { name: "fallback-plugin-name" } },
+      "Example.fallback",
+    ),
+    "fallback-plugin-name",
+  );
+});
+
+test("getAgents combines Management agents with workers and keeps Aro enabled", () => {
+  const agentsDir = fs.mkdtempSync(path.join(os.tmpdir(), "aro-workers-"));
+  const managementDir = fs.mkdtempSync(path.join(os.tmpdir(), "aro-management-"));
+  const thirdPartyDir = fs.mkdtempSync(path.join(os.tmpdir(), "aro-third-party-"));
   try {
-    fs.mkdirSync(path.join(dir, "agents"));
-    fs.writeFileSync(path.join(dir, "agents", "Aro.agent.md"), "---\nname: Aro\n---\n");
+    fs.mkdirSync(path.join(agentsDir, "agents"));
+    fs.mkdirSync(path.join(managementDir, "agents"));
+    fs.mkdirSync(path.join(thirdPartyDir, "agents"));
+    fs.writeFileSync(path.join(managementDir, "agents", "Aro.agent.md"), "---\nname: Aro\n---\n");
+    fs.writeFileSync(path.join(managementDir, "agents", "AroJudge.agent.md"), "---\nname: AroJudge\n---\n");
     fs.writeFileSync(
-      path.join(dir, "agents", "CodeGeneralist.agent.md"),
+      path.join(agentsDir, "agents", "Generalist.agent.md"),
       "---\nname: Code Generalist\n---\n",
     );
+    fs.writeFileSync(
+      path.join(thirdPartyDir, "agents", "ThirdParty.agent.md"),
+      "---\nname: Third Party Specialist\n---\n",
+    );
+    const makeExtension = (extensionPath, chatAgents, displayName) => ({
+      extensionPath,
+      packageJSON: { displayName, contributes: { chatAgents } },
+    });
     const vscode = {
       extensions: {
-        getExtension: () => ({
-          extensionPath: dir,
-          packageJSON: {
-            contributes: {
-              chatAgents: [
-                { path: "./agents/Aro.agent.md" },
-                { path: "./agents/CodeGeneralist.agent.md" },
-              ],
+        all: [
+          {
+            id: "Example.third-party-plugin",
+            extensionPath: thirdPartyDir,
+            packageJSON: {
+              displayName: "Third Party Plugin",
+              contributes: {
+                chatAgents: [{ path: "./agents/ThirdParty.agent.md" }],
+              },
             },
           },
-        }),
+        ],
+        getExtension(id) {
+          if (id === MANAGEMENT_EXTENSION_ID) {
+            return makeExtension(managementDir, [
+              { path: "./agents/Aro.agent.md" },
+              { path: "./agents/AroJudge.agent.md" },
+            ], "Aro Management for Copilot");
+          }
+          if (id === AGENT_EXTENSION_ID) {
+            return makeExtension(agentsDir, [
+              { path: "./agents/Generalist.agent.md" },
+            ], "Aro Agents for Copilot");
+          }
+          return undefined;
+        },
       },
     };
 
-    const agents = getAgents(vscode, ["Aro", "CodeGeneralist"]);
+    const agents = getAgents(vscode, ["Aro", "AroJudge", "Generalist"]);
     const aro = agents.find((agent) => agent.id === "Aro");
-    const code = agents.find((agent) => agent.id === "CodeGeneralist");
+    const judge = agents.find((agent) => agent.id === "AroJudge");
+    const worker = agents.find((agent) => agent.id === "Generalist");
+    const thirdParty = agents.find((agent) => agent.id === "ThirdParty");
     assert.equal(aro.enabled, true);
     assert.equal(aro.domain, "Orchestrator");
-    assert.equal(code.enabled, false);
-    assert.equal(code.domain, "Miscellaneous");
+    assert.equal(aro.provider, "Aro Management for Copilot");
+    assert.equal(judge.enabled, false);
+    assert.equal(judge.domain, "Orchestrator");
+    assert.equal(worker.enabled, false);
+    assert.equal(worker.domain, "Miscellaneous");
+    assert.equal(worker.provider, "Aro Agents for Copilot");
+    assert.equal(thirdParty.provider, "Third Party Plugin");
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(agentsDir, { recursive: true, force: true });
+    fs.rmSync(managementDir, { recursive: true, force: true });
+    fs.rmSync(thirdPartyDir, { recursive: true, force: true });
   }
 });

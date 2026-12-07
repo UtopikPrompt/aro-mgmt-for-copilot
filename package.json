@@ -2,7 +2,7 @@
   "name": "aro-mgmt-for-copilot",
   "displayName": "Aro Management for Copilot",
   "description": "Management workflows for the Aro Copilot agent ecosystem.",
-  "version": "0.0.0",
+  "version": "0.0.2",
   "publisher": "UtopikPrompt",
   "engines": {
     "vscode": "^1.111.0"
@@ -52,6 +52,15 @@
     "package": "vsce package"
   },
   "contributes": {
+    "chatAgents": [
+      {
+        "path": "./agents/Aro.agent.md"
+      },
+      {
+        "path": "./agents/AroJudge.agent.md",
+        "when": "!aroMgmt.agentDisabled.AroJudge"
+      }
+    ],
     "commands": [
       {
         "command": "aro-mgmt.openDiagnostics",
@@ -118,22 +127,50 @@
           "properties": {
             "difficulty": {
               "type": "string",
-              "enum": ["easy", "standard", "complex"]
+              "enum": [
+                "easy",
+                "standard",
+                "complex"
+              ]
             },
-            "domain": { "type": "string" },
-            "agentId": { "type": "string" },
-            "workerName": { "type": "string" },
-            "judgeVerdict": { "type": "string" },
+            "domain": {
+              "type": "string"
+            },
+            "agentId": {
+              "type": "string"
+            },
+            "workerName": {
+              "type": "string"
+            },
+            "judgeVerdict": {
+              "type": "string"
+            },
             "outcome": {
               "type": "string",
-              "enum": ["approved", "needs_revision", "rejected", "needs_input"]
+              "enum": [
+                "approved",
+                "needs_revision",
+                "rejected",
+                "needs_input"
+              ]
             },
-            "requestedModelId": { "type": "string" },
-            "requestedModelVerifiedId": { "type": "string" },
-            "resolvedModelId": { "type": "string" },
-            "resolvedModelVerified": { "type": "boolean" }
+            "requestedModelId": {
+              "type": "string"
+            },
+            "requestedModelVerifiedId": {
+              "type": "string"
+            },
+            "resolvedModelId": {
+              "type": "string"
+            },
+            "resolvedModelVerified": {
+              "type": "boolean"
+            }
           },
-          "required": ["difficulty", "outcome"],
+          "required": [
+            "difficulty",
+            "outcome"
+          ],
           "additionalProperties": false
         }
       },
@@ -149,22 +186,48 @@
           "properties": {
             "activity": {
               "type": "string",
-              "enum": ["implement", "analyze", "review", "document", "operate"]
+              "enum": [
+                "implement",
+                "analyze",
+                "review",
+                "document",
+                "operate"
+              ]
             },
             "difficulty": {
               "type": "string",
-              "enum": ["easy", "standard", "complex"]
+              "enum": [
+                "easy",
+                "standard",
+                "complex"
+              ]
             },
             "taskType": {
               "type": "string",
-              "enum": ["intelligence", "engineering", "finance-and-accounting", "strategy-and-ops", "legal", "healthcare-and-medical", "economics", "cyber", "multilingual", "decision", "search"]
+              "enum": [
+                "intelligence",
+                "engineering",
+                "finance-and-accounting",
+                "strategy-and-ops",
+                "legal",
+                "healthcare-and-medical",
+                "economics",
+                "cyber",
+                "multilingual",
+                "decision",
+                "search"
+              ]
             },
             "eligibleModelIds": {
               "type": "array",
-              "items": { "type": "string" }
+              "items": {
+                "type": "string"
+              }
             }
           },
-          "required": ["difficulty"],
+          "required": [
+            "difficulty"
+          ],
           "additionalProperties": false
         }
       },
@@ -209,17 +272,30 @@
               "items": {
                 "type": "object",
                 "properties": {
-                  "id": { "type": "string" },
-                  "domain": { "type": "string" },
-                  "description": { "type": "string" },
-                  "source": { "type": "string" }
+                  "id": {
+                    "type": "string"
+                  },
+                  "domain": {
+                    "type": "string"
+                  },
+                  "description": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "string"
+                  }
                 },
-                "required": ["id", "domain"],
+                "required": [
+                  "id",
+                  "domain"
+                ],
                 "additionalProperties": false
               }
             }
           },
-          "required": ["entries"],
+          "required": [
+            "entries"
+          ],
           "additionalProperties": false
         }
       },
@@ -239,10 +315,16 @@
             },
             "difficulty": {
               "type": "string",
-              "enum": ["easy", "standard", "complex"]
+              "enum": [
+                "easy",
+                "standard",
+                "complex"
+              ]
             }
           },
-          "required": ["difficulty"],
+          "required": [
+            "difficulty"
+          ],
           "additionalProperties": false
         }
       }

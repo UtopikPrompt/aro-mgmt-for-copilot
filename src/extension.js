@@ -3,6 +3,9 @@ const fs = require("node:fs");
 const { collectDiagnostics } = require("./diagnostics");
 const {
   AGENT_EXTENSION_ID,
+  MANAGEMENT_EXTENSION_ID,
+  migrateAgentIds,
+  migrateAgentCatalog,
   DISABLED_AGENTS_KEY,
   getAgentId,
   getAgents,
@@ -55,14 +58,27 @@ async function activate(context) {
     "swe-bench": true,
   };
   const agentExtension = vscode.extensions.getExtension(AGENT_EXTENSION_ID);
-  const disabledAgents = context.globalState.get(DISABLED_AGENTS_KEY, []);
+  const managementExtension = vscode.extensions.getExtension(MANAGEMENT_EXTENSION_ID);
+  const storedDisabledAgents = context.globalState.get(DISABLED_AGENTS_KEY, []);
+  const disabledAgents = migrateAgentIds(storedDisabledAgents);
+  if (JSON.stringify(disabledAgents) !== JSON.stringify(storedDisabledAgents)) {
+    await context.globalState.update(DISABLED_AGENTS_KEY, disabledAgents);
+  }
+  const storedAgentCatalog = context.globalState.get(AGENT_CATALOG_KEY, {});
+  const migratedAgentCatalog = migrateAgentCatalog(storedAgentCatalog);
+  if (migratedAgentCatalog !== storedAgentCatalog) {
+    await context.globalState.update(AGENT_CATALOG_KEY, migratedAgentCatalog);
+  }
 
   if (agentExtension) {
     let agents = [];
     try {
       agents = applyAgentCatalog(getAgents(vscode, disabledAgents));
     } catch {
-      agents = (agentExtension.packageJSON?.contributes?.chatAgents ?? []).map((agent) => ({
+      agents = [
+        ...(managementExtension?.packageJSON?.contributes?.chatAgents ?? []),
+        ...(agentExtension?.packageJSON?.contributes?.chatAgents ?? []),
+      ].map((agent) => ({
         id: getAgentId(agent.path),
       }));
     }
@@ -293,10 +309,10 @@ async function activate(context) {
     const picked = await vscode.window.showQuickPick([
       ...(source.keyUrl
         ? [{
-            label: "Get or manage API key",
-            description: source.keyUrl,
-            value: "open-key-page",
-          }]
+          label: "Get or manage API key",
+          description: source.keyUrl,
+          value: "open-key-page",
+        }]
         : []),
       {
         label: "Configure API key",
@@ -575,8 +591,8 @@ async function activate(context) {
           const eligibleModels = await vscode.lm.selectChatModels();
           const limited = Array.isArray(input.eligibleModelIds)
             ? eligibleModels.filter((model) =>
-                input.eligibleModelIds.includes(model.id),
-              )
+              input.eligibleModelIds.includes(model.id),
+            )
             : eligibleModels;
           const candidates = benchmarkCandidates(
             getBenchmarkCache(),
@@ -629,14 +645,12 @@ async function activate(context) {
       const entry = catalog[agent.id];
       const provider = agent.manageable === false
         ? (agent.provenance === "Workspace agent" ? "Workspace" : "User")
-        : (typeof entry?.source === "string" && entry.source.trim()
-          ? entry.source.trim()
-          : "Aro");
+        : agent.provider || "Other";
       if (!entry || typeof entry.domain !== "string" || !entry.domain.trim()) {
         return {
           ...agent,
-          domain: agent.domain || "Miscellaneous",
           provider,
+          domain: agent.domain || "Miscellaneous",
         };
       }
       return {
@@ -917,7 +931,7 @@ async function activate(context) {
         .sort((left, right) =>
           (right.score ?? -1) - (left.score ?? -1)
           || (left.rank ?? Number.MAX_SAFE_INTEGER)
-            - (right.rank ?? Number.MAX_SAFE_INTEGER)
+          - (right.rank ?? Number.MAX_SAFE_INTEGER)
           || (left.name || left.modelId).localeCompare(right.name || right.modelId),
         )
         .map((item) => `
@@ -1913,10 +1927,10 @@ async function activate(context) {
           : "No learned override";
         const policySource = selected
           ? (activeTargetType === "domain"
-              ? "Domain assignment"
-              : activeTargetType === "workspace"
-                ? "Workspace assignment"
-                : "System assignment")
+            ? "Domain assignment"
+            : activeTargetType === "workspace"
+              ? "Workspace assignment"
+              : "System assignment")
           : resolved.source === "domain"
             ? "Inherited domain assignment"
             : resolved.source === "workspace"
@@ -1938,11 +1952,11 @@ async function activate(context) {
               ${options}
             </select>
             ${initialRecommendation
-              ? `<div class="difficulty-detail"><strong>Initial recommendation</strong><span>${escapeHtml(initialRecommendation.name ?? initialRecommendation.id)}</span><span>Input cost: ${escapeHtml(initialInputCost === null ? "Unknown" : `$${initialInputCost.toFixed(2)} / 1M`)}</span></div>`
-              : ""}
+            ? `<div class="difficulty-detail"><strong>Initial recommendation</strong><span>${escapeHtml(initialRecommendation.name ?? initialRecommendation.id)}</span><span>Input cost: ${escapeHtml(initialInputCost === null ? "Unknown" : `$${initialInputCost.toFixed(2)} / 1M`)}</span></div>`
+            : ""}
             ${adaptive.mode === "learned" && recommended
-              ? `<div class="difficulty-detail learned"><strong>Adaptive override</strong><span>${escapeHtml(recommended.name ?? recommended.id)}</span><span>${adaptive.exactSamples} exact · ${adaptive.pooledSamples} pooled · score ${Number.isFinite(adaptive.score) ? adaptive.score.toFixed(3) : "N/A"}</span></div>`
-              : `<div class="difficulty-detail"><strong>Learning evidence</strong><span>${approved} approved · ${rejected} rejected · ${needsRevision} needs revision</span><span>No adaptive override until sufficient exact outcomes</span></div>`}
+            ? `<div class="difficulty-detail learned"><strong>Adaptive override</strong><span>${escapeHtml(recommended.name ?? recommended.id)}</span><span>${adaptive.exactSamples} exact · ${adaptive.pooledSamples} pooled · score ${Number.isFinite(adaptive.score) ? adaptive.score.toFixed(3) : "N/A"}</span></div>`
+            : `<div class="difficulty-detail"><strong>Learning evidence</strong><span>${approved} approved · ${rejected} rejected · ${needsRevision} needs revision</span><span>No adaptive override until sufficient exact outcomes</span></div>`}
           </label>`;
       }).join("");
 
@@ -2644,19 +2658,14 @@ async function activate(context) {
           };
           return learning;
         })(),
-        statusNode(
-          "Learning records",
-          `${routingHistory.filter((record) => record.requestedModelId).length} model outcomes · ${routingHistory.filter((record) => record.requestedModelVerifiedId).length} resolved models`,
-          "graph",
-        ),
         ...recentRouting,
       ]);
 
-      const modelPolicy = new vscode.TreeItem(
+      const modelPolicy = statusNode(
         "Model Policy",
-        vscode.TreeItemCollapsibleState.None,
+        "",
+        "settings-gear",
       );
-      modelPolicy.iconPath = new vscode.ThemeIcon("settings-gear");
       modelPolicy.command = {
         command: "aro-mgmt.openModelSettings",
         title: "Open Model Settings",
@@ -2681,14 +2690,13 @@ async function activate(context) {
             };
             return settings;
           })(),
+          modelPolicy,
           ...groupAgentsByProvider(agents).map((provider) => {
-            const providerIcon = provider.name === "Aro"
-              ? "extensions"
-              : provider.name === "Workspace"
-                ? "folder"
-                : provider.name === "User"
-                  ? "account"
-                  : "plug";
+            const providerIcon = provider.name === "Workspace"
+              ? "folder"
+              : provider.name === "User"
+                ? "account"
+                : "extensions";
             const providerNode = sectionNode(
               provider.name,
               providerIcon,
@@ -2706,7 +2714,7 @@ async function activate(context) {
       );
       agentCatalog.contextValue = "agentCatalog";
 
-      return [overview, routingHealth, modelPolicy, agentCatalog];
+      return [overview, agentCatalog, routingHealth];
     },
   };
 
@@ -2852,6 +2860,6 @@ async function activate(context) {
   );
 }
 
-function deactivate() {}
+function deactivate() { }
 
 module.exports = { activate, deactivate };

@@ -24,7 +24,23 @@ const requiredTools = [
   "aroRefreshBenchmarkData",
   "aroRecordRoutingOutcome",
 ];
+const requiredAgents = [
+  { path: "./agents/Aro.agent.md", when: undefined },
+  { path: "./agents/AroJudge.agent.md", when: "!aroMgmt.agentDisabled.AroJudge" },
+];
 const tools = manifest.contributes?.languageModelTools ?? [];
+const agents = manifest.contributes?.chatAgents ?? [];
+for (const expected of requiredAgents) {
+  const actual = agents.find((agent) => agent.path === expected.path);
+  if (!actual) {
+    console.error(`Missing chat agent contribution: ${expected.path}`);
+    process.exit(1);
+  }
+  if (actual.when !== expected.when) {
+    console.error(`Unexpected enablement condition for ${expected.path}`);
+    process.exit(1);
+  }
+}
 for (const tool of requiredTools) {
   if (!tools.some((entry) => entry.name === tool)) {
     console.error(`Missing language model tool: ${tool}`);
@@ -67,6 +83,8 @@ for (const path of [
   "src/extension.js",
   "src/diagnostics.js",
   "src/agentManager.js",
+  "agents/Aro.agent.md",
+  "agents/AroJudge.agent.md",
   "resources/aro-management.svg",
 ]) {
   if (path === "main") {
@@ -76,6 +94,18 @@ for (const path of [
     }
   } else if (!fs.existsSync(path)) {
     console.error(`Missing runtime file: ${path}`);
+    process.exit(1);
+  }
+}
+
+const launch = JSON.parse(fs.readFileSync(".vscode/launch.json", "utf8"));
+const legacyExtension = "UtopikPrompt.agent-roster-for-copilot-chat";
+for (const configuration of launch.configurations ?? []) {
+  if (
+    configuration.type !== "extensionHost"
+    || !configuration.args?.includes(`--disable-extension=${legacyExtension}`)
+  ) {
+    console.error(`Extension Host launch configuration must disable ${legacyExtension}.`);
     process.exit(1);
   }
 }

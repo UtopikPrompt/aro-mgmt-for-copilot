@@ -19,7 +19,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - run: npm install --ignore-scripts --no-audit --no-fund
+          cache: npm
+      - run: npm ci
       - name: Set version from release tag
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
@@ -32,6 +33,11 @@ jobs:
           npm version "$version" --no-git-tag-version
       - run: npm run vscode:prepublish
       - name: Publish to VS Code Marketplace
-        run: npx --yes @vscode/vsce publish
+        run: |
+          if [[ "${{ github.event.release.prerelease }}" == "true" ]]; then
+            npx --yes @vscode/vsce publish --pre-release
+          else
+            npx --yes @vscode/vsce publish
+          fi
         env:
           VSCE_PAT: ${{ secrets.VSCE_PAT }}
