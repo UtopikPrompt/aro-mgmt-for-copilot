@@ -60,7 +60,7 @@ const ROUTING_HISTORY_KEY = "aro-mgmt.routingHistory.v1";
 const PRIVATE_EVAL_KEY = "aro-mgmt.privateEval.v1";
 
 function getAgentId(agentPath) {
-  return path.basename(agentPath)
+  return path.basename(agentPath.replace(/\\/g, "/"))
     .replace(/\.agent\.md$/i, "")
     .replace(/\.md$/i, "");
 }
