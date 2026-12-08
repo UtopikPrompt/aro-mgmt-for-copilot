@@ -23,19 +23,16 @@
     "onLanguageModelTool:aroGetModelPolicy",
     "onLanguageModelTool:aroGetAgentCatalog",
     "onLanguageModelTool:aroUpdateAgentCatalog",
-    "onLanguageModelTool:aroGetModelRecommendation",
-    "onLanguageModelTool:aroRefreshBenchmarkData",
     "onLanguageModelTool:aroRecordRoutingOutcome",
+    "onLanguageModelTool:aroRecordUserFeedback",
     "onCommand:aro-mgmt.openDiagnostics",
     "onCommand:aro-mgmt.runHealthCheck",
     "onCommand:aro-mgmt.copyDiagnostics",
     "onCommand:aro-mgmt.openModelSettings",
+    "onCommand:aro-mgmt.openModelCapabilities",
     "onCommand:aro-mgmt.openAgentCatalog",
-    "onCommand:aro-mgmt.openBenchmarkCache",
-    "onCommand:aro-mgmt.openModelLearning",
-    "onCommand:aro-mgmt.configureOpenRouterApiKey",
-    "onCommand:aro-mgmt.refreshBenchmarks",
-    "onCommand:aro-mgmt.configureBenchmarkSource"
+    "onCommand:aro-mgmt.openRoutingHealth",
+    "onCommand:aro-mgmt.openModelLearning"
   ],
   "extensionDependencies": [
     "UtopikPrompt.aro-agents-for-copilot",
@@ -81,8 +78,13 @@
       },
       {
         "command": "aro-mgmt.openModelSettings",
-        "title": "Aro Management: Open Model Settings",
+        "title": "Aro Management: Open Routing Matrix",
         "icon": "$(gear)"
+      },
+      {
+        "command": "aro-mgmt.openModelCapabilities",
+        "title": "Aro Management: Open Model Capabilities",
+        "icon": "$(symbol-property)"
       },
       {
         "command": "aro-mgmt.openAgentCatalog",
@@ -90,28 +92,14 @@
         "icon": "$(organization)"
       },
       {
-        "command": "aro-mgmt.openBenchmarkCache",
-        "title": "Aro Management: Open Benchmark Cache",
-        "icon": "$(database)"
+        "command": "aro-mgmt.openRoutingHealth",
+        "title": "Aro Management: Open Routing Health",
+        "icon": "$(pulse)"
       },
       {
         "command": "aro-mgmt.openModelLearning",
         "title": "Aro Management: Open Model Learning",
         "icon": "$(graph)"
-      },
-      {
-        "command": "aro-mgmt.configureOpenRouterApiKey",
-        "title": "Aro Management: Configure OpenRouter Benchmark API Key"
-      },
-      {
-        "command": "aro-mgmt.refreshBenchmarks",
-        "title": "Aro Management: Refresh Benchmark Cache",
-        "icon": "$(refresh)"
-      },
-      {
-        "command": "aro-mgmt.configureBenchmarkSource",
-        "title": "Aro Management: Configure Benchmark Source",
-        "icon": "$(gear)"
       }
     ],
     "languageModelTools": [
@@ -175,72 +163,53 @@
         }
       },
       {
-        "name": "aroGetModelRecommendation",
-        "displayName": "Read Aro model recommendations",
-        "toolReferenceName": "aroGetModelRecommendation",
+        "name": "aroRecordUserFeedback",
+        "displayName": "Record optional Aro feedback",
+        "toolReferenceName": "aroRecordUserFeedback",
         "canBeReferencedInPrompt": true,
-        "userDescription": "Read cached benchmark rankings and eligible Copilot model candidates.",
-        "modelDescription": "Read cached benchmark candidates for an activity and difficulty, filtered to eligible Copilot chat models. It uses cached evidence only and does not send prompts or prove runtime model resolution.",
+        "userDescription": "Record optional user-reported feedback after the user opts in.",
+        "modelDescription": "Store user-reported context for review only, separate from routing outcomes. Invoke only after explicit user opt-in. Do not infer the category, runtime-resolved model, domain, or difficulty: ask the user to confirm/correct each attribution or mark it unknown. Never store prompt/output content or a free-text note. Reports do not change Auto selection or become rejected/needs_revision outcomes.",
         "inputSchema": {
           "type": "object",
           "properties": {
-            "activity": {
+            "category": {
               "type": "string",
-              "enum": [
-                "implement",
-                "analyze",
-                "review",
-                "document",
-                "operate"
-              ]
+              "enum": ["model_answer", "agent_prompt", "tool", "process", "not_sure"]
+            },
+            "modelId": {
+              "type": "string",
+              "maxLength": 300
+            },
+            "modelAttribution": {
+              "type": "string",
+              "enum": ["confirmed", "corrected", "unknown"]
+            },
+            "domain": {
+              "type": "string",
+              "maxLength": 300
+            },
+            "domainAttribution": {
+              "type": "string",
+              "enum": ["confirmed", "corrected", "unknown"]
             },
             "difficulty": {
               "type": "string",
-              "enum": [
-                "easy",
-                "standard",
-                "complex"
-              ]
+              "enum": ["easy", "standard", "complex", "unknown"]
             },
-            "taskType": {
+            "difficultyAttribution": {
               "type": "string",
-              "enum": [
-                "intelligence",
-                "engineering",
-                "finance-and-accounting",
-                "strategy-and-ops",
-                "legal",
-                "healthcare-and-medical",
-                "economics",
-                "cyber",
-                "multilingual",
-                "decision",
-                "search"
-              ]
-            },
-            "eligibleModelIds": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              }
+              "enum": ["confirmed", "corrected", "unknown"]
             }
           },
           "required": [
-            "difficulty"
+            "category",
+            "modelId",
+            "modelAttribution",
+            "domain",
+            "domainAttribution",
+            "difficulty",
+            "difficultyAttribution"
           ],
-          "additionalProperties": false
-        }
-      },
-      {
-        "name": "aroRefreshBenchmarkData",
-        "displayName": "Refresh Aro benchmark data",
-        "toolReferenceName": "aroRefreshBenchmarkData",
-        "canBeReferencedInPrompt": true,
-        "userDescription": "Refresh the cached benchmark snapshot from enabled sources.",
-        "modelDescription": "Refresh cached benchmark data through enabled benchmark sources. It does not route prompts or send task content.",
-        "inputSchema": {
-          "type": "object",
-          "properties": {},
           "additionalProperties": false
         }
       },
@@ -304,8 +273,8 @@
         "displayName": "Read Aro model policy",
         "toolReferenceName": "aroGetModelPolicy",
         "canBeReferencedInPrompt": true,
-        "userDescription": "Read the resolved domain or system model policy.",
-        "modelDescription": "Read the resolved model policy for a domain and difficulty. Resolution is domain default, then workspace default, then system default. Returns the exact configured model ID and vendor when eligible in the current chat-model inventory. It does not change agent frontmatter or bypass routing.",
+        "userDescription": "Read the resolved Global or Workspace model policy for a domain and difficulty.",
+        "modelDescription": "Read the resolved model policy for a domain and difficulty. A matching Workspace assignment takes priority over Global; unset Workspace assignments inherit Global. All detected models are Enabled by default; only explicitly disabled models are unavailable, and Workspace can disable additional models but cannot re-enable models disabled Globally. In Auto mode, enabled models must also have an explicit matching Model Capabilities declaration, then verified learning is applied within that candidate set; no declaration means unknown and produces no automatic recommendation. A disabled explicit choice returns no model and is never substituted. Returns the exact model ID and vendor when enabled in the current chat-model inventory. Runtime resolution is not verified, and this tool does not change agent frontmatter or bypass routing.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -335,16 +304,6 @@
           "command": "aro-mgmt.showAgentContent",
           "when": "view == aro-mgmt.agentManagement && viewItem == agent",
           "group": "inline"
-        },
-        {
-          "command": "aro-mgmt.refreshBenchmarks",
-          "when": "view == aro-mgmt.agentManagement && viewItem == benchmarks",
-          "group": "inline"
-        },
-        {
-          "command": "aro-mgmt.configureBenchmarkSource",
-          "when": "view == aro-mgmt.agentManagement && viewItem == benchmarkSource",
-          "group": "inline"
         }
       ],
       "commandPalette": [
@@ -367,7 +326,7 @@
       "aro-mgmt": [
         {
           "id": "aro-mgmt.agentManagement",
-          "name": "Agents"
+          "name": "Management"
         }
       ]
     }
