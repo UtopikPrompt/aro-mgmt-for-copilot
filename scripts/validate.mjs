@@ -19,6 +19,7 @@ const requiredTools = [
   "aroGetAgentCatalog",
   "aroUpdateAgentCatalog",
   "aroRecordRoutingOutcome",
+  "aroRecordUserFeedback",
 ];
 const requiredAgents = [
   { path: "./agents/Aro.agent.md", when: undefined },
@@ -26,6 +27,35 @@ const requiredAgents = [
 ];
 const tools = manifest.contributes?.languageModelTools ?? [];
 const agents = manifest.contributes?.chatAgents ?? [];
+const feedbackTool = tools.find((entry) => entry.name === "aroRecordUserFeedback");
+const feedbackProperties = feedbackTool?.inputSchema?.properties ?? {};
+const feedbackFields = [
+  "category",
+  "modelId",
+  "modelAttribution",
+  "domain",
+  "domainAttribution",
+  "difficulty",
+  "difficultyAttribution",
+];
+if (
+  feedbackTool?.inputSchema?.additionalProperties !== false
+  || feedbackFields.some((field) => !Object.hasOwn(feedbackProperties, field))
+  || feedbackFields.length !== Object.keys(feedbackProperties).length
+  || feedbackFields.some((field) => !feedbackTool.inputSchema.required?.includes(field))
+  || feedbackTool.inputSchema.required?.length !== feedbackFields.length
+  || JSON.stringify(feedbackProperties.category.enum)
+    !== JSON.stringify(["model_answer", "agent_prompt", "tool", "process", "not_sure"])
+  || JSON.stringify(feedbackProperties.difficulty.enum)
+    !== JSON.stringify(["easy", "standard", "complex", "unknown"])
+  || ["modelAttribution", "domainAttribution", "difficultyAttribution"].some(
+    (field) => JSON.stringify(feedbackProperties[field].enum)
+      !== JSON.stringify(["confirmed", "corrected", "unknown"]),
+  )
+) {
+  console.error("Invalid structured user-feedback tool schema.");
+  process.exit(1);
+}
 for (const expected of requiredAgents) {
   const actual = agents.find((agent) => agent.path === expected.path);
   if (!actual) {
@@ -56,9 +86,14 @@ for (const command of requiredCommands) {
   }
 }
 
-if (!manifest.activationEvents?.includes("onCommand:aro-mgmt.openRoutingHealth")) {
-  console.error("Missing Routing Health command activation event.");
-  process.exit(1);
+for (const activationEvent of [
+  "onCommand:aro-mgmt.openRoutingHealth",
+  "onLanguageModelTool:aroRecordUserFeedback",
+]) {
+  if (!manifest.activationEvents?.includes(activationEvent)) {
+    console.error(`Missing activation event: ${activationEvent}`);
+    process.exit(1);
+  }
 }
 
 if (

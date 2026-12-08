@@ -1,4 +1,5 @@
 const vscode = require("vscode");
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { collectDiagnostics } = require("./diagnostics");
@@ -24,11 +25,14 @@ const {
   MODEL_POLICY_DOMAINS,
   defaultModelCapabilities,
   ROUTING_HISTORY_KEY,
+  USER_FEEDBACK_KEY,
+  normalizeUserFeedbackHistory,
+  normalizeUserFeedbackRecord,
   normalizeModelPolicy,
   normalizeWorkspaceModelPolicy,
-  isModelAllowed,
+  isModelEnabled,
   groupModelsByProvider,
-  effectiveAllowedModels,
+  effectiveDisabledModels,
   resolveEffectiveEligibleModels,
   normalizeDifficultyMap,
   normalizeModelCapabilities,
@@ -217,7 +221,7 @@ async function activate(context) {
     return {
       domains: globalPolicy.domains,
       mode: globalModes.system ?? "auto",
-      allowedModels: globalPolicy.allowedModels,
+      disabledModels: globalPolicy.disabledModels,
       workspacePolicy: workspaceDocument && workspaceKey
         ? normalizeWorkspaceModelPolicy(workspaceDocument)
         : null,
@@ -414,7 +418,7 @@ async function activate(context) {
   }
 
   function registerRoutingTools() {
-    return vscode.lm.registerTool("aroRecordRoutingOutcome", {
+    const routingTool = vscode.lm.registerTool("aroRecordRoutingOutcome", {
       async invoke({ input }) {
         const record = normalizeRoutingRecord({
           ...input,
@@ -432,6 +436,45 @@ async function activate(context) {
         return { recorded: true, total: next.length };
       },
     });
+    const feedbackTool = vscode.lm.registerTool("aroRecordUserFeedback", {
+      async invoke({ input }) {
+        const record = normalizeUserFeedbackRecord({
+          ...input,
+          id: crypto.randomUUID(),
+          timestamp: new Date().toISOString(),
+          ignoredAt: null,
+        });
+        if (!record) throw new Error("Invalid user-reported feedback.");
+        if (typeof vscode.window?.showWarningMessage !== "function") {
+          return { recorded: false };
+        }
+        let confirmation;
+        try {
+          confirmation = await vscode.window.showWarningMessage(
+            `Save this optional user-reported feedback to this workspace? Category: ${record.category}. Model: ${record.modelId} (${record.modelAttribution}). Domain: ${record.domain} (${record.domainAttribution}). Difficulty: ${record.difficulty} (${record.difficultyAttribution}). Only these structured fields are saved; no prompt, response, or free-text note is stored.`,
+            { modal: true },
+            "Save feedback",
+            "Cancel",
+          );
+        } catch {
+          return { recorded: false };
+        }
+        if (confirmation !== "Save feedback") return { recorded: false };
+        const current = normalizeUserFeedbackHistory(
+          context.workspaceState.get(USER_FEEDBACK_KEY, []),
+        );
+        const next = [...current, record].slice(-100);
+        await context.workspaceState.update(USER_FEEDBACK_KEY, next);
+        modelLearningState?.refresh?.();
+        return { recorded: true, total: next.length };
+      },
+    });
+    return vscode.Disposable ? vscode.Disposable.from(routingTool, feedbackTool) : {
+      dispose() {
+        routingTool.dispose?.();
+        feedbackTool.dispose?.();
+      },
+    };
   }
 
   function applyAgentCatalog(agents) {
@@ -869,6 +912,9 @@ async function activate(context) {
       const history = normalizeRoutingHistory(
         context.workspaceState.get(ROUTING_HISTORY_KEY, []),
       );
+      const feedback = normalizeUserFeedbackHistory(
+        context.workspaceState.get(USER_FEEDBACK_KEY, []),
+      );
       const modelGroups = new Map();
       for (const record of history) {
         const modelId = record.requestedModelVerifiedId
@@ -915,6 +961,32 @@ async function activate(context) {
             <td>${row.inputCost === null ? "Unknown" : `$${row.inputCost.toFixed(row.inputCost < 1 ? 2 : 2)} / 1M input`}</td>
           </tr>`)
         .join("");
+      const feedbackRows = [...feedback].reverse().map((record) => {
+        const category = {
+          model_answer: "Model answer",
+          agent_prompt: "Agent / prompt",
+          tool: "Tool",
+          process: "Process",
+          not_sure: "Not sure",
+        }[record.category];
+        const attribution = (value, state) =>
+          `${value} (${state === "confirmed" ? "user-confirmed" : state})`;
+        return `
+          <tr class="${record.ignoredAt ? "ignored" : ""}">
+            <td>${escapeHtml(record.timestamp)}</td>
+            <td>${escapeHtml(category)}</td>
+            <td>${escapeHtml(attribution(record.modelId, record.modelAttribution))}</td>
+            <td>${escapeHtml(attribution(record.domain, record.domainAttribution))}</td>
+            <td>${escapeHtml(attribution(record.difficulty, record.difficultyAttribution))}</td>
+            <td>${record.ignoredAt ? "Ignored / misattributed" : "For review"}</td>
+            <td>
+              ${record.ignoredAt
+                ? `<button class="action" data-action="restore" data-id="${escapeHtml(record.id)}">Restore</button>`
+                : `<button class="action" data-action="ignore" data-id="${escapeHtml(record.id)}">Mark ignored</button>`}
+              <button class="action" data-action="delete" data-id="${escapeHtml(record.id)}">Clear</button>
+            </td>
+          </tr>`;
+      }).join("");
 
       panel.webview.html = `<!doctype html>
         <html>
@@ -935,6 +1007,10 @@ async function activate(context) {
               table { width: 100%; border-collapse: collapse; }
               th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--vscode-widget-border); }
               th { color: var(--vscode-descriptionForeground); }
+              h2 { margin-top: 30px; }
+              .notice { color: var(--vscode-descriptionForeground); }
+              .ignored { opacity: .7; }
+              .action + .action { margin-left: 4px; }
               .action {
                 border: 0;
                 border-radius: 5px;
@@ -950,7 +1026,7 @@ async function activate(context) {
             <main class="page">
               <div class="header">
                 <h1>Model Learning</h1>
-                <button class="action" id="reset">Reset learning records</button>
+                <button class="action" id="reset">Reset routing and feedback</button>
               </div>
               <table>
                 <thead>
@@ -968,11 +1044,28 @@ async function activate(context) {
                 </thead>
                 <tbody>${rows || '<tr><td colspan="9">No verified routing outcomes recorded.</td></tr>'}</tbody>
               </table>
+              <h2>User-reported feedback</h2>
+              <p class="notice">User-reported context for review only, not a model-quality verdict or runtime-verified result link. Use Unknown when the applied model cannot be confirmed. Feedback never changes Auto selection; no prompt or response content is collected.</p>
+              <table>
+                <thead>
+                  <tr><th>Timestamp</th><th>Category</th><th>Model attribution</th><th>Domain attribution</th><th>Difficulty attribution</th><th>Status</th><th>Review</th></tr>
+                </thead>
+                <tbody>${feedbackRows || '<tr><td colspan="7">No user-reported feedback.</td></tr>'}</tbody>
+              </table>
             </main>
             <script>
               const vscode = acquireVsCodeApi();
               document.getElementById("reset").addEventListener("click", () => {
                 vscode.postMessage({ type: "resetLearning" });
+              });
+              document.querySelectorAll("[data-action]").forEach((button) => {
+                button.addEventListener("click", () => {
+                  vscode.postMessage({
+                    type: "feedbackAction",
+                    action: button.dataset.action,
+                    id: button.dataset.id
+                  });
+                });
               });
             </script>
           </body>
@@ -982,19 +1075,47 @@ async function activate(context) {
     panel.webview.onDidReceiveMessage(async (message) => {
       if (message.type !== "resetLearning") return;
       const confirmation = await vscode.window.showWarningMessage(
-        "Reset all routing and model-learning records?",
+        "Reset all routing outcomes and user-reported feedback records?",
         { modal: true },
         "Reset",
       );
       if (confirmation !== "Reset") return;
       await context.workspaceState.update(ROUTING_HISTORY_KEY, []);
+      await context.workspaceState.update(USER_FEEDBACK_KEY, []);
       treeChanges.fire();
       render();
       routingHealthState?.refresh?.();
-      void vscode.window.showInformationMessage("Reset model-learning records.");
+      void vscode.window.showInformationMessage("Reset routing and feedback records.");
     });
 
-    modelLearningState = { panel };
+    panel.webview.onDidReceiveMessage(async (message) => {
+      if (message.type !== "feedbackAction"
+        || !["ignore", "restore", "delete"].includes(message.action)
+        || typeof message.id !== "string") return;
+      const current = normalizeUserFeedbackHistory(
+        context.workspaceState.get(USER_FEEDBACK_KEY, []),
+      );
+      const found = current.some((record) => record.id === message.id);
+      if (!found) return;
+      if (message.action === "delete") {
+        const confirmation = await vscode.window.showWarningMessage(
+          "Permanently clear this user-reported feedback record?",
+          { modal: true },
+          "Clear",
+        );
+        if (confirmation !== "Clear") return;
+      }
+      const now = new Date().toISOString();
+      const next = message.action === "delete"
+        ? current.filter((record) => record.id !== message.id)
+        : current.map((record) => record.id === message.id
+          ? { ...record, ignoredAt: message.action === "ignore" ? now : null }
+          : record);
+      await context.workspaceState.update(USER_FEEDBACK_KEY, next);
+      render();
+    });
+
+    modelLearningState = { panel, refresh: render };
     panel.onDidDispose(() => {
       if (modelLearningState?.panel === panel) modelLearningState = null;
     });
@@ -1162,7 +1283,7 @@ async function activate(context) {
   }
 
   async function openModelSettings(selection) {
-    const requestedSection = ["eligible", "matrix", "capabilities"].includes(selection?.section)
+    const requestedSection = ["matrix", "capabilities"].includes(selection?.section)
       ? selection.section
       : "matrix";
     const openId = timingEnabled ? ++modelSettingsOpenSequence : null;
@@ -1255,9 +1376,9 @@ async function activate(context) {
           name: model.name ?? model.id,
         }));
       const activeDraft = currentDraft();
-      const allowedModels = effectiveDraftAllowlist(activeTargetType, activeDraft);
+      const disabledModels = effectiveDraftDisabledModels(activeTargetType, activeDraft);
       modelOptions = allModelOptions.filter((model) =>
-        isModelAllowed(model, allowedModels),
+        isModelEnabled(model, disabledModels),
       );
     }
     const domainTabNames = new Set([
@@ -1285,7 +1406,7 @@ async function activate(context) {
       if (selection?.targetType === "global" || selection?.targetType === "workspace") {
         activeTargetType = selection.targetType;
       }
-      activeSection = ["eligible", "matrix", "capabilities"].includes(section)
+      activeSection = ["matrix", "capabilities"].includes(section)
         ? section
         : "matrix";
       if (domainTabNames.has(selection?.targetId)) selectedDomainId = selection.targetId;
@@ -1327,21 +1448,21 @@ async function activate(context) {
         return {
           domains,
           mode: policyModes.system ?? "auto",
-          allowedModels: policy.allowedModels ?? [],
+          disabledModels: policy.disabledModels,
         };
       }
       return {
         domains: normalizeWorkspaceModelPolicy(workspaceFileState.document).domains,
         mode: workspaceFileState.document.mode ?? "auto",
-        allowedModels: normalizeWorkspaceModelPolicy(workspaceFileState.document).allowedModels,
+        disabledModels: normalizeWorkspaceModelPolicy(workspaceFileState.document).disabledModels,
       };
     }
 
-    function effectiveDraftAllowlist(targetType, draft = draftForScope(targetType)) {
+    function effectiveDraftDisabledModels(targetType, draft = draftForScope(targetType)) {
       const globalDraft = targetType === "global" ? draft : savedScopeDraft("global");
-      return effectiveAllowedModels(
-        { allowedModels: globalDraft.allowedModels ?? [] },
-        targetType === "workspace" ? { allowedModels: draft.allowedModels } : null,
+      return effectiveDisabledModels(
+        { disabledModels: globalDraft.disabledModels },
+        targetType === "workspace" ? { disabledModels: draft.disabledModels } : null,
       );
     }
 
@@ -1354,7 +1475,7 @@ async function activate(context) {
     }
 
     function assignmentConflicts(draft, targetType = activeTargetType) {
-      const allowedModels = effectiveDraftAllowlist(targetType, draft);
+      const disabledModels = effectiveDraftDisabledModels(targetType, draft);
       const conflicts = [];
       const globalDomains = targetType === "workspace"
         ? savedScopeDraft("global").domains
@@ -1373,7 +1494,7 @@ async function activate(context) {
             || allModelOptions.some((candidate) =>
               candidate.id === model.id && candidate.vendor === model.vendor,
             );
-          if (!isModelAllowed(model, allowedModels) || !detected) {
+          if (!isModelEnabled(model, disabledModels) || !detected) {
             conflicts.push({
               domain,
               difficulty,
@@ -1393,7 +1514,7 @@ async function activate(context) {
       const saved = savedScopeDraft(targetType);
       return JSON.stringify(draft.domains) !== JSON.stringify(saved.domains)
         || draft.mode !== saved.mode
-        || JSON.stringify(draft.allowedModels) !== JSON.stringify(saved.allowedModels);
+        || JSON.stringify(draft.disabledModels) !== JSON.stringify(saved.disabledModels);
     }
 
     function renderWithTiming(stage) {
@@ -1417,9 +1538,9 @@ async function activate(context) {
       const hasWorkspaceFile = Boolean(workspaceFileState.filePath);
       const conflicts = assignmentConflicts(activeDraft);
       const hasInventory = modelInventoryStatus === "loaded";
-      const effectiveAllowlist = effectiveDraftAllowlist(activeTargetType, activeDraft);
+      const effectiveDisabled = effectiveDraftDisabledModels(activeTargetType, activeDraft);
       const inheritsGlobalEligibility = isWorkspace
-        && !Array.isArray(activeDraft.allowedModels);
+        && !Array.isArray(activeDraft.disabledModels);
       const routingHistory = normalizeRoutingHistory(
         context.workspaceState.get(ROUTING_HISTORY_KEY, []),
       );
@@ -1427,13 +1548,13 @@ async function activate(context) {
       const globalDraft = isWorkspace ? savedScopeDraft("global") : activeDraft;
       const effectivePolicy = {
         domains: globalDraft.domains,
-        allowedModels: globalDraft.allowedModels ?? [],
+        disabledModels: globalDraft.disabledModels,
         mode: isWorkspace ? policy.mode : mode,
         workspacePolicy: isWorkspace ? {
           version: 1,
           domains: activeDraft.domains,
           mode,
-          allowedModels: activeDraft.allowedModels,
+          disabledModels: activeDraft.disabledModels,
         } : null,
       };
       const tabButtons = tabs.map((tab) => {
@@ -1499,17 +1620,17 @@ async function activate(context) {
               `<option value="${escapeHtml(`${model.vendor}/${model.id}`)}" ${localModel?.id === model.id && localModel?.vendor === model.vendor ? "selected" : ""}>${escapeHtml(model.name)} (${escapeHtml(model.vendor)})</option>`,
             ).join("");
             const assignedModelAllowed = !assignedModel
-              || (isModelAllowed(assignedModel, effectiveAllowlist)
+              || (isModelEnabled(assignedModel, effectiveDisabled)
                 && (modelInventoryStatus !== "loaded"
                   || allModelOptions.some((candidate) =>
                     candidate.id === assignedModel.id
                     && candidate.vendor === assignedModel.vendor,
                   )));
             const conflictControl = assignedModel && !assignedModelAllowed
-              ? `<option value="__conflict__" selected disabled>${escapeHtml(`${assignedModel.name ?? assignedModel.id} (${assignedModel.vendor}) · not allowed`)}</option>`
+              ? `<option value="__conflict__" selected disabled>${escapeHtml(`${assignedModel.name ?? assignedModel.id} (${assignedModel.vendor}) · disabled or unavailable`)}</option>`
               : "";
             const conflictMessage = assignedModel && !assignedModelAllowed
-              ? `<span class="assignment-conflict" role="alert">This ${localModel ? "saved" : "inherited Global"} assignment is not eligible in this scope. Choose an eligible model${localModel ? " or explicitly clear it" : " to override it"}.</span>${localModel ? `<button class="action clear-conflict" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}">Clear assignment</button>` : ""}`
+              ? `<span class="assignment-conflict" role="status">This ${localModel ? "saved" : "inherited Global"} assignment is disabled or unavailable in this scope and is preserved. Choose an enabled model${localModel ? " or explicitly clear it" : " to override it"}.</span>${localModel ? `<button class="action clear-conflict" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}">Clear assignment</button>` : ""}`
               : "";
             const manualLabel = localModel
               ? `<span class="manual-choice">Manual${isWorkspace ? " workspace override" : " choice"}</span>`
@@ -1553,47 +1674,46 @@ async function activate(context) {
       const inventoryMessage = modelInventoryStatus === "loading"
         ? `<p class="inventory-state" role="status">Loading detected Copilot chat models…</p>`
         : modelInventoryStatus === "error"
-          ? `<p class="inventory-state error" role="alert">Could not load detected models: ${escapeHtml(modelInventoryError ?? "Unknown error")}. No eligibility changes can be saved until the inventory loads.</p>`
+          ? `<p class="inventory-state error" role="alert">Could not load detected models: ${escapeHtml(modelInventoryError ?? "Unknown error")}. Model enablement cannot be changed until the inventory loads.</p>`
           : allModelOptions.length === 0
             ? `<p class="inventory-state" role="status">No detected chat models. An empty inventory does not imply access or permission; there are currently no models to offer for routing.</p>`
             : "";
-      const eligibilityState = inheritsGlobalEligibility
-        ? `Use Global eligibility: ${modelOptions.length} of ${allModelOptions.length} detected models are effective.`
-        : `${modelOptions.length} of ${allModelOptions.length} detected models are effective in this scope.`;
-      const eligibilityGuidance = inheritsGlobalEligibility
-        ? "Global is a hard ceiling. Choose “Restrict further” before narrowing the Workspace list."
-        : isWorkspace
-          ? "Workspace eligibility can only narrow Global; a restricted empty list permits no model."
-          : "An unconfigured Global policy permits no models. Explicitly allow models to enable routing.";
-      const eligibilityControls = modelInventoryStatus === "loaded" && allModelOptions.length
-        ? groupModelsByProvider(allModelOptions).map((group) => {
-          const models = group.members.map((model) => {
-            const checked = isModelAllowed(model, effectiveAllowlist);
-            const hasProvider = typeof model.vendor === "string" && model.vendor.trim();
-            const canEdit = (!isWorkspace || !inheritsGlobalEligibility)
-              && (!isWorkspace || isModelAllowed(model, savedScopeDraft("global").allowedModels))
-              && Boolean(hasProvider);
-            const availability = hasProvider
-              ? `Provider · ${model.vendor} · ${model.id}`
-              : `Provider metadata unavailable · ${model.id}`;
-            return `<label class="model-eligibility"><input type="checkbox" data-allow-model data-model-id="${escapeHtml(model.id)}" data-model-vendor="${escapeHtml(model.vendor ?? "")}" aria-label="Allow ${escapeHtml(model.name)} for routing" ${checked ? "checked" : ""} ${canEdit ? "" : "disabled"}><span>${escapeHtml(model.name)}</span><small>${escapeHtml(availability)} · ${checked ? "Explicitly allowed" : "Not allowed"}</small></label>`;
-          }).join("");
-          return `<fieldset class="provider-group"><legend>${escapeHtml(group.name)}</legend><div class="model-list">${models}</div></fieldset>`;
-        }).join("")
-        : "";
       const conflictNotice = conflicts.length
-        ? `<div class="error" role="alert"><p>Resolve ${conflicts.length} ineligible matrix assignment${conflicts.length === 1 ? "" : "s"} before saving. Existing assignments have not been changed.</p><ul>${conflicts.map((conflict) => `<li>${escapeHtml(conflict.domain)} · ${escapeHtml(conflict.difficulty)}: ${escapeHtml(conflict.model.name ?? conflict.model.id)}${conflict.inherited ? " (inherited Global)" : ""}</li>`).join("")}</ul><button class="action section-link" data-section="matrix">Open Routing Matrix to repair</button></div>`
+        ? `<div class="error" role="status"><p>${conflicts.length} Routing Matrix assignment${conflicts.length === 1 ? " refers" : "s refer"} to a disabled or unavailable model. The saved assignment is preserved and will not be offered for new routing. Choose an enabled model or explicitly clear the assignment if you want to repair it.</p><ul>${conflicts.map((conflict) => `<li>${escapeHtml(conflict.domain)} · ${escapeHtml(conflict.difficulty)}: ${escapeHtml(conflict.model.name ?? conflict.model.id)}${conflict.inherited ? " (inherited Global)" : ""}</li>`).join("")}</ul><button class="action section-link" data-section="matrix">Open Routing Matrix</button></div>`
         : "";
       const guidance = isWorkspace
-        ? "Workspace entries override matching Global domain and difficulty entries; unset entries inherit Global. Global eligibility remains a hard ceiling."
-        : "Global choices are shared defaults and the hard eligibility ceiling for every Workspace.";
+        ? "Workspace entries override matching Global domain and difficulty entries; unset entries inherit Global. Global Enabled models remain the hard ceiling."
+        : "Global choices are shared defaults and Enabled models are the hard ceiling for every Workspace.";
       const capabilityDomainOptions = [...capabilityDomainNames]
         .sort((left, right) => left.localeCompare(right))
         .map((domain) => `<option value="${escapeHtml(domain)}">${escapeHtml(domain)}</option>`)
         .join("");
+      const workspaceEligibility = isWorkspace
+        ? `<fieldset class="eligibility-mode"><legend>Workspace model enablement</legend><label><input type="radio" name="eligibility-mode" data-eligibility-mode="inherit" ${inheritsGlobalEligibility ? "checked" : ""}> Use Global enabled models</label><label><input type="radio" name="eligibility-mode" data-eligibility-mode="restrict" ${inheritsGlobalEligibility ? "" : "checked"}> Restrict further</label><p>Global disabled models remain unavailable; Workspace may disable additional models.</p></fieldset>`
+        : "";
       const capabilityGroups = modelInventoryStatus === "loaded"
         ? groupModelsByProvider(allModelOptions).map((group) => {
+          const enabledCount = group.members.filter((model) =>
+            isModelEnabled(model, effectiveDisabled),
+          ).length;
+          const hasProvider = group.members.some((model) =>
+            typeof model.vendor === "string" && model.vendor.trim(),
+          );
+          const canEditProvider = hasProvider
+            && group.members.every((model) =>
+              typeof model.vendor === "string" && model.vendor.trim()
+              && (!isWorkspace || !inheritsGlobalEligibility)
+              && (!isWorkspace || isModelEnabled(model, savedScopeDraft("global").disabledModels)),
+            );
+          const providerToggle = hasProvider
+            ? `<label class="model-enabled provider-enabled"><input type="checkbox" data-enabled-provider="${escapeHtml(group.name)}" data-indeterminate="${enabledCount > 0 && enabledCount < group.members.length}" aria-label="Enable all models from ${escapeHtml(group.name)}" ${enabledCount === group.members.length ? "checked" : ""} ${canEditProvider ? "" : "disabled"}><strong>Enabled</strong></label>`
+            : "";
           const models = group.members.map((model) => {
+            const enabled = isModelEnabled(model, effectiveDisabled);
+            const modelHasProvider = typeof model.vendor === "string" && model.vendor.trim();
+            const canEditEnabled = (!isWorkspace || !inheritsGlobalEligibility)
+              && (!isWorkspace || isModelEnabled(model, savedScopeDraft("global").disabledModels))
+              && Boolean(modelHasProvider);
             const declared = modelCapabilities
               .map((capability, index) => ({ capability, index }))
               .filter(({ capability }) =>
@@ -1615,10 +1735,19 @@ async function activate(context) {
                 <button class="action capability-update" data-index="${index}">Update</button>
                 <button class="action capability-delete" data-index="${index}">Delete</button>
               </div>`).join("");
-            const hasProvider = typeof model.vendor === "string" && model.vendor.trim();
             return `<article class="capability-model">
-              <h3>${escapeHtml(model.name)}</h3>
-              <p class="model-id">${escapeHtml(model.vendor || "Unknown provider")} · ${escapeHtml(model.id)}</p>
+              <div class="capability-model-header">
+                <div class="capability-model-identity">
+                  <h3>${escapeHtml(model.name)}</h3>
+                  <p class="model-id">${modelHasProvider
+                    ? `${escapeHtml(model.vendor)} · ${escapeHtml(model.id)}`
+                    : `Provider metadata unavailable · ${escapeHtml(model.id)}`}</p>
+                </div>
+                <div class="model-enabled-control">
+                  <label class="model-enabled"><input type="checkbox" data-enabled-model data-model-id="${escapeHtml(model.id)}" data-model-vendor="${escapeHtml(model.vendor ?? "")}" aria-label="Enable ${escapeHtml(model.name)} for routing" ${enabled ? "checked" : ""} ${canEditEnabled ? "" : "disabled"}><strong>Enabled</strong></label>
+                  <small class="model-enabled-status">${enabled ? "Available for new routing" : "Disabled · unavailable for new routing"}</small>
+                </div>
+              </div>
               ${declarations || `<p class="unknown-capability">Unknown · no capabilities declared.</p>`}
               <div class="capability-add-row">
                 <select data-add-domain="${escapeHtml(model.vendor ?? "")}/${escapeHtml(model.id)}" aria-label="New capability domain for ${escapeHtml(model.name)}">
@@ -1627,52 +1756,39 @@ async function activate(context) {
                 <select data-add-difficulty="${escapeHtml(model.vendor ?? "")}/${escapeHtml(model.id)}" aria-label="New capability difficulty for ${escapeHtml(model.name)}">
                   <option value="">Choose difficulty…</option><option value="easy">Easy</option><option value="standard">Standard</option><option value="complex">Complex</option>
                 </select>
-                <button class="action capability-add" data-model-id="${escapeHtml(model.id)}" data-model-vendor="${escapeHtml(model.vendor ?? "")}" ${hasProvider ? "" : "disabled"}>Add capability</button>
+                <button class="action capability-add" data-model-id="${escapeHtml(model.id)}" data-model-vendor="${escapeHtml(model.vendor ?? "")}" ${modelHasProvider ? "" : "disabled"}>Add capability</button>
               </div>
             </article>`;
           }).join("");
-          return `<fieldset class="provider-group capability-provider"><legend>${escapeHtml(group.name)}</legend><div class="capability-model-list">${models}</div></fieldset>`;
+          return `<fieldset class="provider-group capability-provider"><legend>${escapeHtml(group.name)}${providerToggle ? ` ${providerToggle}` : ""}</legend><div class="capability-model-list">${models}</div></fieldset>`;
         }).join("")
         : "";
       const capabilityPage = `<section class="settings">
-        <div class="settings-header"><h2>Model Capabilities</h2><span class="policy-status">Shared declarations · independent of Global/Workspace assignments</span></div>
-        <p class="scope-note">Built-in defaults initialize a new profile when matching models are detected. Edit or remove any declaration that is not a good fit. Declarations filter Auto recommendations; they do not change Routing Matrix assignments. Missing declarations mean unknown, not General.</p>
-        ${modelInventoryStatus === "loading" ? inventoryMessage : ""}
-        ${modelInventoryStatus === "error" ? inventoryMessage : ""}
-        ${modelInventoryStatus === "loaded" && allModelOptions.length === 0 ? inventoryMessage : ""}
+        <div class="settings-header"><h2>Model Capabilities</h2><span class="policy-status">${isDirty ? "Unsaved model enablement changes" : "Saved model enablement"} · ${isWorkspace ? "Workspace scope" : "Global scope"}</span></div>
+        <p class="scope-note">All detected models are Enabled by default; use a provider checkbox to enable or disable all models currently detected for that provider, or use individual model controls. Provider changes are saved as per-model enablement; newly detected models remain Enabled by default. Workspace inherits Global defaults and may disable additional models, but cannot re-enable a Globally disabled model. Capability declarations are independent suitability information and never change enablement. Built-in capability defaults initialize a new profile when matching models are detected; missing declarations mean unknown, not General. Capability edits never change Routing Matrix assignments.</p>
+        ${fileLabel}
+        ${workspaceEligibility}
+        ${inventoryMessage}
+        ${conflictNotice}
         ${modelInventoryStatus === "loaded" && allModelOptions.length > 0 && modelCapabilities.length === 0
           ? `<p class="unknown-capability">No model capabilities declared. All model/domain/difficulty suitability is currently unknown.</p>`
           : ""}
         ${capabilityGroups}
-        <div class="actions"><button class="action" id="refresh-models" ${modelInventoryStatus === "loading" ? "disabled" : ""}>Refresh detected models</button></div>
-      </section>`;
-      const sectionNav = `<nav class="tabs" aria-label="Model Policy destinations"><button class="tab ${activeSection === "eligible" ? "active" : ""} section-link" data-section="eligible">Eligible Models</button><button class="tab ${activeSection === "matrix" ? "active" : ""} section-link" data-section="matrix">Routing Matrix</button><button class="tab ${activeSection === "capabilities" ? "active" : ""} section-link" data-section="capabilities">Model Capabilities</button></nav>`;
-      const workspaceEligibility = isWorkspace
-        ? `<fieldset class="eligibility-mode"><legend>Workspace eligibility</legend><label><input type="radio" name="eligibility-mode" data-eligibility-mode="inherit" ${inheritsGlobalEligibility ? "checked" : ""}> Use Global eligibility</label><label><input type="radio" name="eligibility-mode" data-eligibility-mode="restrict" ${inheritsGlobalEligibility ? "" : "checked"}> Restrict further</label><p>Global is a hard ceiling. Workspace models outside the Global allowlist can never be enabled here.</p></fieldset>`
-        : "";
-      const eligibilityPage = `<section class="settings">
-        <div class="settings-header"><h2>${isWorkspace ? "Workspace" : "Global"} · Eligible Models</h2><span class="policy-status">${isDirty ? "Unsaved changes" : "Saved settings"} · Detected availability is not permission</span></div>
-        <p class="scope-note">${escapeHtml(guidance)}</p>${fileLabel}
-        <p class="eligibility-note">${escapeHtml(eligibilityState)} ${escapeHtml(eligibilityGuidance)}</p>
-        ${workspaceEligibility}
-        ${inventoryMessage}
-        ${conflictNotice}
-        ${eligibilityControls || (modelInventoryStatus === "loaded" && allModelOptions.length === 0 ? "" : "")}
         <div class="actions">
           <button class="action" id="refresh-models" ${modelInventoryStatus === "loading" ? "disabled" : ""}>Refresh detected models</button>
-          <button class="action primary" id="save" ${isDirty && hasInventory && conflicts.length === 0 && !(isWorkspace && (!hasWorkspaceFile || workspaceFileState.error)) ? "" : "disabled"}>Save ${isWorkspace ? "Workspace" : "Global"} settings</button>
-          <button class="action" id="discard" ${isDirty ? "" : "disabled"}>Discard changes</button>
-          <button class="action" id="reset">Reset this scope</button>
+          <button class="action primary" id="save" ${isDirty && hasInventory && !(isWorkspace && (!hasWorkspaceFile || workspaceFileState.error)) ? "" : "disabled"}>Save ${isWorkspace ? "Workspace" : "Global"} settings</button>
+          <button class="action" id="discard" ${isDirty ? "" : "disabled"}>Discard enablement changes</button>
         </div>
       </section>`;
+      const sectionNav = `<nav class="tabs" aria-label="Model Policy destinations"><button class="tab ${activeSection === "matrix" ? "active" : ""} section-link" data-section="matrix">Routing Matrix</button><button class="tab ${activeSection === "capabilities" ? "active" : ""} section-link" data-section="capabilities">Model Capabilities</button></nav>`;
       const matrixPage = `<section class="settings">
         <div class="settings-header"><h2>${isWorkspace ? "Workspace" : "Global"} · Routing Matrix</h2><span class="policy-status">${isDirty ? "Unsaved changes" : "Saved settings"} · Runtime model resolution is not verified</span></div>
-        <p class="scope-note">${escapeHtml(guidance)} Effective eligibility is enforced before manual or automatic model selection.</p>${fileLabel}
+        <p class="scope-note">${escapeHtml(guidance)} Disabled models are unavailable for new assignments and automatic selection. Existing assignments to disabled models are preserved and shown as unavailable.</p>${fileLabel}
         <div class="mode-switch"><strong>Model selection</strong><div class="mode-buttons">
           <button class="action mode ${mode === "auto" ? "active" : ""}" data-mode="auto">Auto</button>
           <button class="action mode ${mode === "manual" ? "active" : ""}" data-mode="manual">Manual</button>
         </div><span class="mode-description">${mode === "auto"
-          ? "Auto considers only explicitly declared model capabilities, then verified learning within those candidates. Explicit manual choices always win when eligible."
+          ? "Auto considers only enabled models with explicitly declared capabilities, then verified learning within those candidates. Explicit manual choices always win when enabled."
           : "Manual keeps selected models fixed. Apply a learned recommendation per row to stage it as a manual choice."}</span></div>
         ${conflictNotice}
         ${modelInventoryStatus === "loading" ? inventoryMessage : ""}
@@ -1681,10 +1797,10 @@ async function activate(context) {
           <tbody>${matrixRows || `<tr><td colspan="4">No domains are available.</td></tr>`}</tbody>
         </table></div>
         <div class="actions">
-          <button class="action primary" id="save" ${isDirty && hasInventory && conflicts.length === 0 && !(isWorkspace && (!hasWorkspaceFile || workspaceFileState.error)) ? "" : "disabled"}>Save ${isWorkspace ? "Workspace" : "Global"} settings</button>
+          <button class="action primary" id="save" ${isDirty && hasInventory && !(isWorkspace && (!hasWorkspaceFile || workspaceFileState.error)) ? "" : "disabled"}>Save ${isWorkspace ? "Workspace" : "Global"} settings</button>
           <button class="action" id="discard" ${isDirty ? "" : "disabled"}>Discard changes</button>
           <button class="action" id="reset">Reset this scope</button>
-          <button class="action section-link" data-section="eligible">Open Eligible Models</button>
+          <button class="action section-link" data-section="capabilities">Manage Model Capabilities and Enabled models</button>
         </div>
       </section>`;
       panel.webview.html = `<!doctype html>
@@ -1721,6 +1837,11 @@ async function activate(context) {
           .capability-model { padding: 10px; border: 1px solid var(--vscode-widget-border); border-radius: 6px; }
           .capability-model h3, .capability-model p { margin: 4px 0; }
           .model-id, .unknown-capability { color: var(--vscode-descriptionForeground); }
+          .capability-model-header { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 8px 12px; }
+          .capability-model-identity { min-width: 0; flex: 1 1 180px; overflow-wrap: anywhere; }
+          .model-enabled-control { min-width: 0; max-width: 100%; margin-left: auto; text-align: right; }
+          .model-enabled { display: inline-flex; align-items: center; gap: 6px; margin: 0; white-space: nowrap; }
+          .model-enabled-status { display: block; color: var(--vscode-descriptionForeground); overflow-wrap: anywhere; }
           .capability-row, .capability-add-row { display: grid; grid-template-columns: auto minmax(120px, 1fr) minmax(120px, 1fr) auto auto; align-items: center; gap: 6px; margin-top: 8px; }
           .capability-add-row { grid-template-columns: minmax(120px, 1fr) minmax(120px, 1fr) auto; }
           .assignment-conflict { color: var(--vscode-errorForeground); font-size: 11px; } .clear-conflict { justify-self: start; }
@@ -1730,11 +1851,11 @@ async function activate(context) {
           @media (max-width: 640px) { body { padding: 12px; } }
         </style></head>
         <body><main class="page">
-          <header class="page-header"><h1>Model Policy</h1><p>Eligibility is the hard boundary; the Routing Matrix assigns only eligible models.</p></header>
+          <header class="page-header"><h1>Model Policy</h1><p>Model enablement is the hard boundary; the Routing Matrix assigns only enabled models.</p></header>
           <nav class="tabs" aria-label="Model settings scope">${tabButtons}</nav>
           ${sectionNav}
           ${fileError}
-          ${activeSection === "eligible" ? eligibilityPage : activeSection === "capabilities" ? capabilityPage : matrixPage}
+          ${activeSection === "capabilities" ? capabilityPage : matrixPage}
         </main><script>
           const vscode = acquireVsCodeApi();
           ${timingEnabled ? `const readinessStage = ${JSON.stringify(readinessStage ?? "")};
@@ -1759,10 +1880,18 @@ async function activate(context) {
             vscode.postMessage({ type: "changeDomainModel", domain: select.dataset.domain, difficulty: select.dataset.difficulty,
               model: slash < 0 ? null : { vendor: select.value.slice(0, slash), id: select.value.slice(slash + 1) } });
           }));
-          document.querySelectorAll("[data-allow-model]").forEach((checkbox) => checkbox.addEventListener("change", () =>
-            vscode.postMessage({ type: "setModelAllowed", id: checkbox.dataset.modelId, vendor: checkbox.dataset.modelVendor, allowed: checkbox.checked })));
+          document.querySelectorAll("[data-enabled-model]").forEach((checkbox) => checkbox.addEventListener("change", () =>
+            vscode.postMessage({ type: "setModelEnabled", id: checkbox.dataset.modelId, vendor: checkbox.dataset.modelVendor, enabled: checkbox.checked })));
+          document.querySelectorAll("[data-enabled-provider]").forEach((checkbox) => {
+            checkbox.indeterminate = checkbox.dataset.indeterminate === "true";
+            checkbox.addEventListener("change", () => vscode.postMessage({
+              type: "setProviderEnabled",
+              provider: checkbox.dataset.enabledProvider,
+              enabled: checkbox.checked
+            }));
+          });
           document.querySelectorAll("[data-eligibility-mode]").forEach((input) => input.addEventListener("change", () =>
-            vscode.postMessage({ type: "setEligibilityMode", mode: input.dataset.eligibilityMode })));
+            vscode.postMessage({ type: "setEnablementMode", mode: input.dataset.eligibilityMode })));
           document.querySelectorAll(".clear-conflict").forEach((button) => button.addEventListener("click", () =>
             vscode.postMessage({ type: "clearAssignment", domain: button.dataset.domain, difficulty: button.dataset.difficulty })));
           document.querySelectorAll(".apply-recommendation").forEach((button) => button.addEventListener("click", () => {
@@ -1833,7 +1962,7 @@ async function activate(context) {
         return;
       }
       if (message.type === "selectSection") {
-        if (!["eligible", "matrix", "capabilities"].includes(message.section)) return;
+        if (!["matrix", "capabilities"].includes(message.section)) return;
         activeSection = message.section;
         if (activeSection === "capabilities" && modelInventoryStatus === "loaded") {
           try {
@@ -1903,44 +2032,70 @@ async function activate(context) {
         render();
         return;
       }
-      if (message.type === "setEligibilityMode") {
+      if (message.type === "setEnablementMode") {
         if (activeTargetType !== "workspace"
           || !["inherit", "restrict"].includes(message.mode)) return;
         const draft = currentDraft();
         if (message.mode === "inherit") {
-          draft.allowedModels = null;
-        } else if (!Array.isArray(draft.allowedModels)) {
-          draft.allowedModels = savedScopeDraft("global").allowedModels.map(
-            ({ id, vendor }) => ({ id, vendor }),
-          );
+          draft.disabledModels = null;
+        } else if (!Array.isArray(draft.disabledModels)) {
+          draft.disabledModels = [];
         }
         render();
         return;
       }
-      if (message.type === "setModelAllowed") {
+      if (message.type === "setModelEnabled") {
         if (modelInventoryStatus !== "loaded"
-          || typeof message.allowed !== "boolean") return;
+          || typeof message.enabled !== "boolean") return;
         const model = allModelOptions.find((candidate) =>
           candidate.id === message.id && candidate.vendor === message.vendor,
         );
         if (!model || !model.vendor) return;
         const draft = currentDraft();
-        const globalAllowed = savedScopeDraft("global").allowedModels;
+        const globalDisabled = savedScopeDraft("global").disabledModels;
         if (activeTargetType === "workspace"
-          && !isModelAllowed(model, globalAllowed)) return;
-        if (activeTargetType === "workspace" && !Array.isArray(draft.allowedModels)) return;
-        const allowed = activeTargetType === "workspace"
-          ? draft.allowedModels.map(({ id, vendor }) => ({ id, vendor }))
-          : (draft.allowedModels ?? []).map(({ id, vendor }) => ({ id, vendor }));
-        const existingIndex = allowed.findIndex((candidate) =>
+          && !isModelEnabled(model, globalDisabled)) return;
+        if (activeTargetType === "workspace" && !Array.isArray(draft.disabledModels)) return;
+        const disabled = (draft.disabledModels ?? []).map(({ id, vendor }) => ({ id, vendor }));
+        const existingIndex = disabled.findIndex((candidate) =>
           candidate.id === model.id && candidate.vendor === model.vendor,
         );
-        if (message.allowed && existingIndex < 0) {
-          allowed.push({ id: model.id, vendor: model.vendor });
-        } else if (!message.allowed && existingIndex >= 0) {
-          allowed.splice(existingIndex, 1);
+        if (!message.enabled && existingIndex < 0) {
+          disabled.push({ id: model.id, vendor: model.vendor });
+        } else if (message.enabled && existingIndex >= 0) {
+          disabled.splice(existingIndex, 1);
         }
-        draft.allowedModels = allowed;
+        draft.disabledModels = disabled;
+        render();
+        return;
+      }
+      if (message.type === "setProviderEnabled") {
+        if (modelInventoryStatus !== "loaded"
+          || typeof message.provider !== "string"
+          || !message.provider.trim()
+          || typeof message.enabled !== "boolean") return;
+        const providerModels = allModelOptions.filter((candidate) =>
+          typeof candidate.vendor === "string"
+          && candidate.vendor.trim() === message.provider,
+        );
+        if (providerModels.length === 0) return;
+        const draft = currentDraft();
+        const globalDisabled = savedScopeDraft("global").disabledModels;
+        if ((activeTargetType === "workspace"
+            && (!Array.isArray(draft.disabledModels)
+              || providerModels.some((model) => !isModelEnabled(model, globalDisabled))))) return;
+        const disabled = (draft.disabledModels ?? []).map(({ id, vendor }) => ({ id, vendor }));
+        for (const model of providerModels) {
+          const existingIndex = disabled.findIndex((candidate) =>
+            candidate.id === model.id && candidate.vendor === model.vendor,
+          );
+          if (!message.enabled && existingIndex < 0) {
+            disabled.push({ id: model.id, vendor: model.vendor });
+          } else if (message.enabled && existingIndex >= 0) {
+            disabled.splice(existingIndex, 1);
+          }
+        }
+        draft.disabledModels = disabled;
         render();
         return;
       }
@@ -2006,12 +2161,6 @@ async function activate(context) {
           if (modelInventoryStatus !== "loaded") {
             throw new Error("Wait for the detected model inventory to load before saving model settings.");
           }
-          const conflicts = assignmentConflicts(draft);
-          if (conflicts.length) {
-            throw new Error(
-              `Resolve ${conflicts.length} ineligible assignment${conflicts.length === 1 ? "" : "s"} before saving.`,
-            );
-          }
           if (activeTargetType === "workspace") {
             if (!workspaceFileState.filePath || workspaceFileState.error) {
               throw new Error(workspaceFileState.error
@@ -2021,9 +2170,8 @@ async function activate(context) {
               version: 1,
               mode: draft.mode,
               domains: draft.domains,
-              allowedModels: Array.isArray(draft.allowedModels)
-                ? effectiveDraftAllowlist(activeTargetType, draft)
-                  .map(({ id, vendor }) => ({ id, vendor }))
+              disabledModels: Array.isArray(draft.disabledModels)
+                ? draft.disabledModels
                 : null,
             });
             fs.mkdirSync(path.dirname(workspaceFileState.filePath), { recursive: true });
@@ -2039,7 +2187,7 @@ async function activate(context) {
               context.globalState.get(MODEL_POLICY_KEY),
             );
             stored.domains = {};
-            stored.allowedModels = draft.allowedModels ?? [];
+            stored.disabledModels = draft.disabledModels ?? [];
             for (const [domain, assignments] of Object.entries(draft.domains)) {
               const normalized = normalizeDifficultyMap(assignments);
               if (Object.keys(normalized).length) stored.domains[domain] = normalized;
@@ -2073,7 +2221,7 @@ async function activate(context) {
         const draft = currentDraft();
         draft.domains = {};
         draft.mode = "auto";
-        draft.allowedModels = activeTargetType === "workspace" ? null : [];
+        draft.disabledModels = activeTargetType === "workspace" ? null : [];
         render();
       }
     });
@@ -2297,12 +2445,6 @@ async function activate(context) {
       );
       const modelPolicy = sectionNode("Model Policy", "settings-gear", [
         commandNode(
-          "Eligible Models",
-          "checklist",
-          "aro-mgmt.openEligibleModels",
-          "Open Eligible Models",
-        ),
-        commandNode(
           "Routing Matrix",
           "table",
           "aro-mgmt.openModelSettings",
@@ -2357,8 +2499,6 @@ async function activate(context) {
     registerRoutingTools(),
     ...registerAgentCatalogTools(),
     vscode.commands.registerCommand("aro-mgmt.openModelSettings", openModelSettings),
-    vscode.commands.registerCommand("aro-mgmt.openEligibleModels", (selection) =>
-      openModelSettings({ ...selection, section: "eligible" })),
     vscode.commands.registerCommand("aro-mgmt.openModelCapabilities", (selection) =>
       openModelSettings({ ...selection, section: "capabilities" })),
     vscode.commands.registerCommand("aro-mgmt.openAgentCatalog", openAgentCatalog),

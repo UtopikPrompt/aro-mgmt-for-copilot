@@ -27,11 +27,12 @@ const {
   MODEL_CAPABILITIES_KEY,
   MODEL_POLICY_DOMAINS,
   ROUTING_HISTORY_KEY,
+  USER_FEEDBACK_KEY,
   normalizeModelPolicy,
-  normalizeAllowedModels,
-  isModelAllowed,
+  normalizeDisabledModels,
+  isModelEnabled,
   groupModelsByProvider,
-  effectiveAllowedModels,
+  effectiveDisabledModels,
   resolveEffectiveEligibleModels,
   normalizeWorkspaceModelPolicy,
   setModelAssignment,
@@ -50,6 +51,8 @@ const {
   verifiedRoutingHistory,
   modelLearningEvidence,
   summarizeRoutingHistory,
+  normalizeUserFeedbackRecord,
+  normalizeUserFeedbackHistory,
 } = require("../src/agentManager.js");
 
 async function openModelSettingsHarness({
@@ -67,6 +70,8 @@ async function openModelSettingsHarness({
   executeCommand,
   quickPick,
   inputBox,
+  warningConfirmation,
+  warningUiAvailable = true,
 } = {}) {
   const globalValues = new Map(globalEntries);
   const workspaceValues = new Map(workspaceEntries);
@@ -74,6 +79,7 @@ async function openModelSettingsHarness({
   const tools = new Map();
   const errors = [];
   const messages = [];
+  const warningMessages = [];
   const timingLogs = [];
   const panels = [];
   const openedDocuments = [];
@@ -191,7 +197,17 @@ async function openModelSettingsHarness({
       },
       showInformationMessage(message) { messages.push(message); },
       showErrorMessage(message) { errors.push(message); },
-      showWarningMessage: async () => "Reset",
+      showWarningMessage: warningUiAvailable
+        ? async (...args) => {
+          warningMessages.push(args);
+          if (typeof warningConfirmation === "function") {
+            return warningConfirmation(...args);
+          }
+          if (warningConfirmation !== undefined) return warningConfirmation;
+          const buttons = args.filter((argument) => typeof argument === "string");
+          return buttons[buttons.length - 1] ?? "Reset";
+        }
+        : undefined,
     },
     env: {
       openExternal: async (uri) => externalUris.push(uri),
@@ -247,6 +263,7 @@ async function openModelSettingsHarness({
     tools,
     errors,
     messages,
+    warningMessages,
     timingLogs,
     openedDocuments,
     externalUris,
@@ -354,7 +371,7 @@ test("Model Settings ignores a stale overlapping inventory failure", async () =>
 
   try {
     const panel = harness.settingsPanel;
-    await harness.commands.get("aro-mgmt.openEligibleModels")();
+    await harness.commands.get("aro-mgmt.openModelCapabilities")();
     assert.equal(selectionCount, 1);
     const refresh = panel.webview.receiveMessage({ type: "refreshModels" });
     assert.equal(selectionCount, 2);
@@ -400,7 +417,7 @@ test("activation registers tree and commands without awaiting setContext", async
     // call ever completed.
     assert.ok(harness.treeDataProvider);
     assert.ok(harness.commands.has("aro-mgmt.openModelSettings"));
-    assert.ok(harness.commands.has("aro-mgmt.openEligibleModels"));
+    assert.ok(!harness.commands.has("aro-mgmt.openEligibleModels"));
     assert.ok(harness.commands.has("aro-mgmt.openRoutingHealth"));
     assert.ok(harness.commands.has("aro-mgmt.runHealthCheck"));
     const rootNodes = await harness.treeDataProvider.getChildren();
@@ -602,6 +619,216 @@ test("routing history is normalized and summarized", () => {
   assert.equal(summary.resolvedModelVerified, 1);
 });
 
+test("user feedback validates category and explicit attribution states without retaining free text", () => {
+  const valid = {
+    id: "feedback-1",
+    timestamp: "2026-12-07T16:30:00.000Z",
+    category: "tool",
+    modelId: "vendor/model-2",
+    modelAttribution: "corrected",
+    domain: "Database",
+    domainAttribution: "corrected",
+    difficulty: "unknown",
+    difficultyAttribution: "unknown",
+    prompt: "must not persist",
+    response: "must not persist",
+    note: "must not persist",
+  };
+  const record = normalizeUserFeedbackRecord(valid);
+  assert.deepEqual(record, {
+    id: "feedback-1",
+    timestamp: "2026-12-07T16:30:00.000Z",
+    category: "tool",
+    modelId: "vendor/model-2",
+    modelAttribution: "corrected",
+    domain: "Database",
+    domainAttribution: "corrected",
+    difficulty: "Unknown",
+    difficultyAttribution: "unknown",
+    ignoredAt: null,
+  });
+  assert.equal(normalizeUserFeedbackRecord({ ...valid, category: "rejected" }), null);
+  assert.equal(normalizeUserFeedbackRecord({ ...valid, difficulty: "trivial" }), null);
+  assert.equal(normalizeUserFeedbackRecord({ ...valid, modelAttribution: "inferred" }), null);
+  assert.equal(normalizeUserFeedbackRecord({ ...valid, domain: " ".repeat(1) }), null);
+  assert.equal(normalizeUserFeedbackHistory([valid, { ...valid, id: "" }]).length, 1);
+  for (const category of ["model_answer", "agent_prompt", "tool", "process", "not_sure"]) {
+    const confirmed = normalizeUserFeedbackRecord({
+      ...valid,
+      category,
+      modelAttribution: "confirmed",
+      domainAttribution: "confirmed",
+      difficulty: "standard",
+      difficultyAttribution: "confirmed",
+    });
+    assert.equal(confirmed.category, category);
+    assert.equal(confirmed.difficultyAttribution, "confirmed");
+  }
+});
+
+test("optional feedback is workspace-scoped, reviewable, auditable, and separate from outcomes", async () => {
+  const initialOutcome = {
+    timestamp: "2026-12-07T16:00:00.000Z",
+    domain: "Code",
+    difficulty: "standard",
+    requestedModelId: "model-1",
+    requestedModelVerifiedId: "model-1",
+    resolvedModelVerified: true,
+    outcome: "approved",
+  };
+  const candidates = [
+    { id: "model-1", vendor: "vendor", name: "Model one" },
+    { id: "model-2", vendor: "vendor", name: "Model two" },
+  ];
+  const capabilities = candidates.map((model) => ({
+    id: model.id,
+    vendor: model.vendor,
+    domain: "Code",
+    difficulty: "standard",
+  }));
+  const recommendationBeforeFeedback = adaptiveModelRecommendation({
+    history: [initialOutcome],
+    eligibleModels: candidates,
+    capabilities,
+    domain: "Code",
+    difficulty: "standard",
+  }).recommended.id;
+  const globalFeedback = [{ id: "global-record", timestamp: "unchanged" }];
+  const harness = await openModelSettingsHarness({
+    openSettings: false,
+    isolateAgentDiscovery: true,
+    workspaceEntries: [[ROUTING_HISTORY_KEY, [initialOutcome]]],
+    globalEntries: [[USER_FEEDBACK_KEY, globalFeedback]],
+    warningConfirmation: async (message, options, save, cancel) => {
+      if (save !== "Save feedback") return save;
+      assert.equal(harness.workspaceValues.has(USER_FEEDBACK_KEY), false);
+      assert.match(message, /Category: model_answer/);
+      assert.match(message, /Model: vendor\/model-2 \(corrected\)/);
+      assert.match(message, /Domain: Database \(corrected\)/);
+      assert.match(message, /Difficulty: Unknown \(unknown\)/);
+      assert.match(message, /no prompt, response, or free-text note is stored/);
+      assert.deepEqual(options, { modal: true });
+      assert.equal(save, "Save feedback");
+      assert.equal(cancel, "Cancel");
+      return save;
+    },
+  });
+  try {
+    const tool = harness.tools.get("aroRecordUserFeedback");
+    assert.ok(tool, "feedback tool is registered");
+    await assert.rejects(
+      tool.invoke({ input: {
+        category: "rejected",
+        modelId: "model-1",
+        modelAttribution: "confirmed",
+        domain: "Code",
+        domainAttribution: "confirmed",
+        difficulty: "standard",
+        difficultyAttribution: "confirmed",
+      } }),
+      /Invalid user-reported feedback/,
+    );
+    assert.equal(harness.workspaceValues.has(USER_FEEDBACK_KEY), false);
+
+    await tool.invoke({ input: {
+      category: "model_answer",
+      modelId: "vendor/model-2",
+      modelAttribution: "corrected",
+      domain: "Database",
+      domainAttribution: "corrected",
+      difficulty: "unknown",
+      difficultyAttribution: "unknown",
+      prompt: "do not store",
+      response: "do not store",
+      note: "do not store",
+    } });
+    assert.equal(harness.warningMessages.length, 1);
+    const records = harness.workspaceValues.get(USER_FEEDBACK_KEY);
+    assert.equal(records.length, 1);
+    assert.equal(records[0].modelId, "vendor/model-2");
+    assert.equal(records[0].modelAttribution, "corrected");
+    assert.equal(records[0].domain, "Database");
+    assert.equal(records[0].difficulty, "Unknown");
+    assert.equal(records[0].difficultyAttribution, "unknown");
+    assert.equal(Object.hasOwn(records[0], "prompt"), false);
+    assert.equal(Object.hasOwn(records[0], "response"), false);
+    assert.equal(Object.hasOwn(records[0], "note"), false);
+    assert.deepEqual(harness.globalValues.get(USER_FEEDBACK_KEY), globalFeedback);
+    assert.deepEqual(harness.workspaceValues.get(ROUTING_HISTORY_KEY), [initialOutcome]);
+    assert.equal(modelLearningEvidence(
+      harness.workspaceValues.get(ROUTING_HISTORY_KEY),
+      "Code",
+    ).length, 1);
+    assert.equal(adaptiveModelRecommendation({
+      history: harness.workspaceValues.get(ROUTING_HISTORY_KEY),
+      eligibleModels: candidates,
+      capabilities,
+      domain: "Code",
+      difficulty: "standard",
+    }).recommended.id, recommendationBeforeFeedback);
+
+    await harness.commands.get("aro-mgmt.openModelLearning")();
+    const panel = harness.panels.find((item) => item.viewType === "aro-mgmt.modelLearning");
+    assert.ok(panel);
+    assert.match(panel.webview.html, /User-reported feedback/);
+    assert.match(panel.webview.html, /not a model-quality verdict/);
+    assert.match(panel.webview.html, /vendor\/model-2 \(corrected\)/);
+    assert.match(panel.webview.html, /no prompt or response content is collected/);
+    const id = records[0].id;
+    await panel.webview.receiveMessage({ type: "feedbackAction", action: "ignore", id });
+    const ignored = harness.workspaceValues.get(USER_FEEDBACK_KEY);
+    assert.ok(ignored[0].ignoredAt);
+    assert.equal(ignored[0].id, id);
+    assert.match(panel.webview.html, /Ignored \/ misattributed/);
+    assert.deepEqual(harness.workspaceValues.get(ROUTING_HISTORY_KEY), [initialOutcome]);
+
+    await panel.webview.receiveMessage({ type: "feedbackAction", action: "restore", id });
+    assert.equal(harness.workspaceValues.get(USER_FEEDBACK_KEY)[0].ignoredAt, null);
+    await panel.webview.receiveMessage({ type: "feedbackAction", action: "delete", id });
+    assert.deepEqual(harness.workspaceValues.get(USER_FEEDBACK_KEY), []);
+    assert.deepEqual(harness.workspaceValues.get(ROUTING_HISTORY_KEY), [initialOutcome]);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("user feedback is not persisted on cancel, dismissal, or unavailable consent UI", async () => {
+  const input = {
+    category: "tool",
+    modelId: "model-1",
+    modelAttribution: "confirmed",
+    domain: "Code",
+    domainAttribution: "confirmed",
+    difficulty: "standard",
+    difficultyAttribution: "confirmed",
+  };
+  const cases = [
+    { name: "cancel", warningConfirmation: "Cancel" },
+    { name: "dismissal", warningConfirmation: () => undefined },
+    { name: "unavailable UI", warningUiAvailable: false },
+  ];
+
+  for (const scenario of cases) {
+    const harness = await openModelSettingsHarness({
+      openSettings: false,
+      isolateAgentDiscovery: true,
+      ...scenario,
+    });
+    try {
+      const result = await harness.tools.get("aroRecordUserFeedback").invoke({ input });
+      assert.deepEqual(result, { recorded: false }, scenario.name);
+      assert.equal(harness.workspaceValues.has(USER_FEEDBACK_KEY), false, scenario.name);
+      assert.equal(
+        harness.warningMessages.length,
+        scenario.warningUiAvailable === false ? 0 : 1,
+        scenario.name,
+      );
+    } finally {
+      await harness.dispose();
+    }
+  }
+});
+
 test("Routing Health is a page, removes Overview, and retains Model Learning navigation and reset", async () => {
   const recentOutcomes = [
     "approved",
@@ -648,7 +875,6 @@ test("Routing Health is a page, removes Overview, and retains Model Learning nav
     assert.equal(routingHealth.collapsibleState, 0);
     assert.equal(routingHealth.command.command, "aro-mgmt.openRoutingHealth");
     assert.deepEqual(rootItems[1].children.map((item) => item.label), [
-      "Eligible Models",
       "Routing Matrix",
       "Model Capabilities",
     ]);
@@ -696,7 +922,7 @@ test("Routing Health is a page, removes Overview, and retains Model Learning nav
     await routingPanel.webview.receiveMessage({ type: "openModelLearning" });
     const learningPanel = harness.panels.find((panel) => panel.viewType === "aro-mgmt.modelLearning");
     assert.ok(learningPanel);
-    assert.ok(learningPanel.webview.html.includes('<button class="action" id="reset">Reset learning records</button>'));
+    assert.ok(learningPanel.webview.html.includes('<button class="action" id="reset">Reset routing and feedback</button>'));
     assert.ok(learningPanel.webview.html.includes("copilot/gpt-test"));
     await learningPanel.webview.receiveMessage({ type: "resetLearning" });
     assert.deepEqual(harness.workspaceValues.get(ROUTING_HISTORY_KEY), []);
@@ -848,24 +1074,23 @@ test("Workspace assignments override matching Global domain and difficulty entri
     version: 1,
     mode: "manual",
     domains: { Code: { standard: workspaceStandard } },
-    allowedModels: null,
+    disabledModels: null,
   });
 });
 
-test("unconfigured Global eligibility is an empty allowlist and denies all models", () => {
+test("unconfigured Global model enablement enables all models by default", () => {
   const first = { id: "model-a", vendor: "copilot", name: "Model A" };
   const duplicate = { id: "model-a", vendor: "copilot", name: "Updated name" };
-  assert.equal(normalizeModelPolicy({}).allowedModels.length, 0);
-  assert.equal(normalizeAllowedModels(undefined), null);
-  assert.equal(normalizeAllowedModels(null), null);
-  assert.deepEqual(normalizeAllowedModels([]), []);
-  assert.deepEqual(normalizeAllowedModels([first, duplicate]), [
+  assert.deepEqual(normalizeModelPolicy({}).disabledModels, []);
+  assert.deepEqual(normalizeDisabledModels([]), []);
+  assert.deepEqual(normalizeDisabledModels([first, duplicate]), [
     { id: "model-a", vendor: "copilot" },
   ]);
-  assert.equal(isModelAllowed(first, null), false);
-  assert.equal(isModelAllowed(first, normalizeModelPolicy({}).allowedModels), false);
-  assert.equal(isModelAllowed(first, []), false);
-  assert.equal(isModelAllowed(first, [{ id: first.id, vendor: "other" }]), false);
+  assert.equal(isModelEnabled(first, null), true);
+  assert.equal(isModelEnabled(first, normalizeModelPolicy({}).disabledModels), true);
+  assert.equal(isModelEnabled(first, []), true);
+  assert.equal(isModelEnabled(first, [{ id: first.id, vendor: "other" }]), true);
+  assert.equal(isModelEnabled(first, [{ id: first.id, vendor: first.vendor }]), false);
 });
 
 test("models group by provider metadata without inferring names and safely collect missing providers", () => {
@@ -884,32 +1109,32 @@ test("models group by provider metadata without inferring names and safely colle
   assert.deepEqual(grouped[2].members.map((model) => model.id), ["a"]);
 });
 
-test("Workspace eligibility inherits or narrows Global and can never widen it", () => {
+test("Workspace enablement inherits Global and can only disable additional models", () => {
   const globalModel = { id: "global", vendor: "provider", name: "Global" };
   const outsideGlobal = { id: "outside", vendor: "provider", name: "Outside" };
   const detectedModels = [globalModel, outsideGlobal];
   const policy = normalizeModelPolicy({
-    allowedModels: [{ id: globalModel.id, vendor: globalModel.vendor }],
+    disabledModels: [{ id: outsideGlobal.id, vendor: outsideGlobal.vendor }],
   });
-  assert.deepEqual(effectiveAllowedModels(policy, null), [
+  assert.deepEqual(effectiveDisabledModels(policy, null), [
+    { id: outsideGlobal.id, vendor: outsideGlobal.vendor },
+  ]);
+  assert.deepEqual(effectiveDisabledModels(policy, {
+    disabledModels: [{ id: globalModel.id, vendor: globalModel.vendor }],
+  }), [
+    { id: outsideGlobal.id, vendor: outsideGlobal.vendor },
     { id: globalModel.id, vendor: globalModel.vendor },
   ]);
-  assert.deepEqual(effectiveAllowedModels(policy, {
-    allowedModels: [
-      { id: globalModel.id, vendor: globalModel.vendor },
-      { id: outsideGlobal.id, vendor: outsideGlobal.vendor },
-    ],
-  }), [{ id: globalModel.id, vendor: globalModel.vendor }]);
   assert.deepEqual(resolveEffectiveEligibleModels({
     policy,
-    workspacePolicy: { allowedModels: [] },
+    workspacePolicy: { disabledModels: [] },
     detectedModels,
-  }), []);
+  }), [globalModel]);
   assert.deepEqual(resolveEffectiveEligibleModels({
     policy: normalizeModelPolicy({}),
-    workspacePolicy: { allowedModels: [{ id: outsideGlobal.id, vendor: outsideGlobal.vendor }] },
+    workspacePolicy: { disabledModels: [{ id: outsideGlobal.id, vendor: outsideGlobal.vendor }] },
     detectedModels,
-  }), []);
+  }), [globalModel]);
 });
 
 test("model assignment helper changes only the selected difficulty", () => {
@@ -999,15 +1224,25 @@ test("capability deletion is blocked while its exact model remains explicitly as
   }, capability), false);
 });
 
-test("Model Capabilities page groups models by provider and persists add/update/delete", async () => {
+test("fresh Global Model Capabilities enables detected models by default and groups by provider", async () => {
   const model = { id: "model-a", vendor: "provider-a", name: "Model A" };
   const harness = await openModelSettingsHarness({ models: [model] });
   try {
     await harness.commands.get("aro-mgmt.openModelCapabilities")();
     assert.match(harness.settingsPanel.webview.html, /<h2>Model Capabilities<\/h2>/);
-    assert.match(harness.settingsPanel.webview.html, /<legend>provider-a<\/legend>/);
+    assert.match(harness.settingsPanel.webview.html, /<legend>provider-a .*?<\/legend>/);
+    const modelCard = harness.settingsPanel.webview.html.match(
+      /<article class="capability-model">([\s\S]*?)<\/article>/,
+    )?.[1];
+    assert.ok(modelCard, "expected the detected model to render as a card");
+    assert.match(
+      modelCard,
+      /<div class="capability-model-header">\s*<div class="capability-model-identity">\s*<h3>Model A<\/h3>[\s\S]*?<\/div>\s*<div class="model-enabled-control">\s*<label class="model-enabled">[\s\S]*?<strong>Enabled<\/strong><\/label>/,
+      "the Enabled control should share the model header with the model identity",
+    );
+    assert.match(modelCard, /aria-label="Enable Model A for routing" checked/);
     assert.match(harness.settingsPanel.webview.html, /Unknown · no capabilities declared/);
-    assert.match(harness.settingsPanel.webview.html, /Missing declarations mean unknown, not General/);
+    assert.match(harness.settingsPanel.webview.html, /missing declarations mean unknown, not General/);
 
     await harness.settingsPanel.webview.receiveMessage({
       type: "addCapability",
@@ -1039,6 +1274,199 @@ test("Model Capabilities page groups models by provider and persists add/update/
     assert.deepEqual(harness.globalValues.get(MODEL_CAPABILITIES_KEY), []);
   } finally {
     await harness.dispose();
+  }
+});
+
+test("fresh Workspace Model Capabilities inherits the Global default-enabled models", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "aro-model-default-workspace-"));
+  const models = [
+    { id: "model-a", vendor: "provider-a", name: "Model A" },
+    { id: "model-b", vendor: "provider-b", name: "Model B" },
+  ];
+  const harness = await openModelSettingsHarness({
+    workspaceFolders: [{ uri: { fsPath: root } }],
+    models,
+  });
+  try {
+    const panel = harness.settingsPanel;
+    await harness.commands.get("aro-mgmt.openModelCapabilities")();
+    await panel.webview.receiveMessage({ type: "select", targetType: "workspace" });
+    assert.match(panel.webview.html, /data-eligibility-mode="inherit" checked/);
+    for (const model of models) {
+      assert.match(panel.webview.html, new RegExp(
+        `data-model-id="${model.id}"[^>]*checked`,
+      ));
+    }
+    assert.deepEqual(normalizeModelPolicy(harness.globalValues.get(MODEL_POLICY_KEY)).disabledModels, []);
+  } finally {
+    await harness.dispose();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Model Enabled toggle persists independently from capability edits", async () => {
+  const model = { id: "model-a", vendor: "provider-a", name: "Model A" };
+  const newlyDetected = { id: "model-b", vendor: "provider-b", name: "Model B" };
+  const harness = await openModelSettingsHarness({ models: [model] });
+  let reloaded;
+  try {
+    await harness.commands.get("aro-mgmt.openModelCapabilities")();
+    assert.match(harness.settingsPanel.webview.html, /aria-label="Enable Model A for routing" checked/);
+    await harness.settingsPanel.webview.receiveMessage({
+      type: "addCapability",
+      id: model.id,
+      vendor: model.vendor,
+      domain: "Code",
+      difficulty: "standard",
+    });
+    assert.deepEqual(normalizeModelPolicy(harness.globalValues.get(MODEL_POLICY_KEY)).disabledModels, [],
+      "adding a capability must not alter model enablement");
+
+    await harness.settingsPanel.webview.receiveMessage({
+      type: "setModelEnabled",
+      id: model.id,
+      vendor: model.vendor,
+      enabled: false,
+    });
+    await harness.settingsPanel.webview.receiveMessage({ type: "save" });
+    assert.deepEqual(normalizeModelPolicy(harness.globalValues.get(MODEL_POLICY_KEY)).disabledModels, [
+      { id: model.id, vendor: model.vendor },
+    ]);
+    assert.match(harness.settingsPanel.webview.html, /aria-label="Enable Model A for routing"(?![^>]*checked)/);
+
+    reloaded = await openModelSettingsHarness({
+      models: [model, newlyDetected],
+      globalEntries: [
+        [MODEL_POLICY_KEY, harness.globalValues.get(MODEL_POLICY_KEY)],
+        [MODEL_CAPABILITIES_KEY, harness.globalValues.get(MODEL_CAPABILITIES_KEY)],
+      ],
+    });
+    await reloaded.commands.get("aro-mgmt.openModelCapabilities")();
+    assert.match(reloaded.settingsPanel.webview.html, /aria-label="Enable Model A for routing"(?![^>]*checked)/);
+    assert.match(reloaded.settingsPanel.webview.html, /aria-label="Enable Model B for routing" checked/,
+      "newly detected models with no explicit choice default to enabled");
+    assert.deepEqual(reloaded.globalValues.get(MODEL_CAPABILITIES_KEY), [
+      { id: model.id, vendor: model.vendor, domain: "Code", difficulty: "standard" },
+    ]);
+    await reloaded.settingsPanel.webview.receiveMessage({
+      type: "addCapability",
+      id: model.id,
+      vendor: model.vendor,
+      domain: "Data",
+      difficulty: "complex",
+    });
+    assert.deepEqual(normalizeModelPolicy(reloaded.globalValues.get(MODEL_POLICY_KEY)).disabledModels, [
+      { id: model.id, vendor: model.vendor },
+    ], "editing capabilities must not re-enable a disabled model");
+
+    await reloaded.settingsPanel.webview.receiveMessage({
+      type: "setModelEnabled",
+      id: model.id,
+      vendor: model.vendor,
+      enabled: true,
+    });
+    await reloaded.settingsPanel.webview.receiveMessage({ type: "save" });
+    assert.deepEqual(normalizeModelPolicy(reloaded.globalValues.get(MODEL_POLICY_KEY)).disabledModels, []);
+    assert.match(reloaded.settingsPanel.webview.html, /aria-label="Enable Model A for routing" checked/);
+    assert.deepEqual(reloaded.globalValues.get(MODEL_CAPABILITIES_KEY), [
+      { id: model.id, vendor: model.vendor, domain: "Code", difficulty: "standard" },
+      { id: model.id, vendor: model.vendor, domain: "Data", difficulty: "complex" },
+    ], "toggling Enabled must not change capability declarations");
+  } finally {
+    await harness.dispose();
+    await reloaded?.dispose();
+  }
+});
+
+test("provider enablement toggles current models, persists per model, and preserves matrix assignments", async () => {
+  const first = { id: "provider-model-a", vendor: "provider-a", name: "Provider A model A" };
+  const second = { id: "provider-model-b", vendor: "provider-a", name: "Provider A model B" };
+  const otherProvider = { id: "other-model", vendor: "provider-b", name: "Provider B model" };
+  const newlyDetected = { id: "provider-model-new", vendor: "provider-a", name: "Provider A new model" };
+  const harness = await openModelSettingsHarness({
+    globalEntries: [[MODEL_POLICY_KEY, {
+      domains: { Code: { easy: { id: first.id, vendor: first.vendor } } },
+    }]],
+    models: [first, second, otherProvider],
+  });
+  let reloaded;
+  try {
+    const panel = harness.settingsPanel;
+    await harness.commands.get("aro-mgmt.openModelCapabilities")();
+    assert.match(panel.webview.html, /aria-label="Enable all models from provider-a" checked/);
+
+    await panel.webview.receiveMessage({
+      type: "setModelEnabled",
+      id: first.id,
+      vendor: first.vendor,
+      enabled: false,
+    });
+    assert.match(panel.webview.html, /data-enabled-provider="provider-a" data-indeterminate="true"/,
+      "mixed model enablement should render an indeterminate provider control");
+    assert.match(panel.webview.html, /checkbox\.indeterminate = checkbox\.dataset\.indeterminate === "true"/,
+      "the webview must set the checkbox's indeterminate property");
+    assert.doesNotMatch(panel.webview.html, /data-enabled-provider="provider-a"[^>]*checked/);
+
+    await panel.webview.receiveMessage({
+      type: "setProviderEnabled",
+      provider: "provider-a",
+      enabled: false,
+    });
+    assert.match(panel.webview.html, /aria-label="Enable all models from provider-a"(?![^>]*checked)/);
+    assert.match(panel.webview.html, /data-model-id="provider-model-a"[^>]*aria-label="Enable Provider A model A for routing"(?![^>]*checked)/);
+    assert.match(panel.webview.html, /data-model-id="provider-model-b"[^>]*aria-label="Enable Provider A model B for routing"(?![^>]*checked)/);
+    assert.match(panel.webview.html, /data-model-id="other-model"[^>]*checked/,
+      "a provider toggle must not affect other providers");
+
+    await panel.webview.receiveMessage({ type: "save" });
+    assert.deepEqual(normalizeModelPolicy(harness.globalValues.get(MODEL_POLICY_KEY)).disabledModels, [
+      { id: first.id, vendor: first.vendor },
+      { id: second.id, vendor: second.vendor },
+    ], "provider enablement is persisted through ordinary per-model disabled entries");
+    const savedAssignment = normalizeModelPolicy(
+      harness.globalValues.get(MODEL_POLICY_KEY),
+    ).domains.Code.easy;
+    assert.equal(savedAssignment.id, first.id,
+      "saving a provider toggle must preserve the Routing Matrix assignment");
+    assert.equal(savedAssignment.vendor, first.vendor);
+
+    reloaded = await openModelSettingsHarness({
+      models: [first, second, newlyDetected, otherProvider],
+      globalEntries: [[MODEL_POLICY_KEY, harness.globalValues.get(MODEL_POLICY_KEY)]],
+    });
+    await reloaded.commands.get("aro-mgmt.openModelCapabilities")();
+    assert.match(reloaded.settingsPanel.webview.html, /data-enabled-provider="provider-a" data-indeterminate="true"/,
+      "the new model defaults enabled while previously disabled models stay disabled");
+    assert.match(reloaded.settingsPanel.webview.html, /data-model-id="provider-model-new"[^>]*checked/,
+      "a provider toggle must not establish a provider-wide rule for future models");
+    assert.deepEqual(
+      normalizeModelPolicy(reloaded.globalValues.get(MODEL_POLICY_KEY)).disabledModels,
+      [
+        { id: first.id, vendor: first.vendor },
+        { id: second.id, vendor: second.vendor },
+      ],
+      "no duplicate provider-level enablement state is stored",
+    );
+
+    await reloaded.settingsPanel.webview.receiveMessage({
+      type: "setProviderEnabled",
+      provider: "provider-a",
+      enabled: true,
+    });
+    await reloaded.settingsPanel.webview.receiveMessage({ type: "save" });
+    assert.deepEqual(
+      normalizeModelPolicy(reloaded.globalValues.get(MODEL_POLICY_KEY)).disabledModels,
+      [],
+      "enabling a provider removes its current models from the per-model disabled list",
+    );
+    const reloadedAssignment = normalizeModelPolicy(
+      reloaded.globalValues.get(MODEL_POLICY_KEY),
+    ).domains.Code.easy;
+    assert.equal(reloadedAssignment.id, first.id);
+    assert.equal(reloadedAssignment.vendor, first.vendor);
+  } finally {
+    await harness.dispose();
+    await reloaded?.dispose();
   }
 });
 
@@ -1087,6 +1515,8 @@ test("Model Capabilities seeds built-in defaults once and preserves them across 
   try {
     await harness.commands.get("aro-mgmt.openModelCapabilities")();
     const seeded = harness.globalValues.get(MODEL_CAPABILITIES_KEY);
+    assert.deepEqual(normalizeModelPolicy(harness.globalValues.get(MODEL_POLICY_KEY)).disabledModels, [],
+      "built-in capability seeding must not alter model enablement");
     assert.ok(seeded.some((entry) => entry.id === "claude-haiku-5-5"
       && entry.domain === "General" && entry.difficulty === "easy"));
     assert.ok(seeded.some((entry) => entry.id === "claude-sonnet-5-5"
@@ -1191,7 +1621,6 @@ test("Model Capabilities cannot delete a declaration referenced by a Routing Mat
         domains: {
           Code: { standard: { id: model.id, vendor: model.vendor, name: model.name } },
         },
-        allowedModels: [{ id: model.id, vendor: model.vendor }],
       }],
     ],
   });
@@ -1217,7 +1646,6 @@ test("applying a recommendation saves the active domain policy and reset restore
   const globalValues = new Map([
     [modelPolicyKey, {
       domains: { Code: { easy: existingEasy, complex: explicitComplex } },
-      allowedModels: [recommended, existingEasy, explicitComplex].map(({ id, vendor }) => ({ id, vendor })),
     }],
   ]);
   const workspaceValues = new Map();
@@ -1396,8 +1824,6 @@ test("Global and Workspace tabs persist separately and workspace-file assignment
   }), "utf8");
   const globalPolicy = {
     domains: { Code: { easy: globalEasy, standard: globalStandard } },
-    allowedModels: [globalEasy, globalStandard, workspaceStandard, workspaceComplex, changedGlobal]
-      .map(({ id, vendor }) => ({ id, vendor })),
   };
   const harness = await openModelSettingsHarness({
     workspaceFolders: [
@@ -1471,7 +1897,7 @@ test("Global and Workspace tabs persist separately and workspace-file assignment
       workspacePolicy: {
         mode: savedWorkspace.mode,
         domains: savedWorkspace.domains,
-        allowedModels: savedWorkspace.allowedModels,
+        disabledModels: savedWorkspace.disabledModels,
       },
     });
     assert.equal(resolveModelPolicy(resolved, {
@@ -1498,7 +1924,7 @@ test("Global and Workspace tabs persist separately and workspace-file assignment
   }
 });
 
-test("model policy tool enforces the effective Workspace allowlist for explicit and automatic models", async () => {
+test("model policy tool enforces effective Global and Workspace opt-outs for explicit and automatic models", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "aro-model-policy-tool-eligibility-"));
   const settingsFile = path.join(root, ".vscode", "aro-model-policy.json");
   fs.mkdirSync(path.dirname(settingsFile), { recursive: true });
@@ -1510,14 +1936,21 @@ test("model policy tool enforces the effective Workspace allowlist for explicit 
     version: 1,
     mode: "auto",
     domains: { Code: { easy: explicitModel } },
-    allowedModels: [{ id: workspaceModel.id, vendor: workspaceModel.vendor }],
+    disabledModels: [
+      { id: globalModel.id, vendor: globalModel.vendor },
+      { id: excludedModel.id, vendor: excludedModel.vendor },
+      { id: explicitModel.id, vendor: explicitModel.vendor },
+    ],
   }), "utf8");
   const harness = await openModelSettingsHarness({
     workspaceFolders: [{ uri: { fsPath: root } }],
     globalEntries: [
       [MODEL_POLICY_KEY, {
         domains: { Code: { easy: explicitModel } },
-        allowedModels: [workspaceModel, globalModel].map(({ id, vendor }) => ({ id, vendor })),
+        disabledModels: [
+          { id: globalModel.id, vendor: globalModel.vendor },
+          { id: explicitModel.id, vendor: explicitModel.vendor },
+        ],
       }],
       [MODEL_CAPABILITIES_KEY, [{
         id: workspaceModel.id,
@@ -1574,7 +2007,7 @@ test("unconfigured Workspace eligibility inherits restricted Global eligibility 
     workspaceFolders: [{ uri: { fsPath: root } }],
     globalEntries: [[MODEL_POLICY_KEY, {
       domains: { Code: { standard: globallyAllowed } },
-      allowedModels: [{ id: globallyAllowed.id, vendor: globallyAllowed.vendor }],
+      disabledModels: [{ id: globallyExcluded.id, vendor: globallyExcluded.vendor }],
     }]],
     models: [globallyAllowed, globallyExcluded],
   });
@@ -1588,20 +2021,20 @@ test("unconfigured Workspace eligibility inherits restricted Global eligibility 
 
     const panel = harness.settingsPanel;
     await panel.webview.receiveMessage({ type: "select", targetType: "workspace" });
-    await harness.commands.get("aro-mgmt.openEligibleModels")();
-    assert.match(panel.webview.html, /Use Global eligibility: 1 of 2 detected models are effective/);
-    assert.match(panel.webview.html, /Global is a hard ceiling/);
+    await harness.commands.get("aro-mgmt.openModelCapabilities")();
+    assert.match(panel.webview.html, /Use Global enabled models/);
+    assert.match(panel.webview.html, /Global disabled models remain unavailable/);
     assert.match(panel.webview.html, /data-model-id="global-allowed"[^>]*checked/);
     assert.match(panel.webview.html, /data-model-id="global-excluded"(?![^>]*checked)/);
     assert.match(panel.webview.html, /data-eligibility-mode="inherit" checked/);
-    await panel.webview.receiveMessage({ type: "setEligibilityMode", mode: "restrict" });
+    await panel.webview.receiveMessage({ type: "setEnablementMode", mode: "restrict" });
     await panel.webview.receiveMessage({
-      type: "setModelAllowed",
+      type: "setModelEnabled",
       id: globallyAllowed.id,
       vendor: globallyAllowed.vendor,
-      allowed: false,
+      enabled: false,
     });
-    assert.match(panel.webview.html, /0 of 2 detected models are effective in this scope/);
+    assert.match(panel.webview.html, /Disabled · unavailable for new routing/);
     assert.match(panel.webview.html, /data-eligibility-mode="restrict" checked/);
   } finally {
     await harness.dispose();
@@ -1770,8 +2203,6 @@ test("effective resolution preserves explicit matrix choices and applies capabil
     { domain: "Code", difficulty: "standard", requestedModelId: "gpt-small", resolvedModelVerified: true, outcome: "approved" },
   ];
   const policy = normalizeModelPolicy({
-    allowedModels: models.map(({ id, vendor }) => ({ id, vendor })),
-    allowedModels: models.map(({ id, vendor }) => ({ id, vendor })),
     domains: {
       Code: { standard: { id: "override-model", vendor: "copilot", name: "Override model" } },
     },
@@ -1788,7 +2219,6 @@ test("effective resolution preserves explicit matrix choices and applies capabil
 
   const auto = resolveEffectiveModelAssignment({
     policy: normalizeModelPolicy({
-      allowedModels: models.map(({ id, vendor }) => ({ id, vendor })),
     }),
     target: { domain: "Code", difficulty: "standard" },
     history: learnedHistory,
@@ -1802,7 +2232,6 @@ test("effective resolution preserves explicit matrix choices and applies capabil
 
   const fallback = resolveEffectiveModelAssignment({
     policy: normalizeModelPolicy({
-      allowedModels: models.map(({ id, vendor }) => ({ id, vendor })),
     }),
     target: { domain: "Code", difficulty: "standard" },
     history: [],
@@ -1817,7 +2246,6 @@ test("effective resolution preserves explicit matrix choices and applies capabil
   const manualMode = resolveEffectiveModelAssignment({
     policy: normalizeModelPolicy({
       mode: "manual",
-      allowedModels: models.map(({ id, vendor }) => ({ id, vendor })),
     }),
     target: { domain: "Code", difficulty: "standard" },
     history: learnedHistory,
@@ -1828,8 +2256,7 @@ test("effective resolution preserves explicit matrix choices and applies capabil
   const workspaceManualMode = resolveEffectiveModelAssignment({
     policy: normalizeModelPolicy({
       mode: "auto",
-      allowedModels: models.map(({ id, vendor }) => ({ id, vendor })),
-      workspacePolicy: { mode: "manual", domains: {}, allowedModels: null },
+      workspacePolicy: { mode: "manual", domains: {}, disabledModels: null },
     }),
     target: { domain: "Code", difficulty: "standard" },
     history: learnedHistory,
@@ -1842,7 +2269,7 @@ test("effective model resolution excludes disallowed explicit and learned models
   const allowedModel = { id: "mai-code-2", vendor: "copilot", name: "Allowed model" };
   const excludedModel = { id: "gpt-small", vendor: "copilot", name: "Excluded model" };
   const policy = normalizeModelPolicy({
-    allowedModels: [{ id: allowedModel.id, vendor: allowedModel.vendor }],
+    disabledModels: [{ id: excludedModel.id, vendor: excludedModel.vendor }],
     domains: { Code: { easy: excludedModel } },
   });
   const inventory = [allowedModel, excludedModel];
@@ -1872,10 +2299,11 @@ test("effective model resolution excludes disallowed explicit and learned models
   assert.equal(automatic.id, allowedModel.id);
 });
 
-test("unconfigured Global policy denies explicit and learned model choices", () => {
+test("explicitly disabled Global models reject explicit and learned choices", () => {
   const model = { id: "gpt-small", vendor: "copilot", name: "Detected model" };
   const policy = normalizeModelPolicy({
     domains: { Code: { standard: model } },
+    disabledModels: [{ id: model.id, vendor: model.vendor }],
   });
   for (const mode of ["auto", "manual"]) {
     const result = resolveEffectiveModelAssignment({
@@ -1893,7 +2321,7 @@ test("unconfigured Global policy denies explicit and learned model choices", () 
   }
 });
 
-test("policy tool enforces the empty Global allowlist without a declared capability", async () => {
+test("policy tool does not recommend an enabled model without a declared capability", async () => {
   const detectedModel = { id: "gpt-denied", vendor: "copilot", name: "GPT denied" };
   const harness = await openModelSettingsHarness({
     globalEntries: [[MODEL_POLICY_KEY, {}]],
@@ -1918,7 +2346,6 @@ test("policy mode persists per scope and auto-mode overrides can be created and 
   const globalValues = new Map([
     [MODEL_POLICY_KEY, {
       domains: { Code: { standard: manualModel } },
-      allowedModels: [modelA, modelB, manualModel].map(({ id, vendor }) => ({ id, vendor })),
     }],
     [MODEL_CAPABILITIES_KEY, [modelA, modelB].map((model) => ({
       id: model.id,
@@ -2218,7 +2645,7 @@ test("getAgents combines Management agents with workers and keeps Aro enabled", 
   }
 });
 
-test("Eligible Models groups permissions, blocks unresolved conflicts, and persists each scope", async () => {
+test("Model Capabilities enables models and preserves disabled Routing Matrix assignments", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "aro-model-eligibility-"));
   const settingsFile = path.join(root, ".vscode", "aro-model-policy.json");
   const restricted = { id: "restricted", vendor: "copilot", name: "Restricted model" };
@@ -2227,18 +2654,18 @@ test("Eligible Models groups permissions, blocks unresolved conflicts, and persi
     workspaceFolders: [{ uri: { fsPath: root } }],
     globalEntries: [[MODEL_POLICY_KEY, {
       domains: { Code: { easy: restricted } },
-      allowedModels: [restricted, allowed].map(({ id, vendor }) => ({ id, vendor })),
     }]],
     models: [restricted, allowed],
   });
 
   try {
     const panel = harness.settingsPanel;
-    await harness.commands.get("aro-mgmt.openEligibleModels")();
-    assert.match(panel.webview.html, /Global · Eligible Models/);
-    assert.match(panel.webview.html, /Eligible Models/);
+    await harness.commands.get("aro-mgmt.openModelCapabilities")();
+    assert.match(panel.webview.html, /<h2>Model Capabilities<\/h2>/);
     assert.match(panel.webview.html, /provider-group/);
     assert.doesNotMatch(panel.webview.html, /<td><div class="matrix-cell">/);
+    assert.doesNotMatch(panel.webview.html, /Eligible Models/,
+      "there is no separate Eligible Models page or tab");
     assert.match(panel.webview.html, /data-model-id="restricted"[^>]*checked/);
     assert.match(panel.webview.html, /data-model-id="allowed"[^>]*checked/);
 
@@ -2246,74 +2673,75 @@ test("Eligible Models groups permissions, blocks unresolved conflicts, and persi
     assert.match(panel.webview.html, /Global · Routing Matrix/);
     assert.match(panel.webview.html, /<td><div class="matrix-cell">/);
     assert.doesNotMatch(panel.webview.html, /<fieldset class="provider-group">/);
-    await harness.commands.get("aro-mgmt.openEligibleModels")();
+    await harness.commands.get("aro-mgmt.openModelCapabilities")();
     await panel.webview.receiveMessage({
-      type: "setModelAllowed",
+      type: "setModelEnabled",
       id: restricted.id,
       vendor: restricted.vendor,
-      allowed: false,
+      enabled: false,
     });
-    assert.match(panel.webview.html, /Resolve 1 ineligible matrix assignment/);
-    assert.match(panel.webview.html, /id="save" disabled/);
+    assert.match(panel.webview.html, /assignment refers to a disabled or unavailable model/);
+    assert.doesNotMatch(panel.webview.html, /id="save" disabled/);
     assert.equal(
       harness.globalValues.get(MODEL_POLICY_KEY).domains.Code.easy.id,
       restricted.id,
-      "staging an eligibility change must not mutate the saved assignment",
+      "staging an enablement change must not mutate the saved assignment",
     );
 
-    await panel.webview.receiveMessage({ type: "save" });
-    assert.ok(harness.errors.some((message) => message.includes("Resolve 1 ineligible assignment")));
-    assert.equal(
-      harness.globalValues.get(MODEL_POLICY_KEY).domains.Code.easy.id,
-      restricted.id,
-    );
-
-    await harness.commands.get("aro-mgmt.openModelSettings")();
-    await panel.webview.receiveMessage({
-      type: "clearAssignment",
-      domain: "Code",
-      difficulty: "easy",
-    });
-    assert.doesNotMatch(panel.webview.html, /Resolve 1 ineligible matrix assignment/);
     await panel.webview.receiveMessage({ type: "save" });
     const savedGlobal = normalizeModelPolicy(harness.globalValues.get(MODEL_POLICY_KEY));
-    assert.equal(savedGlobal.domains.Code, undefined);
-    assert.deepEqual(savedGlobal.allowedModels, [
-      { id: allowed.id, vendor: allowed.vendor },
+    assert.equal(savedGlobal.domains.Code.easy.id, restricted.id,
+      "saving enablement must leave the saved matrix assignment untouched");
+    assert.deepEqual(savedGlobal.disabledModels, [
+      { id: restricted.id, vendor: restricted.vendor },
     ]);
 
+    await harness.commands.get("aro-mgmt.openModelSettings")();
+    assert.match(panel.webview.html, /disabled or unavailable in this scope and is preserved/);
+    assert.match(panel.webview.html, /Restricted model \(copilot\) · disabled or unavailable/);
+    assert.doesNotMatch(panel.webview.html, /<option value="copilot\/restricted"/,
+      "disabled models must not appear among new Routing Matrix choices");
+    const resolved = await harness.tools.get("aroGetModelPolicy").invoke({
+      input: { domain: "Code", difficulty: "easy" },
+    });
+    assert.equal(resolved.configured, false);
+    assert.equal(resolved.eligible, false);
+    assert.match(resolved.reason, /No eligible model/);
+
     await panel.webview.receiveMessage({ type: "select", targetType: "workspace" });
-    await harness.commands.get("aro-mgmt.openEligibleModels")();
-    assert.match(panel.webview.html, /Use Global eligibility: 1 of 2 detected models are effective/);
-    await panel.webview.receiveMessage({ type: "setEligibilityMode", mode: "restrict" });
+    await harness.commands.get("aro-mgmt.openModelCapabilities")();
+    assert.match(panel.webview.html, /Use Global enabled models/);
+    await panel.webview.receiveMessage({ type: "setEnablementMode", mode: "restrict" });
     await panel.webview.receiveMessage({
-      type: "setModelAllowed",
+      type: "setModelEnabled",
       id: allowed.id,
       vendor: allowed.vendor,
-      allowed: false,
+      enabled: false,
     });
     await panel.webview.receiveMessage({ type: "save" });
     const savedWorkspace = normalizeWorkspaceModelPolicy(
       JSON.parse(fs.readFileSync(settingsFile, "utf8")),
     );
-    assert.deepEqual(savedWorkspace.allowedModels, []);
+    assert.deepEqual(savedWorkspace.disabledModels, [
+      { id: allowed.id, vendor: allowed.vendor },
+    ]);
     assert.deepEqual(
-      normalizeModelPolicy(harness.globalValues.get(MODEL_POLICY_KEY)).allowedModels,
-      [{ id: allowed.id, vendor: allowed.vendor }],
-      "Workspace eligibility must not overwrite Global eligibility",
+      normalizeModelPolicy(harness.globalValues.get(MODEL_POLICY_KEY)).disabledModels,
+      [{ id: restricted.id, vendor: restricted.vendor }],
+      "Workspace enablement must not overwrite Global enablement",
     );
 
     await panel.webview.receiveMessage({
-      type: "setModelAllowed",
+      type: "setModelEnabled",
       id: restricted.id,
       vendor: restricted.vendor,
-      allowed: true,
+      enabled: true,
     });
     await panel.webview.receiveMessage({ type: "save" });
     assert.deepEqual(
-      JSON.parse(fs.readFileSync(settingsFile, "utf8")).allowedModels,
-      [],
-      "Workspace cannot broaden beyond the Global allowlist",
+      JSON.parse(fs.readFileSync(settingsFile, "utf8")).disabledModels,
+      [{ id: allowed.id, vendor: allowed.vendor }],
+      "Workspace cannot enable a model disabled Globally",
     );
   } finally {
     await harness.dispose();
@@ -2327,7 +2755,7 @@ test("Model Settings surfaces empty and failed model inventory without treating 
     models: [],
   });
 
-  test("Eligible Models render missing provider metadata in a non-editable Other group", async () => {
+  test("Model Capabilities render missing provider metadata in a non-editable Other group", async () => {
     const modelWithoutProvider = {
       id: "providerless-id",
       name: "OpenAI GPT by name only",
@@ -2337,14 +2765,14 @@ test("Model Settings surfaces empty and failed model inventory without treating 
       models: [modelWithoutProvider],
     });
     try {
-      await harness.commands.get("aro-mgmt.openEligibleModels")();
+      await harness.commands.get("aro-mgmt.openModelCapabilities")();
       assert.match(harness.settingsPanel.webview.html, /<legend>Other \/ Unknown provider<\/legend>/);
       assert.match(harness.settingsPanel.webview.html, /Provider metadata unavailable/);
       assert.match(
         harness.settingsPanel.webview.html,
         /data-model-id="providerless-id"[^>]*disabled/,
       );
-      assert.match(harness.settingsPanel.webview.html, /not allowed/i);
+      assert.match(harness.settingsPanel.webview.html, /Available for new routing/i);
     } finally {
       await harness.dispose();
     }
@@ -2355,13 +2783,13 @@ test("Model Settings surfaces empty and failed model inventory without treating 
   });
 
   try {
-    await emptyHarness.commands.get("aro-mgmt.openEligibleModels")();
-    await failedHarness.commands.get("aro-mgmt.openEligibleModels")();
+    await emptyHarness.commands.get("aro-mgmt.openModelCapabilities")();
+    await failedHarness.commands.get("aro-mgmt.openModelCapabilities")();
     assert.match(emptyHarness.settingsPanel.webview.html, /No detected chat models/);
-    assert.doesNotMatch(emptyHarness.settingsPanel.webview.html, /<input type="checkbox" data-allow-model/);
+    assert.doesNotMatch(emptyHarness.settingsPanel.webview.html, /<input type="checkbox" data-enabled-model/);
     assert.match(failedHarness.settingsPanel.webview.html, /Could not load detected models: inventory unavailable/);
     assert.match(failedHarness.settingsPanel.webview.html, /id="refresh-models"/);
-    assert.doesNotMatch(failedHarness.settingsPanel.webview.html, /<input type="checkbox" data-allow-model/);
+    assert.doesNotMatch(failedHarness.settingsPanel.webview.html, /<input type="checkbox" data-enabled-model/);
     assert.match(failedHarness.settingsPanel.webview.html, /id="save" disabled/);
   } finally {
     await emptyHarness.dispose();
@@ -2369,7 +2797,7 @@ test("Model Settings surfaces empty and failed model inventory without treating 
   }
 });
 
-test("Workspace eligibility reports inherited Global assignments and requires an explicit override", async () => {
+test("Workspace model disablement preserves inherited Global assignments as unavailable", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "aro-workspace-eligibility-conflict-"));
   const settingsFile = path.join(root, ".vscode", "aro-model-policy.json");
   const inherited = { id: "inherited-global", vendor: "copilot", name: "Inherited Global" };
@@ -2378,7 +2806,6 @@ test("Workspace eligibility reports inherited Global assignments and requires an
     workspaceFolders: [{ uri: { fsPath: root } }],
     globalEntries: [[MODEL_POLICY_KEY, {
       domains: { Code: { standard: inherited } },
-      allowedModels: [inherited, workspaceChoice].map(({ id, vendor }) => ({ id, vendor })),
     }]],
     models: [inherited, workspaceChoice],
   });
@@ -2386,32 +2813,35 @@ test("Workspace eligibility reports inherited Global assignments and requires an
   try {
     const panel = harness.settingsPanel;
     await panel.webview.receiveMessage({ type: "select", targetType: "workspace" });
-    await harness.commands.get("aro-mgmt.openEligibleModels")();
-    await panel.webview.receiveMessage({ type: "setEligibilityMode", mode: "restrict" });
+    await harness.commands.get("aro-mgmt.openModelCapabilities")();
+    await panel.webview.receiveMessage({ type: "setEnablementMode", mode: "restrict" });
     await panel.webview.receiveMessage({
-      type: "setModelAllowed",
+      type: "setModelEnabled",
       id: inherited.id,
       vendor: inherited.vendor,
-      allowed: false,
+      enabled: false,
     });
-    assert.match(panel.webview.html, /Resolve 1 ineligible matrix assignment/);
+    assert.match(panel.webview.html, /assignment refers to a disabled or unavailable model/);
     assert.match(panel.webview.html, /inherited Global/i);
-    assert.match(panel.webview.html, /id="save" disabled/);
+    assert.doesNotMatch(panel.webview.html, /id="save" disabled/);
+    await panel.webview.receiveMessage({ type: "save" });
+    const savedWorkspaceBeforeMatrix = JSON.parse(fs.readFileSync(settingsFile, "utf8"));
+    assert.deepEqual(savedWorkspaceBeforeMatrix.domains, {},
+      "saving enablement must not copy or rewrite inherited matrix assignments");
     assert.equal(
-      fs.existsSync(settingsFile),
-      false,
-      "a blocked save must not create a Workspace file or copy Global assignments",
+      normalizeModelPolicy(harness.globalValues.get(MODEL_POLICY_KEY)).domains.Code.standard.id,
+      inherited.id,
     );
 
     await harness.commands.get("aro-mgmt.openModelSettings")();
-    assert.match(panel.webview.html, /inherited Global assignment is not eligible/);
+    assert.match(panel.webview.html, /inherited Global assignment is disabled or unavailable/);
     await panel.webview.receiveMessage({
       type: "changeDomainModel",
       domain: "Code",
       difficulty: "standard",
       model: { id: workspaceChoice.id, vendor: workspaceChoice.vendor },
     });
-    assert.doesNotMatch(panel.webview.html, /Resolve 1 ineligible matrix assignment/);
+    assert.doesNotMatch(panel.webview.html, /assignment refers to a disabled or unavailable model/);
     await panel.webview.receiveMessage({ type: "save" });
     const savedWorkspace = JSON.parse(fs.readFileSync(settingsFile, "utf8"));
     assert.equal(savedWorkspace.domains.Code.standard.id, workspaceChoice.id);

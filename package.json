@@ -24,11 +24,11 @@
     "onLanguageModelTool:aroGetAgentCatalog",
     "onLanguageModelTool:aroUpdateAgentCatalog",
     "onLanguageModelTool:aroRecordRoutingOutcome",
+    "onLanguageModelTool:aroRecordUserFeedback",
     "onCommand:aro-mgmt.openDiagnostics",
     "onCommand:aro-mgmt.runHealthCheck",
     "onCommand:aro-mgmt.copyDiagnostics",
     "onCommand:aro-mgmt.openModelSettings",
-    "onCommand:aro-mgmt.openEligibleModels",
     "onCommand:aro-mgmt.openModelCapabilities",
     "onCommand:aro-mgmt.openAgentCatalog",
     "onCommand:aro-mgmt.openRoutingHealth",
@@ -80,11 +80,6 @@
         "command": "aro-mgmt.openModelSettings",
         "title": "Aro Management: Open Routing Matrix",
         "icon": "$(gear)"
-      },
-      {
-        "command": "aro-mgmt.openEligibleModels",
-        "title": "Aro Management: Open Eligible Models",
-        "icon": "$(checklist)"
       },
       {
         "command": "aro-mgmt.openModelCapabilities",
@@ -168,6 +163,57 @@
         }
       },
       {
+        "name": "aroRecordUserFeedback",
+        "displayName": "Record optional Aro feedback",
+        "toolReferenceName": "aroRecordUserFeedback",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Record optional user-reported feedback after the user opts in.",
+        "modelDescription": "Store user-reported context for review only, separate from routing outcomes. Invoke only after explicit user opt-in. Do not infer the category, runtime-resolved model, domain, or difficulty: ask the user to confirm/correct each attribution or mark it unknown. Never store prompt/output content or a free-text note. Reports do not change Auto selection or become rejected/needs_revision outcomes.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "category": {
+              "type": "string",
+              "enum": ["model_answer", "agent_prompt", "tool", "process", "not_sure"]
+            },
+            "modelId": {
+              "type": "string",
+              "maxLength": 300
+            },
+            "modelAttribution": {
+              "type": "string",
+              "enum": ["confirmed", "corrected", "unknown"]
+            },
+            "domain": {
+              "type": "string",
+              "maxLength": 300
+            },
+            "domainAttribution": {
+              "type": "string",
+              "enum": ["confirmed", "corrected", "unknown"]
+            },
+            "difficulty": {
+              "type": "string",
+              "enum": ["easy", "standard", "complex", "unknown"]
+            },
+            "difficultyAttribution": {
+              "type": "string",
+              "enum": ["confirmed", "corrected", "unknown"]
+            }
+          },
+          "required": [
+            "category",
+            "modelId",
+            "modelAttribution",
+            "domain",
+            "domainAttribution",
+            "difficulty",
+            "difficultyAttribution"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
         "name": "aroGetAgentCatalog",
         "displayName": "Read Aro agent catalog",
         "toolReferenceName": "aroGetAgentCatalog",
@@ -228,7 +274,7 @@
         "toolReferenceName": "aroGetModelPolicy",
         "canBeReferencedInPrompt": true,
         "userDescription": "Read the resolved Global or Workspace model policy for a domain and difficulty.",
-        "modelDescription": "Read the resolved model policy for a domain and difficulty. A matching Workspace assignment takes priority over Global; unset Workspace assignments inherit Global. Global eligibility is a hard ceiling: Workspace either uses Global eligibility or restricts it further, and an empty or unconfigured Global allowlist permits no model. In Auto mode, unassigned rows consider only eligible models with an explicit matching Model Capabilities declaration, then verified learning within that candidate set; no declaration means unknown and produces no automatic recommendation. An ineligible explicit choice returns no eligible model and is never substituted. Returns the exact model ID and vendor when eligible in the current chat-model inventory. Runtime resolution is not verified, and this tool does not change agent frontmatter or bypass routing.",
+        "modelDescription": "Read the resolved model policy for a domain and difficulty. A matching Workspace assignment takes priority over Global; unset Workspace assignments inherit Global. All detected models are Enabled by default; only explicitly disabled models are unavailable, and Workspace can disable additional models but cannot re-enable models disabled Globally. In Auto mode, enabled models must also have an explicit matching Model Capabilities declaration, then verified learning is applied within that candidate set; no declaration means unknown and produces no automatic recommendation. A disabled explicit choice returns no model and is never substituted. Returns the exact model ID and vendor when enabled in the current chat-model inventory. Runtime resolution is not verified, and this tool does not change agent frontmatter or bypass routing.",
         "inputSchema": {
           "type": "object",
           "properties": {

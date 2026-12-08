@@ -81,6 +81,15 @@ const AGENT_CATALOG_CLASSIFIER_MODEL_KEY = "aro-mgmt.agentCatalogClassifierModel
 const AGENT_CATALOG_CLASSIFIER_PROMPT_KEY = "aro-mgmt.agentCatalogClassifierPrompt";
 const AGENT_CATALOG_SHOW_ARO_KEY = "aro-mgmt.agentCatalog.showAro";
 const ROUTING_HISTORY_KEY = "aro-mgmt.routingHistory.v1";
+const USER_FEEDBACK_KEY = "aro-mgmt.userFeedback.v1";
+const USER_FEEDBACK_CATEGORIES = [
+  "model_answer",
+  "agent_prompt",
+  "tool",
+  "process",
+  "not_sure",
+];
+const FEEDBACK_ATTRIBUTION_STATES = ["confirmed", "corrected", "unknown"];
 
 function getAgentId(agentPath) {
   return path.basename(agentPath.replace(/\\/g, "/"))
@@ -136,9 +145,8 @@ function normalizeModelCandidate(candidate) {
   };
 }
 
-function normalizeAllowedModels(value) {
-  if (value === undefined || value === null) return null;
-  if (!Array.isArray(value)) return null;
+function normalizeDisabledModels(value) {
+  if (!Array.isArray(value)) return [];
   const models = new Map();
   for (const candidate of value) {
     const normalized = normalizeModelCandidate(candidate);
@@ -152,9 +160,9 @@ function normalizeAllowedModels(value) {
   return [...models.values()];
 }
 
-function isModelAllowed(model, allowedModels) {
-  if (!Array.isArray(allowedModels)) return false;
-  return allowedModels.some((candidate) =>
+function isModelEnabled(model, disabledModels = []) {
+  if (!Array.isArray(disabledModels)) return true;
+  return !disabledModels.some((candidate) =>
     candidate.id === model?.id && candidate.vendor === model?.vendor,
   );
 }
@@ -235,7 +243,9 @@ function normalizeWorkspaceModelPolicy(value) {
     version: 1,
     mode: normalizeModelPolicyMode(policy.mode) ?? "auto",
     domains: normalizeDomainAssignments(policy.domains),
-    allowedModels: normalizeAllowedModels(policy.allowedModels),
+    disabledModels: policy.disabledModels === undefined || policy.disabledModels === null
+      ? null
+      : normalizeDisabledModels(policy.disabledModels),
   };
 }
 
@@ -256,7 +266,7 @@ function normalizeModelPolicy(value) {
   return {
     domains: normalizeDomainAssignments(policy.domains),
     mode: normalizeModelPolicyMode(policy.mode),
-    allowedModels: normalizeAllowedModels(policy.allowedModels) ?? [],
+    disabledModels: normalizeDisabledModels(policy.disabledModels),
     workspacePolicy: policy.workspacePolicy
       ? normalizeWorkspaceModelPolicy(policy.workspacePolicy)
       : null,
@@ -280,19 +290,16 @@ function resolveModelPolicy(policy, target) {
   return { source: "none", difficulty, configured: false };
 }
 
-function effectiveAllowedModels(policy, workspacePolicy) {
-  const global = normalizeModelPolicy(policy).allowedModels;
+function effectiveDisabledModels(policy, workspacePolicy) {
+  const global = normalizeModelPolicy(policy).disabledModels;
   const workspace = workspacePolicy ?? normalizeModelPolicy(policy).workspacePolicy;
-  if (!workspace || !Array.isArray(workspace.allowedModels)) return global;
-  const restricted = new Set(workspace.allowedModels.map(
-    (model) => `${model.vendor}/${model.id}`,
-  ));
-  return global.filter((model) => restricted.has(`${model.vendor}/${model.id}`));
+  if (!workspace || !Array.isArray(workspace.disabledModels)) return global;
+  return normalizeDisabledModels([...global, ...workspace.disabledModels]);
 }
 
 function resolveEffectiveEligibleModels({ policy, workspacePolicy, detectedModels = [] }) {
-  const allowed = effectiveAllowedModels(policy, workspacePolicy);
-  return detectedModels.filter((model) => isModelAllowed(model, allowed));
+  const disabled = effectiveDisabledModels(policy, workspacePolicy);
+  return detectedModels.filter((model) => isModelEnabled(model, disabled));
 }
 
 function modelCapabilityKey(capability) {
@@ -712,14 +719,14 @@ function resolveEffectiveModelAssignment({
   const normalized = normalizeModelPolicy(policy);
   const explicit = resolveModelPolicy(normalized, target);
   const workspaceScope = target?.workspacePolicy ?? normalized.workspacePolicy;
-  const allowedModels = effectiveAllowedModels(normalized, workspaceScope);
+  const disabledModels = effectiveDisabledModels(normalized, workspaceScope);
   const eligibleModels = resolveEffectiveEligibleModels({
     policy: normalized,
     workspacePolicy: workspaceScope,
     detectedModels,
   });
   if (explicit.source !== "none") {
-    if (!isModelAllowed(explicit, allowedModels)
+    if (!isModelEnabled(explicit, disabledModels)
       || !eligibleModels.some((model) =>
         model.id === explicit.id && model.vendor === explicit.vendor,
       )) {
@@ -791,6 +798,52 @@ function normalizeRoutingHistory(value) {
   return value
     .map(normalizeRoutingRecord)
     .filter(Boolean)
+    .slice(-100);
+}
+
+function normalizeUserFeedbackRecord(record) {
+  if (!record || typeof record !== "object"
+    || !USER_FEEDBACK_CATEGORIES.includes(record.category)) return null;
+  const normalizeAttribution = (value, state, allowedValues) => {
+    if (!FEEDBACK_ATTRIBUTION_STATES.includes(state)) return null;
+    if (state === "unknown") {
+      const unknownValue = allowedValues ? "unknown" : "Unknown";
+      if (value !== unknownValue && !(allowedValues && value === "Unknown")) return null;
+      return { value: "Unknown", state };
+    }
+    if (typeof value !== "string" || !value.trim() || value.length > 300) return null;
+    const normalized = value.trim();
+    if (normalized.toLowerCase() === "unknown") return null;
+    if (allowedValues && !allowedValues.includes(normalized)) return null;
+    return { value: normalized, state };
+  };
+  const model = normalizeAttribution(record.modelId, record.modelAttribution);
+  const domain = normalizeAttribution(record.domain, record.domainAttribution);
+  const difficulty = normalizeAttribution(
+    record.difficulty,
+    record.difficultyAttribution,
+    ["easy", "standard", "complex"],
+  );
+  if (!model || !domain || !difficulty) return null;
+  return {
+    id: typeof record.id === "string" ? record.id : "",
+    timestamp: typeof record.timestamp === "string" ? record.timestamp : "",
+    category: record.category,
+    modelId: model.value,
+    modelAttribution: model.state,
+    domain: domain.value,
+    domainAttribution: domain.state,
+    difficulty: difficulty.value,
+    difficultyAttribution: difficulty.state,
+    ignoredAt: typeof record.ignoredAt === "string" ? record.ignoredAt : null,
+  };
+}
+
+function normalizeUserFeedbackHistory(value) {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map(normalizeUserFeedbackRecord)
+    .filter((record) => record?.id && record.timestamp)
     .slice(-100);
 }
 
@@ -1011,6 +1064,9 @@ module.exports = {
   AGENT_CATALOG_SHOW_ARO_KEY,
   MODEL_CAPABILITIES_KEY,
   ROUTING_HISTORY_KEY,
+  USER_FEEDBACK_KEY,
+  USER_FEEDBACK_CATEGORIES,
+  FEEDBACK_ATTRIBUTION_STATES,
   DIFFICULTIES,
   getAgentId,
   migrateAgentIds,
@@ -1024,10 +1080,10 @@ module.exports = {
   getExtensionProviderName,
   isAlwaysEnabled,
   normalizeModelCandidate,
-  normalizeAllowedModels,
-  isModelAllowed,
+  normalizeDisabledModels,
+  isModelEnabled,
   groupModelsByProvider,
-  effectiveAllowedModels,
+  effectiveDisabledModels,
   resolveEffectiveEligibleModels,
   normalizeDifficultyMap,
   normalizeDomainAssignments,
@@ -1050,6 +1106,8 @@ module.exports = {
   MODEL_POLICY_DOMAINS,
   normalizeRoutingRecord,
   normalizeRoutingHistory,
+  normalizeUserFeedbackRecord,
+  normalizeUserFeedbackHistory,
   verifiedRoutingHistory,
   modelLearningEvidence,
   summarizeRoutingHistory,
