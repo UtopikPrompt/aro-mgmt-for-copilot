@@ -2,7 +2,7 @@
   "name": "aro-mgmt-for-copilot",
   "displayName": "Aro Management for Copilot",
   "description": "Management workflows for the Aro Copilot agent ecosystem.",
-  "version": "0.0.2",
+  "version": "0.0.0",
   "publisher": "UtopikPrompt",
   "engines": {
     "vscode": "^1.111.0"
