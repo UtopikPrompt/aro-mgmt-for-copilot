@@ -23,19 +23,16 @@
     "onLanguageModelTool:aroGetModelPolicy",
     "onLanguageModelTool:aroGetAgentCatalog",
     "onLanguageModelTool:aroUpdateAgentCatalog",
-    "onLanguageModelTool:aroGetModelRecommendation",
-    "onLanguageModelTool:aroRefreshBenchmarkData",
     "onLanguageModelTool:aroRecordRoutingOutcome",
     "onCommand:aro-mgmt.openDiagnostics",
     "onCommand:aro-mgmt.runHealthCheck",
     "onCommand:aro-mgmt.copyDiagnostics",
     "onCommand:aro-mgmt.openModelSettings",
+    "onCommand:aro-mgmt.openEligibleModels",
+    "onCommand:aro-mgmt.openModelCapabilities",
     "onCommand:aro-mgmt.openAgentCatalog",
-    "onCommand:aro-mgmt.openBenchmarkCache",
-    "onCommand:aro-mgmt.openModelLearning",
-    "onCommand:aro-mgmt.configureOpenRouterApiKey",
-    "onCommand:aro-mgmt.refreshBenchmarks",
-    "onCommand:aro-mgmt.configureBenchmarkSource"
+    "onCommand:aro-mgmt.openRoutingHealth",
+    "onCommand:aro-mgmt.openModelLearning"
   ],
   "extensionDependencies": [
     "UtopikPrompt.aro-agents-for-copilot",
@@ -81,8 +78,18 @@
       },
       {
         "command": "aro-mgmt.openModelSettings",
-        "title": "Aro Management: Open Model Settings",
+        "title": "Aro Management: Open Routing Matrix",
         "icon": "$(gear)"
+      },
+      {
+        "command": "aro-mgmt.openEligibleModels",
+        "title": "Aro Management: Open Eligible Models",
+        "icon": "$(checklist)"
+      },
+      {
+        "command": "aro-mgmt.openModelCapabilities",
+        "title": "Aro Management: Open Model Capabilities",
+        "icon": "$(symbol-property)"
       },
       {
         "command": "aro-mgmt.openAgentCatalog",
@@ -90,28 +97,14 @@
         "icon": "$(organization)"
       },
       {
-        "command": "aro-mgmt.openBenchmarkCache",
-        "title": "Aro Management: Open Benchmark Cache",
-        "icon": "$(database)"
+        "command": "aro-mgmt.openRoutingHealth",
+        "title": "Aro Management: Open Routing Health",
+        "icon": "$(pulse)"
       },
       {
         "command": "aro-mgmt.openModelLearning",
         "title": "Aro Management: Open Model Learning",
         "icon": "$(graph)"
-      },
-      {
-        "command": "aro-mgmt.configureOpenRouterApiKey",
-        "title": "Aro Management: Configure OpenRouter Benchmark API Key"
-      },
-      {
-        "command": "aro-mgmt.refreshBenchmarks",
-        "title": "Aro Management: Refresh Benchmark Cache",
-        "icon": "$(refresh)"
-      },
-      {
-        "command": "aro-mgmt.configureBenchmarkSource",
-        "title": "Aro Management: Configure Benchmark Source",
-        "icon": "$(gear)"
       }
     ],
     "languageModelTools": [
@@ -175,76 +168,6 @@
         }
       },
       {
-        "name": "aroGetModelRecommendation",
-        "displayName": "Read Aro model recommendations",
-        "toolReferenceName": "aroGetModelRecommendation",
-        "canBeReferencedInPrompt": true,
-        "userDescription": "Read cached benchmark rankings and eligible Copilot model candidates.",
-        "modelDescription": "Read cached benchmark candidates for an activity and difficulty, filtered to eligible Copilot chat models. It uses cached evidence only and does not send prompts or prove runtime model resolution.",
-        "inputSchema": {
-          "type": "object",
-          "properties": {
-            "activity": {
-              "type": "string",
-              "enum": [
-                "implement",
-                "analyze",
-                "review",
-                "document",
-                "operate"
-              ]
-            },
-            "difficulty": {
-              "type": "string",
-              "enum": [
-                "easy",
-                "standard",
-                "complex"
-              ]
-            },
-            "taskType": {
-              "type": "string",
-              "enum": [
-                "intelligence",
-                "engineering",
-                "finance-and-accounting",
-                "strategy-and-ops",
-                "legal",
-                "healthcare-and-medical",
-                "economics",
-                "cyber",
-                "multilingual",
-                "decision",
-                "search"
-              ]
-            },
-            "eligibleModelIds": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              }
-            }
-          },
-          "required": [
-            "difficulty"
-          ],
-          "additionalProperties": false
-        }
-      },
-      {
-        "name": "aroRefreshBenchmarkData",
-        "displayName": "Refresh Aro benchmark data",
-        "toolReferenceName": "aroRefreshBenchmarkData",
-        "canBeReferencedInPrompt": true,
-        "userDescription": "Refresh the cached benchmark snapshot from enabled sources.",
-        "modelDescription": "Refresh cached benchmark data through enabled benchmark sources. It does not route prompts or send task content.",
-        "inputSchema": {
-          "type": "object",
-          "properties": {},
-          "additionalProperties": false
-        }
-      },
-      {
         "name": "aroGetAgentCatalog",
         "displayName": "Read Aro agent catalog",
         "toolReferenceName": "aroGetAgentCatalog",
@@ -304,8 +227,8 @@
         "displayName": "Read Aro model policy",
         "toolReferenceName": "aroGetModelPolicy",
         "canBeReferencedInPrompt": true,
-        "userDescription": "Read the resolved domain or system model policy.",
-        "modelDescription": "Read the resolved model policy for a domain and difficulty. Resolution is domain default, then workspace default, then system default. Returns the exact configured model ID and vendor when eligible in the current chat-model inventory. It does not change agent frontmatter or bypass routing.",
+        "userDescription": "Read the resolved Global or Workspace model policy for a domain and difficulty.",
+        "modelDescription": "Read the resolved model policy for a domain and difficulty. A matching Workspace assignment takes priority over Global; unset Workspace assignments inherit Global. Global eligibility is a hard ceiling: Workspace either uses Global eligibility or restricts it further, and an empty or unconfigured Global allowlist permits no model. In Auto mode, unassigned rows consider only eligible models with an explicit matching Model Capabilities declaration, then verified learning within that candidate set; no declaration means unknown and produces no automatic recommendation. An ineligible explicit choice returns no eligible model and is never substituted. Returns the exact model ID and vendor when eligible in the current chat-model inventory. Runtime resolution is not verified, and this tool does not change agent frontmatter or bypass routing.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -335,16 +258,6 @@
           "command": "aro-mgmt.showAgentContent",
           "when": "view == aro-mgmt.agentManagement && viewItem == agent",
           "group": "inline"
-        },
-        {
-          "command": "aro-mgmt.refreshBenchmarks",
-          "when": "view == aro-mgmt.agentManagement && viewItem == benchmarks",
-          "group": "inline"
-        },
-        {
-          "command": "aro-mgmt.configureBenchmarkSource",
-          "when": "view == aro-mgmt.agentManagement && viewItem == benchmarkSource",
-          "group": "inline"
         }
       ],
       "commandPalette": [
@@ -367,7 +280,7 @@
       "aro-mgmt": [
         {
           "id": "aro-mgmt.agentManagement",
-          "name": "Agents"
+          "name": "Management"
         }
       ]
     }

@@ -9,19 +9,15 @@ const requiredCommands = [
   "aro-mgmt.copyDiagnostics",
   "aro-mgmt.showAgentContent",
   "aro-mgmt.openModelSettings",
+  "aro-mgmt.openModelCapabilities",
   "aro-mgmt.openAgentCatalog",
-  "aro-mgmt.openBenchmarkCache",
+  "aro-mgmt.openRoutingHealth",
   "aro-mgmt.openModelLearning",
-  "aro-mgmt.configureOpenRouterApiKey",
-  "aro-mgmt.refreshBenchmarks",
-  "aro-mgmt.configureBenchmarkSource",
 ];
 const requiredTools = [
   "aroGetModelPolicy",
   "aroGetAgentCatalog",
   "aroUpdateAgentCatalog",
-  "aroGetModelRecommendation",
-  "aroRefreshBenchmarkData",
   "aroRecordRoutingOutcome",
 ];
 const requiredAgents = [
@@ -58,6 +54,11 @@ for (const command of requiredCommands) {
     console.error(`Missing command contribution: ${command}`);
     process.exit(1);
   }
+}
+
+if (!manifest.activationEvents?.includes("onCommand:aro-mgmt.openRoutingHealth")) {
+  console.error("Missing Routing Health command activation event.");
+  process.exit(1);
 }
 
 if (
