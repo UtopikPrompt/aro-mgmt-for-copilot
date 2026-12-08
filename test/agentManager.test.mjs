@@ -1230,7 +1230,8 @@ test("fresh Global Model Capabilities enables detected models by default and gro
   try {
     await harness.commands.get("aro-mgmt.openModelCapabilities")();
     assert.match(harness.settingsPanel.webview.html, /<h2>Model Capabilities<\/h2>/);
-    assert.match(harness.settingsPanel.webview.html, /<legend>provider-a .*?<\/legend>/);
+    assert.match(harness.settingsPanel.webview.html, /<legend><button class="provider-disclosure"[^>]*>[\s\S]*?provider-a[\s\S]*?<\/legend>/);
+    assert.match(harness.settingsPanel.webview.html, /class="capability-model-list" id="capability-models-0" hidden/);
     const modelCard = harness.settingsPanel.webview.html.match(
       /<article class="capability-model">([\s\S]*?)<\/article>/,
     )?.[1];
@@ -1272,6 +1273,124 @@ test("fresh Global Model Capabilities enables detected models by default and gro
       index: 0,
     });
     assert.deepEqual(harness.globalValues.get(MODEL_CAPABILITIES_KEY), []);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("Model Capabilities keeps provider controls in visible headers while model lists start collapsed", async () => {
+  const models = [
+    { id: "model-a", vendor: "provider-a", name: "Model A" },
+    { id: "model-a2", vendor: "provider-a", name: "Model A2" },
+    { id: "model-b", vendor: "provider-b", name: "Model B" },
+  ];
+  const harness = await openModelSettingsHarness({ models });
+  try {
+    await harness.commands.get("aro-mgmt.openModelCapabilities")();
+    const html = harness.settingsPanel.webview.html;
+    const groups = [...html.matchAll(
+      /<fieldset class="provider-group capability-provider"><legend>([\s\S]*?)<\/legend><div class="capability-model-list" id="([^"]+)" hidden>/g,
+    )];
+    assert.equal(groups.length, 2, "each provider has its own initially hidden model list");
+    assert.match(html, /data-provider-disclosure="provider-a" aria-expanded="false"/);
+    assert.match(html, /data-provider-disclosure="provider-b" aria-expanded="false"/);
+    assert.match(html, /aria-controls="capability-models-0"/);
+    assert.match(html, /aria-controls="capability-models-1"/);
+
+    for (const [, header] of groups) {
+      assert.match(header, /data-enabled-provider=/, "provider enablement stays in the visible header");
+      assert.match(header, /data-capability-export=/, "Export stays in the visible header");
+      assert.match(header, /data-capability-import=/, "Import stays in the visible header");
+      const disclosure = header.match(/<button class="provider-disclosure"[\s\S]*?<\/button>/)?.[0];
+      assert.ok(disclosure, "the provider name is an accessible disclosure button");
+      assert.doesNotMatch(disclosure, /data-enabled-provider|data-capability-(?:export|import)/,
+        "provider actions are siblings, not nested click targets");
+    }
+    assert.match(html, /initializeCapabilityDisclosure/);
+    assert.match(html, /data-capability-export[\s\S]*?postMessage\(\{ type: "exportCapabilities"/);
+    assert.match(html, /data-capability-import[\s\S]*?postMessage\(\{ type: "importCapabilities"/);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("provider header displays and edits aliases while keeping the vendor ID visible", async () => {
+  const model = { id: "model-a", vendor: "customendpoint", name: "Model A" };
+  let inputValue;
+  let inputOptions;
+  const harness = await openModelSettingsHarness({
+    models: [model],
+    inputBox: async (options) => {
+      inputOptions = options;
+      return inputValue;
+    },
+  });
+  try {
+    await harness.commands.get("aro-mgmt.openModelCapabilities")();
+    assert.match(
+      harness.settingsPanel.webview.html,
+      /<span>Custom Endpoint<\/span><small>Vendor ID: customendpoint<\/small>/,
+    );
+    assert.match(harness.settingsPanel.webview.html, /data-provider-display-name-edit="customendpoint"/);
+    assert.match(harness.settingsPanel.webview.html, /postMessage\(\{ type: "editProviderDisplayName"/);
+
+    inputValue = undefined;
+    await harness.settingsPanel.webview.receiveMessage({
+      type: "editProviderDisplayName",
+      provider: "customendpoint",
+    });
+    assert.equal(harness.globalValues.has("aro-mgmt.providerDisplayNames.v1"), false);
+    assert.equal(inputOptions.value, "Custom Endpoint");
+
+    inputValue = "  Mistral DC  ";
+    await harness.settingsPanel.webview.receiveMessage({
+      type: "editProviderDisplayName",
+      provider: "customendpoint",
+    });
+    assert.deepEqual(harness.globalValues.get("aro-mgmt.providerDisplayNames.v1"), {
+      customendpoint: "Mistral DC",
+    });
+    assert.match(
+      harness.settingsPanel.webview.html,
+      /<span>Mistral DC<\/span><small>Vendor ID: customendpoint<\/small>/,
+    );
+
+    inputValue = " \t ";
+    await harness.settingsPanel.webview.receiveMessage({
+      type: "editProviderDisplayName",
+      provider: "customendpoint",
+    });
+    assert.match(harness.errors.at(-1), /cannot be empty/);
+    assert.deepEqual(harness.globalValues.get("aro-mgmt.providerDisplayNames.v1"), {
+      customendpoint: "Mistral DC",
+    });
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("whitespace-only provider metadata stays unknown and cannot use transfer webview messages", async () => {
+  const model = { id: "unknown-model", vendor: " \t ", name: "Unknown Provider Model" };
+  const harness = await openModelSettingsHarness({ models: [model] });
+  try {
+    await harness.commands.get("aro-mgmt.openModelCapabilities")();
+    assert.match(
+      harness.settingsPanel.webview.html,
+      /<legend><button class="provider-disclosure"[^>]*>[\s\S]*?Other \/ Unknown provider/,
+    );
+    assert.doesNotMatch(harness.settingsPanel.webview.html, /data-capability-(?:export|import)=/);
+
+    const errorsBeforeMessages = harness.errors.length;
+    await harness.settingsPanel.webview.receiveMessage({
+      type: "exportCapabilities",
+      provider: model.vendor,
+    });
+    await harness.settingsPanel.webview.receiveMessage({
+      type: "importCapabilities",
+      provider: model.vendor,
+    });
+    assert.equal(harness.errors.length, errorsBeforeMessages);
+    assert.equal(harness.globalValues.has(MODEL_CAPABILITIES_KEY), false);
   } finally {
     await harness.dispose();
   }
@@ -2766,7 +2885,7 @@ test("Model Settings surfaces empty and failed model inventory without treating 
     });
     try {
       await harness.commands.get("aro-mgmt.openModelCapabilities")();
-      assert.match(harness.settingsPanel.webview.html, /<legend>Other \/ Unknown provider<\/legend>/);
+      assert.match(harness.settingsPanel.webview.html, /<legend><button class="provider-disclosure"[^>]*>[\s\S]*?Other \/ Unknown provider[\s\S]*?<\/legend>/);
       assert.match(harness.settingsPanel.webview.html, /Provider metadata unavailable/);
       assert.match(
         harness.settingsPanel.webview.html,

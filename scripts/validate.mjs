@@ -117,6 +117,9 @@ if (
 for (const path of [
   "main",
   "src/extension.js",
+  "src/capabilityTransfer.js",
+  "src/providerDisplayNames.js",
+  "src/capabilityDisclosure.js",
   "src/diagnostics.js",
   "src/agentManager.js",
   "agents/Aro.agent.md",

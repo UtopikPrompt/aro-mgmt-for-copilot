@@ -4,6 +4,16 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { collectDiagnostics } = require("./diagnostics");
 const {
+  createCapabilityTransferHandlers,
+  handleCapabilityTransferMessage,
+} = require("./capabilityTransfer");
+const {
+  PROVIDER_DISPLAY_NAMES_KEY,
+  getProviderDisplayName,
+  editProviderDisplayName,
+} = require("./providerDisplayNames");
+const { initializeCapabilityDisclosure } = require("./capabilityDisclosure");
+const {
   AGENT_EXTENSION_ID,
   MANAGEMENT_EXTENSION_ID,
   migrateAgentIds,
@@ -1392,6 +1402,87 @@ async function activate(context) {
       ...Object.keys(policy.domains),
       ...Object.keys(workspaceFileState.document.domains),
     ]);
+    function showCapabilityImportPreview(preview) {
+      const providerName = escapeHtml(preview.document.provider.name);
+      const additions = new Set(preview.additions.map((capability) =>
+        `${capability.id}|${capability.domain}|${capability.difficulty}`,
+      ));
+      const modelRows = preview.document.models.map((model) => {
+        const declarations = model.capabilities.length === 0
+          ? `<p class="empty">No capabilities declared.</p>`
+          : model.capabilities.map((declaration) => {
+            const difficulties = declaration.difficulties.map((label) => {
+              const difficulty = label.toLowerCase();
+              const key = `${model.id}|${declaration.domainTask}|${difficulty}`;
+              return `<li>${escapeHtml(label)}${additions.has(key)
+                ? " · will be added"
+                : " · already declared"}</li>`;
+            }).join("");
+            return `<div class="declaration"><strong>${escapeHtml(declaration.domainTask)}</strong><ul>${difficulties}</ul></div>`;
+          }).join("");
+        return `<article class="model"><h3>${escapeHtml(model.name)}</h3><p>${escapeHtml(model.id)}</p>${declarations}</article>`;
+      }).join("");
+      const panel = vscode.window.createWebviewPanel(
+        "aro-mgmt.capabilityImportPreview",
+        `${preview.document.provider.name} Capability Import Preview`,
+        vscode.ViewColumn.Active,
+        { enableScripts: true, retainContextWhenHidden: false },
+      );
+      panel.webview.html = `<!doctype html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><style>
+        body { padding: 18px; color: var(--vscode-foreground); font-family: var(--vscode-font-family); }
+        h1 { font-size: 20px; } .note { color: var(--vscode-descriptionForeground); }
+        .model { border: 1px solid var(--vscode-widget-border); border-radius: 6px; padding: 10px; margin: 10px 0; }
+        .model h3, .model p { margin: 3px 0; overflow-wrap: anywhere; } .model p, .empty { color: var(--vscode-descriptionForeground); }
+        .declaration { margin-top: 8px; } ul { margin-top: 3px; }
+        .actions { display: flex; gap: 8px; margin-top: 16px; }
+        button { border: 0; border-radius: 4px; padding: 7px 12px; cursor: pointer; background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); }
+        button.primary { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
+      </style></head><body><main>
+        <h1>Import capabilities · ${providerName}</h1>
+        <p class="note">Read-only preview. Applying merges declarations only. Existing declarations, model enablement, Routing Matrix assignments, and Workspace policy will not be changed. ${preview.additions.length} declaration(s) will be added; ${preview.alreadyPresent.length} are already present.</p>
+        ${modelRows}
+        <div class="actions"><button class="primary" id="apply">Apply import</button><button id="cancel">Cancel</button></div>
+      </main><script>
+        const vscode = acquireVsCodeApi();
+        document.getElementById("apply").addEventListener("click", () => vscode.postMessage({ type: "apply" }));
+        document.getElementById("cancel").addEventListener("click", () => vscode.postMessage({ type: "cancel" }));
+      </script></body></html>`;
+      return new Promise((resolve) => {
+        let settled = false;
+        const finish = (apply) => {
+          if (settled) return;
+          settled = true;
+          resolve(apply);
+          panel.dispose();
+        };
+        panel.webview.onDidReceiveMessage((message) => {
+          if (message?.type === "apply") finish(true);
+          else if (message?.type === "cancel") finish(false);
+        });
+        panel.onDidDispose(() => {
+          if (!settled) {
+            settled = true;
+            resolve(false);
+          }
+        });
+      });
+    }
+    const capabilityTransferHandlers = createCapabilityTransferHandlers({
+      showOpenDialog: (options) => vscode.window.showOpenDialog(options),
+      showSaveDialog: (options) => vscode.window.showSaveDialog(options),
+      createDefaultUri: (filename) => vscode.Uri.file(path.join(process.cwd(), filename)),
+      readTextFile: (uri) => fs.promises.readFile(uri.fsPath, "utf8"),
+      writeTextFile: (uri, text) => fs.promises.writeFile(uri.fsPath, text, "utf8"),
+      showErrorMessage: (message) => vscode.window.showErrorMessage(message),
+      showPreview: showCapabilityImportPreview,
+      getModels: () => allModelOptions,
+      getDomainTasks: () => [...capabilityDomainNames],
+      getCapabilities: getModelCapabilities,
+      updateCapabilities: async (capabilities) => {
+        await context.globalState.update(MODEL_CAPABILITIES_KEY, capabilities);
+        render();
+      },
+    });
     let selectedDomainId = domainTabNames.has(selection?.targetId)
       ? selection.targetId
       : null;
@@ -1692,7 +1783,7 @@ async function activate(context) {
         ? `<fieldset class="eligibility-mode"><legend>Workspace model enablement</legend><label><input type="radio" name="eligibility-mode" data-eligibility-mode="inherit" ${inheritsGlobalEligibility ? "checked" : ""}> Use Global enabled models</label><label><input type="radio" name="eligibility-mode" data-eligibility-mode="restrict" ${inheritsGlobalEligibility ? "" : "checked"}> Restrict further</label><p>Global disabled models remain unavailable; Workspace may disable additional models.</p></fieldset>`
         : "";
       const capabilityGroups = modelInventoryStatus === "loaded"
-        ? groupModelsByProvider(allModelOptions).map((group) => {
+        ? groupModelsByProvider(allModelOptions).map((group, groupIndex) => {
           const enabledCount = group.members.filter((model) =>
             isModelEnabled(model, effectiveDisabled),
           ).length;
@@ -1707,6 +1798,23 @@ async function activate(context) {
             );
           const providerToggle = hasProvider
             ? `<label class="model-enabled provider-enabled"><input type="checkbox" data-enabled-provider="${escapeHtml(group.name)}" data-indeterminate="${enabledCount > 0 && enabledCount < group.members.length}" aria-label="Enable all models from ${escapeHtml(group.name)}" ${enabledCount === group.members.length ? "checked" : ""} ${canEditProvider ? "" : "disabled"}><strong>Enabled</strong></label>`
+            : "";
+          const providerId = typeof group.members[0]?.vendor === "string"
+            ? group.members[0].vendor.trim()
+            : "";
+          const canTransferProvider = providerId.length > 0
+            && group.members.every((model) =>
+              typeof model.vendor === "string" && model.vendor.trim() === providerId,
+            );
+          const providerDisplayName = getProviderDisplayName(
+            providerId,
+            context.globalState.get(PROVIDER_DISPLAY_NAMES_KEY, {}),
+          );
+          const providerNameControls = canTransferProvider
+            ? `<button class="action" data-provider-display-name-edit="${escapeHtml(providerId)}">Edit name</button>`
+            : "";
+          const transferControls = canTransferProvider
+            ? `<span class="provider-transfer"><button class="action" data-capability-export="${escapeHtml(providerId)}">Export JSON</button><button class="action" data-capability-import="${escapeHtml(providerId)}">Import JSON</button></span>`
             : "";
           const models = group.members.map((model) => {
             const enabled = isModelEnabled(model, effectiveDisabled);
@@ -1760,7 +1868,9 @@ async function activate(context) {
               </div>
             </article>`;
           }).join("");
-          return `<fieldset class="provider-group capability-provider"><legend>${escapeHtml(group.name)}${providerToggle ? ` ${providerToggle}` : ""}</legend><div class="capability-model-list">${models}</div></fieldset>`;
+          const providerKey = group.name;
+          const modelListId = `capability-models-${groupIndex}`;
+          return `<fieldset class="provider-group capability-provider"><legend><button class="provider-disclosure" type="button" data-provider-disclosure="${escapeHtml(providerKey)}" aria-expanded="false" aria-controls="${modelListId}"><span class="provider-disclosure-icon" aria-hidden="true">▸</span><span>${escapeHtml(providerDisplayName)}</span><small>Vendor ID: ${escapeHtml(providerId || group.name)}</small></button>${providerToggle ? ` ${providerToggle}` : ""}${providerNameControls ? ` ${providerNameControls}` : ""}${transferControls ? ` ${transferControls}` : ""}</legend><div class="capability-model-list" id="${modelListId}" hidden>${models}</div></fieldset>`;
         }).join("")
         : "";
       const capabilityPage = `<section class="settings">
@@ -1830,10 +1940,18 @@ async function activate(context) {
           .model-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 6px; margin-top: 10px; }
           .provider-group, .eligibility-mode { margin: 12px 0; padding: 10px; border: 1px solid var(--vscode-widget-border); border-radius: 7px; min-width: 0; }
           .provider-group legend, .eligibility-mode legend { font-weight: 600; padding: 0 5px; }
+          .provider-disclosure { display: inline-flex; align-items: center; gap: 5px; border: 0; padding: 4px; color: inherit; background: transparent; font: inherit; cursor: pointer; }
+          .provider-disclosure small { color: var(--vscode-descriptionForeground); font-size: 11px; font-weight: 400; }
+          .provider-disclosure:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
+          .provider-disclosure-icon { display: inline-block; transition: transform 120ms ease; }
+          .provider-disclosure[aria-expanded="true"] .provider-disclosure-icon { transform: rotate(90deg); }
+          .provider-transfer { display: inline-flex; gap: 5px; margin-left: 6px; }
+          .provider-transfer .action { min-height: 26px; padding: 4px 8px; font-size: 12px; }
           .eligibility-mode label { display: inline-flex; gap: 6px; margin: 4px 16px 4px 0; }
           .model-eligibility { display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; align-items: center; padding: 7px; border: 1px solid var(--vscode-widget-border); border-radius: 5px; }
           .model-eligibility input { grid-row: span 2; } .model-eligibility small { color: var(--vscode-descriptionForeground); overflow-wrap: anywhere; }
           .capability-model-list { display: grid; gap: 10px; }
+          .capability-model-list[hidden] { display: none; }
           .capability-model { padding: 10px; border: 1px solid var(--vscode-widget-border); border-radius: 6px; }
           .capability-model h3, .capability-model p { margin: 4px 0; }
           .model-id, .unknown-capability { color: var(--vscode-descriptionForeground); }
@@ -1875,6 +1993,7 @@ async function activate(context) {
           }));
           document.querySelectorAll(".section-link").forEach((button) => button.addEventListener("click", () =>
             vscode.postMessage({ type: "selectSection", section: button.dataset.section })));
+          (${initializeCapabilityDisclosure.toString()})(document.querySelectorAll("[data-provider-disclosure]"), vscode);
           document.querySelectorAll(".matrix-assignment").forEach((select) => select.addEventListener("change", () => {
             const slash = select.value.indexOf("/");
             vscode.postMessage({ type: "changeDomainModel", domain: select.dataset.domain, difficulty: select.dataset.difficulty,
@@ -1890,6 +2009,12 @@ async function activate(context) {
               enabled: checkbox.checked
             }));
           });
+          document.querySelectorAll("[data-capability-export]").forEach((button) => button.addEventListener("click", () =>
+            vscode.postMessage({ type: "exportCapabilities", provider: button.dataset.capabilityExport })));
+          document.querySelectorAll("[data-capability-import]").forEach((button) => button.addEventListener("click", () =>
+            vscode.postMessage({ type: "importCapabilities", provider: button.dataset.capabilityImport })));
+          document.querySelectorAll("[data-provider-display-name-edit]").forEach((button) => button.addEventListener("click", () =>
+            vscode.postMessage({ type: "editProviderDisplayName", provider: button.dataset.providerDisplayNameEdit })));
           document.querySelectorAll("[data-eligibility-mode]").forEach((input) => input.addEventListener("change", () =>
             vscode.postMessage({ type: "setEnablementMode", mode: input.dataset.eligibilityMode })));
           document.querySelectorAll(".clear-conflict").forEach((button) => button.addEventListener("click", () =>
@@ -1943,6 +2068,52 @@ async function activate(context) {
             openStartedAt,
           );
         }
+        return;
+      }
+      if (message?.type === "editProviderDisplayName") {
+        if (modelInventoryStatus !== "loaded") return;
+        const providerId = typeof message.provider === "string" ? message.provider.trim() : "";
+        const providerModels = allModelOptions.filter((model) =>
+          typeof model.vendor === "string" && model.vendor.trim() === providerId,
+        );
+        if (!providerId || providerModels.length === 0) return;
+        const result = await editProviderDisplayName({
+          providerId,
+          globalState: context.globalState,
+          showInputBox: (options) => vscode.window.showInputBox(options),
+        });
+        if (result.error) {
+          void vscode.window.showErrorMessage(result.error.message);
+        } else if (result.updated) {
+          render();
+        }
+        return;
+      }
+      if (message?.type === "exportCapabilities"
+        || message?.type === "importCapabilities") {
+        if (modelInventoryStatus !== "loaded") return;
+        const providers = groupModelsByProvider(allModelOptions)
+          .map((group) => {
+            const id = typeof group.members[0]?.vendor === "string"
+              ? group.members[0].vendor.trim()
+              : "";
+            if (!id || !group.members.every((model) =>
+              typeof model.vendor === "string" && model.vendor.trim() === id,
+            )) return null;
+            return {
+              id,
+              name: getProviderDisplayName(
+                id,
+                context.globalState.get(PROVIDER_DISPLAY_NAMES_KEY, {}),
+              ),
+            };
+          })
+          .filter(Boolean);
+        await handleCapabilityTransferMessage(
+          message,
+          providers,
+          capabilityTransferHandlers,
+        );
         return;
       }
       if (message.type === "refreshModels") {
