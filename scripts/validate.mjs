@@ -1,4 +1,8 @@
 import fs from "node:fs";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const { MODEL_POLICY_DOMAINS } = require("../src/agentManager.js");
 
 const manifest = JSON.parse(fs.readFileSync("package.json", "utf8"));
 const dependencies = manifest.extensionDependencies ?? [];
@@ -10,6 +14,8 @@ const requiredCommands = [
   "aro-mgmt.showAgentContent",
   "aro-mgmt.openModelSettings",
   "aro-mgmt.openModelCapabilities",
+  "aro-mgmt.researchModelCapabilities",
+  "aro-mgmt.openModelCapabilityResearcherSettings",
   "aro-mgmt.openAgentCatalog",
   "aro-mgmt.openRoutingHealth",
   "aro-mgmt.openModelLearning",
@@ -20,13 +26,70 @@ const requiredTools = [
   "aroUpdateAgentCatalog",
   "aroRecordRoutingOutcome",
   "aroRecordUserFeedback",
+  "aroGetModelCapabilityResearchContext",
+  "aroApplyModelCapabilityResearch",
 ];
 const requiredAgents = [
   { path: "./agents/Aro.agent.md", when: undefined },
   { path: "./agents/AroJudge.agent.md", when: "!aroMgmt.agentDisabled.AroJudge" },
+  {
+    path: "./agents/ModelCapabilityResearcher.agent.md",
+    when: "!aroMgmt.agentDisabled.ModelCapabilityResearcher",
+  },
 ];
 const tools = manifest.contributes?.languageModelTools ?? [];
 const agents = manifest.contributes?.chatAgents ?? [];
+const agentCatalogTool = tools.find((entry) => entry.name === "aroGetAgentCatalog");
+const catalogDomainEnum = tools.find((entry) => entry.name === "aroUpdateAgentCatalog")
+  ?.inputSchema?.properties?.entries?.items?.properties?.modelPolicyDomain?.enum;
+const policyDomainEnum = tools.find((entry) => entry.name === "aroGetModelPolicy")
+  ?.inputSchema?.properties?.domain?.enum;
+const researchDomainEnum = tools.find((entry) => entry.name === "aroApplyModelCapabilityResearch")
+  ?.inputSchema?.properties?.proposals?.items?.properties?.domain?.enum;
+if (
+  JSON.stringify(catalogDomainEnum) !== JSON.stringify(MODEL_POLICY_DOMAINS)
+  || JSON.stringify(policyDomainEnum) !== JSON.stringify(MODEL_POLICY_DOMAINS)
+  || JSON.stringify(researchDomainEnum) !== JSON.stringify(MODEL_POLICY_DOMAINS)
+) {
+  console.error("Language-model tool domain enums must match the canonical model-policy registry.");
+  process.exit(1);
+}
+const catalogIdsSchema = agentCatalogTool?.inputSchema?.properties?.ids;
+const catalogNameSchema = agentCatalogTool?.inputSchema?.properties?.name;
+const catalogSelectorExclusion = agentCatalogTool?.inputSchema?.not?.required;
+if (
+  agentCatalogTool?.inputSchema?.additionalProperties !== false
+  || Object.keys(agentCatalogTool?.inputSchema?.properties ?? {}).length !== 2
+  || !catalogIdsSchema
+  || catalogIdsSchema.type !== "array"
+  || catalogIdsSchema.maxItems !== 100
+  || catalogIdsSchema.items?.type !== "string"
+  || catalogIdsSchema.items?.minLength !== 1
+  || catalogIdsSchema.items?.maxLength !== 300
+  || (agentCatalogTool.inputSchema.required ?? []).includes("ids")
+  || !catalogNameSchema
+  || catalogNameSchema.type !== "string"
+  || catalogNameSchema.minLength !== 1
+  || catalogNameSchema.maxLength !== 300
+  || (agentCatalogTool.inputSchema.required ?? []).includes("name")
+  || JSON.stringify(catalogSelectorExclusion) !== JSON.stringify(["ids", "name"])
+  || !agentCatalogTool.modelDescription?.includes("Omit both selectors for the legacy full result")
+  || !agentCatalogTool.modelDescription?.includes(
+    "provide ids to get only matching {id, modelPolicyDomain} entries, in discovered-agent order",
+  )
+  || !agentCatalogTool.modelDescription?.includes("exact, case-sensitive name match")
+  || !agentCatalogTool.modelDescription?.includes("Duplicate exact names are explicitly marked ambiguous")
+  || !agentCatalogTool.modelDescription?.includes("Do not provide both ids and name")
+  || !agentCatalogTool.modelDescription?.includes(
+    "This inventory is not proof of current Copilot runtime exposure",
+  )
+  || !agentCatalogTool.modelDescription?.includes(
+    "Unknown IDs or names never trigger a full result",
+  )
+) {
+  console.error("aroGetAgentCatalog must preserve its optional full/IDs contracts and bound exact-name filtering.");
+  process.exit(1);
+}
 const feedbackTool = tools.find((entry) => entry.name === "aroRecordUserFeedback");
 const feedbackProperties = feedbackTool?.inputSchema?.properties ?? {};
 const feedbackFields = [
@@ -88,7 +151,11 @@ for (const command of requiredCommands) {
 
 for (const activationEvent of [
   "onCommand:aro-mgmt.openRoutingHealth",
+  "onCommand:aro-mgmt.researchModelCapabilities",
+  "onCommand:aro-mgmt.openModelCapabilityResearcherSettings",
   "onLanguageModelTool:aroRecordUserFeedback",
+  "onLanguageModelTool:aroGetModelCapabilityResearchContext",
+  "onLanguageModelTool:aroApplyModelCapabilityResearch",
 ]) {
   if (!manifest.activationEvents?.includes(activationEvent)) {
     console.error(`Missing activation event: ${activationEvent}`);
@@ -124,6 +191,7 @@ for (const path of [
   "src/agentManager.js",
   "agents/Aro.agent.md",
   "agents/AroJudge.agent.md",
+  "agents/ModelCapabilityResearcher.agent.md",
   "resources/aro-management.svg",
 ]) {
   if (path === "main") {

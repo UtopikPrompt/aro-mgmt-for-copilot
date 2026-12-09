@@ -77,6 +77,23 @@ test("export includes every model in the provider and all of its current declara
   });
 });
 
+test("capability imports reject noncanonical domain labels", () => {
+  const document = documentForImport();
+  document.domainTasks = ["Code", "Healthcare"];
+  document.models[1].capabilities = [{
+    domainTask: "Healthcare",
+    difficulties: ["Easy"],
+  }];
+  const result = validateCapabilityDocument(document, {
+    provider,
+    models,
+    domainTasks: ["Code", "Healthcare"],
+    existingCapabilities: [],
+  });
+  assert.equal(result.valid, false);
+  assert.match(result.reason, /canonical model-policy registry/);
+});
+
 test("provider display aliases are informational and stable vendor identity is the import key", () => {
   const aliasedProvider = { id: "customendpoint", name: "Mistral DC" };
   const aliasedModels = [
@@ -218,7 +235,7 @@ test("import validation rejects unsupported, mismatched, invalid and duplicate d
 
   const unknownDomain = structuredClone(base);
   unknownDomain.domainTasks.push("Unknown");
-  assert.match(validate(unknownDomain).reason, /Unknown capability domain/);
+  assert.match(validate(unknownDomain).reason, /invalid or duplicate entry|canonical model-policy registry/);
 
   const invalidDifficulty = structuredClone(base);
   invalidDifficulty.models[0].capabilities[0].difficulties[0] = "expert";
