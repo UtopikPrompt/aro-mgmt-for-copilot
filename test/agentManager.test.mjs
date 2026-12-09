@@ -7,6 +7,34 @@ import Module from "node:module";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
+class LanguageModelTextPart {
+  constructor(value) {
+    this.value = value;
+  }
+}
+
+class LanguageModelToolResult {
+  constructor(content) {
+    this.content = content;
+  }
+}
+
+function parseLanguageModelToolResult(result) {
+  assert.ok(result instanceof LanguageModelToolResult, "tool returns LanguageModelToolResult");
+  assert.equal(result.content.length, 1, "tool result contains one JSON text part");
+  assert.ok(
+    result.content[0] instanceof LanguageModelTextPart,
+    "tool result content is a LanguageModelTextPart",
+  );
+  return JSON.parse(result.content[0].value);
+}
+
+async function invokeTool(harness, name, invocation = {}) {
+  const tool = harness.tools.get(name);
+  assert.ok(tool, `${name} tool is registered`);
+  return parseLanguageModelToolResult(await tool.invoke(invocation));
+}
+
 const {
   getAgentId,
   migrateAgentIds,
@@ -90,6 +118,8 @@ async function openModelSettingsHarness({
   const disposable = { dispose() {} };
   const vscode = {
     ExtensionMode: { Development: "development" },
+    LanguageModelTextPart,
+    LanguageModelToolResult,
     EventEmitter: class {
       event() {}
       fire() {}
@@ -666,6 +696,42 @@ test("user feedback validates category and explicit attribution states without r
   }
 });
 
+test("all registered language-model tools return JSON text result envelopes", async () => {
+  const harness = await openModelSettingsHarness({
+    openSettings: false,
+    isolateAgentDiscovery: true,
+    warningConfirmation: "Cancel",
+  });
+  try {
+    assert.deepEqual(await invokeTool(harness, "aroRecordRoutingOutcome", {
+      input: { difficulty: "standard", outcome: "approved" },
+    }), { recorded: true, total: 1 });
+    assert.deepEqual(await invokeTool(harness, "aroRecordUserFeedback", {
+      input: {
+        category: "tool",
+        modelId: "Unknown",
+        modelAttribution: "unknown",
+        domain: "Unknown",
+        domainAttribution: "unknown",
+        difficulty: "unknown",
+        difficultyAttribution: "unknown",
+      },
+    }), { recorded: false });
+    assert.deepEqual(await invokeTool(harness, "aroGetAgentCatalog"), { agents: [] });
+    assert.deepEqual(await invokeTool(harness, "aroUpdateAgentCatalog", {
+      input: { entries: [{ id: "worker", domain: "Code" }] },
+    }), { updated: 1 });
+    assert.deepEqual(await invokeTool(harness, "aroGetAgentCatalog"), { agents: [] });
+    const policy = await invokeTool(harness, "aroGetModelPolicy", {
+      input: { difficulty: "standard" },
+    });
+    assert.equal(policy.configured, false);
+    assert.equal(policy.eligible, false);
+  } finally {
+    await harness.dispose();
+  }
+});
+
 test("optional feedback is workspace-scoped, reviewable, auditable, and separate from outcomes", async () => {
   const initialOutcome = {
     timestamp: "2026-12-07T16:00:00.000Z",
@@ -730,7 +796,7 @@ test("optional feedback is workspace-scoped, reviewable, auditable, and separate
     );
     assert.equal(harness.workspaceValues.has(USER_FEEDBACK_KEY), false);
 
-    await tool.invoke({ input: {
+    parseLanguageModelToolResult(await tool.invoke({ input: {
       category: "model_answer",
       modelId: "vendor/model-2",
       modelAttribution: "corrected",
@@ -741,7 +807,7 @@ test("optional feedback is workspace-scoped, reviewable, auditable, and separate
       prompt: "do not store",
       response: "do not store",
       note: "do not store",
-    } });
+    } }));
     assert.equal(harness.warningMessages.length, 1);
     const records = harness.workspaceValues.get(USER_FEEDBACK_KEY);
     assert.equal(records.length, 1);
@@ -805,6 +871,7 @@ test("user feedback is not persisted on cancel, dismissal, or unavailable consen
   const cases = [
     { name: "cancel", warningConfirmation: "Cancel" },
     { name: "dismissal", warningConfirmation: () => undefined },
+    { name: "consent failure", warningConfirmation: () => { throw new Error("UI failed"); } },
     { name: "unavailable UI", warningUiAvailable: false },
   ];
 
@@ -815,7 +882,7 @@ test("user feedback is not persisted on cancel, dismissal, or unavailable consen
       ...scenario,
     });
     try {
-      const result = await harness.tools.get("aroRecordUserFeedback").invoke({ input });
+      const result = await invokeTool(harness, "aroRecordUserFeedback", { input });
       assert.deepEqual(result, { recorded: false }, scenario.name);
       assert.equal(harness.workspaceValues.has(USER_FEEDBACK_KEY), false, scenario.name);
       assert.equal(
@@ -910,7 +977,7 @@ test("Routing Health is a page, removes Overview, and retains Model Learning nav
     assert.ok(routingPanel.webview.html.includes("APPROVED"));
     assert.ok(routingPanel.webview.html.includes("copilot/gpt-test"));
 
-    await harness.tools.get("aroRecordRoutingOutcome").invoke({ input: {
+    await invokeTool(harness, "aroRecordRoutingOutcome", { input: {
       domain: "Code",
       difficulty: "standard",
       outcome: "approved",
@@ -2047,7 +2114,7 @@ test("model policy tool enforces effective Global and Workspace opt-outs for exp
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "aro-model-policy-tool-eligibility-"));
   const settingsFile = path.join(root, ".vscode", "aro-model-policy.json");
   fs.mkdirSync(path.dirname(settingsFile), { recursive: true });
-  const workspaceModel = { id: "mai-code-2", vendor: "copilot", name: "Workspace allowed" };
+  const workspaceModel = { id: "mistral-large", vendor: "mistral", name: "Workspace allowed" };
   const globalModel = { id: "global-only", vendor: "copilot", name: "Global only" };
   const excludedModel = { id: "gpt-small", vendor: "copilot", name: "Workspace excluded" };
   const explicitModel = { id: "explicit-excluded", vendor: "copilot", name: "Explicit excluded" };
@@ -2087,24 +2154,56 @@ test("model policy tool enforces effective Global and Workspace opt-outs for exp
 
   try {
     const tool = harness.tools.get("aroGetModelPolicy");
-    const explicit = await tool.invoke({
+    const explicit = parseLanguageModelToolResult(await tool.invoke({
       input: { domain: "Code", difficulty: "easy" },
-    });
+    }));
     assert.equal(explicit.configured, false);
     assert.equal(explicit.eligible, false);
     assert.match(explicit.reason, /No eligible model/);
     assert.equal(explicit.modelArgument, undefined);
     assert.equal(explicit.modelId, undefined);
 
-    const automatic = await tool.invoke({
+    const automatic = parseLanguageModelToolResult(await tool.invoke({
       input: { domain: "Code", difficulty: "standard" },
-    });
+    }));
     assert.equal(automatic.source, "capability");
     assert.equal(automatic.modelId, workspaceModel.id);
     assert.equal(automatic.eligible, true);
     assert.equal(automatic.modelArgument, `${workspaceModel.vendor}/${workspaceModel.id}`);
     assert.notEqual(automatic.modelId, excludedModel.id);
     assert.notEqual(automatic.modelId, globalModel.id);
+  } finally {
+    await harness.dispose();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("model policy tool resolves unique case-insensitive domain names to the canonical domain", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "aro-model-policy-domain-case-"));
+  const model = {
+    id: "claude-fable-5.2",
+    vendor: "copilot",
+    name: "Claude Fable 5.2",
+  };
+  const harness = await openModelSettingsHarness({
+    workspaceFolders: [{ uri: { fsPath: root } }],
+    globalEntries: [[MODEL_CAPABILITIES_KEY, [{
+      id: model.id,
+      vendor: model.vendor,
+      domain: "Architecture",
+      difficulty: "complex",
+    }]]],
+    models: [model],
+  });
+
+  try {
+    const policy = await invokeTool(harness, "aroGetModelPolicy", {
+      input: { domain: "architecture", difficulty: "complex" },
+    });
+    assert.equal(policy.eligible, true);
+    assert.equal(policy.domain, "Architecture");
+    assert.equal(policy.modelId, model.id);
+    assert.equal(policy.modelArgument, model.id);
   } finally {
     await harness.dispose();
     fs.rmSync(root, { recursive: true, force: true });
@@ -2132,7 +2231,7 @@ test("unconfigured Workspace eligibility inherits restricted Global eligibility 
   });
 
   try {
-    const resolved = await harness.tools.get("aroGetModelPolicy").invoke({
+    const resolved = await invokeTool(harness, "aroGetModelPolicy", {
       input: { domain: "Code", difficulty: "standard" },
     });
     assert.equal(resolved.eligible, true);
@@ -2447,7 +2546,7 @@ test("policy tool does not recommend an enabled model without a declared capabil
     models: [detectedModel],
   });
   try {
-    const policy = await harness.tools.get("aroGetModelPolicy").invoke({
+    const policy = await invokeTool(harness, "aroGetModelPolicy", {
       input: { domain: "Code", difficulty: "standard" },
     });
     assert.equal(policy.eligible, false);
@@ -2501,13 +2600,13 @@ test("policy mode persists per scope and auto-mode overrides can be created and 
 
     const record = harness.tools.get("aroRecordRoutingOutcome");
     for (let index = 0; index < 6; index++) {
-      await record.invoke({ input: {
+      parseLanguageModelToolResult(await record.invoke({ input: {
         domain: "Code",
         difficulty: "easy",
         requestedModelId: modelB.id,
         resolvedModelVerified: true,
         outcome: "approved",
-      } });
+      } }));
     }
     assert.match(cellFor(panel.webview.html, "easy"), /<strong>Learned B<\/strong>/);
     assert.match(cellFor(panel.webview.html, "standard"), /<strong>Manual choice<\/strong>/);
@@ -2543,13 +2642,13 @@ test("policy mode persists per scope and auto-mode overrides can be created and 
     await panel.webview.receiveMessage({ type: "setMode", mode: "auto" });
     await panel.webview.receiveMessage({ type: "save" });
     for (let index = 0; index < 30; index++) {
-      await record.invoke({ input: {
+      parseLanguageModelToolResult(await record.invoke({ input: {
         domain: "Code",
         difficulty: "easy",
         requestedModelId: modelA.id,
         resolvedModelVerified: true,
         outcome: "approved",
-      } });
+      } }));
     }
     assert.match(cellFor(panel.webview.html, "easy"), /<strong>Learned B<\/strong>/);
     assert.match(cellFor(panel.webview.html, "easy"), /Manual choice/);
@@ -2820,7 +2919,7 @@ test("Model Capabilities enables models and preserves disabled Routing Matrix as
     assert.match(panel.webview.html, /Restricted model \(copilot\) · disabled or unavailable/);
     assert.doesNotMatch(panel.webview.html, /<option value="copilot\/restricted"/,
       "disabled models must not appear among new Routing Matrix choices");
-    const resolved = await harness.tools.get("aroGetModelPolicy").invoke({
+    const resolved = await invokeTool(harness, "aroGetModelPolicy", {
       input: { domain: "Code", difficulty: "easy" },
     });
     assert.equal(resolved.configured, false);
