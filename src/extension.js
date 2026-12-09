@@ -427,6 +427,12 @@ async function activate(context) {
       .trim() ?? "";
   }
 
+  function createLanguageModelToolResult(value) {
+    return new vscode.LanguageModelToolResult([
+      new vscode.LanguageModelTextPart(JSON.stringify(value)),
+    ]);
+  }
+
   function registerRoutingTools() {
     const routingTool = vscode.lm.registerTool("aroRecordRoutingOutcome", {
       async invoke({ input }) {
@@ -443,7 +449,7 @@ async function activate(context) {
         treeChanges.fire();
         modelSettingsState?.refresh?.();
         routingHealthState?.refresh?.();
-        return { recorded: true, total: next.length };
+        return createLanguageModelToolResult({ recorded: true, total: next.length });
       },
     });
     const feedbackTool = vscode.lm.registerTool("aroRecordUserFeedback", {
@@ -456,7 +462,7 @@ async function activate(context) {
         });
         if (!record) throw new Error("Invalid user-reported feedback.");
         if (typeof vscode.window?.showWarningMessage !== "function") {
-          return { recorded: false };
+          return createLanguageModelToolResult({ recorded: false });
         }
         let confirmation;
         try {
@@ -467,16 +473,18 @@ async function activate(context) {
             "Cancel",
           );
         } catch {
-          return { recorded: false };
+          return createLanguageModelToolResult({ recorded: false });
         }
-        if (confirmation !== "Save feedback") return { recorded: false };
+        if (confirmation !== "Save feedback") {
+          return createLanguageModelToolResult({ recorded: false });
+        }
         const current = normalizeUserFeedbackHistory(
           context.workspaceState.get(USER_FEEDBACK_KEY, []),
         );
         const next = [...current, record].slice(-100);
         await context.workspaceState.update(USER_FEEDBACK_KEY, next);
         modelLearningState?.refresh?.();
-        return { recorded: true, total: next.length };
+        return createLanguageModelToolResult({ recorded: true, total: next.length });
       },
     });
     return vscode.Disposable ? vscode.Disposable.from(routingTool, feedbackTool) : {
@@ -517,7 +525,7 @@ async function activate(context) {
             getAgents(vscode, context.globalState.get(DISABLED_AGENTS_KEY, [])),
           );
           const catalog = getAgentCatalog();
-          return {
+          return createLanguageModelToolResult({
             agents: applyAgentCatalog(agents).map((agent) => ({
               id: agent.id,
               name: agent.name,
@@ -525,7 +533,7 @@ async function activate(context) {
               description: agent.source?.match(/^---[\s\S]*?description:\s*(.+)$/m)?.[1]?.trim() ?? "",
               catalogEntry: catalog[agent.id] ?? null,
             })),
-          };
+          });
         },
       }),
       vscode.lm.registerTool("aroUpdateAgentCatalog", {
@@ -543,7 +551,7 @@ async function activate(context) {
           }
           await context.globalState.update(AGENT_CATALOG_KEY, next);
           treeChanges.fire();
-          return { updated: Object.keys(next).length };
+          return createLanguageModelToolResult({ updated: Object.keys(next).length });
         },
       }),
     ];
@@ -556,6 +564,22 @@ async function activate(context) {
       return folders.map((folder) => folder.uri.fsPath).sort().join("|");
     }
     return "single-workspace";
+  }
+
+  function resolvePolicyDomain(requestedDomain, policy, capabilities) {
+    const requested = typeof requestedDomain === "string" ? requestedDomain.trim() : "";
+    const domains = new Set([
+      ...Object.keys(policy.domains ?? {}),
+      ...Object.keys(policy.workspacePolicy?.domains ?? {}),
+      ...capabilities.map((capability) => capability.domain),
+    ]);
+    if (domains.has(requested)) return requested;
+
+    const normalized = requested.toLowerCase();
+    const matches = [...domains].filter((domain) =>
+      domain.trim().toLowerCase() === normalized,
+    );
+    return matches.length === 1 ? matches[0] : requested;
   }
 
   function registerModelPolicyTool() {
@@ -581,19 +605,21 @@ async function activate(context) {
           detectedModels: available,
         });
         const capabilities = getModelCapabilities();
+        const domain = resolvePolicyDomain(input.domain, policy, capabilities);
         const adaptive = adaptiveModelRecommendation({
           history: normalizeRoutingHistory(
             context.workspaceState.get(ROUTING_HISTORY_KEY, []),
           ),
           eligibleModels,
           capabilities,
-          domain: typeof input.domain === "string" ? input.domain : "",
+          domain,
           difficulty: input.difficulty,
         });
         const resolved = resolveEffectiveModelAssignment({
           policy,
           target: {
             ...input,
+            domain,
           },
           history: normalizeRoutingHistory(
             context.workspaceState.get(ROUTING_HISTORY_KEY, []),
@@ -602,7 +628,8 @@ async function activate(context) {
           eligibleModels,
         });
         if (!resolved || resolved.source === "none") {
-          return {
+          return createLanguageModelToolResult({
+            domain,
             difficulty: input.difficulty,
             configured: false,
             eligible: false,
@@ -610,13 +637,14 @@ async function activate(context) {
             learningMode: adaptive.mode,
             exactSamples: adaptive.exactSamples,
             pooledSamples: adaptive.pooledSamples,
-          };
+          });
         }
         const match = available.find((model) =>
           model.id === resolved.id && model.vendor === resolved.vendor,
         );
         if (!match) {
-          return {
+          return createLanguageModelToolResult({
+            domain,
             difficulty: input.difficulty,
             configured: false,
             eligible: false,
@@ -624,9 +652,10 @@ async function activate(context) {
             learningMode: adaptive.mode,
             exactSamples: adaptive.exactSamples,
             pooledSamples: adaptive.pooledSamples,
-          };
+          });
         }
-        return {
+        return createLanguageModelToolResult({
+          domain,
           difficulty: input.difficulty,
           source: resolved.source,
           configured: true,
@@ -634,12 +663,14 @@ async function activate(context) {
           modelId: resolved.id,
           vendor: resolved.vendor,
           modelName: resolved.name,
-          modelArgument: `${resolved.vendor}/${resolved.id}`,
+          modelArgument: resolved.vendor === "copilot"
+            ? resolved.id
+            : `${resolved.vendor}/${resolved.id}`,
           learningMode: adaptive.mode,
           exactSamples: adaptive.exactSamples,
           pooledSamples: adaptive.pooledSamples,
           learningScore: adaptive.score,
-        };
+        });
       },
     });
   }
