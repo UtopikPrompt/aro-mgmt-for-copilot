@@ -19,12 +19,18 @@ test("Aro leaves its Chat model to the current VS Code selection", () => {
   assert.doesNotMatch(frontmatter, /^model(?:-policy)?:/m);
 });
 
+test("Aro routes directly to exposed specialists without an advisor stage", () => {
+  assert.match(aroAgent, /Every domain question is delegated/);
+  assert.match(aroAgent, /Choose the most\s+specific suitable exposed specialist/);
+  assert.doesNotMatch(aroAgent, /\badvisors?\b/i);
+});
+
 test("Aro only overrides a worker model with an eligible policy result", () => {
-  assert.match(aroAgent, /in Aro's\s+parent context\s+before each actual worker invocation/);
-  assert.match(aroAgent, /Do not delegate metadata\s+lookups to a\s+helper or hand a helper saved or truncated file artifacts/);
+  assert.match(aroAgent, /in Aro's\s+parent context\s+before each\s+actual worker invocation/);
+  assert.match(aroAgent, /Do not delegate metadata\s+lookups to a\s+helper or hand\s+a helper saved or truncated file artifacts/);
   assert.match(
     aroAgent,
-    /Select the worker or advisor only from the\s+agents currently exposed by the runtime, using their runtime descriptions/,
+    /Select a worker only from the agents\s+currently exposed by the runtime, using their runtime descriptions/,
   );
   assert.match(aroAgent, /The catalog is metadata, not proof of runtime exposure/);
   assert.match(
@@ -33,6 +39,10 @@ test("Aro only overrides a worker model with an eligible policy result", () => {
   );
   assert.match(aroAgent, /Runtime agent IDs may be opaque and must not be used for this lookup/);
   assert.match(aroAgent, /The name match is exact and case-sensitive/);
+  assert.match(
+    aroAgent,
+    /If the catalog tool does not accept the required `name` selector, do not call it\s+without a selector as a fallback and do not ask the user to choose/,
+  );
   assert.match(
     aroAgent,
     /do not guess, fuzzy-match, or retry\s+a lookup/,
