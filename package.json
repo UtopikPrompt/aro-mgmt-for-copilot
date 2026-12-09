@@ -21,6 +21,8 @@
     "onStartupFinished",
     "onView:aro-mgmt.agentManagement",
     "onLanguageModelTool:aroGetModelPolicy",
+    "onLanguageModelTool:aroGetModelCapabilityResearchContext",
+    "onLanguageModelTool:aroApplyModelCapabilityResearch",
     "onLanguageModelTool:aroGetAgentCatalog",
     "onLanguageModelTool:aroUpdateAgentCatalog",
     "onLanguageModelTool:aroRecordRoutingOutcome",
@@ -30,6 +32,8 @@
     "onCommand:aro-mgmt.copyDiagnostics",
     "onCommand:aro-mgmt.openModelSettings",
     "onCommand:aro-mgmt.openModelCapabilities",
+    "onCommand:aro-mgmt.researchModelCapabilities",
+    "onCommand:aro-mgmt.openModelCapabilityResearcherSettings",
     "onCommand:aro-mgmt.openAgentCatalog",
     "onCommand:aro-mgmt.openRoutingHealth",
     "onCommand:aro-mgmt.openModelLearning"
@@ -56,6 +60,10 @@
       {
         "path": "./agents/AroJudge.agent.md",
         "when": "!aroMgmt.agentDisabled.AroJudge"
+      },
+      {
+        "path": "./agents/ModelCapabilityResearcher.agent.md",
+        "when": "!aroMgmt.agentDisabled.ModelCapabilityResearcher"
       }
     ],
     "commands": [
@@ -85,6 +93,16 @@
         "command": "aro-mgmt.openModelCapabilities",
         "title": "Aro Management: Open Model Capabilities",
         "icon": "$(symbol-property)"
+      },
+      {
+        "command": "aro-mgmt.researchModelCapabilities",
+        "title": "Aro Management: Research Model Capabilities",
+        "icon": "$(search)"
+      },
+      {
+        "command": "aro-mgmt.openModelCapabilityResearcherSettings",
+        "title": "Aro Management: Model Capability Researcher Settings",
+        "icon": "$(gear)"
       },
       {
         "command": "aro-mgmt.openAgentCatalog",
@@ -218,11 +236,29 @@
         "displayName": "Read Aro agent catalog",
         "toolReferenceName": "aroGetAgentCatalog",
         "canBeReferencedInPrompt": true,
-        "userDescription": "Read agents and display-domain assignments discovered by Aro Management.",
-        "modelDescription": "Read the management catalog of extension, workspace, and user agents. It is an inventory preference, not proof of current Copilot runtime exposure.",
+        "userDescription": "Read display groups and canonical model-policy domains for discovered agents.",
+        "modelDescription": "Read the management catalog of extension, workspace, and user agents. Omit both selectors for the legacy full result; provide ids to get only matching {id, modelPolicyDomain} entries, in discovered-agent order, or provide name to get compact metadata for an exact, case-sensitive name match. Unknown IDs or names never trigger a full result. Duplicate exact names are explicitly marked ambiguous. Do not provide both ids and name. Use modelPolicyDomain for routing policy; domain is only a human-readable display group. This inventory is not proof of current Copilot runtime exposure.",
         "inputSchema": {
           "type": "object",
-          "properties": {},
+          "properties": {
+            "ids": {
+              "type": "array",
+              "maxItems": 100,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 300
+              }
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 300
+            }
+          },
+          "not": {
+            "required": ["ids", "name"]
+          },
           "additionalProperties": false
         }
       },
@@ -231,8 +267,8 @@
         "displayName": "Update Aro agent catalog",
         "toolReferenceName": "aroUpdateAgentCatalog",
         "canBeReferencedInPrompt": true,
-        "userDescription": "Update display-domain assignments for discovered agents.",
-        "modelDescription": "Update only agent display-domain catalog entries. Do not edit or disable agents. Aro should verify the agent description and current inventory before updating.",
+        "userDescription": "Update display groups and exact canonical model-policy domains for discovered agents.",
+        "modelDescription": "Update agent catalog metadata only; do not edit or disable agents. Keep human-readable display domain separate from modelPolicyDomain. modelPolicyDomain must be exactly one of General, Code, Infrastructure, Data, Security, Business, Architecture, Research, Content, AI, Orchestrator; noncanonical values are rejected.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -246,6 +282,22 @@
                   },
                   "domain": {
                     "type": "string"
+                  },
+                  "modelPolicyDomain": {
+                    "type": "string",
+                    "enum": [
+                      "General",
+                      "Code",
+                      "Infrastructure",
+                      "Data",
+                      "Security",
+                      "Business",
+                      "Architecture",
+                      "Research",
+                      "Content",
+                      "AI",
+                      "Orchestrator"
+                    ]
                   },
                   "description": {
                     "type": "string"
@@ -273,14 +325,26 @@
         "displayName": "Read Aro model policy",
         "toolReferenceName": "aroGetModelPolicy",
         "canBeReferencedInPrompt": true,
-        "userDescription": "Read the resolved Global or Workspace model policy for a domain and difficulty.",
-        "modelDescription": "Read the resolved model policy for a domain and difficulty. Domain matching is exact first, then a unique case-insensitive match, and the result includes the canonical domain. A matching Workspace assignment takes priority over Global; unset Workspace assignments inherit Global. All detected models are Enabled by default; only explicitly disabled models are unavailable, and Workspace can disable additional models but cannot re-enable models disabled Globally. In Auto mode, enabled models must also have an explicit matching Model Capabilities declaration, then verified learning is applied within that candidate set; no declaration means unknown and produces no automatic recommendation. A disabled explicit choice returns no model and is never substituted. Returns model ID and vendor from the current chat-model inventory, plus a modelArgument for agent delegation: Copilot-hosted models use their runtime model ID, while other providers use vendor/model ID. Eligibility is based on chat-model inventory; the delegation host still determines whether it can honor the argument. This tool does not change agent frontmatter or bypass routing.",
+        "userDescription": "Read the resolved Global or Workspace model policy for a canonical model-policy domain and difficulty.",
+        "modelDescription": "Read the resolved model policy for an exact canonical modelPolicyDomain and difficulty. Use the agent catalog's modelPolicyDomain, not the agent's display name or display group. The domain must exactly match one of General, Code, Infrastructure, Data, Security, Business, Architecture, Research, Content, AI, Orchestrator; other values are rejected. A matching Workspace assignment takes priority over Global; unset Workspace assignments inherit Global. All detected models are Enabled by default; only explicitly disabled models are unavailable, and Workspace can disable additional models but cannot re-enable models disabled Globally. Model inventory and capability declarations describe Chat availability and declared suitability; they do not prove agent-delegation routability. In Auto mode, enabled models must also have an explicit matching Model Capabilities declaration, then verified learning is applied within that candidate set; no declaration means unknown and produces no automatic recommendation. customendpoint models remain visible in Chat and policy settings but are excluded from Auto recommendations for agent delegation. An explicit customendpoint assignment is reported as configured but unavailable for agent delegation, with no model argument and no substitution. Returns model ID and vendor from the current chat-model inventory, plus a modelArgument only for eligible routable choices: Copilot-hosted models use their runtime model ID; non-Copilot arguments use the existing vendor/modelId form. Whether the runtime accepts or applies a given argument is unverified. This tool does not change agent frontmatter or bypass routing.",
         "inputSchema": {
           "type": "object",
           "properties": {
             "domain": {
               "type": "string",
-              "maxLength": 300
+              "enum": [
+                "General",
+                "Code",
+                "Infrastructure",
+                "Data",
+                "Security",
+                "Business",
+                "Architecture",
+                "Research",
+                "Content",
+                "AI",
+                "Orchestrator"
+              ]
             },
             "difficulty": {
               "type": "string",
@@ -293,6 +357,121 @@
           },
           "required": [
             "difficulty"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "aroGetModelCapabilityResearchContext",
+        "displayName": "Read model capability research context",
+        "toolReferenceName": "aroGetModelCapabilityResearchContext",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Read the current detected model inventory, model-policy domains, difficulties, and existing capability declarations.",
+        "modelDescription": "Read the exact current Copilot chat-model inventory and existing Global Model Capabilities before online research. This tool does not change settings.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "aroApplyModelCapabilityResearch",
+        "displayName": "Apply researched model capabilities",
+        "toolReferenceName": "aroApplyModelCapabilityResearch",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Automatically merge capability declarations supported by current online research.",
+        "modelDescription": "This writes Global Model Capabilities automatically. Invoke only after actually fetching at least one official source and one independent source from distinct public HTTPS hosts for each proposal. Submit only exact detected model IDs, canonical domains, and easy/standard/complex difficulties. Each positive declaration must be justified by the fetched evidence; skip uncertain or unsupported claims. The tool validates inventory, domains, difficulties, and evidence metadata, then only adds declarations. It never removes or overwrites existing capabilities, changes model enablement, or edits Routing Matrix assignments. If any proposal is invalid, the entire batch is rejected without changes.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "proposals": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 100,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "vendor": {
+                    "type": "string"
+                  },
+                  "domain": {
+                    "type": "string",
+                    "enum": [
+                      "General",
+                      "Code",
+                      "Infrastructure",
+                      "Data",
+                      "Security",
+                      "Business",
+                      "Architecture",
+                      "Research",
+                      "Content",
+                      "AI",
+                      "Orchestrator"
+                    ]
+                  },
+                  "difficulty": {
+                    "type": "string",
+                    "enum": [
+                      "easy",
+                      "standard",
+                      "complex"
+                    ]
+                  },
+                  "evidence": {
+                    "type": "string",
+                    "minLength": 40,
+                    "maxLength": 1000
+                  },
+                  "sources": {
+                    "type": "array",
+                    "minItems": 2,
+                    "maxItems": 4,
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "title": {
+                          "type": "string",
+                          "maxLength": 300
+                        },
+                        "url": {
+                          "type": "string",
+                          "maxLength": 2048
+                        },
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "official",
+                            "independent"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "title",
+                        "url",
+                        "type"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": [
+                  "id",
+                  "vendor",
+                  "domain",
+                  "difficulty",
+                  "evidence",
+                  "sources"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "proposals"
           ],
           "additionalProperties": false
         }

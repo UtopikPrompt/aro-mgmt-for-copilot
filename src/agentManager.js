@@ -70,6 +70,7 @@ const RENAMED_AGENT_IDS = {
   InfraTestInfrastructureGenerator: "TestInfrastructureSpecialist",
 };
 const DISABLED_AGENTS_KEY = "aro-mgmt.disabledAgents";
+const DISABLED_AGENT_GROUPS_KEY = "aro-mgmt.disabledAgentGroups";
 const DISABLED_CONTEXT_PREFIX = "aroMgmt.agentDisabled.";
 const MODEL_POLICY_KEY = "aro-mgmt.modelPolicy.v1";
 const MODEL_POLICY_MODE_KEY = "aro-mgmt.modelPolicyMode.v1";
@@ -229,6 +230,7 @@ function normalizeDomainAssignments(value) {
     : {};
   const normalized = {};
   for (const [domain, assignments] of Object.entries(domains)) {
+    if (!MODEL_POLICY_DOMAINS.includes(domain)) continue;
     const map = normalizeDifficultyMap(assignments);
     if (Object.keys(map).length) normalized[domain] = map;
   }
@@ -314,12 +316,12 @@ function normalizeModelCapabilities(value) {
     if (!entry || typeof entry !== "object"
       || typeof entry.id !== "string" || !entry.id.trim()
       || typeof entry.vendor !== "string" || !entry.vendor.trim()
-      || typeof entry.domain !== "string" || !entry.domain.trim()
+      || !MODEL_POLICY_DOMAINS.includes(entry.domain)
       || !DIFFICULTIES.includes(entry.difficulty)) continue;
     const capability = {
       id: entry.id.trim(),
       vendor: entry.vendor.trim(),
-      domain: entry.domain.trim(),
+      domain: entry.domain,
       difficulty: entry.difficulty,
     };
     const key = modelCapabilityKey(capability);
@@ -345,7 +347,8 @@ function validateModelCapability(capability, {
   )) {
     return { valid: false, reason: "The selected model ID is not in the current inventory." };
   }
-  if (typeof candidate.domain !== "string" || !domains.includes(candidate.domain)) {
+  if (!MODEL_POLICY_DOMAINS.includes(candidate.domain)
+    || !domains.includes(candidate.domain)) {
     return { valid: false, reason: "Choose an existing model-policy domain." };
   }
   if (!DIFFICULTIES.includes(candidate.difficulty)) {
@@ -390,6 +393,7 @@ function normalizeModelPolicyModes(value) {
     domains: {},
   };
   for (const [domain, mode] of Object.entries(modes.domains && typeof modes.domains === "object" ? modes.domains : {})) {
+    if (!MODEL_POLICY_DOMAINS.includes(domain)) continue;
     const normalizedMode = normalizeModelPolicyMode(mode);
     if (normalizedMode) normalized.domains[domain] = normalizedMode;
   }
@@ -407,105 +411,86 @@ function resolveModelPolicyMode(modes, target) {
 const MODEL_POLICY_DOMAINS = [
   "General",
   "Code",
-  "Engineering",
-  "Infra",
   "Infrastructure",
-  "Cyber",
+  "Data",
   "Security",
   "Business",
-  "Strategy",
-  "Finance",
-  "Legal",
-  "Government",
-  "Healthcare",
-  "Economics",
-  "Agentic",
-  "Search",
-  "Multilingual",
-  "Decision Support",
-  "Frontend",
-  "Backend",
   "Architecture",
-  "Database",
-  "Testing",
-  "Release",
-  "Observability",
-  "Cloud",
-  "Robotics",
   "Research",
-  "Scientific R&D",
-  "Data",
-  "Analytics",
-  "Academic",
-  "Project Management",
-  "Product Management",
-  "Operations",
-  "Sales",
-  "Marketing",
-  "Human Resources",
-  "Privacy",
-  "Compliance",
-  "Customer Support",
-  "Education",
-  "Translation",
   "Content",
-  "Accessibility",
-  "Voice",
-  "Multimedia",
+  "AI",
   "Orchestrator",
-  "Miscellaneous"
 ];
+
+function resolveModelPolicyDomain(requestedDomain) {
+  return MODEL_POLICY_DOMAINS.includes(requestedDomain) ? requestedDomain : null;
+}
+
+function cleanModelPolicyDomainState({ catalog, policy, modes, capabilities }) {
+  const cleanDomains = (value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+    return Object.fromEntries(Object.entries(value).filter(([domain]) =>
+      MODEL_POLICY_DOMAINS.includes(domain),
+    ));
+  };
+  let cleanCatalog = catalog;
+  if (catalog && typeof catalog === "object" && !Array.isArray(catalog)) {
+    cleanCatalog = { ...catalog };
+    for (const [id, entry] of Object.entries(catalog)) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)
+        || entry.modelPolicyDomain === undefined
+        || MODEL_POLICY_DOMAINS.includes(entry.modelPolicyDomain)) continue;
+      const cleanEntry = { ...entry };
+      delete cleanEntry.modelPolicyDomain;
+      cleanCatalog[id] = cleanEntry;
+    }
+  }
+  const cleanPolicy = policy && typeof policy === "object" && !Array.isArray(policy)
+    ? {
+      ...policy,
+      ...(Object.hasOwn(policy, "domains") ? { domains: cleanDomains(policy.domains) } : {}),
+      ...(policy.workspacePolicy && typeof policy.workspacePolicy === "object"
+        && !Array.isArray(policy.workspacePolicy)
+        ? {
+          workspacePolicy: {
+            ...policy.workspacePolicy,
+            ...(Object.hasOwn(policy.workspacePolicy, "domains")
+              ? { domains: cleanDomains(policy.workspacePolicy.domains) }
+              : {}),
+          },
+        }
+        : {}),
+    }
+    : policy;
+  const cleanModes = modes && typeof modes === "object" && !Array.isArray(modes)
+    ? {
+      ...modes,
+      ...(Object.hasOwn(modes, "domains") ? { domains: cleanDomains(modes.domains) } : {}),
+    }
+    : modes;
+  const cleanCapabilities = Array.isArray(capabilities)
+    ? capabilities.filter((entry) => MODEL_POLICY_DOMAINS.includes(entry?.domain))
+    : capabilities;
+  return {
+    catalog: cleanCatalog,
+    policy: cleanPolicy,
+    modes: cleanModes,
+    capabilities: cleanCapabilities,
+  };
+}
 
 const DEFAULT_MODEL_RECOMMENDATIONS = {
   General: { easy: "Claude Haiku 5.5", standard: "Claude Sonnet 5.5", complex: "Gemini 4 Neon" },
   Code: { easy: "MAI Code 2 Flash", standard: "MAI Code 2", complex: "Claude Opus 5.5" },
-  Engineering: { easy: "MAI Code 2 Flash", standard: "MAI Code 2", complex: "Claude Opus 5.5" },
-  Infra: { easy: "GPT-6 Luna", standard: "GPT-6.2 Sol", complex: "Claude Opus 5.5" },
   Infrastructure: { easy: "GPT-6 Luna", standard: "GPT-6.2 Sol", complex: "Claude Opus 5.5" },
-  Cyber: { easy: "GPT-6.2 Sol", standard: "Claude Opus 5.5", complex: "Claude Fable 5.2" },
   Security: { easy: "GPT-6.2 Sol", standard: "Claude Opus 5.5", complex: "Claude Fable 5.2" },
   Business: { easy: "Claude Haiku 5.5", standard: "Gemini 4 Neon", complex: "Claude Fable 5.2" },
-  Strategy: { easy: "Claude Haiku 5.5", standard: "Gemini 4 Neon", complex: "Claude Fable 5.2" },
-  Finance: { easy: "MAI Code 2 Flash", standard: "Gemini 4 Neon", complex: "Claude Fable 5.2" },
-  Legal: { easy: "Claude Haiku 5.5", standard: "Claude Sonnet 5.5", complex: "Gemini 4 Neon" },
-  Government: { easy: "Claude Haiku 5.5", standard: "Claude Sonnet 5.5", complex: "GPT-6.1 Terra" },
-  Healthcare: { easy: "Claude Sonnet 5.5", standard: "GPT-6.1 Terra", complex: "Claude Fable 5.2" },
-  Economics: { easy: "Claude Sonnet 5.5", standard: "Gemini 4 Neon", complex: "Claude Fable 5.2" },
-  Agentic: { easy: "Gemini 4 Hydrogen", standard: "Claude Sonnet 5.5", complex: "Claude Opus 5.5" },
-  Search: { easy: "Gemini 4 Hydrogen", standard: "Grok 4.7", complex: "GPT-6.2 Astra" },
-  Multilingual: { easy: "Gemini 4 Hydrogen", standard: "Gemini 4 Neon", complex: "Gemini 4 Carbon" },
-  "Decision Support": { easy: "Claude Sonnet 5.5", standard: "Gemini 4 Neon", complex: "Claude Fable 5.2" },
-  Frontend: { easy: "MAI Code 2 Flash", standard: "MAI Code 2", complex: "Claude Opus 5.5" },
-  Backend: { easy: "MAI Code 2 Flash", standard: "GPT-6.2 Sol", complex: "Claude Opus 5.5" },
   Architecture: { easy: "Claude Sonnet 5.5", standard: "Claude Opus 5.5", complex: "Claude Fable 5.2" },
-  Database: { easy: "GPT-6 Luna", standard: "GPT-6.2 Sol", complex: "Claude Opus 5.5" },
-  Testing: { easy: "Claude Haiku 5.5", standard: "GPT-6.2 Sol", complex: "Claude Opus 5.5" },
-  Release: { easy: "GPT-6 Luna", standard: "MAI Code 2 Flash", complex: "GPT-6.2 Sol" },
-  Observability: { easy: "Claude Haiku 5.5", standard: "Claude Sonnet 5.5", complex: "Gemini 4 Neon" },
-  Cloud: { easy: "GPT-6 Luna", standard: "GPT-6.2 Sol", complex: "Claude Opus 5.5" },
-  Robotics: { easy: "MAI Code 2", standard: "GPT-6.2 Sol", complex: "Claude Fable 5.2" },
   Research: { easy: "Gemini 4 Hydrogen", standard: "Gemini 4 Carbon", complex: "Claude Fable 5.2" },
-  "Scientific R&D": { easy: "Claude Sonnet 5.5", standard: "GPT-6.2 Astra", complex: "Claude Fable 5.2" },
   Data: { easy: "MAI Code 2 Flash", standard: "MAI Code 2", complex: "Gemini 4 Neon" },
-  Analytics: { easy: "MAI Code 2 Flash", standard: "MAI Code 2", complex: "Gemini 4 Neon" },
-  Academic: { easy: "Claude Sonnet 5.5", standard: "Claude Opus 5.5", complex: "Claude Fable 5.2" },
-  "Project Management": { easy: "Claude Haiku 5.5", standard: "Claude Sonnet 5.5", complex: "Gemini 4 Neon" },
-  "Product Management": { easy: "Claude Haiku 5.5", standard: "Claude Sonnet 5.5", complex: "Gemini 4 Neon" },
-  Operations: { easy: "GPT-6 Luna", standard: "GPT-6.2 Sol", complex: "Gemini 4 Neon" },
-  Sales: { easy: "Claude Haiku 5.5", standard: "Claude Sonnet 5.5", complex: "Grok 4.7" },
-  Marketing: { easy: "Claude Haiku 5.5", standard: "Claude Sonnet 5.5", complex: "Grok 4.7" },
-  "Human Resources": { easy: "Claude Haiku 5.5", standard: "Claude Sonnet 5.5", complex: "Claude Opus 5.5" },
-  Privacy: { easy: "Claude Sonnet 5.5", standard: "GPT-6.1 Terra", complex: "Claude Opus 5.5" },
-  Compliance: { easy: "Claude Sonnet 5.5", standard: "GPT-6.1 Terra", complex: "Claude Opus 5.5" },
-  "Customer Support": { easy: "GPT-6 Luna", standard: "Claude Haiku 5.5", complex: "Claude Sonnet 5.5" },
-  Education: { easy: "MAI Code 2 Flash", standard: "Claude Sonnet 5.5", complex: "Claude Opus 5.5" },
-  Translation: { easy: "Gemini 4 Hydrogen", standard: "Gemini 4 Neon", complex: "Gemini 4 Carbon" },
   Content: { easy: "Claude Haiku 5.5", standard: "Claude Sonnet 5.5", complex: "Claude Opus 5.5" },
-  Accessibility: { easy: "MAI Code 2 Flash", standard: "MAI Code 2", complex: "Claude Opus 5.5" },
-  Voice: { easy: "Gemini 4 Hydrogen", standard: "Gemini 4 Neon", complex: "Gemini 4 Carbon" },
-  Multimedia: { easy: "Gemini 4 Hydrogen", standard: "Gemini 4 Neon", complex: "Gemini 4 Carbon" },
+  AI: { easy: "Gemini 4 Hydrogen", standard: "Claude Sonnet 5.5", complex: "Claude Opus 5.5" },
   Orchestrator: { easy: "Claude Haiku 5.5", standard: "Claude Sonnet 5.5", complex: "Gemini 4 Neon" },
-  Miscellaneous: { easy: "Claude Haiku 5.5", standard: "Claude Sonnet 5.5", complex: "Claude Opus 5.5" },
 };
 
 function canonicalModelName(value) {
@@ -726,10 +711,10 @@ function resolveEffectiveModelAssignment({
     detectedModels,
   });
   if (explicit.source !== "none") {
-    if (!isModelEnabled(explicit, disabledModels)
-      || !eligibleModels.some((model) =>
-        model.id === explicit.id && model.vendor === explicit.vendor,
-      )) {
+    const detectedExplicit = eligibleModels.find((model) =>
+      model.id === explicit.id && model.vendor === explicit.vendor,
+    );
+    if (!isModelEnabled(explicit, disabledModels) || !detectedExplicit) {
       return {
         source: "none",
         difficulty: explicit.difficulty,
@@ -1055,6 +1040,7 @@ module.exports = {
   MANAGEMENT_EXTENSION_ID,
   RENAMED_AGENT_IDS,
   DISABLED_AGENTS_KEY,
+  DISABLED_AGENT_GROUPS_KEY,
   MODEL_POLICY_KEY,
   MODEL_POLICY_MODE_KEY,
   MODEL_POLICY_MODES,
@@ -1104,6 +1090,8 @@ module.exports = {
   adaptiveModelRecommendation,
   getModelInputCost,
   MODEL_POLICY_DOMAINS,
+  resolveModelPolicyDomain,
+  cleanModelPolicyDomainState,
   normalizeRoutingRecord,
   normalizeRoutingHistory,
   normalizeUserFeedbackRecord,

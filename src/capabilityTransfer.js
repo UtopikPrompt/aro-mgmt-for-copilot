@@ -1,5 +1,6 @@
 const FORMAT = "aro-model-capabilities";
 const VERSION = 1;
+const { MODEL_POLICY_DOMAINS } = require("./agentManager");
 const DIFFICULTIES = ["easy", "standard", "complex"];
 const DIFFICULTY_LABELS = {
   easy: "Easy",
@@ -78,7 +79,7 @@ function createCapabilityDocument({
   }
   const domainSet = new Set(domainTasks);
   if (domainSet.size !== domainTasks.length
-    || domainTasks.some((domain) => typeof domain !== "string" || !domain)) {
+    || domainTasks.some((domain) => !MODEL_POLICY_DOMAINS.includes(domain))) {
     throw new Error("The current capability-domain choices are invalid.");
   }
 
@@ -159,9 +160,12 @@ function validateCapabilityDocument(document, {
     return invalid("domainTasks must be a list.");
   }
   const currentDomains = new Set(domainTasks);
+  if ([...currentDomains].some((domain) => !MODEL_POLICY_DOMAINS.includes(domain))) {
+    return invalid("Current capability domains must use the canonical model-policy registry.");
+  }
   const importedDomains = new Set();
   for (const domain of document.domainTasks) {
-    if (typeof domain !== "string" || !domain || importedDomains.has(domain)) {
+    if (!MODEL_POLICY_DOMAINS.includes(domain) || importedDomains.has(domain)) {
       return invalid("domainTasks contains an invalid or duplicate entry.");
     }
     if (!currentDomains.has(domain)) {

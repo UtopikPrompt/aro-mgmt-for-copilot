@@ -19,6 +19,7 @@ const {
   migrateAgentIds,
   migrateAgentCatalog,
   DISABLED_AGENTS_KEY,
+  DISABLED_AGENT_GROUPS_KEY,
   getAgentId,
   getAgents,
   getDisabledContextKey,
@@ -33,6 +34,8 @@ const {
   AGENT_CATALOG_SHOW_ARO_KEY,
   MODEL_CAPABILITIES_KEY,
   MODEL_POLICY_DOMAINS,
+  resolveModelPolicyDomain,
+  cleanModelPolicyDomainState,
   defaultModelCapabilities,
   ROUTING_HISTORY_KEY,
   USER_FEEDBACK_KEY,
@@ -62,6 +65,16 @@ const {
   modelLearningEvidence,
   normalizeRoutingRecord,
 } = require("./agentManager");
+
+const MODEL_CAPABILITY_RESEARCH_PROMPT_KEY = "aro-mgmt.modelCapabilityResearchPrompt.v1";
+const DEFAULT_MODEL_CAPABILITY_RESEARCH_PROMPT = [
+  "Fill missing Global Model Capabilities declarations only.",
+  "First read the exact inventory and existing declarations. Skip every already-declared model/vendor/domain/difficulty combination before researching.",
+  "Research only undeclared combinations for detected models; if none exist, report that and do not search or apply.",
+  "Add only exact model/domain/difficulty capabilities supported by fetched public evidence.",
+  "Compare models only where the sources support a fair comparison.",
+].join("\n");
+const MAX_MODEL_CAPABILITY_RESEARCH_PROMPT_LENGTH = 8000;
 
 async function activate(context) {
   const output = vscode.window.createOutputChannel("Aro Management");
@@ -117,6 +130,7 @@ async function activate(context) {
   const treeChanges = new vscode.EventEmitter();
   let modelSettingsState = null;
   let agentCatalogState = null;
+  let modelCapabilityResearcherSettingsState = null;
   let routingHealthState = null;
   let modelLearningState = null;
   const agentExtension = vscode.extensions.getExtension(AGENT_EXTENSION_ID);
@@ -128,10 +142,38 @@ async function activate(context) {
   if (JSON.stringify(disabledAgents) !== JSON.stringify(storedDisabledAgents)) {
     await context.globalState.update(DISABLED_AGENTS_KEY, disabledAgents);
   }
+  const storedDisabledAgentGroups = context.globalState.get(DISABLED_AGENT_GROUPS_KEY, []);
+  const disabledAgentGroups = Array.isArray(storedDisabledAgentGroups)
+    ? [...new Set(storedDisabledAgentGroups.filter((group) => typeof group === "string"))]
+    : [];
+  if (JSON.stringify(disabledAgentGroups) !== JSON.stringify(storedDisabledAgentGroups)) {
+    await context.globalState.update(DISABLED_AGENT_GROUPS_KEY, disabledAgentGroups);
+  }
   const storedAgentCatalog = context.globalState.get(AGENT_CATALOG_KEY, {});
   const migratedAgentCatalog = migrateAgentCatalog(storedAgentCatalog);
-  if (migratedAgentCatalog !== storedAgentCatalog) {
-    await context.globalState.update(AGENT_CATALOG_KEY, migratedAgentCatalog);
+  const cleanedDomainState = cleanModelPolicyDomainState({
+    catalog: migratedAgentCatalog,
+    policy: context.globalState.get(MODEL_POLICY_KEY),
+    modes: context.globalState.get(MODEL_POLICY_MODE_KEY),
+    capabilities: context.globalState.get(MODEL_CAPABILITIES_KEY),
+  });
+  if (JSON.stringify(cleanedDomainState.catalog) !== JSON.stringify(storedAgentCatalog)) {
+    await context.globalState.update(AGENT_CATALOG_KEY, cleanedDomainState.catalog);
+  }
+  if (JSON.stringify(cleanedDomainState.policy) !== JSON.stringify(
+    context.globalState.get(MODEL_POLICY_KEY),
+  )) {
+    await context.globalState.update(MODEL_POLICY_KEY, cleanedDomainState.policy);
+  }
+  if (JSON.stringify(cleanedDomainState.modes) !== JSON.stringify(
+    context.globalState.get(MODEL_POLICY_MODE_KEY),
+  )) {
+    await context.globalState.update(MODEL_POLICY_MODE_KEY, cleanedDomainState.modes);
+  }
+  if (JSON.stringify(cleanedDomainState.capabilities) !== JSON.stringify(
+    context.globalState.get(MODEL_CAPABILITIES_KEY),
+  )) {
+    await context.globalState.update(MODEL_CAPABILITIES_KEY, cleanedDomainState.capabilities);
   }
   endTiming("Extension state migration", stateMigrationStartedAt);
 
@@ -163,7 +205,7 @@ async function activate(context) {
         .map((agent) => vscode.commands.executeCommand(
           "setContext",
           getDisabledContextKey(agent.id),
-          !isAlwaysEnabled(agent.id) && disabledAgents.includes(agent.id),
+          !isAgentEnabled(agent, disabledAgents, disabledAgentGroups),
         )),
     ).then(
       () => endTiming("setContext calls", setContextStartedAt),
@@ -194,8 +236,52 @@ async function activate(context) {
     await vscode.commands.executeCommand(
       "setContext",
       getDisabledContextKey(agentId),
-      !enabled,
+      !isAgentEnabled(
+        { id: agentId, manageable: true },
+        [...disabled],
+        context.globalState.get(DISABLED_AGENT_GROUPS_KEY, []),
+      ),
     );
+    treeChanges.fire();
+  }
+
+  function getAgentProviderGroupName(agent) {
+    return groupAgentsByProvider([agent])[0]?.name;
+  }
+
+  function isAgentGroupDisabled(agent, disabledGroups = context.globalState.get(
+    DISABLED_AGENT_GROUPS_KEY,
+    [],
+  )) {
+    return agent.manageable !== false
+      && disabledGroups.includes(getAgentProviderGroupName(agent));
+  }
+
+  function isAgentEnabled(
+    agent,
+    disabledIds = context.globalState.get(DISABLED_AGENTS_KEY, []),
+    disabledGroups = context.globalState.get(DISABLED_AGENT_GROUPS_KEY, []),
+  ) {
+    return isAlwaysEnabled(agent.id)
+      || (!disabledIds.includes(agent.id) && !isAgentGroupDisabled(agent, disabledGroups));
+  }
+
+  async function setAgentGroupEnabled(provider, enabled) {
+    const disabled = new Set(context.globalState.get(DISABLED_AGENT_GROUPS_KEY, []));
+    if (enabled) {
+      disabled.delete(provider.name);
+    } else {
+      disabled.add(provider.name);
+    }
+    await context.globalState.update(DISABLED_AGENT_GROUPS_KEY, [...disabled].sort());
+    const disabledAgentsNow = context.globalState.get(DISABLED_AGENTS_KEY, []);
+    await Promise.all(provider.members
+      .filter((agent) => agent.manageable !== false)
+      .map((agent) => vscode.commands.executeCommand(
+        "setContext",
+        getDisabledContextKey(agent.id),
+        !isAgentEnabled(agent, disabledAgentsNow, [...disabled]),
+      )));
     treeChanges.fire();
   }
 
@@ -327,6 +413,63 @@ async function activate(context) {
       : current;
   }
 
+  function cleanWorkspaceModelPolicyFile() {
+    const folders = vscode.workspace.workspaceFolders ?? [];
+    const workspaceUri = folders.length === 1
+      ? folders[0].uri
+      : folders.length > 1
+        ? vscode.workspace.workspaceFile
+        : null;
+    if (!workspaceUri?.fsPath || (workspaceUri.scheme
+      && workspaceUri.scheme !== "file")) {
+      if (folders.length > 0) {
+        output.appendLine(
+          "[Aro Management] Skipped persisted model-policy domain cleanup: the workspace file is not on a safely accessible local filesystem.",
+        );
+      }
+      return;
+    }
+    const root = folders.length === 1
+      ? workspaceUri.fsPath
+      : path.dirname(workspaceUri.fsPath);
+    const filePath = path.join(root, ".vscode", "aro-model-policy.json");
+    let document;
+    try {
+      document = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    } catch (error) {
+      if (error.code !== "ENOENT") {
+        output.appendLine(
+          `[Aro Management] Could not clean workspace model-policy domains at ${filePath}: ${error.message}`,
+        );
+      }
+      return;
+    }
+    if (!document || typeof document !== "object" || Array.isArray(document)
+      || document.version !== 1) {
+      output.appendLine(
+        `[Aro Management] Skipped persisted model-policy domain cleanup at ${filePath}: unsupported workspace policy document.`,
+      );
+      return;
+    }
+    const originalDomains = document.domains;
+    if (!originalDomains || typeof originalDomains !== "object" || Array.isArray(originalDomains)) {
+      return;
+    }
+    const domains = Object.fromEntries(Object.entries(originalDomains).filter(([domain]) =>
+      MODEL_POLICY_DOMAINS.includes(domain),
+    ));
+    if (JSON.stringify(domains) === JSON.stringify(originalDomains)) return;
+    try {
+      fs.writeFileSync(filePath, `${JSON.stringify({ ...document, domains }, null, 2)}\n`, "utf8");
+    } catch (error) {
+      output.appendLine(
+        `[Aro Management] Could not persist workspace model-policy domain cleanup at ${filePath}: ${error.message}`,
+      );
+    }
+  }
+
+  cleanWorkspaceModelPolicyFile();
+
   function getModelPolicyModes() {
     const globalModes = normalizeModelPolicyModes(
       context.globalState.get(MODEL_POLICY_MODE_KEY),
@@ -342,7 +485,27 @@ async function activate(context) {
     return catalog && typeof catalog === "object" ? catalog : {};
   }
 
-  async function classifyAgentsWithLanguageModel(agentTargets, modelId, customPrompt = "") {
+  function getRoutingMatrixDomainNames(agents = [], policy = null) {
+    const globalPolicy = normalizeModelPolicy(
+      context.globalState.get(MODEL_POLICY_KEY),
+    );
+    return [...new Set([
+      ...agents.map((agent) => agent.modelPolicyDomain),
+      ...Object.keys(globalPolicy.domains ?? {}),
+      ...Object.keys(policy?.domains ?? {}),
+      ...Object.keys(policy?.workspacePolicy?.domains ?? {}),
+      ...Object.keys(normalizeModelPolicyModes(
+        context.globalState.get(MODEL_POLICY_MODE_KEY),
+      ).domains),
+      ...getModelCapabilities().map((capability) => capability.domain),
+    ].filter((domain) => MODEL_POLICY_DOMAINS.includes(domain)))];
+  }
+
+  async function classifyAgentsWithLanguageModel(
+    agentTargets,
+    modelId,
+    customPrompt = "",
+  ) {
     if (!Array.isArray(agentTargets) || agentTargets.length === 0) {
       throw new Error("No agents selected for classification.");
     }
@@ -356,15 +519,18 @@ async function activate(context) {
       id: agent.id,
       name: agent.name,
       domain: agent.domain,
+      modelPolicyDomain: agent.modelPolicyDomain,
       description: readAgentSourceDescription(agent.source),
       provenance: agent.provenance,
     }));
     const catalog = getAgentCatalog();
     const defaultInstructions = [
       "Classify these VS Code agents into concise human-readable domains.",
-      "Use stable domains such as Orchestrator, Code, Infra, Gov, Business, General, or a specific domain only when clearly justified.",
+      `The complete modelPolicyDomain registry is exactly: ${MODEL_POLICY_DOMAINS.join(", ")}.`,
+      "Also assign a separate modelPolicyDomain from that exact registry. Do not use the display domain as a substitute.",
+      "Choose the closest supported modelPolicyDomain; use General when no narrower domain is justified. Return the exact spelling and case. Never invent, alias, or alter a modelPolicyDomain.",
       "Return a JSON object with exactly this shape:",
-      '{"entries":[{"id":"agent-id","domain":"Domain","description":"Short evidence summary","source":"Aro"}]}',
+      '{"entries":[{"id":"agent-id","domain":"Display domain","modelPolicyDomain":"Canonical model-policy domain","description":"Short evidence summary","source":"Aro"}]}',
       "Do not include markdown, comments, or agents not in the inventory.",
       "Preserve the agent id exactly.",
     ].join("\n");
@@ -373,9 +539,14 @@ async function activate(context) {
         ? customPrompt.trim()
         : defaultInstructions,
       "Output requirements: return only a valid JSON object with exactly this shape:",
-      '{"entries":[{"id":"agent-id","domain":"Domain","description":"Short evidence summary","source":"Aro"}]}',
+      '{"entries":[{"id":"agent-id","domain":"Display domain","modelPolicyDomain":"Canonical model-policy domain","description":"Short evidence summary","source":"Aro"}]}',
+      `Every modelPolicyDomain must exactly match one value in this registry: ${MODEL_POLICY_DOMAINS.join(", ")}. Keep domain and modelPolicyDomain separate.`,
       "Preserve each agent id exactly and do not include agents outside the inventory.",
-      JSON.stringify({ inventory, existingCatalog: catalog }, null, 2),
+      JSON.stringify({
+        inventory,
+        existingCatalog: catalog,
+        modelPolicyDomains: MODEL_POLICY_DOMAINS,
+      }, null, 2),
     ].join("\n\n");
 
     const cancellation = new vscode.CancellationTokenSource();
@@ -402,20 +573,29 @@ async function activate(context) {
       throw new Error("Classifier returned an invalid response.");
     }
     const allowedIds = new Set(inventory.map((agent) => agent.id));
-    return parsed.entries
-      .filter((entry) =>
-        entry
-        && typeof entry.id === "string"
-        && allowedIds.has(entry.id)
-        && typeof entry.domain === "string"
-        && entry.domain.trim(),
-      )
-      .map((entry) => ({
+    if (parsed.entries.length !== inventory.length) {
+      throw new Error("Classifier must return exactly one entry for every selected agent.");
+    }
+    const seenIds = new Set();
+    return parsed.entries.map((entry) => {
+      if (!entry || typeof entry.id !== "string" || !allowedIds.has(entry.id)
+        || seenIds.has(entry.id)
+        || typeof entry.domain !== "string" || !entry.domain.trim()) {
+        throw new Error("Classifier returned an invalid or unexpected agent entry.");
+      }
+      seenIds.add(entry.id);
+      const modelPolicyDomain = resolveModelPolicyDomain(entry.modelPolicyDomain);
+      if (!modelPolicyDomain) {
+        throw new Error(`Classifier returned a noncanonical model-policy domain for ${entry.id}.`);
+      }
+      return {
         id: entry.id,
         domain: entry.domain.trim(),
+        modelPolicyDomain,
         description: typeof entry.description === "string" ? entry.description : "",
         source: "Aro",
-      }));
+      };
+    });
   }
 
   function readAgentSourceDescription(source) {
@@ -502,16 +682,22 @@ async function activate(context) {
       const provider = agent.manageable === false
         ? (agent.provenance === "Workspace agent" ? "Workspace" : "User")
         : agent.provider || "Other";
+      const domain = entry && typeof entry.domain === "string" && entry.domain.trim()
+        ? entry.domain.trim()
+        : agent.domain || "Miscellaneous";
+      const modelPolicyDomain = resolveModelPolicyDomain(entry?.modelPolicyDomain);
       if (!entry || typeof entry.domain !== "string" || !entry.domain.trim()) {
         return {
           ...agent,
           provider,
-          domain: agent.domain || "Miscellaneous",
+          domain,
+          modelPolicyDomain,
         };
       }
       return {
         ...agent,
-        domain: entry.domain.trim(),
+        domain,
+        modelPolicyDomain,
         provider,
       };
     });
@@ -520,16 +706,75 @@ async function activate(context) {
   function registerAgentCatalogTools() {
     return [
       vscode.lm.registerTool("aroGetAgentCatalog", {
-        async invoke() {
+        async invoke(invocation = {}) {
+          const input = invocation?.input;
+          if (
+            input !== undefined
+            && (!input || typeof input !== "object" || Array.isArray(input))
+          ) {
+            throw new Error("Invalid agent catalog input.");
+          }
+          const hasIds = input !== undefined && Object.hasOwn(input, "ids");
+          const hasName = input !== undefined && Object.hasOwn(input, "name");
+          if (hasIds && hasName) {
+            throw new Error("Provide either agent catalog IDs or a name, not both.");
+          }
+          const ids = hasIds ? input.ids : undefined;
+          if (
+            hasIds
+            && (
+              !Array.isArray(ids)
+              || ids.length > 100
+              || ids.some((id) =>
+                typeof id !== "string" || id.trim().length === 0 || id.length > 300)
+            )
+          ) {
+            throw new Error("Invalid agent catalog IDs.");
+          }
+          const name = hasName ? input.name : undefined;
+          if (
+            hasName
+            && (
+              typeof name !== "string"
+              || name.trim().length === 0
+              || name.length > 300
+            )
+          ) {
+            throw new Error("Invalid agent catalog name.");
+          }
           const agents = applyAgentCatalog(
             getAgents(vscode, context.globalState.get(DISABLED_AGENTS_KEY, [])),
           );
+          if (hasIds) {
+            const requestedIds = new Set(ids);
+            return createLanguageModelToolResult({
+              agents: agents
+                .filter((agent) => requestedIds.has(agent.id))
+                .map((agent) => ({
+                  id: agent.id,
+                  modelPolicyDomain: agent.modelPolicyDomain,
+                })),
+            });
+          }
+          if (hasName) {
+            const matches = agents
+              .filter((agent) => agent.name === name)
+              .map((agent) => ({
+                name: agent.name,
+                modelPolicyDomain: agent.modelPolicyDomain,
+              }));
+            return createLanguageModelToolResult({
+              agents: matches,
+              ...(matches.length > 1 ? { ambiguous: true } : {}),
+            });
+          }
           const catalog = getAgentCatalog();
           return createLanguageModelToolResult({
             agents: applyAgentCatalog(agents).map((agent) => ({
               id: agent.id,
               name: agent.name,
               domain: agent.domain,
+              modelPolicyDomain: agent.modelPolicyDomain,
               description: agent.source?.match(/^---[\s\S]*?description:\s*(.+)$/m)?.[1]?.trim() ?? "",
               catalogEntry: catalog[agent.id] ?? null,
             })),
@@ -543,10 +788,21 @@ async function activate(context) {
           for (const entry of input.entries) {
             if (!entry || typeof entry.id !== "string" || !entry.id) continue;
             if (typeof entry.domain !== "string" || !entry.domain.trim()) continue;
+            const existing = next[entry.id] ?? {};
+            const policy = getModelPolicy();
+            let modelPolicyDomain = existing.modelPolicyDomain;
+            if (entry.modelPolicyDomain !== undefined) {
+              modelPolicyDomain = resolveModelPolicyDomain(entry.modelPolicyDomain);
+              if (!modelPolicyDomain) {
+                throw new Error(`Noncanonical model policy domain: ${entry.modelPolicyDomain}`);
+              }
+            }
+            modelPolicyDomain = resolveModelPolicyDomain(modelPolicyDomain);
             next[entry.id] = {
               domain: entry.domain.trim(),
               description: typeof entry.description === "string" ? entry.description : "",
               source: typeof entry.source === "string" ? entry.source : "Aro",
+              ...(modelPolicyDomain ? { modelPolicyDomain } : {}),
             };
           }
           await context.globalState.update(AGENT_CATALOG_KEY, next);
@@ -566,20 +822,13 @@ async function activate(context) {
     return "single-workspace";
   }
 
-  function resolvePolicyDomain(requestedDomain, policy, capabilities) {
-    const requested = typeof requestedDomain === "string" ? requestedDomain.trim() : "";
-    const domains = new Set([
-      ...Object.keys(policy.domains ?? {}),
-      ...Object.keys(policy.workspacePolicy?.domains ?? {}),
-      ...capabilities.map((capability) => capability.domain),
-    ]);
-    if (domains.has(requested)) return requested;
-
-    const normalized = requested.toLowerCase();
-    const matches = [...domains].filter((domain) =>
-      domain.trim().toLowerCase() === normalized,
-    );
-    return matches.length === 1 ? matches[0] : requested;
+  function resolvePolicyDomain(requestedDomain) {
+    if (requestedDomain === undefined || requestedDomain === null || requestedDomain === "") {
+      return "";
+    }
+    const domain = resolveModelPolicyDomain(requestedDomain);
+    if (!domain) throw new Error("Model-policy domain must exactly match the canonical registry.");
+    return domain;
   }
 
   function registerModelPolicyTool() {
@@ -593,6 +842,10 @@ async function activate(context) {
         if (!["easy", "standard", "complex"].includes(input.difficulty)) {
           throw new Error("Invalid difficulty.");
         }
+        if (input.domain !== undefined && input.domain !== null
+          && input.domain !== "" && !resolveModelPolicyDomain(input.domain)) {
+          throw new Error("Model-policy domain must exactly match the canonical registry.");
+        }
         let available = [];
         try {
           available = await vscode.lm.selectChatModels();
@@ -605,12 +858,31 @@ async function activate(context) {
           detectedModels: available,
         });
         const capabilities = getModelCapabilities();
-        const domain = resolvePolicyDomain(input.domain, policy, capabilities);
+        const domain = resolvePolicyDomain(input.domain);
+        const explicitAssignment = resolveModelPolicy(policy, {
+          ...input,
+          domain,
+        });
+        if (explicitAssignment.source !== "none"
+          && explicitAssignment.vendor === "customendpoint") {
+          return createLanguageModelToolResult({
+            domain,
+            difficulty: input.difficulty,
+            source: explicitAssignment.source,
+            configured: true,
+            eligible: false,
+            explicitAssignmentUnavailable: true,
+            reason: "The configured customendpoint model is available in Chat but cannot be routed to agents through the default provider. Change this assignment to a routable model; Aro will not substitute another model.",
+          });
+        }
+        const routableModels = eligibleModels.filter((model) =>
+          model.vendor !== "customendpoint",
+        );
         const adaptive = adaptiveModelRecommendation({
           history: normalizeRoutingHistory(
             context.workspaceState.get(ROUTING_HISTORY_KEY, []),
           ),
-          eligibleModels,
+          eligibleModels: routableModels,
           capabilities,
           domain,
           difficulty: input.difficulty,
@@ -625,7 +897,7 @@ async function activate(context) {
             context.workspaceState.get(ROUTING_HISTORY_KEY, []),
           ),
           capabilities,
-          eligibleModels,
+          eligibleModels: routableModels,
         });
         if (!resolved || resolved.source === "none") {
           return createLanguageModelToolResult({
@@ -675,6 +947,152 @@ async function activate(context) {
     });
   }
 
+  function registerModelCapabilityResearchTools() {
+    const readContext = vscode.lm.registerTool("aroGetModelCapabilityResearchContext", {
+      async invoke() {
+        const models = await vscode.lm.selectChatModels();
+        return createLanguageModelToolResult({
+          domains: [...MODEL_POLICY_DOMAINS],
+          difficulties: ["easy", "standard", "complex"],
+          models: models
+            .filter((model) => typeof model?.id === "string" && model.id
+              && typeof model?.vendor === "string" && model.vendor.trim())
+            .map((model) => ({
+              id: model.id,
+              vendor: model.vendor.trim(),
+              name: typeof model.name === "string" && model.name.trim()
+                ? model.name.trim()
+                : model.id,
+            })),
+          existingCapabilities: getModelCapabilities(),
+        });
+      },
+    });
+    const applyResearch = vscode.lm.registerTool("aroApplyModelCapabilityResearch", {
+      async invoke({ input }) {
+        if (!Array.isArray(input?.proposals) || input.proposals.length === 0
+          || input.proposals.length > 100) {
+          throw new Error("Provide between 1 and 100 researched capability proposals.");
+        }
+        const models = await vscode.lm.selectChatModels();
+        const current = getModelCapabilities();
+        const next = [...current];
+        const known = new Set(current.map((capability) =>
+          `${capability.vendor}/${capability.id}|${capability.domain}|${capability.difficulty}`,
+        ));
+        const additions = [];
+        const alreadyPresent = [];
+        const invalid = [];
+
+        for (const proposal of input.proposals) {
+          const validation = validateModelCapability(proposal, {
+            models,
+            domains: MODEL_POLICY_DOMAINS,
+            existing: next,
+          });
+          if (!validation.valid) {
+            if (validation.reason === "This model capability already exists.") {
+              alreadyPresent.push({
+                id: proposal?.id,
+                vendor: proposal?.vendor,
+                domain: proposal?.domain,
+                difficulty: proposal?.difficulty,
+              });
+              continue;
+            }
+            invalid.push(validation.reason);
+            continue;
+          }
+
+          const sources = proposal.sources;
+          if (typeof proposal.evidence !== "string"
+            || proposal.evidence.trim().length < 40
+            || proposal.evidence.trim().length > 1000
+            || !Array.isArray(sources) || sources.length < 2 || sources.length > 4) {
+            invalid.push("Each proposal needs a concise evidence summary and 2–4 sources.");
+            continue;
+          }
+          const sourceHosts = new Set();
+          let hasOfficial = false;
+          let hasIndependent = false;
+          let sourceError = false;
+          for (const source of sources) {
+            if (!source || typeof source.title !== "string" || !source.title.trim()
+              || source.title.trim().length > 300
+              || !["official", "independent"].includes(source.type)
+              || typeof source.url !== "string" || source.url.length > 2048) {
+              sourceError = true;
+              break;
+            }
+            let url;
+            try {
+              url = new URL(source.url);
+            } catch {
+              sourceError = true;
+              break;
+            }
+            const hostname = url.hostname.toLowerCase();
+            if (url.protocol !== "https:" || !hostname.includes(".")
+              || hostname === "localhost" || hostname.endsWith(".localhost")
+              || hostname.endsWith(".local") || hostname.includes(":")
+              || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostname)
+              || url.username || url.password) {
+              sourceError = true;
+              break;
+            }
+            sourceHosts.add(hostname);
+            hasOfficial ||= source.type === "official";
+            hasIndependent ||= source.type === "independent";
+          }
+          if (sourceError || sourceHosts.size < 2 || !hasOfficial || !hasIndependent) {
+            invalid.push(
+              "Each proposal needs verified public HTTPS sources from at least two hosts, including official and independent evidence.",
+            );
+            continue;
+          }
+
+          const key = `${validation.capability.vendor}/${validation.capability.id}`
+            + `|${validation.capability.domain}|${validation.capability.difficulty}`;
+          if (known.has(key)) {
+            alreadyPresent.push(validation.capability);
+            continue;
+          }
+          known.add(key);
+          next.push(validation.capability);
+          additions.push({
+            ...validation.capability,
+            evidence: proposal.evidence.trim(),
+            sources: sources.map((source) => ({
+              title: source.title.trim(),
+              url: source.url,
+              type: source.type,
+            })),
+          });
+        }
+
+        if (invalid.length > 0) {
+          throw new Error(`No capabilities were changed. ${[...new Set(invalid)].join(" ")}`);
+        }
+        if (additions.length > 0) {
+          await context.globalState.update(MODEL_CAPABILITIES_KEY, next);
+          treeChanges.fire();
+          modelSettingsState?.refresh?.();
+        }
+        return createLanguageModelToolResult({
+          added: additions,
+          alreadyPresent,
+          total: next.length,
+        });
+      },
+    });
+    return vscode.Disposable ? vscode.Disposable.from(readContext, applyResearch) : {
+      dispose() {
+        readContext.dispose?.();
+        applyResearch.dispose?.();
+      },
+    };
+  }
+
   function escapeHtml(value) {
     return String(value)
       .replaceAll("&", "&amp;")
@@ -701,7 +1119,9 @@ async function activate(context) {
     );
     const defaultClassifierPrompt = [
       "Classify these VS Code agents into concise human-readable domains.",
-      "Use stable domains such as Orchestrator, Code, Infra, Gov, Business, General, or a specific domain only when clearly justified.",
+      `The complete modelPolicyDomain registry is exactly: ${MODEL_POLICY_DOMAINS.join(", ")}.`,
+      "Also assign a separate modelPolicyDomain from that exact registry. Do not use the display domain as a substitute.",
+      "Choose the closest supported modelPolicyDomain; use General when no narrower domain is justified. Return the exact spelling and case. Never invent, alias, or alter a modelPolicyDomain.",
       "Use agent names, descriptions, tools, and provenance as evidence.",
     ].join("\n");
     let classifierPrompt = context.globalState.get(
@@ -787,7 +1207,7 @@ async function activate(context) {
             <main class="page">
               <header class="page-header">
                 <h1>Agent Catalog Settings</h1>
-                <p>Configure the model and instructions used to classify agent domains.</p>
+                <p>Configure the model and instructions used to classify display and model-policy domains.</p>
               </header>
               <label class="visibility-setting">
                 <input id="show-aro" type="checkbox" ${
@@ -897,6 +1317,7 @@ async function activate(context) {
             const existing = catalog[entry.id];
             catalog[entry.id] = {
               domain: entry.domain,
+              modelPolicyDomain: entry.modelPolicyDomain,
               description: entry.description,
               source: typeof existing?.source === "string" && existing.source.trim() ? existing.source.trim() : "Aro",
             };
@@ -934,6 +1355,170 @@ async function activate(context) {
     agentCatalogState = { panel };
     panel.onDidDispose(() => {
       if (agentCatalogState?.panel === panel) agentCatalogState = null;
+    });
+  }
+
+  async function openModelCapabilityResearcherSettings() {
+    if (modelCapabilityResearcherSettingsState?.panel) {
+      modelCapabilityResearcherSettingsState.panel.reveal(vscode.ViewColumn.Active);
+      return;
+    }
+    const panel = vscode.window.createWebviewPanel(
+      "aro-mgmt.modelCapabilityResearcherSettings",
+      "Aro Model Capability Researcher Settings",
+      vscode.ViewColumn.Active,
+      { enableScripts: true, retainContextWhenHidden: true },
+    );
+    let researchPrompt = context.globalState.get(
+      MODEL_CAPABILITY_RESEARCH_PROMPT_KEY,
+      DEFAULT_MODEL_CAPABILITY_RESEARCH_PROMPT,
+    );
+
+    function render() {
+      panel.webview.html = `<!doctype html>
+        <html>
+          <head>
+            <style>
+              :root { color-scheme: light dark; }
+              body {
+                margin: 0;
+                padding: 20px;
+                font-family: var(--vscode-font-family);
+                color: var(--vscode-foreground);
+                background: var(--vscode-editor-background);
+                font-size: 13px;
+              }
+              .page { max-width: 980px; margin: 0 auto; }
+              .page-header { margin-bottom: 16px; }
+              .page-header h1 { margin: 0 0 4px; }
+              .page-header p, .setting-note { color: var(--vscode-descriptionForeground); }
+              .settings {
+                display: grid;
+                grid-template-columns: 1fr;
+                gap: 10px;
+                padding: 12px;
+                border: 1px solid var(--vscode-widget-border);
+                border-radius: 6px;
+                margin-bottom: 16px;
+              }
+              label { display: grid; gap: 5px; color: var(--vscode-descriptionForeground); font-size: 12px; font-weight: 600; }
+              textarea {
+                box-sizing: border-box;
+                width: 100%;
+                min-height: 260px;
+                resize: vertical;
+                border: 1px solid var(--vscode-input-border, var(--vscode-widget-border));
+                border-radius: 4px;
+                background: var(--vscode-input-background);
+                color: var(--vscode-input-foreground);
+                padding: 8px;
+                font-family: var(--vscode-editor-font-family);
+                line-height: 1.45;
+              }
+              .setting-value {
+                padding: 8px;
+                border: 1px solid var(--vscode-input-border, var(--vscode-widget-border));
+                border-radius: 4px;
+                color: var(--vscode-foreground);
+              }
+              .action {
+                border: 0;
+                border-radius: 5px;
+                min-height: 30px;
+                padding: 6px 12px;
+                cursor: pointer;
+                background: var(--vscode-button-secondaryBackground);
+                color: var(--vscode-button-secondaryForeground);
+              }
+              .action.primary { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
+              .settings-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+              @media (max-width: 760px) {
+                .settings { grid-template-columns: 1fr; }
+              }
+            </style>
+          </head>
+          <body>
+            <main class="page">
+              <header class="page-header">
+                <h1>Model Capability Researcher Settings</h1>
+                <p>Configure additional research scope. This action fills missing declarations only; the web-enabled Chat agent keeps its evidence and safety requirements.</p>
+              </header>
+              <section class="settings">
+                <label>
+                  Chat model (not a per-agent model setting)
+                  <span class="setting-value">Uses the currently selected VS Code Chat model</span>
+                </label>
+                <label>
+                  Additional research scope (missing declarations only)
+                  <textarea id="research-prompt" maxlength="${MAX_MODEL_CAPABILITY_RESEARCH_PROMPT_LENGTH}">${escapeHtml(researchPrompt)}</textarea>
+                </label>
+                <p class="setting-note">These instructions set the research focus; they do not replace the agent's source, evidence, or capability-validation requirements. Existing declarations are skipped and never changed.</p>
+              </section>
+              <div class="settings-actions">
+                <button class="action primary" id="save-settings">Save settings</button>
+                <button class="action" id="reset-prompt">Reset prompt</button>
+                <button class="action" id="research">Research missing declarations</button>
+              </div>
+            </main>
+            <script>
+              const vscode = acquireVsCodeApi();
+              const currentPrompt = () => document.getElementById("research-prompt").value;
+              document.getElementById("save-settings").addEventListener("click", () => {
+                vscode.postMessage({ type: "saveSettings", prompt: currentPrompt() });
+              });
+              document.getElementById("reset-prompt").addEventListener("click", () => {
+                vscode.postMessage({ type: "resetPrompt" });
+              });
+              document.getElementById("research").addEventListener("click", () => {
+                vscode.postMessage({ type: "research", prompt: currentPrompt() });
+              });
+            </script>
+          </body>
+        </html>`;
+    }
+
+    panel.webview.onDidReceiveMessage(async (message) => {
+      if (message?.type === "resetPrompt") {
+        researchPrompt = DEFAULT_MODEL_CAPABILITY_RESEARCH_PROMPT;
+        await context.globalState.update(
+          MODEL_CAPABILITY_RESEARCH_PROMPT_KEY,
+          researchPrompt,
+        );
+        render();
+        return;
+      }
+      if (message?.type !== "saveSettings" && message?.type !== "research") return;
+      if (typeof message.prompt !== "string"
+        || message.prompt.length > MAX_MODEL_CAPABILITY_RESEARCH_PROMPT_LENGTH) {
+        void vscode.window.showErrorMessage(
+          `Research instructions must be text no longer than ${MAX_MODEL_CAPABILITY_RESEARCH_PROMPT_LENGTH} characters.`,
+        );
+        return;
+      }
+      researchPrompt = message.prompt;
+      await context.globalState.update(
+        MODEL_CAPABILITY_RESEARCH_PROMPT_KEY,
+        researchPrompt,
+      );
+      if (message.type === "research") {
+        await vscode.commands.executeCommand(
+          "aro-mgmt.researchModelCapabilities",
+          researchPrompt,
+        );
+      } else {
+        render();
+        void vscode.window.showInformationMessage(
+          "Saved Model Capability Researcher settings.",
+        );
+      }
+    });
+
+    render();
+    modelCapabilityResearcherSettingsState = { panel };
+    panel.onDidDispose(() => {
+      if (modelCapabilityResearcherSettingsState?.panel === panel) {
+        modelCapabilityResearcherSettingsState = null;
+      }
     });
   }
 
@@ -1422,16 +2007,10 @@ async function activate(context) {
         isModelEnabled(model, disabledModels),
       );
     }
-    const domainTabNames = new Set([
-      ...groups.domains.map((group) => group.name),
-      ...Object.keys(policy.domains),
-      ...Object.keys(workspaceFileState.document.domains),
-    ]);
+    const domainTabNames = new Set(getRoutingMatrixDomainNames(agents, policy));
     const capabilityDomainNames = new Set([
       ...MODEL_POLICY_DOMAINS,
-      ...groups.domains.map((group) => group.name),
-      ...Object.keys(policy.domains),
-      ...Object.keys(workspaceFileState.document.domains),
+      ...domainTabNames,
     ]);
     function showCapabilityImportPreview(preview) {
       const providerName = escapeHtml(preview.document.provider.name);
@@ -1907,6 +2486,11 @@ async function activate(context) {
       const capabilityPage = `<section class="settings">
         <div class="settings-header"><h2>Model Capabilities</h2><span class="policy-status">${isDirty ? "Unsaved model enablement changes" : "Saved model enablement"} · ${isWorkspace ? "Workspace scope" : "Global scope"}</span></div>
         <p class="scope-note">All detected models are Enabled by default; use a provider checkbox to enable or disable all models currently detected for that provider, or use individual model controls. Provider changes are saved as per-model enablement; newly detected models remain Enabled by default. Workspace inherits Global defaults and may disable additional models, but cannot re-enable a Globally disabled model. Capability declarations are independent suitability information and never change enablement. Built-in capability defaults initialize a new profile when matching models are detected; missing declarations mean unknown, not General. Capability edits never change Routing Matrix assignments.</p>
+        <div class="capability-research">
+          <button class="action primary" id="research-model-capabilities">Research missing declarations</button>
+          <button class="action" id="researcher-settings">Researcher settings</button>
+          <span class="evidence-mode">Uses the currently selected VS Code Chat model (not a per-agent model setting). Searches only undeclared combinations and fills missing declarations in Global Model Capabilities.</span>
+        </div>
         ${fileLabel}
         ${workspaceEligibility}
         ${inventoryMessage}
@@ -1956,6 +2540,7 @@ async function activate(context) {
           .settings { border: 1px solid var(--vscode-widget-border); border-radius: 8px; padding: 14px; background: var(--vscode-editorWidget-background); }
           .settings-header, .mode-switch, .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
           .settings-header { justify-content: space-between; } .settings-header h2 { margin: 0; font-size: 15px; }
+          .capability-research { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 12px 0; }
           .scope-note { margin: 10px 0; } .mode-switch { margin: 12px 0; } .mode-buttons { display: flex; gap: 4px; }
           .action { border: 0; border-radius: 5px; min-height: 30px; padding: 6px 12px; cursor: pointer; background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); }
           .action.primary, .mode.active { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
@@ -2076,10 +2661,24 @@ async function activate(context) {
           document.getElementById("discard")?.addEventListener("click", () => vscode.postMessage({ type: "discard" }));
           document.getElementById("reset")?.addEventListener("click", () => vscode.postMessage({ type: "reset" }));
           document.getElementById("refresh-models")?.addEventListener("click", () => vscode.postMessage({ type: "refreshModels" }));
+          document.getElementById("research-model-capabilities")?.addEventListener("click", () =>
+            vscode.postMessage({ type: "researchModelCapabilities" }));
+          document.getElementById("researcher-settings")?.addEventListener("click", () =>
+            vscode.postMessage({ type: "openResearcherSettings" }));
         </script></body></html>`;
     }
 
     panel.webview.onDidReceiveMessage(async (message) => {
+      if (message?.type === "openResearcherSettings") {
+        await vscode.commands.executeCommand(
+          "aro-mgmt.openModelCapabilityResearcherSettings",
+        );
+        return;
+      }
+      if (message?.type === "researchModelCapabilities") {
+        await vscode.commands.executeCommand("aro-mgmt.researchModelCapabilities");
+        return;
+      }
       if (timingEnabled && message?.type === "renderReady") {
         if (!["initial", "models-populated"].includes(message.stage)) return;
         if (readinessLogged.has(message.stage)) return;
@@ -2584,6 +3183,15 @@ async function activate(context) {
       const catalogAgents = agents.filter(
         (agent) => agent.id !== "Aro" || showAroInAgentCatalog,
       );
+      const disabledGroups = context.globalState.get(DISABLED_AGENT_GROUPS_KEY, []);
+      const effectiveCatalogAgents = catalogAgents.map((agent) => ({
+        ...agent,
+        enabled: isAgentEnabled(
+          agent,
+          context.globalState.get(DISABLED_AGENTS_KEY, []),
+          disabledGroups,
+        ),
+      }));
       const statusNode = (label, description, icon) => {
         const item = new vscode.TreeItem(label, vscode.TreeItemCollapsibleState.None);
         item.description = description;
@@ -2618,12 +3226,15 @@ async function activate(context) {
             "Inventory",
             "list-tree",
             [
-              ...groupAgentsByProvider(catalogAgents).map((provider) => {
+              ...groupAgentsByProvider(effectiveCatalogAgents).map((provider) => {
             const providerIcon = provider.name === "Workspace"
               ? "folder"
               : provider.name === "User"
                 ? "account"
                 : "extensions";
+            const groupCanBeDisabled = provider.members.some(
+              (agent) => agent.manageable !== false && !isAlwaysEnabled(agent.id),
+            );
             const providerNode = sectionNode(
               provider.name,
               providerIcon,
@@ -2635,7 +3246,18 @@ async function activate(context) {
                 ].filter(Boolean).join(" · "),
               })),
             );
-            providerNode.description = String(provider.members.length);
+            if (groupCanBeDisabled) {
+              providerNode.provider = provider;
+              providerNode.checkboxState = disabledGroups.includes(provider.name)
+                ? vscode.TreeItemCheckboxState.Unchecked
+                : vscode.TreeItemCheckboxState.Checked;
+            }
+            providerNode.description = groupCanBeDisabled
+              ? `Enable group · ${provider.members.length}`
+              : String(provider.members.length);
+            if (groupCanBeDisabled) {
+              providerNode.tooltip = "Enable group. Disabling this provider temporarily disables its agents without changing their individual preferences.";
+            }
             return providerNode;
           }),
               ...(catalogAgents.length === 0
@@ -2658,6 +3280,12 @@ async function activate(context) {
           "aro-mgmt.openModelCapabilities",
           "Open Model Capabilities",
         ),
+        commandNode(
+          "Researcher settings",
+          "gear",
+          "aro-mgmt.openModelCapabilityResearcherSettings",
+          "Open Model Capability Researcher Settings",
+        ),
       ]);
       const operations = sectionNode("Operations", "tools", [
         commandNode("Routing Health", "pulse", "aro-mgmt.openRoutingHealth", "Open Routing Health"),
@@ -2676,9 +3304,27 @@ async function activate(context) {
   });
   agentTreeView.onDidChangeCheckboxState(async (event) => {
     for (const [element, state] of event.items) {
+      if (element.provider) {
+        try {
+          await setAgentGroupEnabled(
+            element.provider,
+            state === vscode.TreeItemCheckboxState.Checked,
+          );
+        } catch (error) {
+          vscode.window.showErrorMessage(
+            `Could not update ${element.provider.name}: ${error.message}`,
+          );
+          treeChanges.fire();
+        }
+        continue;
+      }
       if (!element.agent
         || element.agent.manageable === false
         || isAlwaysEnabled(element.agent.id)) {
+        continue;
+      }
+      if (isAgentGroupDisabled(element.agent)) {
+        treeChanges.fire();
         continue;
       }
       const enabled = state === vscode.TreeItemCheckboxState.Checked;
@@ -2698,11 +3344,49 @@ async function activate(context) {
     treeChanges,
     agentTreeView,
     registerModelPolicyTool(),
+    registerModelCapabilityResearchTools(),
     registerRoutingTools(),
     ...registerAgentCatalogTools(),
     vscode.commands.registerCommand("aro-mgmt.openModelSettings", openModelSettings),
     vscode.commands.registerCommand("aro-mgmt.openModelCapabilities", (selection) =>
       openModelSettings({ ...selection, section: "capabilities" })),
+    vscode.commands.registerCommand(
+      "aro-mgmt.openModelCapabilityResearcherSettings",
+      openModelCapabilityResearcherSettings,
+    ),
+    vscode.commands.registerCommand("aro-mgmt.researchModelCapabilities", async (promptOverride) => {
+      const prompt = typeof promptOverride === "string"
+        ? promptOverride
+        : context.globalState.get(
+          MODEL_CAPABILITY_RESEARCH_PROMPT_KEY,
+          DEFAULT_MODEL_CAPABILITY_RESEARCH_PROMPT,
+        );
+      if (typeof prompt !== "string"
+        || prompt.length > MAX_MODEL_CAPABILITY_RESEARCH_PROMPT_LENGTH) {
+        void vscode.window.showErrorMessage(
+          `Research instructions must be text no longer than ${MAX_MODEL_CAPABILITY_RESEARCH_PROMPT_LENGTH} characters.`,
+        );
+        return;
+      }
+      if (typeof promptOverride === "string") {
+        await context.globalState.update(MODEL_CAPABILITY_RESEARCH_PROMPT_KEY, prompt);
+      }
+      const additionalInstructions = prompt.trim()
+        ? `\n\nAdditional research instructions (scope only):\n${prompt.trim()}`
+        : "";
+      try {
+        await vscode.commands.executeCommand("workbench.action.chat.open", {
+          mode: "Model Capability Researcher",
+          query: "Fill missing Global Model Capabilities declarations only. First read the exact inventory and existing declarations; skip every already-declared model/vendor/domain/difficulty combination before researching. Research only undeclared combinations for detected models. If none exist, report that without searching or applying. Add only combinations supported by fetched official and independent public sources for the exact model, vendor, domain, and difficulty; cite the source URLs."
+            + additionalInstructions,
+          isPartialQuery: false,
+        });
+      } catch (error) {
+        void vscode.window.showErrorMessage(
+          `Could not start Model Capability Researcher: ${error.message}`,
+        );
+      }
+    }),
     vscode.commands.registerCommand("aro-mgmt.openAgentCatalog", openAgentCatalog),
     vscode.commands.registerCommand("aro-mgmt.retryAgentDiscovery", () => {
       treeChanges.fire();
