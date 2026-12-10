@@ -34,6 +34,8 @@ const {
   AGENT_CATALOG_CLASSIFIER_PROMPT_KEY,
   AGENT_CATALOG_SHOW_ARO_KEY,
   MODEL_CAPABILITIES_KEY,
+  MODEL_CAPABILITY_RANKINGS_KEY,
+  MODEL_CAPABILITY_RESEARCH_PROGRESS_KEY,
   MODEL_AVAILABILITY_KEY,
   applyAvailabilityObservation,
   MODEL_POLICY_DOMAINS,
@@ -55,13 +57,17 @@ const {
   resolveEffectiveEligibleModels,
   normalizeDifficultyMap,
   normalizeModelCapabilities,
+  normalizeModelCapabilityRankings,
+  normalizeModelCapabilityResearchProgress,
   normalizeModelAvailabilityState,
   isModelQuarantined,
   claimExpiredQuarantineProbe,
+  hasExpiredQuarantineProbeClaim,
   validateModelCapability,
   isCapabilityReferencedByMatrix,
   updateModelCandidatePool,
   resolveModelPolicy,
+  resolveModelCandidatePool,
   normalizeModelPolicyMode,
   normalizeModelPolicyModes,
   resolveEffectiveModelAssignment,
@@ -75,17 +81,84 @@ const {
 } = require("./agentManager");
 
 const MODEL_CAPABILITY_RESEARCH_PROMPT_KEY = "aro-mgmt.modelCapabilityResearchPrompt.v1";
+const MODEL_CAPABILITY_RESEARCH_RUN_KEY = "aro-mgmt.modelCapabilityResearchRun.v1";
+const MODEL_CAPABILITY_RESEARCH_BATCH_SIZE = 10;
+const MODEL_CAPABILITY_RESEARCH_MAX_BATCH_ATTEMPTS = 3;
 const DEFAULT_MODEL_CAPABILITY_RESEARCH_PROMPT = [
-  "Fill missing Global Model Capabilities declarations only.",
-  "First read the exact inventory and existing declarations. Skip every already-declared model/vendor/domain/difficulty combination before researching.",
-  "Research only undeclared combinations for detected models; if none exist, report that and do not search or apply.",
-  "Add only exact model/domain/difficulty capabilities supported by fetched public evidence.",
-  "Compare models only where the sources support a fair comparison.",
+  "Use reputable model and benchmark registries as discovery sources, then verify exact model versions and task relevance against fetched official and independent public sources.",
+  "Treat easy, standard, and complex as task-complexity labels, not model size or provider marketing; do not infer them from an overall leaderboard rank.",
+  "Add only positive capability declarations supported by fetched official and independent public sources for the exact model and task; never remove existing declarations.",
+  "Record benchmark scores only when the exact models were tested on the same benchmark version, task, metric, scale, and scoring direction.",
+  "Process only the exact tuple batch provided by the research controller, persist every examined tuple, and do not claim completion until progress.complete is true.",
+  "Mark blocked tuples resumable, never call an unsearched tuple unsupported, and report completed/blocked/unexamined counts.",
+  "Routing uses comparable benchmark order only as a default; verified routing outcomes and user preferences take precedence, and incomparable results stay tied.",
 ].join("\n");
 const MAX_MODEL_CAPABILITY_RESEARCH_PROMPT_LENGTH = 8000;
+const DEMO_MODELS = [
+  { id: "swift", vendor: "aro-demo", name: "Aro Swift", family: "demo", inputCost: 0.2 },
+  { id: "craft", vendor: "aro-demo", name: "Aro Craft", family: "demo", inputCost: 0.8 },
+  { id: "oracle", vendor: "aro-demo", name: "Aro Oracle", family: "demo", inputCost: 1.6 },
+];
+const DEMO_MODEL_CAPABILITIES = [
+  { id: "swift", vendor: "aro-demo", domain: "General", difficulty: "easy" },
+  { id: "swift", vendor: "aro-demo", domain: "Code", difficulty: "easy" },
+  { id: "craft", vendor: "aro-demo", domain: "General", difficulty: "standard" },
+  { id: "craft", vendor: "aro-demo", domain: "Code", difficulty: "standard" },
+  { id: "oracle", vendor: "aro-demo", domain: "General", difficulty: "complex" },
+  { id: "oracle", vendor: "aro-demo", domain: "Code", difficulty: "complex" },
+];
+
+function validatePublicResearchSources(sources) {
+  if (!Array.isArray(sources) || sources.length < 2 || sources.length > 4) {
+    return { valid: false };
+  }
+  const sourceHosts = new Set();
+  let hasOfficial = false;
+  let hasIndependent = false;
+  const normalizedSources = [];
+  for (const source of sources) {
+    if (!source || typeof source.title !== "string" || !source.title.trim()
+      || source.title.trim().length > 300
+      || !["official", "independent"].includes(source.type)
+      || typeof source.url !== "string" || source.url.length > 2048) {
+      return { valid: false };
+    }
+    let url;
+    try {
+      url = new URL(source.url);
+    } catch {
+      return { valid: false };
+    }
+    const hostname = url.hostname.toLowerCase();
+    if (url.protocol !== "https:" || !hostname.includes(".")
+      || hostname === "localhost" || hostname.endsWith(".localhost")
+      || hostname.endsWith(".local") || hostname.includes(":")
+      || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostname)
+      || url.username || url.password) {
+      return { valid: false };
+    }
+    sourceHosts.add(hostname);
+    hasOfficial ||= source.type === "official";
+    hasIndependent ||= source.type === "independent";
+    normalizedSources.push({
+      title: source.title.trim(),
+      url: source.url,
+      type: source.type,
+    });
+  }
+  return sourceHosts.size >= 2 && hasOfficial && hasIndependent
+    ? { valid: true, sources: normalizedSources }
+    : { valid: false };
+}
 
 async function activate(context) {
   const output = vscode.window.createOutputChannel("Aro Management");
+  const demoDataEnabled = Boolean(vscode.ExtensionMode)
+    && context.extensionMode === vscode.ExtensionMode.Development
+    && process.env.ARO_MGMT_DEMO_DATA === "1";
+  async function selectModelsForDisplay() {
+    return demoDataEnabled ? DEMO_MODELS : vscode.lm.selectChatModels();
+  }
   const activationStartedAt = performance.now();
   const timingEnabled = Boolean(vscode.ExtensionMode)
     && context.extensionMode === vscode.ExtensionMode.Development;
@@ -108,6 +181,7 @@ async function activate(context) {
     );
   }
   let modelSettingsOpenSequence = 0;
+  const scheduledResearchContinuations = new Set();
   function logModelSettingsTiming(openId, label, openStartedAt) {
     if (!timingEnabled) return;
     try {
@@ -303,9 +377,292 @@ async function activate(context) {
   }
 
   function getModelCapabilities() {
+    const stored = context.globalState.get(MODEL_CAPABILITIES_KEY, []);
     return normalizeModelCapabilities(
-      context.globalState.get(MODEL_CAPABILITIES_KEY, []),
+      demoDataEnabled && (!Array.isArray(stored) || stored.length === 0)
+        ? DEMO_MODEL_CAPABILITIES
+        : stored,
     );
+  }
+
+  function getModelCapabilityRankings() {
+    return normalizeModelCapabilityRankings(
+      context.globalState.get(MODEL_CAPABILITY_RANKINGS_KEY, []),
+    );
+  }
+
+  function getModelCapabilityResearchProgress() {
+    return normalizeModelCapabilityResearchProgress(
+      context.globalState.get(MODEL_CAPABILITY_RESEARCH_PROGRESS_KEY, []),
+    );
+  }
+
+  function getModelCapabilityResearchRun() {
+    const run = context.globalState.get(MODEL_CAPABILITY_RESEARCH_RUN_KEY, null);
+    if (!run || typeof run !== "object"
+      || !["running", "completed", "incomplete", "cancelled", "error"].includes(run.status)) {
+      return null;
+    }
+    return run;
+  }
+
+  function researchTupleKey(tuple) {
+    return `${tuple.vendor}/${tuple.id}|${tuple.domain}|${tuple.difficulty}`;
+  }
+
+  function isResearchTupleComplete(tuple, capabilities, progressByKey) {
+    const progress = progressByKey.get(researchTupleKey(tuple));
+    const coverageComplete = progress?.status === "supported"
+      || progress?.status === "unsupported";
+    const declared = capabilities.some((capability) =>
+      capability.id === tuple.id && capability.vendor === tuple.vendor
+      && capability.domain === tuple.domain
+      && capability.difficulty === tuple.difficulty,
+    );
+    return coverageComplete && (!declared || progress.rankingReviewed === true);
+  }
+
+  async function getPendingModelCapabilityResearchTuples(
+    excludedKeys = [],
+    modelInventory,
+    scopedVendor,
+  ) {
+    const models = modelInventory ?? await vscode.lm.selectChatModels();
+    const validModels = models.filter((model) =>
+      typeof model?.id === "string" && model.id
+      && typeof model?.vendor === "string" && model.vendor.trim(),
+    ).filter((model) => !scopedVendor || model.vendor.trim() === scopedVendor);
+    const capabilities = getModelCapabilities();
+    const progressByKey = new Map(getModelCapabilityResearchProgress().map((entry) => [
+      researchTupleKey(entry),
+      entry,
+    ]));
+    const excluded = new Set(excludedKeys);
+    const pending = [];
+    const seen = new Set();
+    for (const model of validModels) {
+      const identity = `${model.vendor.trim()}/${model.id}`;
+      if (seen.has(identity)) continue;
+      seen.add(identity);
+      for (const domain of MODEL_POLICY_DOMAINS) {
+        for (const difficulty of ["easy", "standard", "complex"]) {
+          const tuple = {
+            id: model.id,
+            vendor: model.vendor.trim(),
+            domain,
+            difficulty,
+          };
+          if (!isResearchTupleComplete(tuple, capabilities, progressByKey)
+            && !excluded.has(researchTupleKey(tuple))) {
+            pending.push(tuple);
+          }
+        }
+      }
+    }
+    return pending;
+  }
+
+  async function openModelCapabilityResearchBatch(run, batch) {
+    const prompt = context.globalState.get(
+      MODEL_CAPABILITY_RESEARCH_PROMPT_KEY,
+      DEFAULT_MODEL_CAPABILITY_RESEARCH_PROMPT,
+    );
+    const tupleList = batch.tuples.map((tuple) =>
+      `- ${tuple.vendor}/${tuple.id} | ${tuple.domain} | ${tuple.difficulty}`,
+    ).join("\n");
+    const contextInput = JSON.stringify({
+      offset: 0,
+      limit: 100,
+      ...(run.vendor ? { vendor: run.vendor } : {}),
+    });
+    const query = [
+      "Research only this bounded batch of exact model capability tuples.",
+      `Run ID: ${run.id}`,
+      `Batch ID: ${batch.id}`,
+      `Attempt: ${batch.attempt} of ${MODEL_CAPABILITY_RESEARCH_MAX_BATCH_ATTEMPTS}`,
+      `Read aroGetModelCapabilityResearchContext with ${contextInput} for the scoped inventory, declarations, rankings, and coverageProgress ledger.`,
+      "For every listed tuple, save a supported/unsupported coverage assessment based on fetched official and independent public sources; if evidence cannot be completed, mark it blocked with a concrete reason. For every declared tuple, include a matching ranking assessment and mark rankingReviewed only when that assessment is saved.",
+      "Use the researchBatchId field in aroApplyModelCapabilityResearch and persist all completed assessments before finishing. Do not start additional batches yourself; the extension controller starts the next fresh chat after it verifies this batch.",
+      "Never claim the whole inventory is complete unless the context tool reports progress.complete=true.",
+      "Exact batch:",
+      tupleList,
+      run.vendor
+        ? `Provider scope: ${run.providerName} (vendor ID ${run.vendor}). Research only this provider; other providers are outside this run.`
+        : "Provider scope: all detected providers.",
+      prompt.trim() ? `\nAdditional research scope:\n${prompt.trim()}` : "",
+    ].filter(Boolean).join("\n");
+    await vscode.commands.executeCommand("workbench.action.chat.newChat");
+    await vscode.commands.executeCommand("workbench.action.chat.open", {
+      mode: "Model Capability Researcher",
+      query,
+      isPartialQuery: false,
+    });
+  }
+
+  async function startNextModelCapabilityResearchBatch(run) {
+    const models = await vscode.lm.selectChatModels();
+    const scopedModels = models.filter((model) =>
+      typeof model?.id === "string" && model.id
+      && typeof model?.vendor === "string" && model.vendor.trim()
+      && (!run.vendor || model.vendor.trim() === run.vendor),
+    );
+    const pending = await getPendingModelCapabilityResearchTuples(
+      run.exhaustedKeys,
+      scopedModels,
+      run.vendor,
+    );
+    if (pending.length === 0) {
+      if (scopedModels.length === 0) {
+        await context.globalState.update(MODEL_CAPABILITY_RESEARCH_RUN_KEY, {
+          ...run,
+          status: "error",
+          activeBatch: null,
+          error: run.vendor
+            ? `No detected Chat models remain for provider ${run.vendor}.`
+            : "No detected chat models are available to research.",
+        });
+        void vscode.window.showErrorMessage(
+          run.vendor
+            ? `Model capability research cannot continue because provider ${run.providerName} (${run.vendor}) has no detected Chat models.`
+            : "Model capability research cannot start because no detected Chat models are available.",
+        );
+        return;
+      }
+      const status = run.exhaustedKeys.length > 0 ? "incomplete" : "completed";
+      await context.globalState.update(MODEL_CAPABILITY_RESEARCH_RUN_KEY, {
+        ...run,
+        status,
+        activeBatch: null,
+        finishedAt: new Date().toISOString(),
+      });
+      if (status === "completed") {
+        void vscode.window.showInformationMessage(
+          run.vendor
+            ? `Model capability research completed for ${run.providerName}: every provider model/domain/difficulty tuple and required ranking was reviewed.`
+            : "Model capability research completed: every detected model/domain/difficulty tuple and required ranking was reviewed.",
+        );
+      } else {
+        void vscode.window.showErrorMessage(
+          `Model capability research stopped with ${run.exhaustedKeys.length} unresolved ${run.vendor ? `${run.providerName} ` : ""}tuples after bounded retries. Resume the research to retry them.`,
+        );
+      }
+      return;
+    }
+
+    const batch = {
+      id: crypto.randomUUID(),
+      number: run.nextBatchNumber,
+      attempt: 1,
+      tuples: pending.slice(0, MODEL_CAPABILITY_RESEARCH_BATCH_SIZE),
+    };
+    const nextRun = {
+      ...run,
+      status: "running",
+      nextBatchNumber: run.nextBatchNumber + 1,
+      activeBatch: batch,
+    };
+    await context.globalState.update(MODEL_CAPABILITY_RESEARCH_RUN_KEY, nextRun);
+    await openModelCapabilityResearchBatch(nextRun, batch);
+  }
+
+  async function resumeModelCapabilityResearchRun(run) {
+    const resumedRun = {
+      ...run,
+      status: "running",
+      exhaustedKeys: [],
+      error: undefined,
+    };
+    if (resumedRun.activeBatch) {
+      const capabilities = getModelCapabilities();
+      const progressByKey = new Map(getModelCapabilityResearchProgress().map((entry) => [
+        researchTupleKey(entry),
+        entry,
+      ]));
+      const unfinished = resumedRun.activeBatch.tuples.filter((tuple) =>
+        !isResearchTupleComplete(tuple, capabilities, progressByKey),
+      );
+      if (unfinished.length === 0) {
+        resumedRun.activeBatch = null;
+        await context.globalState.update(MODEL_CAPABILITY_RESEARCH_RUN_KEY, resumedRun);
+        await startNextModelCapabilityResearchBatch(resumedRun);
+        return;
+      }
+      resumedRun.activeBatch = {
+        ...resumedRun.activeBatch,
+        id: crypto.randomUUID(),
+        attempt: 1,
+        tuples: unfinished,
+      };
+      await context.globalState.update(MODEL_CAPABILITY_RESEARCH_RUN_KEY, resumedRun);
+      await openModelCapabilityResearchBatch(resumedRun, resumedRun.activeBatch);
+      return;
+    }
+    await context.globalState.update(MODEL_CAPABILITY_RESEARCH_RUN_KEY, resumedRun);
+    await startNextModelCapabilityResearchBatch(resumedRun);
+  }
+
+  async function advanceModelCapabilityResearchRun(runId, batchId) {
+    const run = getModelCapabilityResearchRun();
+    if (!run || run.status !== "running" || run.id !== runId
+      || run.activeBatch?.id !== batchId) return;
+
+    const capabilities = getModelCapabilities();
+    const progressByKey = new Map(getModelCapabilityResearchProgress().map((entry) => [
+      researchTupleKey(entry),
+      entry,
+    ]));
+    const unfinished = run.activeBatch.tuples.filter((tuple) =>
+      !isResearchTupleComplete(tuple, capabilities, progressByKey),
+    );
+    if (unfinished.length > 0
+      && run.activeBatch.attempt < MODEL_CAPABILITY_RESEARCH_MAX_BATCH_ATTEMPTS) {
+      const retryBatch = {
+        ...run.activeBatch,
+        id: crypto.randomUUID(),
+        attempt: run.activeBatch.attempt + 1,
+        tuples: unfinished,
+      };
+      const retryRun = { ...run, activeBatch: retryBatch };
+      await context.globalState.update(MODEL_CAPABILITY_RESEARCH_RUN_KEY, retryRun);
+      await openModelCapabilityResearchBatch(retryRun, retryBatch);
+      return;
+    }
+
+    const exhaustedKeys = unfinished.length > 0
+      ? [...new Set([
+        ...run.exhaustedKeys,
+        ...unfinished.map(researchTupleKey),
+      ])]
+      : run.exhaustedKeys;
+    const nextRun = {
+      ...run,
+      exhaustedKeys,
+      activeBatch: null,
+    };
+    await context.globalState.update(MODEL_CAPABILITY_RESEARCH_RUN_KEY, nextRun);
+    await startNextModelCapabilityResearchBatch(nextRun);
+  }
+
+  function scheduleModelCapabilityResearchAdvance(runId, batchId) {
+    if (scheduledResearchContinuations.has(batchId)) return;
+    scheduledResearchContinuations.add(batchId);
+    setTimeout(() => {
+      advanceModelCapabilityResearchRun(runId, batchId)
+        .catch(async (error) => {
+          const run = getModelCapabilityResearchRun();
+          if (run?.id === runId && run.status === "running") {
+            await context.globalState.update(MODEL_CAPABILITY_RESEARCH_RUN_KEY, {
+              ...run,
+              status: "error",
+              error: error.message,
+            });
+          }
+          void vscode.window.showErrorMessage(
+            `Could not continue Model Capability Research: ${error.message}`,
+          );
+        })
+        .finally(() => scheduledResearchContinuations.delete(batchId));
+    }, 1000);
   }
 
   function getScopedModelPreferences(scope) {
@@ -876,6 +1233,18 @@ async function activate(context) {
     return domain;
   }
 
+  function getAgentModelArgument(model) {
+    if (model.vendor === "copilot") return model.id;
+    if (model.vendor === "customendpoint") {
+      const providerName = getProviderDisplayName(
+        model.vendor,
+        context.globalState.get(PROVIDER_DISPLAY_NAMES_KEY, {}),
+      );
+      return `${model.vendor}/${providerName}/${model.id}`;
+    }
+    return `${model.vendor}/${model.id}`;
+  }
+
   function registerModelPolicyTool() {
     return vscode.lm.registerTool("aroGetModelPolicy", {
       prepareInvocation({ input }) {
@@ -886,6 +1255,19 @@ async function activate(context) {
       async invoke({ input }) {
         if (!["easy", "standard", "complex"].includes(input.difficulty)) {
           throw new Error("Invalid difficulty.");
+        }
+        const excludeModels = input.excludeModels ?? [];
+        if (!Array.isArray(excludeModels)
+          || excludeModels.length > 100
+          || excludeModels.some((model) =>
+            !model
+            || typeof model.vendor !== "string"
+            || model.vendor.length < 1
+            || model.vendor.length > 300
+            || typeof model.id !== "string"
+            || model.id.length < 1
+            || model.id.length > 300)) {
+          throw new Error("excludeModels must contain at most 100 exact vendor/id pairs.");
         }
 
         if (input.domain !== undefined && input.domain !== null
@@ -909,46 +1291,35 @@ async function activate(context) {
         );
         const now = Date.now();
         const domain = resolvePolicyDomain(input.domain);
-        const explicitAssignment = resolveModelPolicy(policy, {
+        const effectiveAssignment = resolveModelCandidatePool(policy, {
           ...input,
           domain,
-        });
-        if (explicitAssignment.source !== "none"
-          && explicitAssignment.vendor === "customendpoint") {
-          return createLanguageModelToolResult({
-            domain,
-            difficulty: input.difficulty,
-            source: explicitAssignment.source,
-            configured: true,
-            eligible: false,
-            explicitAssignmentUnavailable: true,
-            candidates: explicitAssignment.candidates ?? [{
-              id: explicitAssignment.id,
-              vendor: explicitAssignment.vendor,
-              name: explicitAssignment.name ?? explicitAssignment.id,
-              eligible: false,
-            }],
-            reason: "The configured customendpoint model is available in Chat but cannot be routed to agents through the default provider. Change this assignment to a routable model; Aro will not substitute another model.",
-          });
-        }
-        const applicableCandidates = explicitAssignment.candidates ?? [];
+        }, capabilities);
+        const applicableCandidates = effectiveAssignment.candidates ?? [];
         const applicableIdentities = new Set(applicableCandidates.map((candidate) =>
           `${candidate.vendor}\u0000${candidate.id}`,
         ));
+        const excludedIdentities = new Set(excludeModels.map((model) =>
+          `${model.vendor}\u0000${model.id}`,
+        ));
         const routableModels = eligibleModels.filter((model) => {
           if (!applicableIdentities.has(`${model.vendor}\u0000${model.id}`)) return false;
+          if (excludedIdentities.has(`${model.vendor}\u0000${model.id}`)) return false;
+          if (!getAgentModelArgument(model)) return false;
           if (isModelQuarantined(availabilityState, model, now)) return false;
           const availabilityRecord = availabilityState[`${model.vendor}\u0000${model.id}`];
           return !availabilityRecord?.quarantinedUntil
-            || claimExpiredQuarantineProbe(availabilityState, model, now);
+            || !hasExpiredQuarantineProbeClaim(availabilityState, model, now);
         });
         const preferences = getEffectiveModelPreferences("workspace");
+        const capabilityRankings = getModelCapabilityRankings();
         const adaptive = adaptiveModelRecommendation({
           history: normalizeRoutingHistory(
             context.workspaceState.get(ROUTING_HISTORY_KEY, []),
           ),
           eligibleModels: routableModels,
           capabilities,
+          capabilityRankings,
           preferences,
           domain,
           difficulty: input.difficulty,
@@ -963,6 +1334,7 @@ async function activate(context) {
             context.workspaceState.get(ROUTING_HISTORY_KEY, []),
           ),
           capabilities,
+          capabilityRankings,
           preferences,
           eligibleModels: routableModels,
           availabilityState,
@@ -980,6 +1352,7 @@ async function activate(context) {
             exactSamples: adaptive.exactSamples,
             pooledSamples: adaptive.pooledSamples,
             candidates: [],
+            moreCandidatesAvailable: false,
           });
         }
         const match = available.find((model) =>
@@ -996,7 +1369,18 @@ async function activate(context) {
             rankBasis: adaptive.rankBasis,
             exactSamples: adaptive.exactSamples,
             pooledSamples: adaptive.pooledSamples,
+            moreCandidatesAvailable: false,
           });
+        }
+        const orderedCandidates = resolved.candidates ?? [resolved];
+        const selected = orderedCandidates[0] ?? resolved;
+        const selectedAvailability = availabilityState[
+          `${selected.vendor}\u0000${selected.id}`
+        ];
+        if (selectedAvailability?.quarantinedUntil
+          && selectedAvailability.quarantinedUntil <= now
+          && !claimExpiredQuarantineProbe(availabilityState, selected, now)) {
+          throw new Error("The selected model's quarantine probe was already claimed.");
         }
         return createLanguageModelToolResult({
           domain,
@@ -1004,23 +1388,16 @@ async function activate(context) {
           source: resolved.source,
           configured: true,
           eligible: true,
-          modelId: resolved.id,
-          vendor: resolved.vendor,
-          modelName: resolved.name,
-          modelArgument: resolved.vendor === "copilot"
-            ? resolved.id
-            : `${resolved.vendor}/${resolved.id}`,
-          candidates: (resolved.candidates ?? [{
-            id: resolved.id,
-            vendor: resolved.vendor,
-            name: resolved.name,
-          }]).map((candidate) => ({
-            ...candidate,
+          modelId: selected.id,
+          vendor: selected.vendor,
+          modelName: selected.name,
+          modelArgument: getAgentModelArgument(selected),
+          candidates: [{
+            ...selected,
             eligible: true,
-            modelArgument: candidate.vendor === "copilot"
-              ? candidate.id
-              : `${candidate.vendor}/${candidate.id}`,
-          })),
+            modelArgument: getAgentModelArgument(selected),
+          }],
+          moreCandidatesAvailable: orderedCandidates.length > 1,
           learningMode: adaptive.mode,
           rankBasis: resolved.rankBasis ?? adaptive.rankBasis,
           exactSamples: adaptive.exactSamples,
@@ -1095,42 +1472,199 @@ async function activate(context) {
 
   function registerModelCapabilityResearchTools() {
     const readContext = vscode.lm.registerTool("aroGetModelCapabilityResearchContext", {
-      async invoke() {
-        const models = await vscode.lm.selectChatModels();
+      async invoke({ input } = {}) {
+        const detectedModels = await vscode.lm.selectChatModels();
+        const allValidModels = detectedModels
+          .filter((model) => typeof model?.id === "string" && model.id
+            && typeof model?.vendor === "string" && model.vendor.trim())
+          .map((model) => ({
+            id: model.id,
+            vendor: model.vendor.trim(),
+            name: typeof model.name === "string" && model.name.trim()
+              ? model.name.trim()
+              : model.id,
+          }));
+        const activeRun = getModelCapabilityResearchRun();
+        const requestedVendor = typeof input?.vendor === "string" && input.vendor.trim()
+          ? input.vendor.trim()
+          : activeRun?.status === "running" ? activeRun.vendor : null;
+        if (requestedVendor && !allValidModels.some((model) =>
+          model.vendor === requestedVendor)) {
+          throw new Error(`No detected Chat models match provider vendor ID "${requestedVendor}".`);
+        }
+        const validModels = requestedVendor
+          ? allValidModels.filter((model) => model.vendor === requestedVendor)
+          : allValidModels;
+        const tupleCount = validModels.length * MODEL_POLICY_DOMAINS.length * 3;
+        const requestedOffset = Number.isInteger(input?.offset) && input.offset >= 0
+          ? input.offset
+          : 0;
+        const requestedLimit = Number.isInteger(input?.limit) && input.limit > 0
+          ? Math.min(input.limit, 100)
+          : 100;
+        const offset = Math.min(requestedOffset, tupleCount);
+        const difficulties = ["easy", "standard", "complex"];
+        const existingCapabilities = getModelCapabilities().filter((entry) =>
+          !requestedVendor || entry.vendor === requestedVendor,
+        );
+        const existingRankings = getModelCapabilityRankings().filter((entry) =>
+          !requestedVendor || entry.vendor === requestedVendor,
+        );
+        const progressEntries = getModelCapabilityResearchProgress();
+        const researchRun = activeRun;
+        const progressByKey = new Map(progressEntries.map((entry) => [
+          `${entry.vendor}/${entry.id}|${entry.domain}|${entry.difficulty}`,
+          entry,
+        ]));
+        const tuples = [];
+        for (const model of validModels) {
+          for (const domain of MODEL_POLICY_DOMAINS) {
+            for (const difficulty of difficulties) {
+              const capability = {
+                id: model.id,
+                vendor: model.vendor,
+                domain,
+                difficulty,
+              };
+              const key = `${model.vendor}/${model.id}|${domain}|${difficulty}`;
+              tuples.push({
+                ...capability,
+                declared: existingCapabilities.some((entry) =>
+                  entry.id === model.id && entry.vendor === model.vendor
+                  && entry.domain === domain && entry.difficulty === difficulty,
+                ),
+                progress: progressByKey.get(key) ?? null,
+                rankingReviewed: progressByKey.get(key)?.rankingReviewed === true,
+                rankingPresent: existingRankings.some((entry) =>
+                  entry.id === model.id && entry.vendor === model.vendor
+                  && entry.domain === domain && entry.difficulty === difficulty,
+                ),
+              });
+            }
+          }
+        }
+        const currentProgress = progressEntries.filter((entry) =>
+          !requestedVendor || entry.vendor === requestedVendor,
+        );
+        const coverageCompleted = currentProgress.filter((entry) =>
+          entry.status === "supported" || entry.status === "unsupported",
+        ).length;
+        const declaredKeys = new Set(existingCapabilities.map((entry) =>
+          `${entry.vendor}/${entry.id}|${entry.domain}|${entry.difficulty}`,
+        ));
+        const progressByCurrentKey = new Map(currentProgress.map((entry) => [
+          `${entry.vendor}/${entry.id}|${entry.domain}|${entry.difficulty}`,
+          entry,
+        ]));
+        const rankingsPending = tuples.filter((tuple) => {
+          const key = `${tuple.vendor}/${tuple.id}|${tuple.domain}|${tuple.difficulty}`;
+          return declaredKeys.has(key)
+            && progressByCurrentKey.get(key)?.rankingReviewed !== true;
+        }).length;
+        const completed = tuples.filter((tuple) => {
+          const key = `${tuple.vendor}/${tuple.id}|${tuple.domain}|${tuple.difficulty}`;
+          const progress = progressByCurrentKey.get(key);
+          const coverageDone = progress?.status === "supported"
+            || progress?.status === "unsupported";
+          return coverageDone
+            && (!declaredKeys.has(key) || progress.rankingReviewed === true);
+        }).length;
+        const counts = {
+          total: tupleCount,
+          completed,
+          coverageCompleted,
+          supported: currentProgress.filter((entry) => entry.status === "supported").length,
+          unsupported: currentProgress.filter((entry) => entry.status === "unsupported").length,
+          blocked: currentProgress.filter((entry) => entry.status === "blocked").length,
+          rankingsPending,
+          unexamined: tupleCount - coverageCompleted,
+        };
+        const page = tuples.slice(offset, offset + requestedLimit);
         return createLanguageModelToolResult({
           domains: [...MODEL_POLICY_DOMAINS],
-          difficulties: ["easy", "standard", "complex"],
-          models: models
-            .filter((model) => typeof model?.id === "string" && model.id
-              && typeof model?.vendor === "string" && model.vendor.trim())
-            .map((model) => ({
-              id: model.id,
-              vendor: model.vendor.trim(),
-              name: typeof model.name === "string" && model.name.trim()
-                ? model.name.trim()
-                : model.id,
-            })),
-          existingCapabilities: getModelCapabilities(),
+          difficulties,
+          models: validModels,
+          existingCapabilities,
+          existingRankings,
+          progress: {
+            ...counts,
+            offset,
+            limit: requestedLimit,
+            nextOffset: offset + page.length < tupleCount ? offset + page.length : null,
+            complete: completed === tupleCount,
+          },
+          researchRun: researchRun
+            ? {
+              status: researchRun.status,
+              vendor: researchRun.vendor ?? null,
+              providerName: researchRun.providerName ?? null,
+              batchSize: MODEL_CAPABILITY_RESEARCH_BATCH_SIZE,
+              batchAttempt: researchRun.activeBatch?.attempt ?? null,
+              exhausted: researchRun.exhaustedKeys.length,
+            }
+            : null,
+          coverageProgress: currentProgress,
+          inventory: {
+            totalModels: allValidModels.length,
+            scopedModels: validModels.length,
+            vendor: requestedVendor,
+          },
+          tuples: page,
         });
       },
     });
     const applyResearch = vscode.lm.registerTool("aroApplyModelCapabilityResearch", {
       async invoke({ input }) {
-        if (!Array.isArray(input?.proposals) || input.proposals.length === 0
-          || input.proposals.length > 100) {
-          throw new Error("Provide between 1 and 100 researched capability proposals.");
+        const proposals = input?.proposals;
+        const rankingAssessments = input?.rankingAssessments ?? [];
+        const coverageAssessments = input?.coverageAssessments ?? [];
+        if (!Array.isArray(proposals) || proposals.length > 100
+          || !Array.isArray(rankingAssessments) || rankingAssessments.length > 100
+          || !Array.isArray(coverageAssessments) || coverageAssessments.length > 100
+          || (proposals.length === 0 && rankingAssessments.length === 0
+            && coverageAssessments.length === 0)) {
+          throw new Error(
+            "Provide up to 100 capability proposals, benchmark assessments, or coverage assessments per batch.",
+          );
+        }
+        const activeRun = getModelCapabilityResearchRun();
+        if (activeRun?.status === "running" && activeRun.activeBatch
+          && input.researchBatchId !== activeRun.activeBatch.id) {
+          throw new Error(
+            "This automatic research run requires the researchBatchId for its active batch.",
+          );
+        }
+        if (activeRun?.status === "running" && activeRun.activeBatch) {
+          const batchKeys = new Set(activeRun.activeBatch.tuples.map(researchTupleKey));
+          const outOfBatch = [
+            ...proposals,
+            ...rankingAssessments,
+            ...coverageAssessments,
+          ].some((entry) => !entry || !batchKeys.has(researchTupleKey(entry)));
+          if (outOfBatch) {
+            throw new Error(
+              "Research updates must be limited to tuples in the active batch.",
+            );
+          }
         }
         const models = await vscode.lm.selectChatModels();
         const current = getModelCapabilities();
         const next = [...current];
+        const currentRankings = getModelCapabilityRankings();
+        const nextRankings = [...currentRankings];
+        const currentProgress = getModelCapabilityResearchProgress();
+        const nextProgress = [...currentProgress];
         const known = new Set(current.map((capability) =>
           `${capability.vendor}/${capability.id}|${capability.domain}|${capability.difficulty}`,
         ));
         const additions = [];
         const alreadyPresent = [];
+        const ranked = [];
+        const unranked = [];
+        const progressUpdated = [];
         const invalid = [];
 
-        for (const proposal of input.proposals) {
+        for (const proposal of proposals) {
           const validation = validateModelCapability(proposal, {
             models,
             domains: MODEL_POLICY_DOMAINS,
@@ -1150,50 +1684,16 @@ async function activate(context) {
             continue;
           }
 
-          const sources = proposal.sources;
           if (typeof proposal.evidence !== "string"
             || proposal.evidence.trim().length < 40
             || proposal.evidence.trim().length > 1000
-            || !Array.isArray(sources) || sources.length < 2 || sources.length > 4) {
-            invalid.push("Each proposal needs a concise evidence summary and 2–4 sources.");
+          ) {
+            invalid.push("Each capability proposal needs a concise evidence summary.");
             continue;
           }
-          const sourceHosts = new Set();
-          let hasOfficial = false;
-          let hasIndependent = false;
-          let sourceError = false;
-          for (const source of sources) {
-            if (!source || typeof source.title !== "string" || !source.title.trim()
-              || source.title.trim().length > 300
-              || !["official", "independent"].includes(source.type)
-              || typeof source.url !== "string" || source.url.length > 2048) {
-              sourceError = true;
-              break;
-            }
-            let url;
-            try {
-              url = new URL(source.url);
-            } catch {
-              sourceError = true;
-              break;
-            }
-            const hostname = url.hostname.toLowerCase();
-            if (url.protocol !== "https:" || !hostname.includes(".")
-              || hostname === "localhost" || hostname.endsWith(".localhost")
-              || hostname.endsWith(".local") || hostname.includes(":")
-              || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostname)
-              || url.username || url.password) {
-              sourceError = true;
-              break;
-            }
-            sourceHosts.add(hostname);
-            hasOfficial ||= source.type === "official";
-            hasIndependent ||= source.type === "independent";
-          }
-          if (sourceError || sourceHosts.size < 2 || !hasOfficial || !hasIndependent) {
-            invalid.push(
-              "Each proposal needs verified public HTTPS sources from at least two hosts, including official and independent evidence.",
-            );
+          const validatedSources = validatePublicResearchSources(proposal.sources);
+          if (!validatedSources.valid) {
+            invalid.push("Each proposal needs verified official and independent HTTPS sources from distinct public hosts.");
             continue;
           }
 
@@ -1208,26 +1708,206 @@ async function activate(context) {
           additions.push({
             ...validation.capability,
             evidence: proposal.evidence.trim(),
-            sources: sources.map((source) => ({
-              title: source.title.trim(),
-              url: source.url,
-              type: source.type,
-            })),
+            sources: validatedSources.sources,
           });
         }
 
+        const seenAssessments = new Set();
+        for (const assessment of rankingAssessments) {
+          if (!assessment || typeof assessment.id !== "string"
+            || typeof assessment.vendor !== "string"
+            || !models.some((model) =>
+              model?.id === assessment.id && model?.vendor === assessment.vendor,
+            )
+            || !MODEL_POLICY_DOMAINS.includes(assessment.domain)
+            || !["easy", "standard", "complex"].includes(assessment.difficulty)) {
+            invalid.push("Each benchmark assessment must identify an exact detected model and canonical task tuple.");
+            continue;
+          }
+          const tuple = {
+            id: assessment.id,
+            vendor: assessment.vendor,
+            domain: assessment.domain,
+            difficulty: assessment.difficulty,
+          };
+          const key = `${tuple.vendor}/${tuple.id}|${tuple.domain}|${tuple.difficulty}`;
+          if (seenAssessments.has(key)) {
+            invalid.push("A benchmark assessment batch cannot repeat a model/task tuple.");
+            continue;
+          }
+          seenAssessments.add(key);
+          if (!next.some((capability) =>
+            capability.id === tuple.id && capability.vendor === tuple.vendor
+            && capability.domain === tuple.domain
+            && capability.difficulty === tuple.difficulty,
+          )) {
+            invalid.push("Benchmark assessments require a declared model capability for the same task tuple.");
+            continue;
+          }
+
+          const existingIndex = nextRankings.findIndex((entry) =>
+            `${entry.vendor}/${entry.id}|${entry.domain}|${entry.difficulty}` === key,
+          );
+          if (assessment.ranking === null) {
+            if (existingIndex >= 0) nextRankings.splice(existingIndex, 1);
+            unranked.push(tuple);
+            continue;
+          }
+
+          const ranking = assessment.ranking;
+          if (!ranking || typeof ranking.benchmark !== "string"
+            || !ranking.benchmark.trim() || ranking.benchmark.length > 200
+            || typeof ranking.version !== "string" || !ranking.version.trim()
+            || ranking.version.length > 100
+            || typeof ranking.metric !== "string" || !ranking.metric.trim()
+            || ranking.metric.length > 200
+            || typeof ranking.scale !== "string" || !ranking.scale.trim()
+            || ranking.scale.length > 100
+            || !["higher", "lower"].includes(ranking.direction)
+            || typeof ranking.score !== "number" || !Number.isFinite(ranking.score)
+            || typeof ranking.evidence !== "string"
+            || ranking.evidence.trim().length < 40
+            || ranking.evidence.trim().length > 1000) {
+            invalid.push("Each benchmark rank needs an exact benchmark/version, metric, scale, direction, finite score, and evidence summary.");
+            continue;
+          }
+          const validatedSources = validatePublicResearchSources(ranking.sources);
+          if (!validatedSources.valid) {
+            invalid.push("Each benchmark rank needs verified official and independent HTTPS sources from distinct public hosts.");
+            continue;
+          }
+          const normalizedRanking = {
+            ...tuple,
+            benchmark: ranking.benchmark.trim(),
+            version: ranking.version.trim(),
+            metric: ranking.metric.trim(),
+            scale: ranking.scale.trim(),
+            direction: ranking.direction,
+            score: ranking.score,
+            evidence: ranking.evidence.trim(),
+            sources: validatedSources.sources,
+          };
+          if (existingIndex >= 0) nextRankings.splice(existingIndex, 1);
+          nextRankings.push(normalizedRanking);
+          ranked.push(normalizedRanking);
+        }
+
+        const seenCoverage = new Set();
+        for (const assessment of coverageAssessments) {
+          if (!assessment || typeof assessment.id !== "string"
+            || typeof assessment.vendor !== "string"
+            || !models.some((model) =>
+              model?.id === assessment.id && model?.vendor === assessment.vendor,
+            )
+            || !MODEL_POLICY_DOMAINS.includes(assessment.domain)
+            || !["easy", "standard", "complex"].includes(assessment.difficulty)
+            || !["supported", "unsupported", "blocked"].includes(assessment.status)) {
+            invalid.push("Each coverage assessment must identify an exact detected tuple and supported/unsupported/blocked status.");
+            continue;
+          }
+          const tuple = {
+            id: assessment.id,
+            vendor: assessment.vendor,
+            domain: assessment.domain,
+            difficulty: assessment.difficulty,
+          };
+          const key = `${tuple.vendor}/${tuple.id}|${tuple.domain}|${tuple.difficulty}`;
+          if (seenCoverage.has(key)) {
+            invalid.push("A coverage batch cannot repeat a model/task tuple.");
+            continue;
+          }
+          seenCoverage.add(key);
+          if (typeof assessment.evidence !== "string"
+            || assessment.evidence.trim().length < 40
+            || assessment.evidence.trim().length > 1000) {
+            invalid.push("Each coverage assessment needs a concise research summary.");
+            continue;
+          }
+          const validatedSources = assessment.status === "blocked"
+            && (!Array.isArray(assessment.sources) || assessment.sources.length === 0)
+            ? { valid: true, sources: [] }
+            : validatePublicResearchSources(assessment.sources);
+          if (!validatedSources.valid) {
+            invalid.push("Supported or unsupported coverage needs fetched official and independent HTTPS sources from distinct public hosts.");
+            continue;
+          }
+          if (assessment.status === "supported" && !next.some((capability) =>
+            capability.id === tuple.id && capability.vendor === tuple.vendor
+            && capability.domain === tuple.domain
+            && capability.difficulty === tuple.difficulty,
+          )) {
+            invalid.push("A supported coverage assessment requires an existing or proposed declaration for the same tuple.");
+            continue;
+          }
+          const rankingReviewed = assessment.rankingReviewed === true;
+          if (assessment.status === "blocked" && rankingReviewed) {
+            invalid.push("Blocked coverage cannot be marked ranking-reviewed.");
+            continue;
+          }
+          if (rankingReviewed && next.some((capability) =>
+            capability.id === tuple.id && capability.vendor === tuple.vendor
+            && capability.domain === tuple.domain
+            && capability.difficulty === tuple.difficulty,
+          ) && !rankingAssessments.some((rankingAssessment) =>
+            rankingAssessment?.id === tuple.id
+            && rankingAssessment?.vendor === tuple.vendor
+            && rankingAssessment?.domain === tuple.domain
+            && rankingAssessment?.difficulty === tuple.difficulty,
+          )) {
+            invalid.push("Marking a declared tuple ranking-reviewed requires a matching benchmark assessment or explicit null rank.");
+            continue;
+          }
+          const progress = {
+            ...tuple,
+            status: assessment.status,
+            rankingReviewed,
+            evidence: assessment.evidence.trim(),
+            sources: validatedSources.sources,
+          };
+          const existingIndex = nextProgress.findIndex((entry) =>
+            `${entry.vendor}/${entry.id}|${entry.domain}|${entry.difficulty}` === key,
+          );
+          if (existingIndex >= 0) nextProgress.splice(existingIndex, 1);
+          nextProgress.push(progress);
+          progressUpdated.push(progress);
+        }
+
         if (invalid.length > 0) {
-          throw new Error(`No capabilities were changed. ${[...new Set(invalid)].join(" ")}`);
+          throw new Error(`No capability, benchmark, or coverage data were changed. ${[...new Set(invalid)].join(" ")}`);
         }
         if (additions.length > 0) {
           await context.globalState.update(MODEL_CAPABILITIES_KEY, next);
+        }
+        if (rankingAssessments.length > 0) {
+          await context.globalState.update(
+            MODEL_CAPABILITY_RANKINGS_KEY,
+            normalizeModelCapabilityRankings(nextRankings),
+          );
+        }
+        if (coverageAssessments.length > 0) {
+          await context.globalState.update(
+            MODEL_CAPABILITY_RESEARCH_PROGRESS_KEY,
+            normalizeModelCapabilityResearchProgress(nextProgress),
+          );
+        }
+        if (additions.length > 0 || rankingAssessments.length > 0
+          || coverageAssessments.length > 0) {
           treeChanges.fire();
           modelSettingsState?.refresh?.();
+        }
+        if (activeRun?.status === "running" && activeRun.activeBatch
+          && input.researchBatchId === activeRun.activeBatch.id) {
+          scheduleModelCapabilityResearchAdvance(activeRun.id, activeRun.activeBatch.id);
         }
         return createLanguageModelToolResult({
           added: additions,
           alreadyPresent,
+          ranked,
+          unranked,
+          progressUpdated,
           total: next.length,
+          rankingsTotal: normalizeModelCapabilityRankings(nextRankings).length,
+          progressTotal: normalizeModelCapabilityResearchProgress(nextProgress).length,
         });
       },
     });
@@ -1530,7 +2210,7 @@ async function activate(context) {
               <div class="catalog-actions">
                 <button class="action primary" id="save-settings">Save settings</button>
                 <button class="action" id="reset-prompt">Reset prompt</button>
-                <button class="action" id="classify" ${availableModels.length ? "" : "disabled"}>Classify catalog</button>
+                <button class="action" id="classify" ${availableModels.length && !demoDataEnabled ? "" : "disabled"}>Classify catalog</button>
               </div>
             </main>
             <script>
@@ -1588,6 +2268,10 @@ async function activate(context) {
         return;
       }
       if (message.type === "classify") {
+        if (demoDataEnabled) {
+          void vscode.window.showErrorMessage("Classification is unavailable while demo data is enabled.");
+          return;
+        }
         let targets;
         try {
           targets = applyAgentCatalog(
@@ -1641,7 +2325,7 @@ async function activate(context) {
     render();
     void (async () => {
       try {
-        availableModels = await vscode.lm.selectChatModels();
+        availableModels = await selectModelsForDisplay();
         if (!classifierModelId && availableModels.length > 0) {
           classifierModelId = availableModels[0].id;
         }
@@ -1739,7 +2423,7 @@ async function activate(context) {
             <main class="page">
               <header class="page-header">
                 <h1>Model Capability Researcher Settings</h1>
-                <p>Configure additional research scope. This action fills missing declarations only; the web-enabled Chat agent keeps its evidence and safety requirements.</p>
+                <p>Configure research guidance. Use Research all for every provider, or a provider group's Research button for that provider only.</p>
               </header>
               <section class="settings">
                 <label>
@@ -1747,15 +2431,15 @@ async function activate(context) {
                   <span class="setting-value">Uses the currently selected VS Code Chat model</span>
                 </label>
                 <label>
-                  Additional research scope (missing declarations only)
+                  Additional research instructions (applies to any run)
                   <textarea id="research-prompt" maxlength="${MAX_MODEL_CAPABILITY_RESEARCH_PROMPT_LENGTH}">${escapeHtml(researchPrompt)}</textarea>
                 </label>
-                <p class="setting-note">These instructions set the research focus; they do not replace the agent's source, evidence, or capability-validation requirements. Existing declarations are skipped and never changed.</p>
+                <p class="setting-note">These instructions set the research focus; they do not replace the agent's source, evidence, or capability-validation requirements. Existing declarations are rechecked but never removed or overwritten.</p>
               </section>
               <div class="settings-actions">
                 <button class="action primary" id="save-settings">Save settings</button>
                 <button class="action" id="reset-prompt">Reset prompt</button>
-                <button class="action" id="research">Research missing declarations</button>
+                <button class="action" id="research" ${demoDataEnabled ? "disabled" : ""}>Research all capabilities</button>
               </div>
             </main>
             <script>
@@ -1799,6 +2483,7 @@ async function activate(context) {
         researchPrompt,
       );
       if (message.type === "research") {
+        if (demoDataEnabled) return;
         await vscode.commands.executeCommand(
           "aro-mgmt.researchModelCapabilities",
           researchPrompt,
@@ -1942,6 +2627,9 @@ async function activate(context) {
                 target: { domain: row.domain, difficulty: row.difficulty },
                 history,
                 capabilities,
+                capabilityRankings: normalizeModelCapabilityRankings(
+                  context.globalState.get(MODEL_CAPABILITY_RANKINGS_KEY, []),
+                ),
                 preferences: effectivePreferences,
                 eligibleModels: modelInventory,
                 availabilityState,
@@ -2242,7 +2930,7 @@ async function activate(context) {
     render();
     void (async () => {
       try {
-        const models = await vscode.lm.selectChatModels();
+        const models = await selectModelsForDisplay();
         if (!Array.isArray(models)) {
           throw new Error("The Chat model inventory response was not a list.");
         }
@@ -2820,7 +3508,8 @@ async function activate(context) {
       };
       const scopeOptions = tabs.map((tab) => {
         const active = tab.targetType === activeTargetType;
-        const disabled = tab.targetType === "workspace" && !hasWorkspaceFile;
+        const disabled = tab.targetType === "workspace"
+          && (!hasWorkspaceFile || demoDataEnabled);
         return `<option value="${tab.targetType}" ${active ? "selected" : ""} ${disabled ? "disabled" : ""}>${tab.label}</option>`;
       }).join("");
       const sortedPolicyDomains = [...domainTabNames]
@@ -2841,18 +3530,25 @@ async function activate(context) {
               difficulty,
               ...(isWorkspace ? { workspaceId: getWorkspaceKey() } : {}),
             };
-            const configured = resolveModelPolicy(effectivePolicy, target);
+            const pool = resolveModelCandidatePool(effectivePolicy, target, modelCapabilities);
+            const poolCandidates = (pool.candidates ?? []).map((candidate) => ({
+              ...candidate,
+              name: allModelOptions.find((model) =>
+                model.id === candidate.id && model.vendor === candidate.vendor,
+              )?.name ?? candidate.name ?? candidate.id,
+            }));
             const adaptive = adaptiveModelRecommendation({
               history: routingHistory,
-              eligibleModels: (configured.candidates ?? []).filter((candidate) =>
+              eligibleModels: poolCandidates.filter((candidate) =>
                 routableModelIdentities.has(`${candidate.vendor}\u0000${candidate.id}`),
               ),
               capabilities: modelCapabilities,
+              capabilityRankings: getModelCapabilityRankings(),
               preferences: activePreferences,
               domain,
               difficulty,
             });
-            const selectedIdentities = new Set((configured.candidates ?? []).map((candidate) =>
+            const selectedIdentities = new Set(poolCandidates.map((candidate) =>
               `${candidate.vendor}\u0000${candidate.id}`,
             ));
             const options = modelOptions
@@ -2866,6 +3562,8 @@ async function activate(context) {
               ? `Learned order · ${adaptive.exactSamples} exact outcomes`
               : adaptive.rankBasis === "preference"
                 ? "User preference changes rank only"
+                : adaptive.rankBasis === "benchmark"
+                  ? "Comparable benchmark rank · default order"
                 : adaptive.recommended
                   ? "Default order · Low confidence"
                   : modelInventoryStatus === "loading"
@@ -2879,7 +3577,7 @@ async function activate(context) {
             const displayedIdentities = new Set(rankedCandidates.map((candidate) =>
               `${candidate.vendor}\u0000${candidate.id}`,
             ));
-            const inactiveConfiguredCandidates = (configured.candidates ?? []).filter((candidate) =>
+            const inactiveConfiguredCandidates = poolCandidates.filter((candidate) =>
               !displayedIdentities.has(`${candidate.vendor}\u0000${candidate.id}`),
             );
             const candidateStats = new Map(adaptive.candidates.map((candidate) => [
@@ -2909,7 +3607,9 @@ async function activate(context) {
                         )
                           ? "Quarantined · synthetic status"
                           : "Capability not declared";
-                const evidence = stats?.exactSamples > 0
+                const evidence = stats?.capabilityBenchmarkRank
+                  ? `Benchmark #${stats.capabilityBenchmarkRank} · ${stats.capabilityBenchmark} ${stats.capabilityBenchmarkVersion} · ${stats.capabilityBenchmarkMetric} ${stats.capabilityBenchmarkScore} ${stats.capabilityBenchmarkScale}`
+                  : stats?.exactSamples > 0
                   ? `${stats.exactSamples} exact · ${stats.pooledSamples} related`
                   : isRanked ? "Default · Low confidence" : status;
                 const downranked = isModelDownranked(
@@ -2921,7 +3621,7 @@ async function activate(context) {
                 const identity = escapeHtml(JSON.stringify([candidate.vendor, candidate.id]));
                 return `<li class="priority-item ${isRanked ? "" : "ineligible"}"><span class="priority-number">${isRanked ? index + 1 : "—"}</span><span class="candidate-info"><strong>${escapeHtml(candidate.name ?? candidate.id)}</strong><span>${escapeHtml(candidate.vendor)} · ${escapeHtml(status)} · ${escapeHtml(evidence)}${downranked ? " · Downranked" : ""}</span></span><button class="exclude-button candidate-remove" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}" aria-label="Remove ${escapeHtml(candidate.name ?? candidate.id)} from this candidate pool" title="Remove from candidate pool"><span class="exclude-icon" aria-hidden="true"></span></button></li>`;
               }).join("");
-            const emptyPoolMessage = (configured.candidates ?? []).length === 0
+            const emptyPoolMessage = poolCandidates.length === 0
               ? `<p class="empty-pool">No candidates. Aro will use the selected Chat model.</p>`
               : modelInventoryStatus === "loading"
                 ? `<p class="empty-pool">Checking candidate availability…</p>`
@@ -2930,9 +3630,11 @@ async function activate(context) {
                   : rankedCandidates.length === 0
                     ? `<p class="empty-pool">No eligible candidates. Aro will use the selected Chat model.</p>`
                     : "";
-            const poolSource = configured.source === "workspace"
+            const poolSource = pool.source === "capability"
+              ? "Derived from Model Capabilities"
+              : pool.source === "workspace"
               ? "Workspace pool"
-              : configured.source === "domain"
+              : pool.source === "domain"
                 ? isWorkspace ? "Inherited Global pool" : "Global pool"
                 : "No pool configured";
             return `<section class="difficulty-card" data-domain="${escapeHtml(domain)}" data-difficulty-card="${difficulty}">
@@ -2969,8 +3671,8 @@ async function activate(context) {
         ? `<div class="error" role="status"><p>${conflicts.length} Routing Matrix assignment${conflicts.length === 1 ? " refers" : "s refer"} to a disabled or unavailable model. The saved assignment is preserved and will not be offered for new routing. Choose an enabled model or explicitly clear the assignment if you want to repair it.</p><ul>${conflicts.map((conflict) => `<li>${escapeHtml(conflict.domain)} · ${escapeHtml(conflict.difficulty)}: ${escapeHtml(conflict.model.name ?? conflict.model.id)}${conflict.inherited ? " (inherited Global)" : ""}</li>`).join("")}</ul><button class="action section-link" data-section="matrix">Open Routing Matrix</button></div>`
         : "";
       const guidance = isWorkspace
-        ? "Workspace candidate pools replace matching Global domain and difficulty pools; unset cells inherit the Global pool without merging. Global Enabled models remain the hard ceiling."
-        : "Global candidate pools are shared defaults, and Enabled models are the hard ceiling for every Workspace.";
+        ? "Workspace candidate pools replace matching Global domain and difficulty pools; unset cells inherit the Global pool. If neither scope has a saved pool, Auto derives it from Global Model Capabilities. Global Enabled models remain the hard ceiling."
+        : "Global candidate pools are shared defaults. In Auto mode, cells without a saved pool are derived from matching Model Capabilities; Enabled models are the hard ceiling for every Workspace.";
       const capabilityDomainOptions = [...capabilityDomainNames]
         .sort((left, right) => left.localeCompare(right))
         .map((domain) => `<option value="${escapeHtml(domain)}">${escapeHtml(domain)}</option>`)
@@ -3006,11 +3708,14 @@ async function activate(context) {
             providerId,
             context.globalState.get(PROVIDER_DISPLAY_NAMES_KEY, {}),
           );
-          const providerNameControls = canTransferProvider
+          const providerNameControls = canTransferProvider && providerId === "customendpoint"
             ? `<button class="action" data-provider-display-name-edit="${escapeHtml(providerId)}">Edit name</button>`
             : "";
           const transferControls = canTransferProvider
             ? `<span class="provider-transfer"><button class="action" data-capability-export="${escapeHtml(providerId)}">Export JSON</button><button class="action" data-capability-import="${escapeHtml(providerId)}">Import JSON</button></span>`
+            : "";
+          const providerResearchButton = canTransferProvider
+            ? `<button class="action provider-research" type="button" data-research-provider="${escapeHtml(providerId)}" aria-label="Research capabilities for ${escapeHtml(providerDisplayName)}" ${demoDataEnabled ? "disabled" : ""}>Research</button>`
             : "";
           const providerCount = `<span class="provider-count">${enabledCount} of ${group.members.length} enabled</span>`;
           const models = group.members.map((model) => {
@@ -3069,17 +3774,17 @@ async function activate(context) {
           }).join("");
           const providerKey = group.name;
           const modelListId = `capability-models-${groupIndex}`;
-          return `<fieldset class="provider-group capability-provider"><legend><button class="provider-disclosure" type="button" data-provider-disclosure="${escapeHtml(providerKey)}" aria-expanded="true" aria-controls="${modelListId}"><span class="provider-disclosure-icon" aria-hidden="true">▸</span><span>${escapeHtml(providerDisplayName)}</span><small>Vendor ID: ${escapeHtml(providerId || group.name)}</small></button>${providerCount}${providerToggle ? ` ${providerToggle}` : ""}${providerNameControls ? ` ${providerNameControls}` : ""}${transferControls ? ` ${transferControls}` : ""}</legend><div class="capability-model-list" id="${modelListId}"><table><thead><tr><th>Model</th><th>Enabled</th><th>Declared capabilities</th><th>Runtime</th></tr></thead><tbody>${models}</tbody></table></div></fieldset>`;
+          return `<fieldset class="provider-group capability-provider"><legend><button class="provider-disclosure" type="button" data-provider-disclosure="${escapeHtml(providerKey)}" aria-expanded="false" aria-controls="${modelListId}"><span class="provider-disclosure-icon" aria-hidden="true">▸</span><span>${escapeHtml(providerDisplayName)}</span><small>Vendor ID: ${escapeHtml(providerId || group.name)}</small></button>${providerCount}${providerResearchButton}${providerToggle ? ` ${providerToggle}` : ""}${providerNameControls ? ` ${providerNameControls}` : ""}${transferControls ? ` ${transferControls}` : ""}</legend><div class="capability-model-list" id="${modelListId}" hidden><table><thead><tr><th>Model</th><th>Enabled</th><th>Declared capabilities</th><th>Runtime</th></tr></thead><tbody>${models}</tbody></table></div></fieldset>`;
         }).join("")
         : "";
       const capabilityPage = `<section class="view-page">
-        <div class="page-head"><div><h1>Capabilities</h1><p class="subtle">Enable providers or individual models, then declare where each model is suitable. Declarations do not prove runtime availability.</p></div></div>
+        <div class="page-head"><div><h1>Capabilities</h1><p class="subtle">Enable providers or individual models, then declare where each model is suitable. Research all providers at once or use a provider's Research button. Declarations do not prove runtime availability.</p></div></div>
         <div class="capability-research">
-          <button class="action primary" id="research-model-capabilities" aria-label="Research capabilities"><span class="research-icon" aria-hidden="true"></span>Capabilities</button>
+          <button class="action primary" id="research-model-capabilities" aria-label="Research all capabilities" ${demoDataEnabled ? "disabled" : ""}><span class="research-icon" aria-hidden="true"></span>Research all</button>
           <button class="action" id="refresh-models" ${modelInventoryStatus === "loading" ? "disabled" : ""}>Refresh</button>
           <button class="action toolbar-end" id="researcher-settings">Research settings</button>
         </div>
-        <p class="evidence-mode">Uses the currently selected VS Code Chat model (not a per-agent model setting). Searches only undeclared combinations and fills missing declarations in Global Model Capabilities.</p>
+        <p class="evidence-mode">Uses the currently selected VS Code Chat model (not a per-agent model setting). Automatically chains bounded batches for the selected scope; progress is saved and only comparable benchmark results rank candidates.</p>
         <p class="muted small">Difficulty: <span class="pill capability" data-difficulty="Easy">Easy</span><span class="pill capability" data-difficulty="Standard">Standard</span><span class="pill capability" data-difficulty="Complex">Complex</span></p>
         <p class="scope-note">All detected models are Enabled by default. Workspace inherits Global defaults and may disable additional models, but cannot re-enable Globally disabled models. Capability declarations are independent suitability information; missing declarations mean unknown, not General.</p>
         ${fileLabel}
@@ -3091,13 +3796,13 @@ async function activate(context) {
           : ""}
         ${capabilityGroups}
         <div class="actions">
-          <button class="action primary" id="save" ${isDirty && hasInventory && !(isWorkspace && (!hasWorkspaceFile || workspaceFileState.error)) ? "" : "disabled"}>Save</button>
+          <button class="action primary" id="save" ${isDirty && hasInventory && !(isWorkspace && (!hasWorkspaceFile || workspaceFileState.error)) && !demoDataEnabled ? "" : "disabled"}>Save</button>
           <button class="action" id="discard" ${isDirty ? "" : "disabled"}>Discard</button>
           <span class="muted small">${isDirty ? "Unsaved enablement changes" : "No unsaved changes"}</span>
         </div>
       </section>`;
       const matrixPage = `<section class="view-page">
-        <div class="page-head"><div><h1>Routing Matrix</h1><p class="subtle">Capabilities and enablement determine eligibility. Add candidates to each task pool; Aro ranks eligible candidates using verified outcomes and scoped preferences.</p></div><div class="status-line"><span class="dot"></span><span>Runtime routing not verified</span></div></div>
+        <div class="page-head"><div><h1>Routing Matrix</h1><p class="subtle">In Auto mode, each unsaved task pool is derived from matching Model Capabilities. Saved pools can be curated; Aro ranks eligible candidates using verified outcomes and scoped preferences.</p></div><div class="status-line"><span class="dot"></span><span>Runtime routing not verified</span></div></div>
         <div class="notice info"><strong>${isWorkspace ? "Workspace scope." : "Global scope."}</strong> ${escapeHtml(guidance)} ${isWorkspace ? "An unset cell inherits the matching Global pool." : "These candidate pools are shared defaults for workspaces without an override."}</div>
         <div class="toolbar">
           <label class="field-label" for="domain">Domain</label>
@@ -3109,7 +3814,7 @@ async function activate(context) {
         ${inventoryMessage}
         <div class="difficulty-stack">${difficultyCards}</div>
         <div class="actions">
-          <button class="action primary" id="save" ${isDirty && hasInventory && !(isWorkspace && (!hasWorkspaceFile || workspaceFileState.error)) ? "" : "disabled"}>Save</button>
+          <button class="action primary" id="save" ${isDirty && hasInventory && !(isWorkspace && (!hasWorkspaceFile || workspaceFileState.error)) && !demoDataEnabled ? "" : "disabled"}>Save</button>
           <button class="action" id="discard" ${isDirty ? "" : "disabled"}>Discard</button>
           <button class="action" id="reset">Reset</button>
           <span class="muted small">${isDirty ? "Unsaved changes" : "No unsaved changes"}</span>
@@ -3125,6 +3830,7 @@ async function activate(context) {
           button { cursor: pointer; } button:hover { border-color: var(--accent); } button:focus-visible, select:focus-visible, input:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
           button:disabled { opacity: .55; cursor: default; } input { accent-color: var(--accent); }
           .topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 48px; padding: 8px 20px; border-bottom: 1px solid var(--border); }
+          .demo-badge { color: var(--vscode-editorWarning-foreground); font-size: 11px; font-weight: 700; }
           .crumb, .muted, .subtle, .field-label, .file-path, .scope-note, .inventory-state, .evidence-mode, .policy-status { color: var(--muted); }
           .scope { display: flex; align-items: center; gap: 8px; } .scope select { min-width: 130px; }
           .page { width: min(1120px, 100%); margin: 0 auto; padding: 24px; }
@@ -3193,7 +3899,7 @@ async function activate(context) {
           @media (max-width: 440px) { .topbar { padding: 7px 10px; } .page { padding: 14px 10px; } .scope { gap: 5px; } .scope .field-label { display: none; } .candidate-add { grid-template-columns: 1fr; } .priority-item { grid-template-columns: 22px minmax(0, 1fr) auto; } .capability-row, .capability-add-row { grid-template-columns: 1fr; } }
         </style></head>
         <body>
-          <header class="topbar"><span class="crumb">Aro Management / ${activeSection === "capabilities" ? "Capabilities" : "Routing Matrix"}</span><label class="scope"><span class="field-label">Scope</span><select id="target-type" aria-label="Model policy scope">${scopeOptions}</select></label></header>
+          <header class="topbar"><span class="crumb">Aro Management / ${activeSection === "capabilities" ? "Capabilities" : "Routing Matrix"} ${demoDataEnabled ? '<span class="demo-badge">DEMO DATA · synthetic models</span>' : ""}</span><label class="scope"><span class="field-label">Scope</span><select id="target-type" aria-label="Model policy scope">${scopeOptions}</select></label></header>
           <main class="page">
           ${fileError}
           ${activeSection === "capabilities" ? capabilityPage : matrixPage}
@@ -3274,6 +3980,11 @@ async function activate(context) {
           document.getElementById("refresh-models")?.addEventListener("click", () => vscode.postMessage({ type: "refreshModels" }));
           document.getElementById("research-model-capabilities")?.addEventListener("click", () =>
             vscode.postMessage({ type: "researchModelCapabilities" }));
+          document.querySelectorAll("[data-research-provider]").forEach((button) =>
+            button.addEventListener("click", () => vscode.postMessage({
+              type: "researchProviderCapabilities",
+              provider: button.dataset.researchProvider
+            })));
           document.getElementById("researcher-settings")?.addEventListener("click", () =>
             vscode.postMessage({ type: "openResearcherSettings" }));
         </script></body></html>`;
@@ -3288,6 +3999,13 @@ async function activate(context) {
       }
       if (message?.type === "researchModelCapabilities") {
         await vscode.commands.executeCommand("aro-mgmt.researchModelCapabilities");
+        return;
+      }
+      if (message?.type === "researchProviderCapabilities") {
+        await vscode.commands.executeCommand(
+          "aro-mgmt.researchModelCapabilities",
+          { vendor: message.provider },
+        );
         return;
       }
       if (timingEnabled && message?.type === "renderReady") {
@@ -3447,6 +4165,21 @@ async function activate(context) {
           }
         }
         await context.globalState.update(MODEL_CAPABILITIES_KEY, capabilities);
+        const remainingCapabilityKeys = new Set(capabilities.map((capability) =>
+          `${capability.vendor}/${capability.id}|${capability.domain}|${capability.difficulty}`,
+        ));
+        const capabilityRankings = getModelCapabilityRankings();
+        const retainedRankings = capabilityRankings.filter((ranking) =>
+          remainingCapabilityKeys.has(
+            `${ranking.vendor}/${ranking.id}|${ranking.domain}|${ranking.difficulty}`,
+          ),
+        );
+        if (retainedRankings.length !== capabilityRankings.length) {
+          await context.globalState.update(
+            MODEL_CAPABILITY_RANKINGS_KEY,
+            retainedRankings,
+          );
+        }
         render();
         return;
       }
@@ -3523,16 +4256,25 @@ async function activate(context) {
           || !["add", "remove"].includes(message.action)) return;
         const draft = currentDraft();
         const assignmentsDraft = normalizeDifficultyMap(draft.domains[message.domain]);
-        if (!Object.hasOwn(assignmentsDraft, message.difficulty) && activeTargetType === "workspace") {
-          const inherited = resolveModelPolicy({
-            domains: draftForScope("global").domains,
-          }, {
+        if (!Object.hasOwn(assignmentsDraft, message.difficulty)) {
+          const globalDraft = activeTargetType === "workspace"
+            ? draftForScope("global")
+            : draft;
+          const candidatePolicy = {
+            domains: globalDraft.domains,
+            mode: globalDraft.mode ?? "auto",
+            disabledModels: globalDraft.disabledModels,
+            workspacePolicy: activeTargetType === "workspace" ? {
+              domains: draft.domains,
+              mode: draft.mode ?? "auto",
+              disabledModels: draft.disabledModels,
+            } : null,
+          };
+          const inherited = resolveModelCandidatePool(candidatePolicy, {
             domain: message.domain,
             difficulty: message.difficulty,
-          });
-          if (inherited.source !== "none") {
-            assignmentsDraft[message.difficulty] = inherited.candidates ?? [];
-          }
+          }, getModelCapabilities());
+          assignmentsDraft[message.difficulty] = inherited.candidates ?? [];
         }
         const current = assignmentsDraft[message.difficulty] ?? [];
         let candidate = null;
@@ -3650,7 +4392,7 @@ async function activate(context) {
       let selectedModels;
       let inventoryError = null;
       try {
-        selectedModels = await vscode.lm.selectChatModels();
+        selectedModels = await selectModelsForDisplay();
         if (!Array.isArray(selectedModels)) {
           throw new Error("The Copilot model inventory response was not a list.");
         }
@@ -3961,8 +4703,19 @@ async function activate(context) {
       openModelCapabilityResearcherSettings,
     ),
     vscode.commands.registerCommand("aro-mgmt.researchModelCapabilities", async (promptOverride) => {
+      if (demoDataEnabled) {
+        void vscode.window.showInformationMessage(
+          "Capability research is disabled while demo data is enabled.",
+        );
+        return;
+      }
+      const researchOptions = promptOverride && typeof promptOverride === "object"
+        ? promptOverride
+        : {};
       const prompt = typeof promptOverride === "string"
         ? promptOverride
+        : typeof researchOptions.prompt === "string"
+          ? researchOptions.prompt
         : context.globalState.get(
           MODEL_CAPABILITY_RESEARCH_PROMPT_KEY,
           DEFAULT_MODEL_CAPABILITY_RESEARCH_PROMPT,
@@ -3974,24 +4727,132 @@ async function activate(context) {
         );
         return;
       }
-      if (typeof promptOverride === "string") {
+      if (typeof promptOverride === "string" || typeof researchOptions.prompt === "string") {
         await context.globalState.update(MODEL_CAPABILITY_RESEARCH_PROMPT_KEY, prompt);
       }
-      const additionalInstructions = prompt.trim()
-        ? `\n\nAdditional research instructions (scope only):\n${prompt.trim()}`
-        : "";
-      try {
-        await vscode.commands.executeCommand("workbench.action.chat.open", {
-          mode: "Model Capability Researcher",
-          query: "Fill missing Global Model Capabilities declarations only. First read the exact inventory and existing declarations; skip every already-declared model/vendor/domain/difficulty combination before researching. Research only undeclared combinations for detected models. If none exist, report that without searching or applying. Add only combinations supported by fetched official and independent public sources for the exact model, vendor, domain, and difficulty; cite the source URLs."
-            + additionalInstructions,
-          isPartialQuery: false,
+      const currentRun = getModelCapabilityResearchRun();
+      if (currentRun?.status === "running") {
+        const requestedVendor = typeof researchOptions.vendor === "string"
+          && researchOptions.vendor.trim()
+          ? researchOptions.vendor.trim()
+          : null;
+        const requestedProviderName = requestedVendor
+          ? getProviderDisplayName(
+            requestedVendor,
+            context.globalState.get(PROVIDER_DISPLAY_NAMES_KEY, {}),
+          )
+          : "All providers";
+        const selection = await vscode.window.showQuickPick([
+          {
+            label: `Resume ${currentRun.providerName} research`,
+            description: "Resume only the existing run; the requested scope will not start",
+            action: "resume",
+          },
+          {
+            label: `Stop ${currentRun.providerName} and start ${requestedProviderName}`,
+            description: "Saved research stays; results from the old batch will be rejected",
+            action: "replace",
+          },
+        ], {
+          title: "Model capability research is already running",
+          placeHolder: "Resume the current run or replace it with this scope",
+          ignoreFocusOut: true,
         });
+        if (!selection) return;
+        if (selection.action === "resume") {
+          try {
+            await resumeModelCapabilityResearchRun(currentRun);
+          } catch (error) {
+            await context.globalState.update(MODEL_CAPABILITY_RESEARCH_RUN_KEY, {
+              ...currentRun,
+              status: "error",
+              error: error.message,
+            });
+            void vscode.window.showErrorMessage(
+              `Could not resume Model Capability Research: ${error.message}`,
+            );
+          }
+          return;
+        }
+        await context.globalState.update(MODEL_CAPABILITY_RESEARCH_RUN_KEY, {
+          ...currentRun,
+          status: "cancelled",
+          cancelledAt: new Date().toISOString(),
+          cancelReason: "replaced-by-new-research-scope",
+        });
+      }
+      const run = {
+        id: crypto.randomUUID(),
+        status: "running",
+        vendor: typeof researchOptions.vendor === "string" && researchOptions.vendor.trim()
+          ? researchOptions.vendor.trim()
+          : null,
+        providerName: typeof researchOptions.vendor === "string" && researchOptions.vendor.trim()
+          ? getProviderDisplayName(
+            researchOptions.vendor.trim(),
+            context.globalState.get(PROVIDER_DISPLAY_NAMES_KEY, {}),
+          )
+          : "All providers",
+        nextBatchNumber: 1,
+        exhaustedKeys: [],
+        activeBatch: null,
+        startedAt: new Date().toISOString(),
+      };
+      try {
+        await context.globalState.update(MODEL_CAPABILITY_RESEARCH_RUN_KEY, run);
+        await startNextModelCapabilityResearchBatch(run);
       } catch (error) {
+        await context.globalState.update(MODEL_CAPABILITY_RESEARCH_RUN_KEY, {
+          ...run,
+          status: "error",
+          error: error.message,
+        });
         void vscode.window.showErrorMessage(
           `Could not start Model Capability Researcher: ${error.message}`,
         );
       }
+    }),
+    vscode.commands.registerCommand("aro-mgmt.resumeModelCapabilityResearch", async () => {
+      if (demoDataEnabled) {
+        void vscode.window.showInformationMessage(
+          "Capability research is disabled while demo data is enabled.",
+        );
+        return;
+      }
+      const currentRun = getModelCapabilityResearchRun();
+      if (!currentRun) {
+        void vscode.window.showInformationMessage(
+          "No saved model capability research run is available. Start Research all to begin.",
+        );
+        return;
+      }
+      try {
+        await resumeModelCapabilityResearchRun(currentRun);
+      } catch (error) {
+        await context.globalState.update(MODEL_CAPABILITY_RESEARCH_RUN_KEY, {
+          ...currentRun,
+          status: "error",
+          error: error.message,
+        });
+        void vscode.window.showErrorMessage(
+          `Could not resume Model Capability Research: ${error.message}`,
+        );
+      }
+    }),
+    vscode.commands.registerCommand("aro-mgmt.stopModelCapabilityResearch", async () => {
+      const run = getModelCapabilityResearchRun();
+      if (!run || run.status !== "running") {
+        void vscode.window.showInformationMessage("No model capability research run is active.");
+        return;
+      }
+      await context.globalState.update(MODEL_CAPABILITY_RESEARCH_RUN_KEY, {
+        ...run,
+        status: "cancelled",
+        cancelledAt: new Date().toISOString(),
+      });
+      void vscode.window.showInformationMessage(
+        "Model capability research stopped. Saved progress is preserved; use Resume research to continue.",
+      );
     }),
     vscode.commands.registerCommand("aro-mgmt.openAgentCatalog", openAgentCatalog),
     vscode.commands.registerCommand("aro-mgmt.openAgentInventory", openAgentInventory),

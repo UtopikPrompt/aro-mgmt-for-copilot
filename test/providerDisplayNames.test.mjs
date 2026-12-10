@@ -50,6 +50,7 @@ test("provider display names are trimmed and invalid or overlong labels are reje
   });
   assert.equal(validateProviderDisplayName(" \t ").valid, false);
   assert.equal(validateProviderDisplayName("line\nbreak").valid, false);
+  assert.equal(validateProviderDisplayName("Mistral/DC").valid, false);
   assert.equal(validateProviderDisplayName("x".repeat(81)).valid, false);
 });
 
@@ -124,4 +125,18 @@ test("provider aliases are managed only through globalState and the label prompt
     ["get", PROVIDER_DISPLAY_NAMES_KEY],
     ["update", PROVIDER_DISPLAY_NAMES_KEY],
   ]);
+});
+
+test("only customendpoint provider names can be edited", async () => {
+  let promptCalled = false;
+  const result = await editProviderDisplayName({
+    providerId: "copilot",
+    globalState: createGlobalState(),
+    showInputBox: async () => {
+      promptCalled = true;
+      return "Copilot";
+    },
+  });
+  assert.match(result.error.message, /Only the customendpoint/);
+  assert.equal(promptCalled, false);
 });

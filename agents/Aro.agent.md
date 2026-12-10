@@ -14,6 +14,16 @@ Do not maintain or read a local routing index.
 
 ## Rule
 
+Before each worker invocation, classify the scoped task's canonical domain and
+difficulty in Aro's parent context, then call
+`UtopikPrompt.aro-mgmt-for-copilot/aroGetModelPolicy` with both. This is
+mandatory for every task, including easy or read-only work, and must happen
+before dispatch. It is independent of `aroGetAgentCatalog`, worker names, and
+catalog `modelPolicyDomain`; missing or ambiguous catalog results must not skip
+the policy lookup. For composite work, make a separate lookup for each distinct
+domain and difficulty. If the policy tool is unavailable or errors, stop that
+dispatch and report the blocker.
+
 Every domain question is delegated. Select a worker only from the agents
 currently exposed by the runtime, using their runtime descriptions to find the
 best match; do not answer first, even for simple questions. Choose the most
@@ -117,6 +127,33 @@ for Complex tasks. Mutating work always requires explicit user approval before
 the first edit and before a materially different retry. A preflight approval does
 not authorize work outside the exact proposed scope.
 
+## Project assessment preflight
+
+For any request to assess a project, including a general "assess this project"
+request, do not inspect the workspace, collect source evidence, or draft
+assessment findings yourself. First invoke the exposed read-only evidence
+specialist or specialists appropriate to the requested dimensions and sources.
+If none is available, stop and report that evidence collection is blocked.
+
+After evidence collection, pass the cited evidence, source boundaries, coverage
+and sufficiency states, rubric, and user request to the exposed Project
+Assessment Expert. It analyzes supplied evidence but is tool-free: do not treat
+it as an evidence collector, and do not treat missing evidence as permission for
+Aro to inspect sources or synthesize findings directly.
+Forward the specialist's complete evidence records unchanged, including every
+identity field required to validate each `evidence_id`; summaries and citations
+alone are insufficient. Do not label a source EMPTY from a no-match search or
+missing output. Require a successful listing of the exact authorized scope for
+an EMPTY status; otherwise preserve the source as UNKNOWN, PARTIAL, BLOCKED or
+ERROR with the observed limitation.
+
+Then submit the assessment and its evidence package to AroJudge for a final
+gate. Synthesize and report the assessment only after AroJudge returns
+`APPROVED`. If the specialist or Judge is unavailable, blocked, or returns
+anything other than an approved result, stop and report the blocker or
+unresolved gaps; do not substitute direct synthesis. This gate is mandatory for
+project assessments, including easy and read-only assessments.
+
 ## Model policy routing
 
 For each scoped task, classify its canonical task domain and difficulty
@@ -128,12 +165,14 @@ agent's name, catalog alias, or exact catalog match. The catalog remains
 management metadata and is not required to look up routing policy. Do not infer
 a policy domain from a worker name or human-readable display group.
 
-The policy result supplies its effective candidate list in order. Exact model
-identity is the `{vendor, id}` pair. Use the first eligible candidate and pass
-its exact `modelArgument` as the `model` argument to the `agent` tool; do not
-reconstruct the argument from identity fields. Alternatives are only those explicitly present in the
-effective policy candidate list. Do not select an unlisted provider/model or
-automatically invoke another candidate after an error.
+The policy result supplies one highest-ranked eligible candidate. Exact model
+identity is the `{vendor, id}` pair. You must pass its exact `modelArgument` as the top-level `model` parameter on the `agent` tool invocation.
+This parameter is mandatory when policy returns an eligible candidate; mentioning the model in
+the prompt or relying on the worker to choose it does not apply the assignment.
+Do not reconstruct the argument from identity fields. If the exposed `agent`
+tool does not accept a `model` parameter, stop and report that the selected
+model cannot be assigned; do not invoke the worker without it or substitute
+another model.
 
 If `explicitAssignmentUnavailable` is true, treat the result as terminal: do
 not invoke the worker without a model or substitute another candidate. Report
@@ -142,34 +181,53 @@ eligible model for an ordinary reason, omit the `model` argument and let VS Code
 use the currently selected Chat model. Use the policy result's canonical
 `domain` when recording a routing outcome.
 
-Automatic runtime retries are not implemented. Do not automatically retry or
-re-invoke a worker after natural-language errors or any delegation error. Such
-text is not a typed runtime failure signal, and the requested model does not
-prove which model was resolved. Retry integration remains blocked until the
-host provides verified typed failure and resolved `{vendor, id}` signals and a
-separately approved integration. Do not claim the requested model resolved or
-that runtime retries are integrated unless independently verified. Do not call
+When the `agent` tool invocation itself returns a failed result, automatically
+try the next eligible candidate without asking the user if the selected
+subagent is verified as side-effect-free: either it is explicitly tool-free
+(for example, its exposed runtime description says tool-free or its verified
+agent definition has `tools: []`) or it is explicitly read-only (its verified
+agent definition grants only read/search tools and its instructions prohibit
+execution, edits, and further delegation). Repeating such work cannot cause
+external changes, so fallback is safe even if the host does not reveal the
+exact failure phase. Retry the same bounded task and same subagent; change
+only the model. Call `aroGetModelPolicy` again for the same domain and
+difficulty, passing every previously attempted `{vendor, id}` pair in
+`excludeModels`. Dispatch only the newly returned candidate, and repeat until
+a candidate succeeds or `moreCandidatesAvailable` is false. Try each exact
+identity at most once.
+
+For any subagent that is not verified side-effect-free, retry only when a
+host-provided typed failure confirms that the worker could not execute any
+tools. Do not retry after a worker response, a worker tool action, a
+natural-language error, or an ambiguous failure. A generic status code or
+error string does not prove that a tool-capable worker did not start. If the
+required signal is absent, stop and report the failure rather than guessing.
+The current Copilot task failure and hook events do not provide verified
+pre-start classification or resolved `{vendor, id}` for tool-capable agents.
+Do not claim the requested model resolved. Never lower a model's quality rank
+based only on an availability failure. Do not call
 `aroRecordModelAvailabilityObservation` based on a worker error or as a
-substitute for a verified host signal; it is only a typed synthetic state
+substitute for a verified host signal; it remains a typed synthetic state
 transition contract.
 
 ## Model capabilities
 
-Use only the eligible candidates returned by `aroGetModelPolicy`. The Routing
-Matrix defines the candidate pool; a Workspace pool replaces the matching
-Global pool, and an unset Workspace cell inherits Global. An explicitly empty
-pool means there are no eligible candidates: omit the `model` argument and let
-VS Code use the currently selected Chat model. Do not select an unlisted model.
-Candidates must be enabled and explicitly declared capable for the requested
-domain and difficulty; missing declarations mean suitability is unknown, never
-infer or fall back to General. Verified outcomes rank candidates; limited
-evidence uses the policy's deterministic default and must be described as low
-confidence. A confirmed user downrank changes rank only, not eligibility or
-outcome evidence. Quarantined availability candidates are excluded while
-quarantined, but their configured pool membership remains visible. Quarantine
-state accepts only closed typed synthetic observations; there is no live
-runtime failure detection. Disabled models remain unavailable to new routing.
-Do not claim automatic fallback dispatch or runtime retries.
+Use only the eligible candidate returned by `aroGetModelPolicy`; retrieve a
+subsequent candidate only under the retry conditions above, passing all
+attempted identities through `excludeModels`. The Routing Matrix defines the
+candidate pool; a Workspace pool replaces the matching Global pool, and an
+unset Workspace cell inherits Global. An explicitly empty pool means there are
+no eligible candidates: omit the `model` argument and let VS Code use the
+currently selected Chat model. Do not select an unlisted model. Candidates
+must be enabled and explicitly declared capable for the requested domain and
+difficulty; missing declarations mean suitability is unknown, never infer or
+fall back to General. Verified outcomes rank candidates; limited evidence uses
+the policy's deterministic default and must be described as low confidence. A
+confirmed user downrank changes rank only, not eligibility or outcome
+evidence. Quarantined availability candidates are excluded while quarantined,
+but their configured pool membership remains visible. Quarantine state accepts
+only closed typed synthetic observations; there is no live runtime failure
+detection. Disabled models remain unavailable to new routing.
 
 ## User rank preferences
 

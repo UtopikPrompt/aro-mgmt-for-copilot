@@ -40,18 +40,24 @@ const requiredAgents = [
 const tools = manifest.contributes?.languageModelTools ?? [];
 const agents = manifest.contributes?.chatAgents ?? [];
 const agentCatalogTool = tools.find((entry) => entry.name === "aroGetAgentCatalog");
+const modelPolicyTool = tools.find((entry) => entry.name === "aroGetModelPolicy");
+const aroAgent = fs.readFileSync("./agents/Aro.agent.md", "utf8");
 const catalogDomainEnum = tools.find((entry) => entry.name === "aroUpdateAgentCatalog")
   ?.inputSchema?.properties?.entries?.items?.properties?.modelPolicyDomain?.enum;
-const policyDomainEnum = tools.find((entry) => entry.name === "aroGetModelPolicy")
-  ?.inputSchema?.properties?.domain?.enum;
+const policyDomainEnum = modelPolicyTool?.inputSchema?.properties?.domain?.enum;
 const researchDomainEnum = tools.find((entry) => entry.name === "aroApplyModelCapabilityResearch")
   ?.inputSchema?.properties?.proposals?.items?.properties?.domain?.enum;
 if (
   JSON.stringify(catalogDomainEnum) !== JSON.stringify(MODEL_POLICY_DOMAINS)
   || JSON.stringify(policyDomainEnum) !== JSON.stringify(MODEL_POLICY_DOMAINS)
   || JSON.stringify(researchDomainEnum) !== JSON.stringify(MODEL_POLICY_DOMAINS)
+  || JSON.stringify(modelPolicyTool?.inputSchema?.required) !== JSON.stringify(["domain", "difficulty"])
+  || !modelPolicyTool?.modelDescription?.includes(
+    "use the provider name shown in Capabilities as the middle segment of the modelArgument",
+  )
+  || !/missing or ambiguous catalog results must not skip\s+the policy lookup\./.test(aroAgent)
 ) {
-  console.error("Language-model tool domain enums must match the canonical model-policy registry.");
+  console.error("Aro must resolve canonical task-domain policy and use the Capabilities provider name for customendpoint routing.");
   process.exit(1);
 }
 const catalogIdsSchema = agentCatalogTool?.inputSchema?.properties?.ids;
@@ -108,9 +114,9 @@ if (
   || feedbackFields.some((field) => !feedbackTool.inputSchema.required?.includes(field))
   || feedbackTool.inputSchema.required?.length !== feedbackFields.length
   || JSON.stringify(feedbackProperties.category.enum)
-    !== JSON.stringify(["model_answer", "agent_prompt", "tool", "process", "not_sure"])
+  !== JSON.stringify(["model_answer", "agent_prompt", "tool", "process", "not_sure"])
   || JSON.stringify(feedbackProperties.difficulty.enum)
-    !== JSON.stringify(["easy", "standard", "complex", "unknown"])
+  !== JSON.stringify(["easy", "standard", "complex", "unknown"])
   || ["modelAttribution", "domainAttribution", "difficultyAttribution"].some(
     (field) => JSON.stringify(feedbackProperties[field].enum)
       !== JSON.stringify(["confirmed", "corrected", "unknown"]),
@@ -192,7 +198,7 @@ for (const path of [
   "agents/Aro.agent.md",
   "agents/AroJudge.agent.md",
   "agents/ModelCapabilityResearcher.agent.md",
-  "resources/aro-management.svg",
+  "resources/aro-wireframe.svg",
 ]) {
   if (path === "main") {
     if (!fs.existsSync(manifest.main)) {

@@ -31,6 +31,24 @@
       "outFiles": [
         "${workspaceFolder}/src/**/*.js"
       ]
+    },
+    {
+      "name": "Debug Aro Management Extension (demo data)",
+      "type": "extensionHost",
+      "request": "launch",
+      "args": [
+        "--disable-extension=UtopikPrompt.agent-roster-for-copilot-chat",
+        "--user-data-dir=${workspaceFolder}/.vscode/demo-user-data",
+        "--extensionDevelopmentPath=${workspaceFolder}",
+        "--extensionDevelopmentPath=${workspaceFolder}/../aro-agents-for-copilot",
+        "--extensionDevelopmentPath=${workspaceFolder}/../aro-skills-for-copilot"
+      ],
+      "env": {
+        "ARO_MGMT_DEMO_DATA": "1"
+      },
+      "outFiles": [
+        "${workspaceFolder}/src/**/*.js"
+      ]
     }
   ]
 }

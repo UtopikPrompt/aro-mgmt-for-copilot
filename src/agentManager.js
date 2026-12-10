@@ -78,6 +78,8 @@ const MODEL_POLICY_MODES = ["auto", "manual"];
 const DIFFICULTIES = ["easy", "standard", "complex"];
 const MODEL_PREFERENCES_KEY = "aro-mgmt.modelPreferences.v1";
 const MODEL_CAPABILITIES_KEY = "aro-mgmt.modelCapabilities.v1";
+const MODEL_CAPABILITY_RANKINGS_KEY = "aro-mgmt.modelCapabilityRankings.v1";
+const MODEL_CAPABILITY_RESEARCH_PROGRESS_KEY = "aro-mgmt.modelCapabilityResearchProgress.v1";
 const AGENT_CATALOG_KEY = "aro-mgmt.agentCatalog.v1";
 const AGENT_CATALOG_CLASSIFIER_MODEL_KEY = "aro-mgmt.agentCatalogClassifierModel";
 const AGENT_CATALOG_CLASSIFIER_PROMPT_KEY = "aro-mgmt.agentCatalogClassifierPrompt";
@@ -330,6 +332,19 @@ function claimExpiredQuarantineProbe(
   return true;
 }
 
+function hasExpiredQuarantineProbeClaim(
+  state,
+  model,
+  now = Date.now(),
+  inProcessClaims = inProcessAvailabilityProbeClaims,
+) {
+  const record = normalizeModelAvailabilityState(state)[
+    availabilityModelKey(model?.vendor, model?.id)
+  ];
+  if (!record || !record.quarantinedUntil || record.quarantinedUntil > now) return false;
+  return inProcessClaims.has(availabilityModelKey(record.vendor, record.id));
+}
+
 function defaultModelCapabilities(models = []) {
   const inventory = (Array.isArray(models) ? models : [])
     .filter((model) => typeof model?.vendor === "string" && model.vendor.trim());
@@ -457,6 +472,27 @@ function resolveModelPolicy(policy, target) {
   return { source: "none", difficulty, configured: false };
 }
 
+function resolveModelCandidatePool(policy, target, capabilities = []) {
+  const configured = resolveModelPolicy(policy, target);
+  if (configured.source !== "none") return configured;
+
+  const normalized = normalizeModelPolicy(policy);
+  const workspaceScope = target?.workspacePolicy ?? normalized.workspacePolicy;
+  const mode = normalizeModelPolicyMode(workspaceScope?.mode ?? normalized.mode);
+  const domain = typeof target?.domain === "string" ? target.domain : "";
+  if (mode !== "auto" || !domain) return configured;
+
+  const candidates = normalizeModelCapabilities(capabilities)
+    .filter((entry) => entry.domain === domain && entry.difficulty === configured.difficulty)
+    .map(({ id, vendor }) => ({ id, vendor }));
+  return {
+    source: candidates.length ? "capability" : "none",
+    difficulty: configured.difficulty,
+    candidates,
+    configured: false,
+  };
+}
+
 function effectiveDisabledModels(policy, workspacePolicy) {
   const global = normalizeModelPolicy(policy).disabledModels;
   const workspace = workspacePolicy ?? normalizeModelPolicy(policy).workspacePolicy;
@@ -495,6 +531,149 @@ function normalizeModelCapabilities(value) {
     normalized.push(capability);
   }
   return normalized;
+}
+
+function capabilityRankingKey(ranking) {
+  return `${ranking.vendor}/${ranking.id}|${ranking.domain}|${ranking.difficulty}`;
+}
+
+function normalizeModelCapabilityRankings(value) {
+  if (!Array.isArray(value)) return [];
+  const normalized = [];
+  const seen = new Set();
+  for (const entry of value) {
+    if (!entry || typeof entry !== "object"
+      || typeof entry.id !== "string" || !entry.id.trim()
+      || typeof entry.vendor !== "string" || !entry.vendor.trim()
+      || !MODEL_POLICY_DOMAINS.includes(entry.domain)
+      || !DIFFICULTIES.includes(entry.difficulty)
+      || typeof entry.benchmark !== "string" || !entry.benchmark.trim()
+      || typeof entry.version !== "string" || !entry.version.trim()
+      || typeof entry.metric !== "string" || !entry.metric.trim()
+      || typeof entry.scale !== "string" || !entry.scale.trim()
+      || !["higher", "lower"].includes(entry.direction)
+      || typeof entry.score !== "number" || !Number.isFinite(entry.score)
+      || typeof entry.evidence !== "string" || !entry.evidence.trim()
+      || !Array.isArray(entry.sources)) continue;
+    const ranking = {
+      id: entry.id.trim(),
+      vendor: entry.vendor.trim(),
+      domain: entry.domain,
+      difficulty: entry.difficulty,
+      benchmark: entry.benchmark.trim(),
+      version: entry.version.trim(),
+      metric: entry.metric.trim(),
+      scale: entry.scale.trim(),
+      direction: entry.direction,
+      score: entry.score,
+      evidence: entry.evidence.trim(),
+      sources: entry.sources
+        .filter((source) => source && typeof source.title === "string"
+          && typeof source.url === "string"
+          && ["official", "independent"].includes(source.type))
+        .map((source) => ({
+          title: source.title.trim(),
+          url: source.url,
+          type: source.type,
+        })),
+    };
+    if (ranking.sources.length < 2) continue;
+    const key = capabilityRankingKey(ranking);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    normalized.push(ranking);
+  }
+  return normalized;
+}
+
+function modelCapabilityResearchKey(entry) {
+  return `${entry.vendor}/${entry.id}|${entry.domain}|${entry.difficulty}`;
+}
+
+function normalizeModelCapabilityResearchProgress(value) {
+  if (!Array.isArray(value)) return [];
+  const normalized = [];
+  const seen = new Set();
+  for (const entry of value) {
+    if (!entry || typeof entry !== "object"
+      || typeof entry.id !== "string" || !entry.id.trim()
+      || typeof entry.vendor !== "string" || !entry.vendor.trim()
+      || !MODEL_POLICY_DOMAINS.includes(entry.domain)
+      || !DIFFICULTIES.includes(entry.difficulty)
+      || !["supported", "unsupported", "blocked"].includes(entry.status)
+      || typeof entry.evidence !== "string" || !entry.evidence.trim()
+      || entry.evidence.trim().length > 1000
+      || !Array.isArray(entry.sources)) continue;
+    const sources = entry.sources
+      .filter((source) => source && typeof source.title === "string"
+        && typeof source.url === "string"
+        && ["official", "independent"].includes(source.type))
+      .map((source) => ({
+        title: source.title.trim(),
+        url: source.url,
+        type: source.type,
+      }));
+    if (entry.status !== "blocked" && sources.length < 2) continue;
+    const progress = {
+      id: entry.id.trim(),
+      vendor: entry.vendor.trim(),
+      domain: entry.domain,
+      difficulty: entry.difficulty,
+      status: entry.status,
+      rankingReviewed: entry.rankingReviewed === true,
+      evidence: entry.evidence.trim(),
+      sources,
+    };
+    const key = modelCapabilityResearchKey(progress);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    normalized.push(progress);
+  }
+  return normalized;
+}
+
+function rankCandidatesByCapabilityBenchmark(candidates, rankings, domain, difficulty) {
+  const normalized = normalizeModelCapabilityRankings(rankings)
+    .filter((entry) => entry.domain === domain && entry.difficulty === difficulty);
+  const candidatesWithRanking = candidates.map((candidate, index) => {
+    const matches = normalized.filter((entry) =>
+      entry.vendor === candidate.vendor && entry.id === candidate.id,
+    );
+    return { candidate, index, ranking: matches.length === 1 ? matches[0] : null };
+  });
+  if (candidatesWithRanking.length < 2
+    || candidatesWithRanking.some((entry) => !entry.ranking)) {
+    return candidates;
+  }
+  const comparisonKey = (ranking) => [
+    ranking.benchmark,
+    ranking.version,
+    ranking.metric,
+    ranking.scale,
+    ranking.direction,
+  ].join("\u0000");
+  const comparison = comparisonKey(candidatesWithRanking[0].ranking);
+  if (candidatesWithRanking.some((entry) =>
+    comparisonKey(entry.ranking) !== comparison,
+  )) {
+    return candidates;
+  }
+  const direction = candidatesWithRanking[0].ranking.direction;
+  return candidatesWithRanking
+    .sort((left, right) => (
+      direction === "higher"
+        ? right.ranking.score - left.ranking.score
+        : left.ranking.score - right.ranking.score
+    ) || left.index - right.index)
+    .map(({ candidate, ranking }, index) => ({
+      ...candidate,
+      capabilityBenchmark: ranking.benchmark,
+      capabilityBenchmarkVersion: ranking.version,
+      capabilityBenchmarkMetric: ranking.metric,
+      capabilityBenchmarkScore: ranking.score,
+      capabilityBenchmarkScale: ranking.scale,
+      capabilityBenchmarkRank: index + 1,
+    }));
 }
 
 function validateModelCapability(capability, {
@@ -814,6 +993,7 @@ function adaptiveModelRecommendation({
   history = [],
   eligibleModels = [],
   capabilities = [],
+  capabilityRankings = [],
   preferences = [],
   domain = "",
   difficulty = "standard",
@@ -872,7 +1052,20 @@ function adaptiveModelRecommendation({
     .sort((left, right) => String(left.name ?? left.id).localeCompare(String(right.name ?? right.id))
       || left.vendor.localeCompare(right.vendor)
       || left.id.localeCompare(right.id));
+  const benchmarkOrder = rankCandidatesByCapabilityBenchmark(
+    defaultCandidates,
+    capabilityRankings,
+    domain,
+    difficulty,
+  );
+  const benchmarkCandidates = new Map(benchmarkOrder.map((candidate) => [
+    `${candidate.vendor}\u0000${candidate.id}`,
+    candidate,
+  ]));
   const learnedOrder = candidateStats
+    .map((candidate) => benchmarkCandidates.get(
+      `${candidate.vendor}\u0000${candidate.id}`,
+    ) ?? candidate)
     .filter((candidate) =>
       candidate.exactSamples >= 2
       || (difficulty !== "complex" && candidate.exactSamples >= 1),
@@ -894,10 +1087,10 @@ function adaptiveModelRecommendation({
     `${candidate.vendor}\u0000${candidate.id}`,
   ));
   const evidenceOrder = learnedOrder.length
-    ? [...learnedOrder, ...defaultCandidates.filter((candidate) =>
+    ? [...learnedOrder, ...benchmarkOrder.filter((candidate) =>
       !learnedIdentities.has(`${candidate.vendor}\u0000${candidate.id}`),
     )]
-    : defaultCandidates;
+    : benchmarkOrder;
   const candidates = rankCandidatesByPreference(
     evidenceOrder,
     preferences,
@@ -914,13 +1107,16 @@ function adaptiveModelRecommendation({
       ? "preference"
       : learnedIdentities.has(recommendationIdentity)
         ? "learned"
-        : "default";
+        : recommended?.capabilityBenchmarkRank
+          ? "benchmark"
+          : "default";
   return {
     recommended,
     mode: learnedOrder.length ? "learned" : recommended ? "capability" : "none",
     rankBasis,
     evidenceSource: rankBasis === "learned" ? recommended.evidenceSource
-      : recommended ? "declared-capability" : "none",
+        : rankBasis === "benchmark" ? "comparable-benchmark"
+          : recommended ? "declared-capability" : "none",
     exactSamples: recommended?.exactSamples ?? 0,
     pooledSamples: recommended?.pooledSamples ?? 0,
     score: rankBasis === "learned" ? recommended.score : null,
@@ -932,6 +1128,7 @@ function resolveAutoModelAssignment({
   history = [],
   eligibleModels = [],
   capabilities = [],
+  capabilityRankings = [],
   preferences = [],
   domain = "",
   difficulty = "standard",
@@ -946,6 +1143,7 @@ function resolveAutoModelAssignment({
     history,
     eligibleModels: candidates,
     capabilities,
+    capabilityRankings,
     preferences,
     domain,
     difficulty,
@@ -978,13 +1176,14 @@ function resolveEffectiveModelAssignment({
   target,
   history = [],
   capabilities = [],
+  capabilityRankings = [],
   preferences = [],
   eligibleModels: detectedModels = [],
   availabilityState = {},
   now = Date.now(),
 }) {
   const normalized = normalizeModelPolicy(policy);
-  const explicit = resolveModelPolicy(normalized, target);
+  const assignment = resolveModelCandidatePool(normalized, target, capabilities);
   const workspaceScope = target?.workspacePolicy ?? normalized.workspacePolicy;
   const disabledModels = effectiveDisabledModels(normalized, workspaceScope);
   const eligibleModels = resolveEffectiveEligibleModels({
@@ -992,8 +1191,8 @@ function resolveEffectiveModelAssignment({
     workspacePolicy: workspaceScope,
     detectedModels,
   });
-  if (explicit.source !== "none") {
-    const configuredCandidates = normalizeModelCandidateList(explicit.candidates ?? explicit);
+  if (assignment.source !== "none") {
+    const configuredCandidates = normalizeModelCandidateList(assignment.candidates ?? assignment);
     const candidatePool = configuredCandidates.filter((candidate) =>
       isModelEnabled(candidate, disabledModels)
       && eligibleModels.some((model) =>
@@ -1005,15 +1204,16 @@ function resolveEffectiveModelAssignment({
       history,
       eligibleModels: candidatePool,
       capabilities,
+      capabilityRankings,
       preferences,
       domain: typeof target?.domain === "string" ? target.domain : "",
-      difficulty: explicit.difficulty,
+      difficulty: assignment.difficulty,
     });
     const orderedCandidates = adaptive.candidates ?? [];
     if (!orderedCandidates.length) {
       return {
         source: "none",
-        difficulty: explicit.difficulty,
+        difficulty: assignment.difficulty,
         configured: false,
         eligible: false,
         candidates: [],
@@ -1021,10 +1221,10 @@ function resolveEffectiveModelAssignment({
       };
     }
     return {
-      ...explicit,
+      ...assignment,
       ...orderedCandidates[0],
-      source: explicit.source,
-      configured: true,
+      source: assignment.source,
+      configured: assignment.configured === true,
       eligible: true,
       candidates: orderedCandidates,
       rankBasis: adaptive.rankBasis,
@@ -1036,11 +1236,15 @@ function resolveEffectiveModelAssignment({
   }
   return {
     source: "none",
-    difficulty: explicit.difficulty,
+    difficulty: assignment.difficulty,
     configured: false,
     eligible: false,
     candidates: [],
-    reason: "No model candidates are configured for this task.",
+    reason: normalizeModelPolicy(
+      target?.workspacePolicy ?? normalized,
+    ).mode === "manual"
+      ? "No model candidates are configured for this task."
+      : "No models declare a capability for this task.",
   };
 }
 
@@ -1342,6 +1546,8 @@ module.exports = {
   AGENT_CATALOG_CLASSIFIER_PROMPT_KEY,
   AGENT_CATALOG_SHOW_ARO_KEY,
   MODEL_CAPABILITIES_KEY,
+  MODEL_CAPABILITY_RANKINGS_KEY,
+  MODEL_CAPABILITY_RESEARCH_PROGRESS_KEY,
   MODEL_AVAILABILITY_KEY,
   AVAILABILITY_FAILURE_WINDOW_MS,
   AVAILABILITY_QUARANTINE_MS,
@@ -1368,6 +1574,7 @@ module.exports = {
   applyAvailabilityObservation,
   isModelQuarantined,
   claimExpiredQuarantineProbe,
+  hasExpiredQuarantineProbeClaim,
   normalizeDisabledModels,
   isModelEnabled,
   groupModelsByProvider,
@@ -1376,6 +1583,8 @@ module.exports = {
   normalizeDifficultyMap,
   normalizeDomainAssignments,
   normalizeModelCapabilities,
+  normalizeModelCapabilityRankings,
+  normalizeModelCapabilityResearchProgress,
   defaultModelCapabilities,
   DEFAULT_MODEL_RECOMMENDATIONS,
   validateModelCapability,
@@ -1384,6 +1593,7 @@ module.exports = {
   setModelAssignment,
   updateModelCandidatePool,
   normalizeModelPolicy,
+  resolveModelCandidatePool,
   resolveModelPolicy,
   normalizeModelPolicyMode,
   normalizeModelPolicyModes,

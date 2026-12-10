@@ -1,105 +1,127 @@
-# Approved Execution Flow
+# Aro Execution Flow
 
-This document defines the Aro orchestration flow for implementation, diagnosis,
-review, architecture, infrastructure, documentation, Git, and research tasks.
+This document summarizes Aro's orchestration behavior for implementation,
+diagnosis, review, architecture, infrastructure, documentation, Git, and research
+requests. The operational source of truth is
+[`agents/Aro.agent.md`](../agents/Aro.agent.md).
+Detailed extension behavior and model-policy boundaries are documented in the
+[technical overview](technical-overview.md).
 
 ## Flow
 
 ```mermaid
 flowchart TD
-    A[User Request] --> B[Aro: Define Scope and Acceptance Criteria]
-    B --> C{Request Is Clear and Safe?}
-    C -->|No| D[NEEDS_INPUT or Reject]
-    C -->|Yes| E[Choose Specialist]
-    E --> F[Specialist: Produce Execution Proposal]
-    F --> G[AroJudge: Preflight Review]
-    G --> H{Verdict}
-    H -->|APPROVED| I{Authorization Required?}
-    H -->|NEEDS_REVISION| J[Bounded Plan Revision]
-    H -->|REJECTED| K[Stop and Explain]
-    H -->|NEEDS_INPUT| D
-    J --> F
-    I -->|Yes| L[Ask User for Approval]
-    I -->|No| M[Execute Within Approved Scope]
-    L --> N{Approved?}
-    N -->|No| D
-    N -->|Yes| M
-    M --> O[Specialist Executes Work]
-    O --> P[Collect Changes, Tests and Evidence]
-    P --> Q[AroJudge: Final Review]
-    Q --> R{Verdict}
-    R -->|APPROVED| S[Report Completed Result]
-    R -->|NEEDS_REVISION| T[One Bounded Correction]
-    R -->|REJECTED| K
-    R -->|NEEDS_INPUT| D
-    T --> O
+    Request["Receive request"] --> Scope["Define scope and acceptance criteria"]
+    Scope --> Classify["Classify task domain and difficulty"]
+    Classify --> Policy["Read model policy before worker dispatch"]
+    Policy --> Candidate{"Eligible model returned?"}
+    Candidate -->|Yes| Assign["Pass exact modelArgument as model parameter"]
+    Candidate -->|No eligible candidate| Selected["Use current VS Code Chat model"]
+    Candidate -->|Explicit assignment unavailable| StopPolicy["Stop and report policy reason"]
+    Assign --> Worker["Choose exposed worker and tell user"]
+    Selected --> Worker
+    Worker --> Type{"Request type?"}
+    Type -->|Easy read-only| Easy["Dispatch once"]
+    Type -->|Standard| Standard["Dispatch once"]
+    Type -->|Complex or mutating| Proposal["Get specialist proposal"]
+    Proposal --> Preflight["AroJudge preflight"]
+    Preflight --> PreflightOK{"Approved?"}
+    PreflightOK -->|No| Stop["Stop and report verdict"]
+    PreflightOK -->|Yes| Mutating{"Will work make changes?"}
+    Mutating -->|Yes| Approval["Ask user to approve exact scope"]
+    Approval --> UserApproved{"Approved?"}
+    UserApproved -->|No| Stop
+    UserApproved -->|Yes| Execute["Execute within approved scope"]
+    Mutating -->|No| Execute
+    Easy --> Result["Collect result and evidence"]
+    Standard --> Result
+    Execute --> Result
+    Result --> Review{"Final Judge review required?"}
+    Review -->|Yes| FinalReview["AroJudge final review"]
+    FinalReview --> FinalOK{"Approved?"}
+    FinalOK -->|No| Stop
+    FinalOK -->|Yes| Report["Report result and remaining gaps"]
+    Review -->|No| Complete{"Result complete?"}
+    Complete -->|Yes| Report
+    Complete -->|No| Stop
 ```
 
-## Gates
+The diagram is a high-level view. Before **each worker invocation**, including
+specialists and AroJudge, Aro classifies that scoped task's canonical domain and
+difficulty, reads the applicable policy, and passes the selected model as the
+top-level `model` parameter when a candidate is returned. For composite work,
+policy is resolved separately for each distinct domain and difficulty.
 
-### 1. Scope gate
+If the agent tool cannot accept the required `model` parameter, Aro must stop
+that dispatch rather than invoke the worker without the assignment. If policy
+returns no eligible model for an ordinary reason, Aro omits the parameter and
+uses the currently selected VS Code Chat model. An explicit assignment reported
+unavailable is terminal; Aro does not substitute another candidate.
 
-Aro translates the request into:
+## Request classes and review gates
 
-- a bounded worker and subtask,
-- in-scope files or resources,
-- measurable acceptance criteria,
-- explicit constraints,
-- and the smallest useful validation.
+- **Easy, read-only:** delegate once and report only if the result is complete.
+- **Standard:** delegate once. Use AroJudge for correctness-sensitive,
+  multi-source, or user-impacting results. Final review may be omitted only for
+  clearly lowest-risk read-only work.
+- **Complex:** use AroJudge for plan preflight and final review unless the user
+  explicitly authorizes bypassing a gate. Allow at most two bounded revisions.
+- **Mutating:** require plan preflight, explicit user approval of the exact
+  scope, specialist execution, and final review. Approval does not authorize
+  work outside that scope. Allow at most one bounded revision for standard
+  work; materially different retries require approval.
 
-Ambiguous requirements or missing authorization stop at `NEEDS_INPUT`.
+For complex or mutating work, the specialist first proposes a plan. AroJudge
+checks the proposal against the request, acceptance criteria, constraints,
+repository conventions, safety, and required authorization. A preflight
+approval permits proceeding to the next gate; it is not user approval to make
+changes.
 
-### 2. Preflight gate
+The final review compares the delivered result with both the original
+acceptance criteria and the approved plan, using actual changes, side effects,
+tests, and evidence—not the worker's description alone. A rejected result is
+not retried automatically. Missing information or authorization stops the flow
+until the specific gap is resolved.
 
-For complex or mutating work, the specialist provides an execution proposal.
-AroJudge evaluates that proposal before work starts.
+## Project assessments
 
-The preflight verdict must address:
+Project assessments use a separate evidence-first workflow. Aro does not
+inspect the workspace or draft findings itself:
 
-- scope correctness,
-- criterion coverage,
-- repository and platform conventions,
-- safety and side effects,
-- required authorization,
-- and observable evidence needed for final verification.
+1. Evidence specialist(s) collect source evidence within the authorized scope.
+2. The Project Assessment Expert analyzes the supplied evidence; it is not an
+   evidence collector.
+3. AroJudge reviews the assessment and its evidence package.
+4. Aro reports the assessment only after an `APPROVED` verdict.
 
-A preflight approval is not execution approval and does not cover a changed or
-expanded scope.
+Unavailable evidence, incomplete records, or any non-approved verdict is
+reported as a blocker or unresolved gap; Aro must not replace missing evidence
+with its own inspection or synthesis.
 
-### 3. User approval gate
+## Dispatch, execution, and reporting
 
-Mutating work requires explicit approval naming the worker and exact subtask.
-Approval covers only that scope. An adjustment to the proposal is not approval
-to execute.
+Before each worker call, Aro briefly identifies the exposed worker and bounded
+task. Aro selects workers only from agents exposed by the runtime; a catalog
+entry is management metadata, not proof of runtime exposure. If no suitable
+worker is available, Aro stops.
 
-Read-only work does not require this gate.
+Workers must remain within the approved scope and report actual changes,
+observable side effects, validation, and remaining gaps. Aro reports only
+results that were returned and distinguishes confirmed evidence from
+hypotheses. It records observed routing outcomes after worker or Judge
+outcomes; optional user feedback is collected only with explicit opt-in.
 
-### 4. Execution gate
+The model policy returns one highest-ranked candidate per lookup; Aro can query
+the next candidate by excluding previously attempted identities. After an
+explicit failed task-tool invocation, Aro may automatically try each remaining
+candidate for a verified side-effect-free agent: tool-free (`tools: []`) or
+read-only (only read/search tools, with instructions prohibiting execution,
+edits, and further delegation). For other agents, it may fall back only when a
+typed host failure proves that no tools ran. It must not retry after worker
+actions or on ambiguous errors, and it must not ask the user to approve another
+already-listed model.
 
-The specialist performs only the approved work and reports actual changes,
-observable side effects, tests, and remaining gaps.
-
-The specialist must not silently expand scope or change a materially different
-approach after approval.
-
-### 5. Final gate
-
-AroJudge evaluates the delivered result against:
-
-- the original acceptance criteria,
-- the preflight-approved plan,
-- actual repository changes,
-- test and validation evidence,
-- and relevant safety constraints.
-
-The final judgment must not rely on the worker's description alone.
-
-## Revision limits
-
-- Standard tasks: at most one bounded revision.
-- Complex tasks: at most two bounded revisions.
-- Rejected work: stop or escalate after confirmation; do not retry automatically.
-- Missing information: ask only for the fact or authorization that is missing.
-
-Mutating work requires explicit approval before the first edit and before a
-materially different retry.
+The model policy and requested `model` parameter do not prove which model the
+runtime resolved. Current Copilot task failure and hook events do not provide a
+verified pre-start classification or resolved model identity for agents with
+write or execution tools. Aro must not claim model resolution.

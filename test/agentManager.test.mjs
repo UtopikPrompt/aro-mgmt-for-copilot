@@ -62,6 +62,8 @@ const {
   MODEL_POLICY_KEY,
   MODEL_POLICY_MODE_KEY,
   MODEL_CAPABILITIES_KEY,
+  MODEL_CAPABILITY_RANKINGS_KEY,
+  MODEL_CAPABILITY_RESEARCH_PROGRESS_KEY,
   MODEL_AVAILABILITY_KEY,
   MODEL_PREFERENCES_KEY,
   AVAILABILITY_FAILURE_WINDOW_MS,
@@ -92,6 +94,7 @@ const {
   resolveAutoModelAssignment,
   resolveEffectiveModelAssignment,
   normalizeModelCapabilities,
+  normalizeModelCapabilityRankings,
   validateModelCapability,
   isCapabilityReferencedByMatrix,
   adaptiveModelRecommendation,
@@ -417,6 +420,49 @@ test("Model Settings timing distinguishes visible initial and populated renders 
     assert.ok(!productionHarness.settingsPanel.webview.html.includes("readinessStage"));
   } finally {
     await productionHarness.dispose();
+  }
+});
+
+test("demo model inventory is synthetic and restricted to development mode", async () => {
+  const privateModel = {
+    id: "private-model-id",
+    vendor: "private-vendor",
+    name: "private model name",
+  };
+  const previousDemoData = process.env.ARO_MGMT_DEMO_DATA;
+  process.env.ARO_MGMT_DEMO_DATA = "1";
+  try {
+    const developmentHarness = await openModelSettingsHarness({
+      developmentMode: true,
+      models: [privateModel],
+    });
+    try {
+      await developmentHarness.commands.get("aro-mgmt.openModelCapabilities")();
+      const html = developmentHarness.settingsPanel.webview.html;
+      assert.match(html, /DEMO DATA · synthetic models/);
+      assert.ok(html.includes("Aro Swift"));
+      assert.ok(html.includes("Aro Craft"));
+      assert.ok(!html.includes(privateModel.name));
+      assert.match(html, /id="save" disabled/);
+    } finally {
+      await developmentHarness.dispose();
+    }
+
+    const productionHarness = await openModelSettingsHarness({
+      models: [privateModel],
+    });
+    try {
+      await productionHarness.commands.get("aro-mgmt.openModelCapabilities")();
+      const html = productionHarness.settingsPanel.webview.html;
+      assert.ok(!html.includes("DEMO DATA"));
+      assert.ok(html.includes(privateModel.name));
+      assert.ok(!html.includes("Aro Swift"));
+    } finally {
+      await productionHarness.dispose();
+    }
+  } finally {
+    if (previousDemoData === undefined) delete process.env.ARO_MGMT_DEMO_DATA;
+    else process.env.ARO_MGMT_DEMO_DATA = previousDemoData;
   }
 });
 
@@ -885,6 +931,29 @@ test("all registered language-model tools return JSON text result envelopes", as
       difficulties: ["easy", "standard", "complex"],
       models: [],
       existingCapabilities: [],
+      existingRankings: [],
+      progress: {
+        total: 0,
+        completed: 0,
+        coverageCompleted: 0,
+        supported: 0,
+        unsupported: 0,
+        blocked: 0,
+        rankingsPending: 0,
+        unexamined: 0,
+        offset: 0,
+        limit: 100,
+        nextOffset: null,
+        complete: true,
+      },
+      researchRun: null,
+      coverageProgress: [],
+      inventory: {
+        totalModels: 0,
+        scopedModels: 0,
+        vendor: null,
+      },
+      tuples: [],
     });
   } finally {
     await harness.dispose();
@@ -1067,6 +1136,7 @@ test("researched model capabilities merge for detected models from any provider"
       { id: customEndpointModel.id, vendor: customEndpointModel.vendor, name: customEndpointModel.name },
     ]);
     assert.deepEqual(inventory.existingCapabilities, initial);
+    assert.deepEqual(inventory.existingRankings, []);
 
     const result = await invokeTool(harness, "aroApplyModelCapabilityResearch", {
       input: { proposals: [proposal, customEndpointProposal] },
@@ -1118,6 +1188,524 @@ test("researched model capabilities merge for detected models from any provider"
   }
 });
 
+test("benchmark assessments persist comparable scores and clear researched unranked tuples", async () => {
+  const models = [
+    { id: "model-a", vendor: "provider-a", name: "Model A" },
+    { id: "model-b", vendor: "provider-b", name: "Model B" },
+  ];
+  const capabilities = models.map((model) => ({
+    id: model.id,
+    vendor: model.vendor,
+    domain: "Code",
+    difficulty: "standard",
+  }));
+  const ranking = (score) => ({
+    benchmark: "Coding Tasks",
+    version: "2026.1",
+    metric: "pass@1",
+    scale: "0-100 percent",
+    direction: "higher",
+    score,
+    evidence: "Both exact model versions were measured on the same coding task benchmark.",
+    sources: [
+      {
+        title: "Official model benchmark report",
+        url: "https://provider-a.example.com/evals/coding",
+        type: "official",
+      },
+      {
+        title: "Independent benchmark results",
+        url: "https://benchmarks.example.org/coding",
+        type: "independent",
+      },
+    ],
+  });
+  const harness = await openModelSettingsHarness({
+    openSettings: false,
+    models,
+    globalEntries: [
+      [MODEL_CAPABILITIES_KEY, capabilities],
+      [MODEL_CAPABILITY_RANKINGS_KEY, [{
+        id: "model-a",
+        vendor: "provider-a",
+        domain: "Code",
+        difficulty: "standard",
+        ...ranking(40),
+      }]],
+    ],
+  });
+
+  try {
+    const assessments = await invokeTool(harness, "aroApplyModelCapabilityResearch", {
+      input: {
+        proposals: [],
+        rankingAssessments: [
+          {
+            id: "model-a",
+            vendor: "provider-a",
+            domain: "Code",
+            difficulty: "standard",
+            ranking: ranking(62),
+          },
+          {
+            id: "model-b",
+            vendor: "provider-b",
+            domain: "Code",
+            difficulty: "standard",
+            ranking: ranking(81),
+          },
+        ],
+      },
+    });
+    assert.equal(assessments.ranked.length, 2);
+    assert.deepEqual(
+      harness.globalValues.get(MODEL_CAPABILITY_RANKINGS_KEY)
+        .map(({ id, score }) => ({ id, score })),
+      [{ id: "model-a", score: 62 }, { id: "model-b", score: 81 }],
+    );
+
+    await invokeTool(harness, "aroApplyModelCapabilityResearch", {
+      input: {
+        proposals: [],
+        rankingAssessments: [{
+          id: "model-a",
+          vendor: "provider-a",
+          domain: "Code",
+          difficulty: "standard",
+          ranking: null,
+        }],
+      },
+    });
+    assert.deepEqual(
+      harness.globalValues.get(MODEL_CAPABILITY_RANKINGS_KEY).map((entry) => entry.id),
+      ["model-b"],
+    );
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("research context pages all tuples and resumes persisted coverage progress", async () => {
+  const models = Array.from({ length: 4 }, (_, index) => ({
+    id: `model-${index}`,
+    vendor: `provider-${index}`,
+    name: `Model ${index}`,
+  }));
+  const sources = [
+    {
+      title: "Official model documentation",
+      url: "https://provider.example.com/models",
+      type: "official",
+    },
+    {
+      title: "Independent task evaluation",
+      url: "https://evaluation.example.org/models",
+      type: "independent",
+    },
+  ];
+  const harness = await openModelSettingsHarness({
+    openSettings: false,
+    models,
+  });
+
+  try {
+    const firstPage = await invokeTool(harness, "aroGetModelCapabilityResearchContext", {
+      input: { offset: 0, limit: 100 },
+    });
+    assert.equal(firstPage.progress.total, 132);
+    assert.equal(firstPage.tuples.length, 100);
+    assert.equal(firstPage.progress.nextOffset, 100);
+
+    const blockedTuple = firstPage.tuples[0];
+    const supportedTuple = firstPage.tuples[1];
+    const proposal = {
+      id: supportedTuple.id,
+      vendor: supportedTuple.vendor,
+      domain: supportedTuple.domain,
+      difficulty: supportedTuple.difficulty,
+      evidence: "Fetched sources directly support this exact model for this task.",
+      sources,
+    };
+    await invokeTool(harness, "aroApplyModelCapabilityResearch", {
+      input: {
+        proposals: [proposal],
+        coverageAssessments: [
+          {
+            ...blockedTuple,
+            status: "blocked",
+            rankingReviewed: false,
+            evidence: "The public evidence source could not be reached in this run.",
+            sources: [],
+          },
+          {
+            ...supportedTuple,
+            status: "supported",
+            rankingReviewed: false,
+            evidence: proposal.evidence,
+            sources,
+          },
+        ],
+      },
+    });
+
+    const resumedPage = await invokeTool(
+      harness,
+      "aroGetModelCapabilityResearchContext",
+      { input: { offset: 0, limit: 100 } },
+    );
+    assert.equal(resumedPage.progress.completed, 0);
+    assert.equal(resumedPage.progress.coverageCompleted, 1);
+    assert.equal(resumedPage.progress.supported, 1);
+    assert.equal(resumedPage.progress.blocked, 1);
+    assert.equal(resumedPage.progress.rankingsPending, 1);
+    assert.equal(resumedPage.progress.unexamined, 131);
+    assert.equal(resumedPage.tuples[0].progress.status, "blocked");
+    assert.equal(resumedPage.tuples[1].progress.status, "supported");
+    assert.equal(
+      harness.globalValues.get(MODEL_CAPABILITY_RESEARCH_PROGRESS_KEY).length,
+      2,
+    );
+
+    await invokeTool(harness, "aroApplyModelCapabilityResearch", {
+      input: {
+        proposals: [],
+        rankingAssessments: [{
+          id: supportedTuple.id,
+          vendor: supportedTuple.vendor,
+          domain: supportedTuple.domain,
+          difficulty: supportedTuple.difficulty,
+          ranking: null,
+        }],
+        coverageAssessments: [{
+          ...supportedTuple,
+          status: "supported",
+          rankingReviewed: true,
+          evidence: proposal.evidence,
+          sources,
+        }],
+      },
+    });
+    const finishedPage = await invokeTool(
+      harness,
+      "aroGetModelCapabilityResearchContext",
+      { input: { offset: 0, limit: 100 } },
+    );
+    assert.equal(finishedPage.progress.completed, 1);
+    assert.equal(finishedPage.progress.rankingsPending, 0);
+
+    const lastPage = await invokeTool(
+      harness,
+      "aroGetModelCapabilityResearchContext",
+      { input: { offset: finishedPage.progress.nextOffset, limit: 100 } },
+    );
+    assert.equal(lastPage.tuples.length, 32);
+    assert.equal(lastPage.progress.nextOffset, null);
+    assert.equal(lastPage.progress.complete, false);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("resuming a research batch skips tuples already persisted as complete", async () => {
+  const completedTuple = {
+    id: "model-a",
+    vendor: "provider-a",
+    domain: "General",
+    difficulty: "easy",
+  };
+  const unfinishedTuple = {
+    ...completedTuple,
+    domain: "Code",
+  };
+  const run = {
+    id: "run-a",
+    status: "cancelled",
+    vendor: null,
+    providerName: "All providers",
+    nextBatchNumber: 2,
+    exhaustedKeys: [],
+    activeBatch: {
+      id: "batch-a",
+      number: 1,
+      attempt: 2,
+      tuples: [completedTuple, unfinishedTuple],
+    },
+  };
+  const harness = await openModelSettingsHarness({
+    openSettings: false,
+    models: [{ id: "model-a", vendor: "provider-a", name: "Model A" }],
+    globalEntries: [
+      ["aro-mgmt.modelCapabilityResearchRun.v1", run],
+      ["aro-mgmt.modelCapabilityResearchProgress.v1", [{
+        ...completedTuple,
+        status: "unsupported",
+        rankingReviewed: false,
+        evidence: "Completed research for this exact tuple.",
+        sources: [
+          { title: "Official documentation", url: "https://provider.example.com/model", type: "official" },
+          { title: "Independent evaluation", url: "https://evaluation.example.org/model", type: "independent" },
+        ],
+      }]],
+    ],
+  });
+  try {
+    await harness.commands.get("aro-mgmt.resumeModelCapabilityResearch")();
+    const resumedRun = harness.globalValues.get("aro-mgmt.modelCapabilityResearchRun.v1");
+    assert.deepEqual(resumedRun.activeBatch.tuples, [unfinishedTuple]);
+    assert.equal(resumedRun.activeBatch.attempt, 1);
+    assert.notEqual(resumedRun.activeBatch.id, run.activeBatch.id);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("Model Capability Researcher automatically chains bounded batches to completion", async () => {
+  const commandCalls = [];
+  const harness = await openModelSettingsHarness({
+    openSettings: false,
+    models: [{ id: "model-a", vendor: "provider-a", name: "Model A" }],
+    executeCommand: async (...args) => commandCalls.push(args),
+  });
+  const sources = [
+    {
+      title: "Official model documentation",
+      url: "https://provider.example.com/models",
+      type: "official",
+    },
+    {
+      title: "Independent task evaluation",
+      url: "https://evaluation.example.org/models",
+      type: "independent",
+    },
+  ];
+  try {
+    await harness.commands.get("aro-mgmt.researchModelCapabilities")();
+    let run = harness.globalValues.get("aro-mgmt.modelCapabilityResearchRun.v1");
+    assert.equal(run.status, "running");
+    assert.equal(run.activeBatch.tuples.length, 10);
+    const firstBatchTuples = run.activeBatch.tuples;
+    await harness.commands.get("aro-mgmt.stopModelCapabilityResearch")();
+    assert.equal(
+      harness.globalValues.get("aro-mgmt.modelCapabilityResearchRun.v1").status,
+      "cancelled",
+    );
+    await harness.commands.get("aro-mgmt.resumeModelCapabilityResearch")();
+    run = harness.globalValues.get("aro-mgmt.modelCapabilityResearchRun.v1");
+    assert.equal(run.status, "running");
+    assert.deepEqual(run.activeBatch.tuples, firstBatchTuples);
+    let batchCount = 0;
+    while (run.status === "running") {
+      batchCount += 1;
+      const currentBatch = run.activeBatch;
+      await invokeTool(harness, "aroApplyModelCapabilityResearch", {
+        input: {
+          researchBatchId: currentBatch.id,
+          proposals: [],
+          coverageAssessments: currentBatch.tuples.map((tuple) => ({
+            ...tuple,
+            status: "unsupported",
+            rankingReviewed: false,
+            evidence: "Fetched sources were reviewed for this exact task and do not support suitability.",
+            sources,
+          })),
+        },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+      run = harness.globalValues.get("aro-mgmt.modelCapabilityResearchRun.v1");
+    }
+
+    assert.equal(run.status, "completed");
+    assert.equal(batchCount, 4);
+    assert.equal(
+      commandCalls.filter(([command]) => command === "workbench.action.chat.open").length,
+      5,
+    );
+    const finalContext = await invokeTool(
+      harness,
+      "aroGetModelCapabilityResearchContext",
+      { input: { offset: 0, limit: 100 } },
+    );
+    assert.equal(finalContext.progress.completed, 33);
+    assert.equal(finalContext.progress.unexamined, 0);
+    assert.equal(finalContext.progress.complete, true);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("Model Capability Researcher scopes a complete run to the provider button clicked", async () => {
+  const commandCalls = [];
+  const models = [
+    { id: "codestral-2508", vendor: "customendpoint", name: "Codestral 2508" },
+    { id: "other-model", vendor: "provider-b", name: "Other Model" },
+  ];
+  const harness = await openModelSettingsHarness({
+    models,
+    globalEntries: [[
+      "aro-mgmt.providerDisplayNames.v1",
+      { customendpoint: "Mistral DC" },
+    ]],
+    executeCommand: async (...args) => commandCalls.push(args),
+  });
+  const sources = [
+    {
+      title: "Official model documentation",
+      url: "https://provider.example.com/models",
+      type: "official",
+    },
+    {
+      title: "Independent task evaluation",
+      url: "https://evaluation.example.org/models",
+      type: "independent",
+    },
+  ];
+  try {
+    await harness.commands.get("aro-mgmt.openModelCapabilities")();
+    assert.match(
+      harness.settingsPanel.webview.html,
+      /data-research-provider="customendpoint"[^>]*>Research<\/button>/,
+    );
+    await harness.settingsPanel.webview.receiveMessage({
+      type: "researchProviderCapabilities",
+      provider: "customendpoint",
+    });
+    assert.ok(commandCalls.some(([command, options]) =>
+      command === "aro-mgmt.researchModelCapabilities"
+        && options.vendor === "customendpoint",
+    ));
+    await harness.commands.get("aro-mgmt.researchModelCapabilities")({
+      vendor: "customendpoint",
+    });
+    let run = harness.globalValues.get("aro-mgmt.modelCapabilityResearchRun.v1");
+    assert.equal(run.vendor, "customendpoint");
+    assert.equal(run.providerName, "Mistral DC");
+    assert.ok(run.activeBatch.tuples.every((tuple) => tuple.vendor === "customendpoint"));
+    const firstChat = commandCalls.find(([command]) =>
+      command === "workbench.action.chat.open",
+    )?.[1];
+    assert.match(firstChat.query, /Provider scope: Mistral DC \(vendor ID customendpoint\)/);
+    assert.match(firstChat.query, /"vendor":"customendpoint"/);
+
+    await assert.rejects(
+      invokeTool(harness, "aroApplyModelCapabilityResearch", {
+        input: {
+          researchBatchId: run.activeBatch.id,
+          proposals: [],
+          coverageAssessments: [{
+            id: "other-model",
+            vendor: "provider-b",
+            domain: "General",
+            difficulty: "easy",
+            status: "unsupported",
+            rankingReviewed: false,
+            evidence: "This tuple is outside the selected provider's research scope.",
+            sources,
+          }],
+        },
+      }),
+      /limited to tuples in the active batch/,
+    );
+
+    let batchCount = 0;
+    while (run.status === "running") {
+      batchCount += 1;
+      const currentBatch = run.activeBatch;
+      assert.ok(currentBatch.tuples.every((tuple) => tuple.vendor === "customendpoint"));
+      await invokeTool(harness, "aroApplyModelCapabilityResearch", {
+        input: {
+          researchBatchId: currentBatch.id,
+          proposals: [],
+          coverageAssessments: currentBatch.tuples.map((tuple) => ({
+            ...tuple,
+            status: "unsupported",
+            rankingReviewed: false,
+            evidence: "Fetched sources were reviewed for this exact task and do not support suitability.",
+            sources,
+          })),
+        },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+      run = harness.globalValues.get("aro-mgmt.modelCapabilityResearchRun.v1");
+    }
+
+    assert.equal(run.status, "completed");
+    assert.equal(batchCount, 4);
+    const providerContext = await invokeTool(
+      harness,
+      "aroGetModelCapabilityResearchContext",
+      { input: { offset: 0, limit: 100, vendor: "customendpoint" } },
+    );
+    assert.equal(providerContext.inventory.totalModels, 2);
+    assert.equal(providerContext.inventory.scopedModels, 1);
+    assert.equal(providerContext.progress.total, 33);
+    assert.equal(providerContext.progress.completed, 33);
+    assert.equal(providerContext.progress.complete, true);
+    assert.ok(providerContext.tuples.every((tuple) => tuple.vendor === "customendpoint"));
+
+    const fullContext = await invokeTool(
+      harness,
+      "aroGetModelCapabilityResearchContext",
+      { input: { offset: 0, limit: 100 } },
+    );
+    assert.equal(fullContext.progress.total, 66);
+    assert.equal(fullContext.progress.completed, 33);
+    assert.equal(fullContext.progress.complete, false);
+    assert.equal(
+      harness.globalValues.get(MODEL_CAPABILITY_RESEARCH_PROGRESS_KEY)
+        .some((tuple) => tuple.vendor === "provider-b"),
+      false,
+    );
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("starting another research scope offers safe resume or replacement", async () => {
+  let quickPickItems = [];
+  const harness = await openModelSettingsHarness({
+    openSettings: false,
+    models: [
+      { id: "model-a", vendor: "provider-a", name: "Model A" },
+      { id: "model-b", vendor: "provider-b", name: "Model B" },
+    ],
+    quickPick: async (items) => {
+      quickPickItems = items;
+      return items.find((item) => item.action === "replace");
+    },
+  });
+  try {
+    await harness.commands.get("aro-mgmt.researchModelCapabilities")({
+      vendor: "provider-a",
+    });
+    const previousRun = harness.globalValues.get("aro-mgmt.modelCapabilityResearchRun.v1");
+    assert.equal(previousRun.vendor, "provider-a");
+
+    await harness.commands.get("aro-mgmt.researchModelCapabilities")();
+    const replacedRun = harness.globalValues.get("aro-mgmt.modelCapabilityResearchRun.v1");
+    assert.equal(replacedRun.vendor, null);
+    assert.notEqual(replacedRun.id, previousRun.id);
+    assert.ok(quickPickItems.some((item) =>
+      item.action === "resume" && item.label.includes("provider-a"),
+    ));
+    assert.ok(quickPickItems.some((item) =>
+      item.action === "replace" && item.label.includes("All providers"),
+    ));
+
+    await assert.rejects(
+      invokeTool(harness, "aroApplyModelCapabilityResearch", {
+        input: {
+          researchBatchId: previousRun.activeBatch.id,
+          proposals: [{}],
+          coverageAssessments: [],
+        },
+      }),
+      /requires the researchBatchId for its active batch/,
+    );
+  } finally {
+    await harness.dispose();
+  }
+});
+
 test("researched model capability batches reject unsupported evidence without partial writes", async () => {
   const model = { id: "model-a", vendor: "provider-a", name: "Model A" };
   const existing = [{
@@ -1157,7 +1745,7 @@ test("researched model capability batches reject unsupported evidence without pa
   try {
     await assert.rejects(invokeTool(harness, "aroApplyModelCapabilityResearch", {
       input: { proposals: [validProposal, invalidProposal] },
-    }), /No capabilities were changed/);
+    }), /No capability, benchmark, or coverage data were changed/);
     assert.deepEqual(harness.globalValues.get(MODEL_CAPABILITIES_KEY), existing);
 
     await assert.rejects(invokeTool(harness, "aroApplyModelCapabilityResearch", {
@@ -1169,8 +1757,29 @@ test("researched model capability batches reject unsupported evidence without pa
             { ...validProposal.sources[1], url: "http://benchmark.example.org/results/model-a" },
           ],
         }],
+        coverageAssessments: [{
+          id: "model-a",
+          vendor: "provider-a",
+          domain: "Code",
+          difficulty: "standard",
+          status: "supported",
+          rankingReviewed: true,
+          evidence: "Both exact model versions were measured on the same coding task benchmark.",
+          sources: [
+            {
+              title: "Official model benchmark report",
+              url: "https://provider-a.example.com/evals/coding",
+              type: "official",
+            },
+            {
+              title: "Independent benchmark results",
+              url: "https://benchmarks.example.org/coding",
+              type: "independent",
+            },
+          ],
+        }],
       },
-    }), /official and independent evidence/);
+    }), /official and independent HTTPS sources/);
     assert.deepEqual(harness.globalValues.get(MODEL_CAPABILITIES_KEY), existing);
   } finally {
     await harness.dispose();
@@ -2186,11 +2795,11 @@ test("Model Capabilities exposes a button that starts the research agent in Chat
     await harness.commands.get("aro-mgmt.openModelCapabilities")();
     assert.match(
       harness.settingsPanel.webview.html,
-      /id="research-model-capabilities"[^>]*>[\s\S]*?<\/span>Capabilities<\/button>/,
+      /id="research-model-capabilities"[^>]*>[\s\S]*?<\/span>Research all<\/button>/,
     );
     assert.match(
       harness.settingsPanel.webview.html,
-      /currently selected VS Code Chat model \(not a per-agent model setting\)[\s\S]*?Searches only undeclared combinations and fills missing declarations in Global Model Capabilities/,
+      /currently selected VS Code Chat model \(not a per-agent model setting\)[\s\S]*?Automatically chains bounded batches for the selected scope/,
     );
     assert.match(
       harness.settingsPanel.webview.html,
@@ -2209,18 +2818,33 @@ test("Model Capabilities exposes a button that starts the research agent in Chat
       command === "aro-mgmt.researchModelCapabilities",
     ), "the Model Capabilities UI should reach the shared research command");
     await harness.commands.get("aro-mgmt.researchModelCapabilities")();
+    assert.equal(
+      harness.globalValues.get("aro-mgmt.modelCapabilityResearchRun.v1").vendor,
+      null,
+      "Research all starts the all-provider run without a provider picker",
+    );
 
     const chatCall = commandCalls.find(([command]) =>
       command === "workbench.action.chat.open",
     );
     assert.ok(chatCall, "the command should open Chat");
+    const newChatCall = commandCalls.find(([command]) =>
+      command === "workbench.action.chat.newChat",
+    );
+    assert.ok(newChatCall, "the command should start a fresh chat");
+    assert.ok(
+      commandCalls.indexOf(newChatCall) < commandCalls.indexOf(chatCall),
+      "the command should start a fresh chat before opening the researcher",
+    );
     assert.equal(chatCall[1].mode, "Model Capability Researcher");
-    assert.match(chatCall[1].query, /^Fill missing Global Model Capabilities declarations only\./);
+    assert.match(chatCall[1].query, /^Research only this bounded batch of exact model capability tuples/);
     assert.doesNotMatch(chatCall[1].query, /@Model Capability Researcher/);
-    assert.match(chatCall[1].query, /skip every already-declared model\/vendor\/domain\/difficulty combination before researching/);
-    assert.match(chatCall[1].query, /If none exist, report that without searching or applying/);
-    assert.match(chatCall[1].query, /fetched official and independent public sources/);
+    assert.match(chatCall[1].query, /Batch ID:/);
+    assert.match(chatCall[1].query, /controller starts the next fresh chat/);
+    assert.match(chatCall[1].query, /provider-a\/model-a \| General \| easy/);
     assert.equal(chatCall[1].isPartialQuery, false);
+    assert.ok(harness.commands.has("aro-mgmt.resumeModelCapabilityResearch"));
+    assert.ok(harness.commands.has("aro-mgmt.stopModelCapabilityResearch"));
     assert.ok(commandCalls.some(([command]) =>
       command === "aro-mgmt.openModelCapabilityResearcherSettings",
     ));
@@ -2232,16 +2856,19 @@ test("Model Capabilities exposes a button that starts the research agent in Chat
 test("Model Capability Researcher settings persist prompt scope and reuse the Chat agent", async () => {
   const promptKey = "aro-mgmt.modelCapabilityResearchPrompt.v1";
   const defaultPrompt = [
-    "Fill missing Global Model Capabilities declarations only.",
-    "First read the exact inventory and existing declarations. Skip every already-declared model/vendor/domain/difficulty combination before researching.",
-    "Research only undeclared combinations for detected models; if none exist, report that and do not search or apply.",
-    "Add only exact model/domain/difficulty capabilities supported by fetched public evidence.",
-    "Compare models only where the sources support a fair comparison.",
+    "Use reputable model and benchmark registries as discovery sources, then verify exact model versions and task relevance against fetched official and independent public sources.",
+    "Treat easy, standard, and complex as task-complexity labels, not model size or provider marketing; do not infer them from an overall leaderboard rank.",
+    "Add only positive capability declarations supported by fetched official and independent public sources for the exact model and task; never remove existing declarations.",
+    "Record benchmark scores only when the exact models were tested on the same benchmark version, task, metric, scale, and scoring direction.",
+    "Process only the exact tuple batch provided by the research controller, persist every examined tuple, and do not claim completion until progress.complete is true.",
+    "Mark blocked tuples resumable, never call an unsearched tuple unsupported, and report completed/blocked/unexamined counts.",
+    "Routing uses comparable benchmark order only as a default; verified routing outcomes and user preferences take precedence, and incomparable results stay tied.",
   ].join("\n");
   const customPrompt = "Focus on Code and AI models; compare only current versions.";
   const commandCalls = [];
   const harness = await openModelSettingsHarness({
     openSettings: false,
+    models: [{ id: "model-a", vendor: "provider-a", name: "Model A" }],
     executeCommand: async (...args) => commandCalls.push(args),
     globalEntries: [[promptKey, customPrompt]],
   });
@@ -2254,9 +2881,9 @@ test("Model Capability Researcher settings persist prompt scope and reuse the Ch
     assert.match(settingsPanel.webview.html, /Model Capability Researcher Settings/);
     assert.match(settingsPanel.webview.html, /currently selected VS Code Chat model/);
     assert.match(settingsPanel.webview.html, /not a per-agent model setting/);
-    assert.match(settingsPanel.webview.html, /Additional research scope \(missing declarations only\)/);
-    assert.match(settingsPanel.webview.html, /Research missing declarations/);
-    assert.match(settingsPanel.webview.html, /Existing declarations are skipped and never changed/);
+    assert.match(settingsPanel.webview.html, /Additional research instructions \(applies to any run\)/);
+    assert.match(settingsPanel.webview.html, /Research all capabilities/);
+    assert.match(settingsPanel.webview.html, /Existing declarations are rechecked but never removed or overwritten/);
     assert.ok(harness.commands.has("aro-mgmt.openModelCapabilityResearcherSettings"));
 
     await settingsPanel.webview.receiveMessage({
@@ -2280,22 +2907,21 @@ test("Model Capability Researcher settings persist prompt scope and reuse the Ch
     );
     assert.ok(chatCall);
     assert.equal(chatCall[1].mode, "Model Capability Researcher");
-    assert.match(chatCall[1].query, /^Fill missing Global Model Capabilities declarations only\./);
+    assert.match(chatCall[1].query, /^Research only this bounded batch of exact model capability tuples/);
     assert.doesNotMatch(chatCall[1].query, /@Model Capability Researcher/);
-    assert.match(chatCall[1].query, /skip every already-declared model\/vendor\/domain\/difficulty combination before researching/);
-    assert.match(chatCall[1].query, /Additional research instructions \(scope only\):/);
+    assert.match(chatCall[1].query, /Additional research scope:/);
     assert.ok(chatCall[1].query.includes(customPrompt));
     assert.equal(chatCall[1].isPartialQuery, false);
 
     await settingsPanel.webview.receiveMessage({ type: "resetPrompt" });
     assert.equal(harness.globalValues.get(promptKey), defaultPrompt);
-    assert.match(settingsPanel.webview.html, /Fill missing Global Model Capabilities declarations only/);
+    assert.match(settingsPanel.webview.html, /Use reputable model and benchmark registries/);
   } finally {
     await harness.dispose();
   }
 });
 
-test("Model Capabilities shows provider model tables while preserving provider controls", async () => {
+test("Model Capabilities folds provider model tables by default while preserving provider controls", async () => {
   const models = [
     { id: "model-a", vendor: "provider-a", name: "Model A" },
     { id: "model-a2", vendor: "provider-a", name: "Model A2" },
@@ -2306,11 +2932,11 @@ test("Model Capabilities shows provider model tables while preserving provider c
     await harness.commands.get("aro-mgmt.openModelCapabilities")();
     const html = harness.settingsPanel.webview.html;
     const groups = [...html.matchAll(
-      /<fieldset class="provider-group capability-provider"><legend>([\s\S]*?)<\/legend><div class="capability-model-list" id="([^"]+)">/g,
+      /<fieldset class="provider-group capability-provider"><legend>([\s\S]*?)<\/legend><div class="capability-model-list" id="([^"]+)" hidden>/g,
     )];
-    assert.equal(groups.length, 2, "each provider has its own visible model table");
-    assert.match(html, /data-provider-disclosure="provider-a" aria-expanded="true"/);
-    assert.match(html, /data-provider-disclosure="provider-b" aria-expanded="true"/);
+    assert.equal(groups.length, 2, "each provider has its own initially folded model table");
+    assert.match(html, /data-provider-disclosure="provider-a" aria-expanded="false"/);
+    assert.match(html, /data-provider-disclosure="provider-b" aria-expanded="false"/);
     assert.match(html, /aria-controls="capability-models-0"/);
     assert.match(html, /aria-controls="capability-models-1"/);
 
@@ -3305,12 +3931,79 @@ test("custom endpoint models are routable to agents like other vendors", () => {
   assert.notEqual(resolved.explicitAssignmentUnavailable, true);
 });
 
+test("custom endpoint policy uses its Capabilities provider name as the model group", async () => {
+  const model = { id: "codestral-2508", vendor: "customendpoint", name: "Codestral 2508" };
+  const harness = await openModelSettingsHarness({
+    globalEntries: [
+      [MODEL_POLICY_KEY, { domains: { Code: { easy: model } } }],
+      [MODEL_CAPABILITIES_KEY, [
+        { id: model.id, vendor: model.vendor, domain: "Code", difficulty: "easy" },
+      ]],
+      ["aro-mgmt.providerDisplayNames.v1", { customendpoint: "Mistral DC" }],
+    ],
+    models: [model],
+  });
 
-test("an empty candidate pool does not auto-populate from declared capabilities", async () => {
+  try {
+    const policy = await invokeTool(harness, "aroGetModelPolicy", {
+      input: { domain: "Code", difficulty: "easy" },
+    });
+    assert.equal(policy.eligible, true);
+    assert.equal(policy.modelArgument, "customendpoint/Mistral DC/codestral-2508");
+    assert.equal(policy.candidates[0].modelArgument, policy.modelArgument);
+    assert.notEqual(policy.explicitAssignmentUnavailable, true);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("custom endpoint policy uses the default provider name when no alias is set", async () => {
+  const model = { id: "codestral-2508", vendor: "customendpoint", name: "Codestral 2508" };
+  const harness = await openModelSettingsHarness({
+    globalEntries: [
+      [MODEL_POLICY_KEY, { domains: { Code: { easy: model } } }],
+      [MODEL_CAPABILITIES_KEY, [
+        { id: model.id, vendor: model.vendor, domain: "Code", difficulty: "easy" },
+      ]],
+    ],
+    models: [model],
+  });
+
+  try {
+    const policy = await invokeTool(harness, "aroGetModelPolicy", {
+      input: { domain: "Code", difficulty: "easy" },
+    });
+    assert.equal(policy.eligible, true);
+    assert.equal(policy.modelArgument, "customendpoint/Custom Endpoint/codestral-2508");
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("customendpoint provider name is editable while other provider names are display-only", async () => {
+  const harness = await openModelSettingsHarness({
+    models: [
+      { id: "codestral-2508", vendor: "customendpoint", name: "Codestral 2508" },
+      { id: "gpt-5", vendor: "copilot", name: "GPT-5" },
+    ],
+  });
+  try {
+    await harness.commands.get("aro-mgmt.openModelCapabilities")();
+    const html = harness.settingsPanel.webview.html;
+    assert.match(html, /data-provider-display-name-edit="customendpoint"/);
+    assert.doesNotMatch(html, /data-provider-display-name-edit="copilot"/);
+    assert.equal((html.match(/data-provider-display-name-edit=/g) ?? []).length, 1);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+
+test("Auto derives an unconfigured candidate pool from declared capabilities", async () => {
   const model = {
-    id: "codestral-2508",
-    vendor: "customendpoint",
-    name: "Codestral 2508",
+    id: "gpt-small",
+    vendor: "copilot",
+    name: "GPT Small",
   };
   const capabilities = [
     { id: model.id, vendor: model.vendor, domain: "Code", difficulty: "standard" },
@@ -3324,18 +4017,42 @@ test("an empty candidate pool does not auto-populate from declared capabilities"
     const automatic = await invokeTool(harness, "aroGetModelPolicy", {
       input: { domain: "Code", difficulty: "standard" },
     });
-    assert.equal(automatic.configured, false);
-    assert.equal(automatic.eligible, false);
+    assert.equal(automatic.configured, true);
+    assert.equal(automatic.eligible, true);
     assert.notEqual(automatic.explicitAssignmentUnavailable, true);
-    assert.equal(automatic.modelArgument, undefined);
-    assert.match(automatic.reason, /No model candidates are configured/);
+    assert.equal(automatic.modelArgument, model.id);
+    assert.deepEqual(automatic.candidates.map((candidate) => candidate.id), [model.id]);
     assert.deepEqual(harness.globalValues.get(MODEL_CAPABILITIES_KEY), capabilities);
   } finally {
     await harness.dispose();
   }
 });
 
-test("Auto returns ordered eligible alternatives without inventing undeclared or unavailable candidates", async () => {
+test("an explicitly empty pool remains empty instead of deriving from capabilities", async () => {
+  const model = { id: "gpt-small", vendor: "copilot", name: "GPT Small" };
+  const harness = await openModelSettingsHarness({
+    globalEntries: [
+      [MODEL_POLICY_KEY, { domains: { Code: { standard: [] } } }],
+      [MODEL_CAPABILITIES_KEY, [
+        { id: model.id, vendor: model.vendor, domain: "Code", difficulty: "standard" },
+      ]],
+    ],
+    models: [model],
+  });
+
+  try {
+    const policy = await invokeTool(harness, "aroGetModelPolicy", {
+      input: { domain: "Code", difficulty: "standard" },
+    });
+    assert.equal(policy.eligible, false);
+    assert.equal(policy.modelArgument, undefined);
+    assert.deepEqual(policy.candidates, []);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("Auto returns one ranked candidate at a time without inventing ineligible models", async () => {
   const alpha = { id: "alpha", vendor: "vendor-a", name: "Alpha" };
   const beta = { id: "beta", vendor: "vendor-b", name: "Beta" };
   const disabled = { id: "disabled", vendor: "vendor-c", name: "Disabled" };
@@ -3364,18 +4081,56 @@ test("Auto returns ordered eligible alternatives without inventing undeclared or
     assert.equal(policy.modelId, alpha.id, "existing name-based Auto ranking remains first");
     assert.deepEqual(policy.candidates.map(({ vendor, id }) => ({ vendor, id })), [
       { vendor: alpha.vendor, id: alpha.id },
-      { vendor: beta.vendor, id: beta.id },
-      { vendor: endpoint.vendor, id: endpoint.id },
     ]);
-    assert.ok(policy.candidates.every((candidate) => candidate.eligible === true));
-    assert.equal(policy.candidates.some((candidate) => candidate.id === disabled.id), false);
-    assert.equal(policy.candidates.some((candidate) => candidate.id === undeclared.id), false);
-    assert.equal(policy.candidates.some((candidate) => candidate.id === endpoint.id), true);
-    assert.deepEqual(policy.candidates.map((candidate) => candidate.modelArgument), [
-      `${alpha.vendor}/${alpha.id}`,
-      `${beta.vendor}/${beta.id}`,
-      `${endpoint.vendor}/${endpoint.id}`,
-    ]);
+    assert.equal(policy.candidates[0].eligible, true);
+    assert.equal(policy.moreCandidatesAvailable, true);
+
+    const next = await invokeTool(harness, "aroGetModelPolicy", {
+      input: {
+        domain: "Code",
+        difficulty: "standard",
+        excludeModels: [{ vendor: alpha.vendor, id: alpha.id }],
+      },
+    });
+    assert.equal(next.modelId, beta.id);
+    assert.deepEqual(next.candidates.map((candidate) => candidate.id), [beta.id]);
+    assert.equal(next.moreCandidatesAvailable, true);
+
+    const last = await invokeTool(harness, "aroGetModelPolicy", {
+      input: {
+        domain: "Code",
+        difficulty: "standard",
+        excludeModels: [
+          { vendor: alpha.vendor, id: alpha.id },
+          { vendor: beta.vendor, id: beta.id },
+        ],
+      },
+    });
+    assert.equal(last.modelId, endpoint.id);
+    assert.equal(last.moreCandidatesAvailable, false);
+
+    const exhausted = await invokeTool(harness, "aroGetModelPolicy", {
+      input: {
+        domain: "Code",
+        difficulty: "standard",
+        excludeModels: [
+          { vendor: alpha.vendor, id: alpha.id },
+          { vendor: beta.vendor, id: beta.id },
+          { vendor: endpoint.vendor, id: endpoint.id },
+        ],
+      },
+    });
+    assert.equal(exhausted.eligible, false);
+    assert.deepEqual(exhausted.candidates, []);
+    assert.equal(exhausted.moreCandidatesAvailable, false);
+
+    await assert.rejects(invokeTool(harness, "aroGetModelPolicy", {
+      input: {
+        domain: "Code",
+        difficulty: "standard",
+        excludeModels: [{ vendor: "", id: alpha.id }],
+      },
+    }), /excludeModels must contain at most 100 exact vendor\/id pairs/);
   } finally {
     await harness.dispose();
   }
@@ -3442,9 +4197,13 @@ test("typed synthetic availability tool persists workspace quarantine and policy
       {},
     );
     const recovered = await invokeTool(harness, "aroGetModelPolicy", {
-      input: { domain: "Code", difficulty: "standard" },
+      input: {
+        domain: "Code",
+        difficulty: "standard",
+        excludeModels: [{ vendor: alternative.vendor, id: alternative.id }],
+      },
     });
-    assert.ok(recovered.candidates.some((candidate) => candidate.id === primary.id));
+    assert.equal(recovered.modelId, primary.id);
   } finally {
     await harness.dispose();
     fs.rmSync(root, { recursive: true, force: true });
@@ -3480,12 +4239,26 @@ test("expired quarantine permits one policy probe slot per candidate in this ext
     const first = await invokeTool(harness, "aroGetModelPolicy", {
       input: { domain: "Code", difficulty: "standard" },
     });
-    assert.ok(first.candidates.some((candidate) => candidate.id === primary.id));
     const second = await invokeTool(harness, "aroGetModelPolicy", {
-      input: { domain: "Code", difficulty: "standard" },
+      input: {
+        domain: "Code",
+        difficulty: "standard",
+        excludeModels: [{ vendor: first.vendor, id: first.modelId }],
+      },
     });
-    assert.equal(second.candidates.some((candidate) => candidate.id === primary.id), false);
-    assert.ok(second.candidates.some((candidate) => candidate.id === fallback.id));
+    assert.notEqual(second.modelId, first.modelId);
+    assert.deepEqual(new Set([first.modelId, second.modelId]), new Set([primary.id, fallback.id]));
+    const exhausted = await invokeTool(harness, "aroGetModelPolicy", {
+      input: {
+        domain: "Code",
+        difficulty: "standard",
+        excludeModels: [
+          { vendor: first.vendor, id: first.modelId },
+          { vendor: second.vendor, id: second.modelId },
+        ],
+      },
+    });
+    assert.equal(exhausted.eligible, false);
   } finally {
     await harness.dispose();
   }
@@ -3895,6 +4668,100 @@ test("Auto resolution filters to declared capabilities, then prefers verified le
   }).source, "none", "an unclassified model is never a General fallback");
 });
 
+test("Auto capability order uses only scores from a shared comparable benchmark", () => {
+  const models = [
+    { id: "model-a", name: "Alpha", vendor: "provider-a" },
+    { id: "model-b", name: "Beta", vendor: "provider-b" },
+  ];
+  const capabilities = models.map((model) => ({
+    id: model.id,
+    vendor: model.vendor,
+    domain: "Code",
+    difficulty: "standard",
+  }));
+  const sources = [
+    { title: "Official benchmark methodology", url: "https://provider.example.com/eval", type: "official" },
+    { title: "Independent results", url: "https://benchmarks.example.org/results", type: "independent" },
+  ];
+  const rankings = [
+    {
+      id: "model-a",
+      vendor: "provider-a",
+      domain: "Code",
+      difficulty: "standard",
+      benchmark: "Coding Tasks",
+      version: "2026.1",
+      metric: "pass@1",
+      scale: "0-100 percent",
+      direction: "higher",
+      score: 60,
+      evidence: "Exact model result from the shared, task-matched benchmark.",
+      sources,
+    },
+    {
+      id: "model-b",
+      vendor: "provider-b",
+      domain: "Code",
+      difficulty: "standard",
+      benchmark: "Coding Tasks",
+      version: "2026.1",
+      metric: "pass@1",
+      scale: "0-100 percent",
+      direction: "higher",
+      score: 80,
+      evidence: "Exact model result from the shared, task-matched benchmark.",
+      sources,
+    },
+  ];
+  const comparable = adaptiveModelRecommendation({
+    history: [],
+    eligibleModels: models,
+    capabilities,
+    capabilityRankings: rankings,
+    domain: "Code",
+    difficulty: "standard",
+  });
+  assert.equal(comparable.rankBasis, "benchmark");
+  assert.equal(comparable.recommended.id, "model-b");
+  assert.deepEqual(comparable.candidates.map((candidate) => candidate.id), [
+    "model-b",
+    "model-a",
+  ]);
+  assert.equal(comparable.candidates[0].capabilityBenchmarkRank, 1);
+  assert.equal(comparable.candidates[0].capabilityBenchmark, "Coding Tasks");
+  assert.equal(comparable.candidates[0].capabilityBenchmarkMetric, "pass@1");
+  const autoAssignment = resolveAutoModelAssignment({
+    history: [],
+    eligibleModels: models,
+    capabilities,
+    capabilityRankings: rankings,
+    domain: "Code",
+    difficulty: "standard",
+  });
+  assert.equal(autoAssignment.id, "model-b");
+  assert.deepEqual(autoAssignment.candidates.map((candidate) => candidate.id), [
+    "model-b",
+    "model-a",
+  ]);
+
+  const incomparable = adaptiveModelRecommendation({
+    history: [],
+    eligibleModels: models,
+    capabilities,
+    capabilityRankings: rankings.map((ranking, index) => ({
+      ...ranking,
+      benchmark: `Different benchmark ${index}`,
+    })),
+    domain: "Code",
+    difficulty: "standard",
+  });
+  assert.equal(incomparable.rankBasis, "default");
+  assert.deepEqual(incomparable.candidates.map((candidate) => candidate.id), [
+    "model-a",
+    "model-b",
+  ]);
+});
+
 test("effective resolution ranks configured candidate pools using declared capabilities", () => {
   const models = [
     { id: "mai-code-2", name: "MAI Code 2", vendor: "copilot" },
@@ -4074,7 +4941,8 @@ test("confirmed downrank changes candidate rank but not eligibility and restore 
   try {
     const policyInput = { domain: "Code", difficulty: "standard" };
     const before = await invokeTool(harness, "aroGetModelPolicy", { input: policyInput });
-    assert.deepEqual(before.candidates.map((candidate) => candidate.id), [first.id, second.id]);
+    assert.deepEqual(before.candidates.map((candidate) => candidate.id), [first.id]);
+    assert.equal(before.moreCandidatesAvailable, true);
 
     const preference = {
       action: "downrank",
@@ -4106,9 +4974,9 @@ test("confirmed downrank changes candidate rank but not eligibility and restore 
     }]);
 
     const downranked = await invokeTool(harness, "aroGetModelPolicy", { input: policyInput });
-    assert.deepEqual(downranked.candidates.map((candidate) => candidate.id), [second.id, first.id]);
+    assert.deepEqual(downranked.candidates.map((candidate) => candidate.id), [second.id]);
     assert.equal(downranked.eligible, true);
-    assert.equal(downranked.candidates.length, before.candidates.length);
+    assert.equal(downranked.moreCandidatesAvailable, true);
     assert.equal(isModelDownranked(
       harness.workspaceValues.get(MODEL_PREFERENCES_KEY),
       first,
@@ -4120,7 +4988,7 @@ test("confirmed downrank changes candidate rank but not eligibility and restore 
       input: { ...preference, action: "restore", confirmed: true },
     });
     const restored = await invokeTool(harness, "aroGetModelPolicy", { input: policyInput });
-    assert.deepEqual(restored.candidates.map((candidate) => candidate.id), [first.id, second.id]);
+    assert.deepEqual(restored.candidates.map((candidate) => candidate.id), [first.id]);
     assert.deepEqual(harness.workspaceValues.get(MODEL_PREFERENCES_KEY), []);
   } finally {
     await harness.dispose();
@@ -4253,6 +5121,32 @@ test("Routing Matrix add and remove edit pool membership without exposing manual
   }
 });
 
+test("Routing Matrix derives an unsaved Auto pool from matching Model Capabilities", async () => {
+  const model = { id: "capability-default", vendor: "copilot", name: "Capability default" };
+  const harness = await openModelSettingsHarness({
+    globalEntries: [[MODEL_CAPABILITIES_KEY, [{
+      id: model.id,
+      vendor: model.vendor,
+      domain: "Code",
+      difficulty: "standard",
+    }]]],
+    models: [model],
+  });
+  try {
+    const standardCell = getRoutingDifficultyCard(
+      harness.settingsPanel.webview.html,
+      "Code",
+      "standard",
+    );
+    assert.ok(standardCell, "expected a Standard policy cell");
+    assert.match(standardCell, /Derived from Model Capabilities/);
+    assert.match(standardCell, /<strong>Capability default<\/strong>/);
+    assert.doesNotMatch(standardCell, /No candidates in this pool/);
+  } finally {
+    await harness.dispose();
+  }
+});
+
 test("Routing Matrix displays only pool members in default rank with low confidence", async () => {
   const firstModel = { id: "auto-first", vendor: "copilot", name: "Alpha model" };
   const secondModel = { id: "auto-second", vendor: "copilot", name: "Beta model" };
@@ -4318,8 +5212,20 @@ test("Routing Matrix ranks only configured candidates and keeps ineligible pool 
     });
     assert.deepEqual(policy.candidates.map(({ vendor, id }) => ({ vendor, id })), [
       { vendor: secondModel.vendor, id: secondModel.id },
+    ]);
+    assert.equal(policy.moreCandidatesAvailable, true);
+
+    const fallback = await invokeTool(harness, "aroGetModelPolicy", {
+      input: {
+        domain: "Code",
+        difficulty: "standard",
+        excludeModels: [{ vendor: secondModel.vendor, id: secondModel.id }],
+      },
+    });
+    assert.deepEqual(fallback.candidates.map(({ vendor, id }) => ({ vendor, id })), [
       { vendor: firstModel.vendor, id: firstModel.id },
     ]);
+    assert.equal(fallback.moreCandidatesAvailable, false);
 
     const standardCell = getRoutingDifficultyCard(
       harness.settingsPanel.webview.html,
