@@ -3835,6 +3835,67 @@ test("model policy tool enforces effective Global and Workspace opt-outs for exp
   }
 });
 
+test("model policy explains when a Matrix candidate is missing from the runtime inventory", async () => {
+  const model = { id: "mai-code-2-flash", vendor: "copilot", name: "MAI Code 2 Flash" };
+  let inventoryReads = 0;
+  const harness = await openModelSettingsHarness({
+    globalEntries: [
+      [MODEL_POLICY_KEY, { domains: { Code: { easy: [model] } } }],
+      [MODEL_CAPABILITIES_KEY, [{
+        id: model.id,
+        vendor: model.vendor,
+        domain: "Code",
+        difficulty: "easy",
+      }]],
+    ],
+    modelSelectionFactory: () => {
+      inventoryReads += 1;
+      return inventoryReads === 1 ? [model] : [];
+    },
+  });
+  try {
+    const policy = await invokeTool(harness, "aroGetModelPolicy", {
+      input: { domain: "Code", difficulty: "easy" },
+    });
+    assert.equal(policy.eligible, false);
+    assert.match(policy.reason, /copilot\/mai-code-2-flash: not-detected/);
+    assert.deepEqual(policy.candidateDiagnostics, [{
+      vendor: model.vendor,
+      id: model.id,
+      status: "not-detected",
+    }]);
+
+    const easyCell = getRoutingDifficultyCard(
+      harness.settingsPanel.webview.html,
+      "Code",
+      "easy",
+    );
+    assert.match(easyCell, /Eligible in last inventory check/);
+    assert.match(harness.settingsPanel.webview.html, /Candidate eligibility reflects the last model inventory check/);
+    assert.match(harness.settingsPanel.webview.html, /id="refresh-routing-models"/);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("model policy reports errors when the runtime model inventory cannot be checked", async () => {
+  const harness = await openModelSettingsHarness({
+    modelSelectionFactory: () => {
+      throw new Error("inventory unavailable");
+    },
+  });
+  try {
+    const policy = await invokeTool(harness, "aroGetModelPolicy", {
+      input: { domain: "Code", difficulty: "easy" },
+    });
+    assert.equal(policy.inventoryStatus, "unavailable");
+    assert.match(policy.reason, /inventory unavailable/);
+    assert.equal(policy.eligible, false);
+  } finally {
+    await harness.dispose();
+  }
+});
+
 test("model policy tool accepts exact canonical domain names only", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "aro-model-policy-domain-case-"));
   const model = {
