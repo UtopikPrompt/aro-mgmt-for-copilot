@@ -25,6 +25,9 @@ function validateProviderDisplayName(value) {
   if (/[\u0000-\u001f\u007f]/.test(displayName)) {
     return { valid: false, reason: "Provider display name cannot contain control characters." };
   }
+  if (/[\\/]/.test(displayName)) {
+    return { valid: false, reason: "Provider display name cannot contain path separators." };
+  }
   return { valid: true, displayName };
 }
 
@@ -51,14 +54,18 @@ async function editProviderDisplayName({ providerId, globalState, showInputBox }
     || typeof globalState.update !== "function" || typeof showInputBox !== "function") {
     return { error: new Error("Cannot edit a provider display name without a provider ID.") };
   }
+  if (id.toLowerCase() !== "customendpoint") {
+    return { error: new Error("Only the customendpoint provider name can be edited.") };
+  }
+  const providerIdKey = "customendpoint";
 
   const aliases = normalizeProviderDisplayNames(
     globalState.get(PROVIDER_DISPLAY_NAMES_KEY, {}),
   );
-  const currentName = getProviderDisplayName(id, aliases);
+  const currentName = getProviderDisplayName(providerIdKey, aliases);
   const value = await showInputBox({
-    title: `Provider display name · ${id}`,
-    prompt: "Set a friendly name for this provider. This changes only its display label.",
+    title: `Provider name · ${providerIdKey}`,
+    prompt: "Set the customendpoint provider name used in Capabilities and agent model routing.",
     value: currentName,
     validateInput: (candidate) => {
       const validation = validateProviderDisplayName(candidate);
@@ -72,7 +79,7 @@ async function editProviderDisplayName({ providerId, globalState, showInputBox }
 
   await globalState.update(PROVIDER_DISPLAY_NAMES_KEY, {
     ...aliases,
-    [id]: validation.displayName,
+    [providerIdKey]: validation.displayName,
   });
   return { updated: true, displayName: validation.displayName };
 }

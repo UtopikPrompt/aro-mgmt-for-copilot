@@ -19,55 +19,99 @@ test("Aro leaves its Chat model to the current VS Code selection", () => {
   assert.doesNotMatch(frontmatter, /^model(?:-policy)?:/m);
 });
 
-test("Aro only overrides a worker model with an eligible policy result", () => {
-  assert.match(aroAgent, /in Aro's\s+parent context\s+before each actual worker invocation/);
-  assert.match(aroAgent, /Do not delegate metadata\s+lookups to a\s+helper or hand a helper saved or truncated file artifacts/);
+test("Aro routes directly to exposed specialists without an advisor stage", () => {
+  assert.match(aroAgent, /Every domain question is delegated/);
+  assert.match(aroAgent, /Choose the most\s+specific suitable exposed specialist/);
+  assert.doesNotMatch(aroAgent, /\badvisors?\b/i);
+});
+
+test("Aro makes dispatch and access status transparent", () => {
+  assert.match(aroAgent, /Before each worker invocation, briefly tell the user which exposed worker is\s+selected and the bounded task it will perform/);
+  assert.match(aroAgent, /neither lookup means the worker has\s+started/);
+  assert.match(aroAgent, /do not call the tool unfiltered or ask permission to read a broader\s+result/);
+  assert.match(aroAgent, /no catalog result was read, and that the affected dispatch is stopping/);
+  assert.match(aroAgent, /describe that access as\s+pending until the user responds/);
+  assert.match(aroAgent, /do not call it\s+without a selector as a fallback or ask permission to read the full catalog/i);
+  assert.match(aroAgent, /tell the user that the exposed tool schema\s+lacks the required selector/);
+});
+
+test("Aro gates project assessments on evidence specialists and AroJudge", () => {
+  assert.match(aroAgent, /For any request to assess a project, including a general "assess this project"\s+request/);
+  assert.match(aroAgent, /do not inspect the workspace, collect source evidence, or draft\s+assessment findings yourself/);
+  assert.match(aroAgent, /First invoke the exposed read-only evidence\s+specialist or specialists/);
+  assert.match(aroAgent, /Project\s+Assessment Expert\. It analyzes supplied evidence but is tool-free/);
+  assert.match(aroAgent, /Forward the specialist's complete evidence records unchanged/);
+  assert.match(aroAgent, /successful listing of the exact authorized scope for\s+an EMPTY status/);
+  assert.match(aroAgent, /submit the assessment and its evidence package to AroJudge for a final\s+gate/);
+  assert.match(aroAgent, /only after AroJudge returns\s+`APPROVED`/);
+  assert.match(aroAgent, /This gate is mandatory for\s+project assessments, including easy and read-only assessments/);
+});
+
+test("Aro selects one policy model and gates fallback on verified pre-start failure", () => {
+  assert.match(aroAgent, /Do not delegate metadata\s+lookups to a\s+helper or hand\s+a helper saved or truncated file artifacts/);
   assert.match(
     aroAgent,
-    /Select the worker or advisor only from the\s+agents currently exposed by the runtime, using their runtime descriptions/,
+    /Select a worker only from the agents\s+currently exposed by the runtime, using their runtime descriptions/,
   );
   assert.match(aroAgent, /The catalog is metadata, not proof of runtime exposure/);
+  assert.match(aroAgent, /Continue routing only to the already-selected suitable agent\s+exposed by the\s+runtime/);
+  assert.match(aroAgent, /If no exposed subagent fits,\s+say so and stop/);
+  assert.match(aroAgent, /classify its canonical task domain and difficulty/);
+  assert.match(aroAgent, /policy resolution is about the task, not the selected\s+agent's name, catalog alias, or exact catalog match/);
+  assert.match(aroAgent, /one highest-ranked eligible candidate/);
+  assert.match(aroAgent, /Exact model\s+identity is the `\{vendor, id\}` pair/);
+  assert.match(aroAgent.replace(/\s+/g, " "), /previously attempted `\{vendor, id\}` pair in `excludeModels`/);
+  assert.match(aroAgent.replace(/\s+/g, " "), /Try each exact identity at most once/);
+  assert.match(aroAgent, /automatically\s+try the next eligible candidate without asking the user/);
+  assert.match(aroAgent, /`agent` tool invocation itself returns a failed result/);
+  assert.match(aroAgent, /explicitly tool-free/);
+  assert.match(aroAgent, /explicitly read-only/);
+  assert.match(aroAgent, /grants only read\/search tools and its instructions prohibit/);
+  assert.match(aroAgent, /verified side-effect-free/);
+  assert.match(aroAgent.replace(/\s+/g, " "), /Retry the same bounded task and same subagent; change only the model/);
+  assert.match(aroAgent, /For any subagent that is not verified side-effect-free, retry only when a\s+host-provided typed failure confirms/);
+  assert.doesNotMatch(aroAgent, /When the selected agent has a unique exact-name catalog match/);
+  assert.match(aroAgent, /pass\s+its exact `modelArgument` as the top-level `model`\s+parameter on the `agent`\s+tool invocation/);
+  assert.match(aroAgent, /mentioning the model in\s+the prompt or relying on the worker to\s+choose it does not apply the assignment/);
+  assert.match(aroAgent, /If the exposed `agent`\s+tool does not accept a `model`\s+parameter, stop and report/);
+  assert.match(aroAgent, /do not\s+invoke the worker without it or substitute\s+another model/);
+  assert.match(aroAgent, /do not\s+reconstruct the argument from\s+identity fields/i);
+  assert.match(aroAgent, /Use the policy result's\s+canonical\s+`domain` when recording a routing outcome/);
   assert.match(
     aroAgent,
-    /when catalog metadata is needed, call\s+`UtopikPrompt\.aro-mgmt-for-copilot\/aroGetAgentCatalog` with the already-selected\s+agent's exact exposed runtime name as the `name` selector/,
-  );
-  assert.match(aroAgent, /Runtime agent IDs may be opaque and must not be used for this lookup/);
-  assert.match(aroAgent, /The name match is exact and case-sensitive/);
-  assert.match(
-    aroAgent,
-    /do not guess, fuzzy-match, or retry\s+a lookup/,
-  );
-  assert.match(aroAgent, /Do not rely\s+on an earlier lookup/);
-  assert.match(
-    aroAgent,
-    /If the result is missing, marked ambiguous, or has no model-policy\s+domain,[\s\S]*?skip the worker-specific model-policy\s+lookup and omit the `model` argument/,
-  );
-  assert.match(aroAgent, /Continue routing only to the already-selected suitable agent exposed by the\s+runtime/);
-  assert.match(aroAgent, /If no suitable\s+agent is exposed, stop rather than substituting an\s+unverified agent/);
-  assert.match(
-    aroAgent,
-    /When the selected agent has a unique exact-name catalog match with a\s+model-policy domain, call\s+`UtopikPrompt\.aro-mgmt-for-copilot\/aroGetModelPolicy` with that exact domain and\s+the scoped call's difficulty before invoking the agent/,
-  );
-  assert.match(aroAgent, /Pass that exact `modelArgument` as\s+the `model` argument to the `agent` tool/);
-  assert.match(aroAgent, /do not omit it,\s+substitute another\s+model/);
-  assert.match(aroAgent, /Use the policy result's\s+canonical\s+`domain` when recording the routing outcome/);
-  assert.match(
-    aroAgent,
-    /If `explicitAssignmentUnavailable` is true, treat that result as terminal:[\s\S]*?do not\s+invoke the worker without a model,[\s\S]*?do not substitute another model, and do not\s+retry/,
-  );
-  assert.match(
-    aroAgent,
-    /no policy\s+result or the policy returns no eligible model for an ordinary reason[\s\S]*?omit the `model` argument\s+and let VS Code use the currently selected Chat model/,
+    /If `explicitAssignmentUnavailable` is true, treat the result as terminal:[\s\S]*?do\s+not invoke the worker without a model or substitute another candidate/,
   );
   assert.match(
     aroAgent,
-    /There is no verified contract that a delegation error occurred before dispatch\.[\s\S]*?Do not automatically retry or re-invoke a worker after any delegation error/,
+    /If policy returns no\s+eligible model for an ordinary reason, omit the `model` argument and let VS Code\s+use the currently selected Chat model/,
   );
   assert.match(
-    aroAgent,
-    /Do not claim a resolved\s+or applied model unless it has been independently verified/,
+    aroAgent.replace(/\s+/g, " "),
+    /do not retry after a worker response, a worker tool action, a natural-language error, or an ambiguous failure/i,
   );
-  assert.match(aroAgent, /Never revive a model from\s+Aro's prior\s+configuration/);
+  assert.match(aroAgent, /current Copilot task failure and hook events do not provide verified\s+pre-start classification/);
+  assert.match(aroAgent.replace(/\s+/g, " "), /do not claim the requested model resolved/i);
+  assert.match(aroAgent.replace(/\s+/g, " "), /do not call `aroRecordModelAvailabilityObservation` based on a worker error/i);
+  assert.match(aroAgent, /Quarantined\s+availability\s+candidates are excluded while\s+quarantined/);
+
+  const policyTool = manifest.contributes.languageModelTools.find(
+    (tool) => tool.name === "aroGetModelPolicy",
+  );
+  assert.ok(policyTool);
+  assert.match(policyTool.modelDescription, /canonical task domain and difficulty/);
+  assert.match(policyTool.modelDescription, /Workspace candidate lists replace Global lists/);
+  assert.match(policyTool.modelDescription, /exact \{vendor,id\} pair/);
+  assert.match(policyTool.modelDescription, /returns only the highest-ranked candidate/i);
+  assert.match(policyTool.modelDescription, /excludeModels/);
+  assert.equal(policyTool.inputSchema.properties.excludeModels.maxItems, 100);
+  const availabilityTool = manifest.contributes.languageModelTools.find(
+    (tool) => tool.name === "aroRecordModelAvailabilityObservation",
+  );
+  assert.ok(availabilityTool);
+  assert.equal(availabilityTool.inputSchema.oneOf.length, 2);
+  assert.ok(availabilityTool.inputSchema.oneOf.every((schema) =>
+    schema.additionalProperties === false,
+  ));
 
   const catalogTool = manifest.contributes.languageModelTools.find(
     (tool) => tool.name === "aroGetAgentCatalog",
@@ -104,13 +148,16 @@ test("Model Capability Researcher uses public research and the scoped automatic 
   assert.match(researcherFrontmatter, /aroGetModelCapabilityResearchContext/);
   assert.match(researcherFrontmatter, /aroApplyModelCapabilityResearch/);
   assert.match(researcherAgent, /currently selected VS Code Chat model; this is not a dedicated per-agent model setting/);
-  assert.match(researcherAgent, /Before any web search, enumerate the model\/vendor\/domain\/difficulty combinations/);
-  assert.match(researcherAgent, /Exclude every tuple already present in the existing declarations, matching exact model ID and vendor ID/);
-  assert.match(researcherAgent, /If there are no undeclared combinations[\s\S]*?do not search or call the apply tool/);
-  assert.match(researcherAgent, /Search the public web only for the remaining undeclared combinations/);
-  assert.match(researcherAgent, /at least one fetched official page and one fetched independent page/);
-  assert.match(researcherAgent, /appends additions[\s\S]*?does not overwrite or remove declarations/);
-  assert.match(researcherAgent, /If search\/fetch tools are unavailable[\s\S]*?do not call the apply tool/);
+  assert.match(researcherAgent, /Call `aroGetModelCapabilityResearchContext` with `\{ "offset": 0, "limit": 100 \}`/);
+  assert.match(researcherAgent, /process only tuples in the returned page/);
+  assert.match(researcherAgent, /extension controller starts bounded batches in fresh chats/);
+  assert.match(researcherAgent, /include its `Batch ID` as `researchBatchId`/);
+  assert.match(researcherAgent, /Skip a tuple only when its saved coverage status is `supported` or `unsupported`/);
+  assert.match(researcherAgent, /Submit one `coverageAssessments` entry for every tuple actually examined/);
+  assert.match(researcherAgent, /use at least three distinct avenues per model/);
+  assert.match(researcherAgent, /Do not label an unsearched tuple unsupported/);
+  assert.match(researcherAgent, /batches of at most 100 items per array/);
+  assert.match(researcherAgent, /Never claim completion while `progress\.complete` is false/);
 
   assert.ok(manifest.contributes.chatAgents.some((agent) =>
     agent.path === "./agents/ModelCapabilityResearcher.agent.md"
@@ -129,4 +176,17 @@ test("Model Capability Researcher uses public research and the scoped automatic 
       .additionalProperties,
     false,
   );
+  assert.equal(applyTool.inputSchema.properties.rankingAssessments.maxItems, 100);
+  assert.equal(applyTool.inputSchema.properties.coverageAssessments.maxItems, 100);
+  assert.equal(applyTool.inputSchema.properties.researchBatchId.type, "string");
+  assert.equal(applyTool.inputSchema.properties.proposals.minItems, 0);
+  assert.equal(
+    applyTool.inputSchema.properties.rankingAssessments.items.properties.ranking.oneOf[0].type,
+    "null",
+  );
+  const contextTool = manifest.contributes.languageModelTools.find((tool) =>
+    tool.name === "aroGetModelCapabilityResearchContext",
+  );
+  assert.equal(contextTool.inputSchema.properties.limit.maximum, 100);
+  assert.equal(contextTool.inputSchema.properties.vendor.maxLength, 300);
 });

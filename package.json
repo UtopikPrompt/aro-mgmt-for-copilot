@@ -4,6 +4,7 @@
   "description": "Management workflows for the Aro Copilot agent ecosystem.",
   "version": "0.0.0",
   "publisher": "UtopikPrompt",
+  "icon": "resources/extension-icon.png",
   "engines": {
     "vscode": "^1.111.0"
   },
@@ -21,6 +22,8 @@
     "onStartupFinished",
     "onView:aro-mgmt.agentManagement",
     "onLanguageModelTool:aroGetModelPolicy",
+    "onLanguageModelTool:aroSetModelPreference",
+    "onLanguageModelTool:aroRecordModelAvailabilityObservation",
     "onLanguageModelTool:aroGetModelCapabilityResearchContext",
     "onLanguageModelTool:aroApplyModelCapabilityResearch",
     "onLanguageModelTool:aroGetAgentCatalog",
@@ -35,6 +38,7 @@
     "onCommand:aro-mgmt.researchModelCapabilities",
     "onCommand:aro-mgmt.openModelCapabilityResearcherSettings",
     "onCommand:aro-mgmt.openAgentCatalog",
+    "onCommand:aro-mgmt.openAgentInventory",
     "onCommand:aro-mgmt.openRoutingHealth",
     "onCommand:aro-mgmt.openModelLearning"
   ],
@@ -96,7 +100,17 @@
       },
       {
         "command": "aro-mgmt.researchModelCapabilities",
-        "title": "Aro Management: Research Model Capabilities",
+        "title": "Aro Management: Research All Model Capabilities",
+        "icon": "$(search)"
+      },
+      {
+        "command": "aro-mgmt.resumeModelCapabilityResearch",
+        "title": "Aro Management: Resume Model Capability Research",
+        "icon": "$(debug-continue)"
+      },
+      {
+        "command": "aro-mgmt.stopModelCapabilityResearch",
+        "title": "Aro Management: Stop Model Capability Research",
         "icon": "$(search)"
       },
       {
@@ -106,8 +120,13 @@
       },
       {
         "command": "aro-mgmt.openAgentCatalog",
-        "title": "Aro Management: Open Agent Catalog",
+        "title": "Aro Management: Open Agent Classification",
         "icon": "$(organization)"
+      },
+      {
+        "command": "aro-mgmt.openAgentInventory",
+        "title": "Aro Management: Open Agent Inventory",
+        "icon": "$(list-tree)"
       },
       {
         "command": "aro-mgmt.openRoutingHealth",
@@ -192,7 +211,13 @@
           "properties": {
             "category": {
               "type": "string",
-              "enum": ["model_answer", "agent_prompt", "tool", "process", "not_sure"]
+              "enum": [
+                "model_answer",
+                "agent_prompt",
+                "tool",
+                "process",
+                "not_sure"
+              ]
             },
             "modelId": {
               "type": "string",
@@ -200,7 +225,11 @@
             },
             "modelAttribution": {
               "type": "string",
-              "enum": ["confirmed", "corrected", "unknown"]
+              "enum": [
+                "confirmed",
+                "corrected",
+                "unknown"
+              ]
             },
             "domain": {
               "type": "string",
@@ -208,15 +237,28 @@
             },
             "domainAttribution": {
               "type": "string",
-              "enum": ["confirmed", "corrected", "unknown"]
+              "enum": [
+                "confirmed",
+                "corrected",
+                "unknown"
+              ]
             },
             "difficulty": {
               "type": "string",
-              "enum": ["easy", "standard", "complex", "unknown"]
+              "enum": [
+                "easy",
+                "standard",
+                "complex",
+                "unknown"
+              ]
             },
             "difficultyAttribution": {
               "type": "string",
-              "enum": ["confirmed", "corrected", "unknown"]
+              "enum": [
+                "confirmed",
+                "corrected",
+                "unknown"
+              ]
             }
           },
           "required": [
@@ -257,7 +299,10 @@
             }
           },
           "not": {
-            "required": ["ids", "name"]
+            "required": [
+              "ids",
+              "name"
+            ]
           },
           "additionalProperties": false
         }
@@ -325,8 +370,8 @@
         "displayName": "Read Aro model policy",
         "toolReferenceName": "aroGetModelPolicy",
         "canBeReferencedInPrompt": true,
-        "userDescription": "Read the resolved Global or Workspace model policy for a canonical model-policy domain and difficulty.",
-        "modelDescription": "Read the resolved model policy for an exact canonical modelPolicyDomain and difficulty. Use the agent catalog's modelPolicyDomain, not the agent's display name or display group. The domain must exactly match one of General, Code, Infrastructure, Data, Security, Business, Architecture, Research, Content, AI, Orchestrator; other values are rejected. A matching Workspace assignment takes priority over Global; unset Workspace assignments inherit Global. All detected models are Enabled by default; only explicitly disabled models are unavailable, and Workspace can disable additional models but cannot re-enable models disabled Globally. Model inventory and capability declarations describe Chat availability and declared suitability; they do not prove agent-delegation routability. In Auto mode, enabled models must also have an explicit matching Model Capabilities declaration, then verified learning is applied within that candidate set; no declaration means unknown and produces no automatic recommendation. customendpoint models remain visible in Chat and policy settings but are excluded from Auto recommendations for agent delegation. An explicit customendpoint assignment is reported as configured but unavailable for agent delegation, with no model argument and no substitution. Returns model ID and vendor from the current chat-model inventory, plus a modelArgument only for eligible routable choices: Copilot-hosted models use their runtime model ID; non-Copilot arguments use the existing vendor/modelId form. Whether the runtime accepts or applies a given argument is unverified. This tool does not change agent frontmatter or bypass routing.",
+        "userDescription": "Read the highest-ranked eligible model for a canonical task domain and difficulty.",
+        "modelDescription": "Read the highest-ranked eligible Routing Matrix candidate for a canonical task domain and difficulty. Supply the task's canonical domain; policy resolution does not use agent names or catalog aliases. Workspace candidate lists replace Global lists for the same cell; an unset Workspace cell inherits Global, while an explicitly empty cell offers no candidates. Only candidates in that pool that are enabled, declared capable for the task, available, and supported by the current agent-routing restriction are eligible. This call returns only the highest-ranked candidate. To retrieve the next candidate, repeat the lookup with excludeModels containing every previously attempted exact {vendor,id} pair. moreCandidatesAvailable indicates whether another eligible candidate exists. This supports ordered fallback selection but does not detect failures or execute retries. Aro may automatically try the next candidate only when the host provides a typed failure confirming that no worker tools were executed; do not infer this from free-text errors. For customendpoint models, use the provider name shown in Capabilities as the middle segment of the modelArgument: customendpoint/<provider-name>/<model-id>. The customendpoint provider name is editable in Capabilities; other provider labels are display-only. Verified outcomes rank candidates; limited evidence uses a deterministic default with low confidence. A confirmed user downrank changes rank only, never eligibility or outcome evidence. All detected models are Enabled by default; Workspace can disable additional models but cannot re-enable models disabled Globally. Quarantine uses closed typed synthetic observations only and is not connected to live runtime failures. Returned model arguments do not prove host resolution. If no eligible candidate exists, omit the model argument and use the selected Chat model.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -353,12 +398,187 @@
                 "standard",
                 "complex"
               ]
+            },
+            "excludeModels": {
+              "type": "array",
+              "maxItems": 100,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "vendor": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 300
+                  },
+                  "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 300
+                  }
+                },
+                "required": [
+                  "vendor",
+                  "id"
+                ],
+                "additionalProperties": false
+              }
             }
           },
           "required": [
+            "domain",
             "difficulty"
           ],
           "additionalProperties": false
+        }
+      },
+      {
+        "name": "aroSetModelPreference",
+        "displayName": "Set Aro model rank preference",
+        "toolReferenceName": "aroSetModelPreference",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Set or restore a user-confirmed model downrank in Global or Workspace scope.",
+        "modelDescription": "Change only the user's structured rank preference. Invoke only after the user confirms the exact model vendor/id, canonical domain, difficulty, and scope. Downrank never changes eligibility or outcome evidence. Restore removes that exact downrank. Store no prompt, response, or free-text content.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "downrank",
+                "restore"
+              ]
+            },
+            "scope": {
+              "type": "string",
+              "enum": [
+                "global",
+                "workspace"
+              ]
+            },
+            "vendor": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 300
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 300
+            },
+            "domain": {
+              "type": "string",
+              "enum": [
+                "General",
+                "Code",
+                "Infrastructure",
+                "Data",
+                "Security",
+                "Business",
+                "Architecture",
+                "Research",
+                "Content",
+                "AI",
+                "Orchestrator"
+              ]
+            },
+            "difficulty": {
+              "type": "string",
+              "enum": [
+                "easy",
+                "standard",
+                "complex"
+              ]
+            },
+            "confirmed": {
+              "type": "boolean",
+              "const": true
+            }
+          },
+          "required": [
+            "action",
+            "scope",
+            "vendor",
+            "id",
+            "domain",
+            "difficulty",
+            "confirmed"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "aroRecordModelAvailabilityObservation",
+        "displayName": "Record synthetic model availability observation",
+        "toolReferenceName": "aroRecordModelAvailabilityObservation",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Apply a closed typed synthetic availability-state transition for this workspace.",
+        "modelDescription": "Synthetic/test state contract only. Never invoke this tool based on natural-language agent errors, infer a live runtime failure, or assert runtime resolution. The caller must provide only one closed observation: availability_failure with model_unavailable/provider_unavailable and exact vendor/id, or verified_success with resolvedModelVerified=true and exact resolved vendor/id. No free-form text is accepted or stored. Three availability failures in a rolling 24-hour window quarantine for one hour. This tool updates workspace-scoped availability state only; it is separate from routing/quality history. It does not verify host signals or implement retries.",
+        "inputSchema": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "availability_failure"
+                },
+                "failureType": {
+                  "type": "string",
+                  "enum": [
+                    "model_unavailable",
+                    "provider_unavailable"
+                  ]
+                },
+                "vendor": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 300
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 300
+                }
+              },
+              "required": [
+                "kind",
+                "failureType",
+                "vendor",
+                "id"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "verified_success"
+                },
+                "resolvedModelVerified": {
+                  "type": "boolean",
+                  "const": true
+                },
+                "vendor": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 300
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 300
+                }
+              },
+              "required": [
+                "kind",
+                "resolvedModelVerified",
+                "vendor",
+                "id"
+              ],
+              "additionalProperties": false
+            }
+          ]
         }
       },
       {
@@ -366,11 +586,26 @@
         "displayName": "Read model capability research context",
         "toolReferenceName": "aroGetModelCapabilityResearchContext",
         "canBeReferencedInPrompt": true,
-        "userDescription": "Read the current detected model inventory, model-policy domains, difficulties, and existing capability declarations.",
-        "modelDescription": "Read the exact current Copilot chat-model inventory and existing Global Model Capabilities before online research. This tool does not change settings.",
+        "userDescription": "Read a page of model capability research tuples and current progress.",
+        "modelDescription": "Read the exact detected model inventory, existing declarations/rankings, all saved coverageProgress entries, and a page of up to 100 model/domain/difficulty tuples. Pass offset and limit to resume across pages. Use coverageProgress to inspect saved state for tuples outside the current page; blocked/unexamined tuples remain pending. This tool does not change settings.",
         "inputSchema": {
           "type": "object",
-          "properties": {},
+          "properties": {
+            "offset": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "vendor": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 300
+            }
+          },
           "additionalProperties": false
         }
       },
@@ -379,14 +614,19 @@
         "displayName": "Apply researched model capabilities",
         "toolReferenceName": "aroApplyModelCapabilityResearch",
         "canBeReferencedInPrompt": true,
-        "userDescription": "Automatically merge capability declarations supported by current online research.",
-        "modelDescription": "This writes Global Model Capabilities automatically. Invoke only after actually fetching at least one official source and one independent source from distinct public HTTPS hosts for each proposal. Submit only exact detected model IDs, canonical domains, and easy/standard/complex difficulties. Each positive declaration must be justified by the fetched evidence; skip uncertain or unsupported claims. The tool validates inventory, domains, difficulties, and evidence metadata, then only adds declarations. It never removes or overwrites existing capabilities, changes model enablement, or edits Routing Matrix assignments. If any proposal is invalid, the entire batch is rejected without changes.",
+        "userDescription": "Apply capability additions, benchmark ranks, and research progress.",
+        "modelDescription": "Apply up to 100 capability proposals, benchmark assessments, and coverage assessments per array in a batch. During an automatic research run, provide its exact researchBatchId; stale batches are rejected. Coverage updates persist exact tuple status as supported, unsupported, or blocked. Supported/unsupported require fetched official and independent public HTTPS sources from distinct hosts; supported also requires a matching existing or proposed declaration. Blocked may omit sources and does not count as complete, so it remains resumable. Benchmark assessments require a declaration and update or clear the exact tuple rank; scores compare only when benchmark, version, metric, scale, and scoring direction match. Any invalid item rejects the entire batch. This never removes capability declarations or changes model enablement/Routing Matrix assignments.",
         "inputSchema": {
           "type": "object",
           "properties": {
+            "researchBatchId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
             "proposals": {
               "type": "array",
-              "minItems": 1,
+              "minItems": 0,
               "maxItems": 100,
               "items": {
                 "type": "object",
@@ -468,6 +708,234 @@
                 ],
                 "additionalProperties": false
               }
+            },
+            "rankingAssessments": {
+              "type": "array",
+              "maxItems": 100,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "vendor": {
+                    "type": "string"
+                  },
+                  "domain": {
+                    "type": "string",
+                    "enum": [
+                      "General",
+                      "Code",
+                      "Infrastructure",
+                      "Data",
+                      "Security",
+                      "Business",
+                      "Architecture",
+                      "Research",
+                      "Content",
+                      "AI",
+                      "Orchestrator"
+                    ]
+                  },
+                  "difficulty": {
+                    "type": "string",
+                    "enum": [
+                      "easy",
+                      "standard",
+                      "complex"
+                    ]
+                  },
+                  "ranking": {
+                    "oneOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "benchmark": {
+                            "type": "string",
+                            "maxLength": 200
+                          },
+                          "version": {
+                            "type": "string",
+                            "maxLength": 100
+                          },
+                          "metric": {
+                            "type": "string",
+                            "maxLength": 200
+                          },
+                          "scale": {
+                            "type": "string",
+                            "maxLength": 100
+                          },
+                          "direction": {
+                            "type": "string",
+                            "enum": [
+                              "higher",
+                              "lower"
+                            ]
+                          },
+                          "score": {
+                            "type": "number"
+                          },
+                          "evidence": {
+                            "type": "string",
+                            "minLength": 40,
+                            "maxLength": 1000
+                          },
+                          "sources": {
+                            "type": "array",
+                            "minItems": 2,
+                            "maxItems": 4,
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "title": {
+                                  "type": "string",
+                                  "maxLength": 300
+                                },
+                                "url": {
+                                  "type": "string",
+                                  "maxLength": 2048
+                                },
+                                "type": {
+                                  "type": "string",
+                                  "enum": [
+                                    "official",
+                                    "independent"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "title",
+                                "url",
+                                "type"
+                              ],
+                              "additionalProperties": false
+                            }
+                          }
+                        },
+                        "required": [
+                          "benchmark",
+                          "version",
+                          "metric",
+                          "scale",
+                          "direction",
+                          "score",
+                          "evidence",
+                          "sources"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "id",
+                  "vendor",
+                  "domain",
+                  "difficulty",
+                  "ranking"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "coverageAssessments": {
+              "type": "array",
+              "maxItems": 100,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "vendor": {
+                    "type": "string"
+                  },
+                  "domain": {
+                    "type": "string",
+                    "enum": [
+                      "General",
+                      "Code",
+                      "Infrastructure",
+                      "Data",
+                      "Security",
+                      "Business",
+                      "Architecture",
+                      "Research",
+                      "Content",
+                      "AI",
+                      "Orchestrator"
+                    ]
+                  },
+                  "difficulty": {
+                    "type": "string",
+                    "enum": [
+                      "easy",
+                      "standard",
+                      "complex"
+                    ]
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "supported",
+                      "unsupported",
+                      "blocked"
+                    ]
+                  },
+                  "rankingReviewed": {
+                    "type": "boolean"
+                  },
+                  "evidence": {
+                    "type": "string",
+                    "minLength": 40,
+                    "maxLength": 1000
+                  },
+                  "sources": {
+                    "type": "array",
+                    "maxItems": 4,
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "title": {
+                          "type": "string",
+                          "maxLength": 300
+                        },
+                        "url": {
+                          "type": "string",
+                          "maxLength": 2048
+                        },
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "official",
+                            "independent"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "title",
+                        "url",
+                        "type"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": [
+                  "id",
+                  "vendor",
+                  "domain",
+                  "difficulty",
+                  "status",
+                  "rankingReviewed",
+                  "evidence",
+                  "sources"
+                ],
+                "additionalProperties": false
+              }
             }
           },
           "required": [
@@ -497,7 +965,7 @@
         {
           "id": "aro-mgmt",
           "title": "Aro Management",
-          "icon": "resources/aro-management.svg"
+          "icon": "resources/aro-wireframe.svg"
         }
       ]
     },

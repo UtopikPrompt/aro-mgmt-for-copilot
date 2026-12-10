@@ -1,0 +1,666 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aro Management - Model Policy Prototype</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: var(--vscode-sideBar-background, #202020);
+      --surface: var(--vscode-editor-background, #1e1e1e);
+      --surface-raised: var(--vscode-editorWidget-background, #252526);
+      --border: var(--vscode-panel-border, #3c3c3c);
+      --text: var(--vscode-foreground, #cccccc);
+      --muted: var(--vscode-descriptionForeground, #9d9d9d);
+      --accent: var(--vscode-focusBorder, #007fd4);
+      --button: var(--vscode-button-background, #0e639c);
+      --button-text: var(--vscode-button-foreground, #ffffff);
+      --secondary: var(--vscode-button-secondaryBackground, #3a3d41);
+      --success: var(--vscode-testing-iconPassed, #4caf50);
+      --warning: var(--vscode-editorWarning-foreground, #cca700);
+      --danger: var(--vscode-errorForeground, #f48771);
+      font-family: var(--vscode-font-family, "Segoe UI", sans-serif);
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      color: var(--text);
+      background: var(--surface);
+      font-size: 13px;
+      line-height: 1.45;
+    }
+    button, select, input { font: inherit; }
+    button, select {
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      background: var(--surface-raised);
+      min-height: 30px;
+      padding: 5px 9px;
+    }
+    button { cursor: pointer; }
+    button:hover { border-color: var(--accent); }
+    button:focus-visible, select:focus-visible, input:focus-visible {
+      outline: 1px solid var(--accent);
+      outline-offset: 1px;
+    }
+    button.primary { color: var(--button-text); background: var(--button); border-color: var(--button); }
+    button.quiet { background: transparent; }
+    button:disabled { opacity: .55; cursor: default; }
+    a { color: var(--vscode-textLink-foreground, #3794ff); }
+
+    .app { display: grid; grid-template-columns: 230px minmax(0, 1fr); min-height: 100vh; }
+    .sidebar { padding: 16px 10px; background: var(--bg); border-right: 1px solid var(--border); }
+    .brand { margin: 0 8px 18px; font-size: 14px; font-weight: 600; }
+    .tree-heading { margin: 12px 8px 5px; color: var(--muted); font-size: 11px; text-transform: uppercase; }
+    .tree-row {
+      display: flex;
+      align-items: center;
+      width: 100%;
+      min-height: 29px;
+      padding: 4px 8px;
+      border: 0;
+      text-align: left;
+      background: transparent;
+    }
+    .tree-row.folder { font-weight: 600; }
+    .tree-row.page { padding-left: 26px; font-weight: 400; }
+    .tree-row.selected { color: var(--vscode-list-activeSelectionForeground, var(--text)); background: var(--vscode-list-activeSelectionBackground, #094771); }
+    .tree-row .caret { width: 16px; color: var(--muted); }
+    .tree-children[hidden] { display: none; }
+    .tree-note { margin: 4px 8px 8px 26px; color: var(--muted); font-size: 11px; }
+
+    .main { min-width: 0; }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      min-height: 48px;
+      padding: 8px 20px;
+      border-bottom: 1px solid var(--border);
+    }
+    .crumb { color: var(--muted); }
+    .scope { display: flex; align-items: center; gap: 8px; }
+    .menu-button { display: none; }
+    .content { width: min(1120px, 100%); margin: 0 auto; padding: 24px; }
+    .page-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 18px; }
+    h1 { margin: 0 0 4px; font-size: 21px; font-weight: 600; }
+    h2 { margin: 0; font-size: 15px; font-weight: 600; }
+    h3 { margin: 0; font-size: 13px; font-weight: 600; }
+    p { margin: 5px 0; }
+    .subtle, .muted { color: var(--muted); }
+    .subtle { max-width: 760px; }
+    .status-line { display: flex; align-items: center; gap: 7px; color: var(--muted); white-space: nowrap; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warning); }
+    .dot.good { background: var(--success); }
+    .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 16px 0; }
+    .toolbar .toolbar-end { margin-left: auto; }
+    .field-label { color: var(--muted); font-size: 12px; }
+    .section { margin-top: 20px; }
+    .section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+    .panel, .notice, .candidate, .health-item {
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      background: var(--surface-raised);
+    }
+    .panel { padding: 14px; }
+    .notice { padding: 10px 12px; color: var(--muted); }
+    .notice strong { color: var(--text); }
+    .notice.warning { border-left: 3px solid var(--warning); }
+    .notice.info { border-left: 3px solid var(--accent); }
+    .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 4px; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 10px 12px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: middle; }
+    th { color: var(--muted); font-size: 11px; font-weight: 600; }
+    tr:last-child td { border-bottom: 0; }
+    .model-name { font-weight: 600; }
+    .model-meta { color: var(--muted); font-size: 11px; }
+    .provider-group { margin-top: 12px; border: 1px solid var(--border); border-radius: 4px; overflow: hidden; }
+    .provider-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 12px; background: var(--surface-raised); border-bottom: 1px solid var(--border); }
+    .provider-head .switch { font-weight: 600; }
+    .provider-count { color: var(--muted); font-size: 11px; }
+    .provider-group table { background: var(--surface); }
+    .pill { display: inline-block; margin: 2px 3px 2px 0; padding: 2px 7px; border: 1px solid var(--border); border-radius: 10px; color: var(--muted); font-size: 11px; }
+    .pill.capability {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      border-color: var(--cap-color, var(--border));
+      color: var(--text);
+    }
+    .pill.capability::before {
+      content: "";
+      width: 6px;
+      height: 6px;
+      flex: 0 0 6px;
+      border-radius: 50%;
+      background: var(--cap-color, var(--muted));
+    }
+    .capability[data-difficulty="Easy"] { --cap-color: var(--vscode-charts-green, #4caf50); }
+    .capability[data-difficulty="Standard"] { --cap-color: var(--vscode-charts-blue, #3794ff); }
+    .capability[data-difficulty="Complex"] { --cap-color: var(--vscode-charts-orange, #e69535); }
+    .switch { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+    .switch input, .check input { accent-color: var(--accent); }
+    .difficulty-stack { display: grid; gap: 12px; margin-top: 16px; }
+    .difficulty-card { padding: 14px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface-raised); }
+    .difficulty-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .priority-list, .excluded-list { margin: 0; padding: 0; list-style: none; }
+    .priority-item, .excluded-item { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--border); }
+    .priority-item { cursor: grab; user-select: none; touch-action: none; }
+    .priority-item:active { cursor: grabbing; }
+    .priority-item.drag-over { outline: 1px solid var(--accent); }
+    .excluded-item { grid-template-columns: minmax(0, 1fr) auto; }
+    .priority-item:last-child, .excluded-item:last-child { border-bottom: 0; }
+    .priority-number { color: var(--muted); text-align: center; font-weight: 600; }
+    .drag-handle { display: grid; place-items: center; width: 24px; height: 28px; border-radius: 3px; color: var(--muted); cursor: grab; font-size: 14px; }
+    .drag-handle:hover { color: var(--text); background: var(--vscode-toolbar-hoverBackground, var(--surface-raised)); }
+    .drag-handle:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+    .drag-handle:active { cursor: grabbing; }
+    .row-controls { display: flex; align-items: center; gap: 7px; }
+    .exclude-button { display: grid; place-items: center; width: 28px; min-height: 28px; padding: 0; border-color: transparent; color: var(--muted); background: transparent; }
+    .exclude-button:hover { border-color: var(--border); color: var(--danger); background: var(--surface-raised); }
+    .exclude-icon { position: relative; display: block; width: 14px; height: 14px; }
+    .exclude-icon::before, .exclude-icon::after { position: absolute; top: 50%; left: 50%; width: 12px; height: 1.5px; background: currentColor; content: ""; }
+    .exclude-icon::before { transform: translate(-50%, -50%) rotate(45deg); }
+    .exclude-icon::after { transform: translate(-50%, -50%) rotate(-45deg); }
+    .research-icon { position: relative; display: inline-block; width: 11px; height: 11px; margin-right: 7px; border: 1.5px solid currentColor; border-radius: 50%; vertical-align: -1px; }
+    .research-icon::after { position: absolute; right: -4px; bottom: -2px; width: 5px; height: 1.5px; background: currentColor; content: ""; transform: rotate(45deg); }
+    .restore-button { display: grid; place-items: center; width: 28px; min-height: 28px; padding: 0; border-color: transparent; color: var(--muted); background: transparent; }
+    .restore-button:hover { border-color: var(--border); color: var(--success); background: var(--surface-raised); }
+    .restore-icon { font-size: 18px; line-height: 1; }
+    .drop-zone { margin-top: 8px; padding: 9px 11px; min-height: 38px; border: 1px dashed var(--border); border-radius: 4px; color: var(--muted); }
+    .drop-zone.drag-over { border-color: var(--accent); background: var(--vscode-list-hoverBackground, #2a2d2e); }
+    .empty-list { padding: 9px 0; color: var(--muted); font-size: 12px; }
+    .priority-item[hidden], .excluded-item[hidden] { display: none; }
+    .badge { color: var(--warning); font-size: 11px; }
+    .small { font-size: 11px; }
+    .health-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+    .health-item { padding: 13px; }
+    .health-item strong { display: block; margin: 5px 0; }
+    .toast { position: fixed; right: 18px; bottom: 18px; max-width: 340px; padding: 10px 14px; color: var(--text); background: var(--surface-raised); border: 1px solid var(--border); border-radius: 4px; box-shadow: 0 4px 18px #0005; }
+    .toast[hidden] { display: none; }
+    .view-page[hidden] { display: none; }
+
+    @media (max-width: 760px) {
+      .app { display: block; }
+      .sidebar { display: none; position: absolute; z-index: 3; top: 48px; bottom: 0; width: min(290px, 86vw); box-shadow: 8px 0 24px #0004; }
+      .sidebar.open { display: block; }
+      .menu-button { display: inline-block; }
+      .topbar { justify-content: flex-start; }
+      .scope { margin-left: auto; }
+      .content { padding: 17px 14px; }
+      .page-head { display: block; }
+      .status-line { margin-top: 10px; }
+      .health-grid { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 440px) {
+      .topbar { padding: 7px 10px; }
+      .crumb { display: none; }
+      .scope { gap: 5px; }
+      .scope .field-label { display: none; }
+      .content { padding: 14px 10px; }
+      .toolbar { align-items: flex-start; }
+      .priority-item, .excluded-item { grid-template-columns: 22px minmax(0, 1fr); }
+      .row-controls { grid-column: 2; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar" id="sidebar" aria-label="Aro Management navigation">
+      <div class="brand">Aro Management</div>
+      <div class="tree-heading">Agents</div>
+      <button class="tree-row folder" aria-expanded="false" data-folder="agents"><span class="caret">+</span>Agents</button>
+      <div class="tree-children" id="agents-children" hidden>
+        <button class="tree-row page" data-page="unchanged">Inventory</button>
+        <button class="tree-row page" data-page="unchanged">Classification</button>
+        <p class="tree-note">Existing views; not redesigned here.</p>
+      </div>
+      <div class="tree-heading">Models</div>
+      <button class="tree-row folder" aria-expanded="true" data-folder="models"><span class="caret">-</span>Models</button>
+      <div class="tree-children" id="models-children">
+        <button class="tree-row page" data-page="capabilities">Capabilities</button>
+        <button class="tree-row page selected" aria-current="page" data-page="routing">Routing Matrix</button>
+        <button class="tree-row page" data-page="learning">Learning</button>
+      </div>
+      <div class="tree-heading">Operations</div>
+      <button class="tree-row folder" aria-expanded="true" data-folder="operations"><span class="caret">-</span>Operations</button>
+      <div class="tree-children" id="operations-children">
+        <button class="tree-row page" data-page="health">Health</button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <button class="menu-button" id="menu" aria-label="Toggle navigation">Menu</button>
+        <span class="crumb">Aro Management / <span id="crumb-page">Routing Matrix</span></span>
+        <label class="scope">
+          <span class="field-label">Scope</span>
+          <select id="scope">
+            <option>Workspace</option>
+            <option>Global</option>
+          </select>
+        </label>
+      </header>
+
+      <div class="content">
+        <div class="notice warning" role="note"><strong>Prototype.</strong> Model names, outcomes, and counts are illustrative; nothing is connected to live settings.</div>
+        <section class="view-page" id="page-routing">
+          <div class="page-head">
+            <div>
+              <h1>Routing Matrix</h1>
+              <p class="subtle">Capabilities and enablement determine candidates. Set their priority for each task.</p>
+            </div>
+            <div class="status-line"><span class="dot"></span><span>Runtime routing not verified</span></div>
+          </div>
+          <div class="notice info" id="scope-note"><strong>Workspace scope.</strong> This pool replaces the matching Global pool. Unset cells inherit Global.</div>
+          <div class="toolbar">
+            <label class="field-label" for="domain">Domain</label>
+            <select id="domain">
+              <option>Code</option><option>Research</option><option>Data</option><option>General</option>
+            </select>
+            <span class="muted small">Priority is per domain and difficulty.</span>
+          </div>
+          <div class="difficulty-stack" id="difficulty-list"></div>
+          <div class="toolbar">
+            <button class="primary" id="save-routing">Save</button>
+            <button class="quiet" id="discard-routing">Discard</button>
+            <span class="muted small" id="save-status">No unsaved changes</span>
+          </div>
+        </section>
+
+        <section class="view-page" id="page-capabilities" hidden>
+          <div class="page-head">
+            <div>
+              <h1>Capabilities</h1>
+              <p class="subtle">Enable providers or individual models, then declare where each model is suitable. Declarations do not prove runtime availability.</p>
+            </div>
+          </div>
+          <div class="toolbar">
+            <button class="primary" id="research" aria-label="Research capabilities"><span class="research-icon" aria-hidden="true"></span>Capabilities</button>
+            <button class="quiet" id="refresh-models">Refresh</button>
+            <button class="quiet toolbar-end" id="research-settings">Research settings</button>
+          </div>
+          <p class="muted small">Difficulty: <span class="pill capability" data-difficulty="Easy">Easy</span><span class="pill capability" data-difficulty="Standard">Standard</span><span class="pill capability" data-difficulty="Complex">Complex</span></p>
+          <section class="provider-group" data-provider="copilot">
+            <header class="provider-head">
+              <label class="switch"><input type="checkbox" checked data-provider-toggle aria-label="Enable Copilot models">Copilot</label>
+              <span class="provider-count" data-provider-count>2 of 2 enabled</span>
+            </header>
+            <table>
+              <thead><tr><th>Model</th><th>Enabled</th><th>Declared capabilities</th><th>Runtime</th></tr></thead>
+              <tbody>
+                <tr data-provider-model>
+                  <td><span class="model-name">GPT-4.1</span></td>
+                  <td><label class="switch"><input type="checkbox" checked data-model-toggle> Enabled</label></td>
+                  <td><span class="pill capability" data-difficulty="Easy">Code · Easy</span><span class="pill capability" data-difficulty="Standard">Code · Standard</span><span class="pill capability" data-difficulty="Complex">Research · Complex</span></td>
+                  <td><span class="badge">Not verified</span></td>
+                </tr>
+                <tr data-provider-model>
+                  <td><span class="model-name">Claude Sonnet</span></td>
+                  <td><label class="switch"><input type="checkbox" checked data-model-toggle> Enabled</label></td>
+                  <td><span class="pill capability" data-difficulty="Standard">Code · Standard</span><span class="pill capability" data-difficulty="Complex">Code · Complex</span></td>
+                  <td><span class="badge">Not verified</span></td>
+                </tr>
+              </tbody>
+            </table>
+          </section>
+          <section class="provider-group" data-provider="mistral">
+            <header class="provider-head">
+              <label class="switch"><input type="checkbox" checked data-provider-toggle aria-label="Enable Mistral DC models">Mistral DC <span class="model-meta">(customendpoint)</span></label>
+              <span class="provider-count" data-provider-count>1 of 1 enabled</span>
+            </header>
+            <table>
+              <thead><tr><th>Model</th><th>Enabled</th><th>Declared capabilities</th><th>Runtime</th></tr></thead>
+              <tbody>
+                <tr data-provider-model>
+                  <td><span class="model-name">Codestral</span></td>
+                  <td><label class="switch"><input type="checkbox" checked data-model-toggle> Enabled</label></td>
+                  <td><span class="pill capability" data-difficulty="Standard">Code · Standard</span></td>
+                  <td><span class="badge">Not verified</span></td>
+                </tr>
+              </tbody>
+            </table>
+          </section>
+          <p class="muted small">A provider switch applies to currently detected models; new models default to enabled. Workspace can disable additional models but cannot re-enable models disabled globally. Enabled means eligible for policy consideration, not confirmed agent routing. Use Routing Matrix to include candidates by task.</p>
+        </section>
+
+        <section class="view-page" id="page-learning" hidden>
+          <div class="page-head">
+            <div>
+              <h1>Learning</h1>
+              <p class="subtle">Review verified outcome evidence. Set task priority in Routing Matrix.</p>
+            </div>
+          </div>
+          <div class="notice info"><strong>How ranking works.</strong> Verified outcomes inform Aro's learned order. With limited evidence, Aro uses a default order and shows that uncertainty. Manual task priority is managed in Routing Matrix.</div>
+          <div class="table-wrap section">
+            <table>
+              <thead><tr><th>Model</th><th>Task</th><th>Evidence</th><th>Rank basis</th><th>Preference</th></tr></thead>
+              <tbody>
+                <tr><td class="model-name">GPT-4.1</td><td>Code · Standard</td><td>8 exact outcomes</td><td>Learned</td><td>None</td></tr>
+                <tr><td class="model-name">Claude Sonnet</td><td>Code · Standard</td><td>2 exact outcomes</td><td>Learned</td><td>None</td></tr>
+                <tr><td class="model-name">Codestral</td><td>Code · Standard</td><td>Little evidence</td><td>Default</td><td><span class="badge">Downranked</span></td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="view-page" id="page-health" hidden>
+          <div class="page-head">
+            <div>
+              <h1>Health</h1>
+              <p class="subtle">Policy candidates and runtime dispatch are separate. This page reports only verified host signals.</p>
+            </div>
+          </div>
+          <div class="notice warning"><strong>Runtime verification incomplete.</strong> Aro does not yet have a verified typed dispatch-failure signal or resolved-model identity for automatic retries.</div>
+          <div class="health-grid section">
+            <div class="health-item"><span class="muted">Model identity</span><strong>Not verified</strong><span class="small muted">Requested model may differ from resolved model.</span></div>
+            <div class="health-item"><span class="muted">Failure signal</span><strong>Not connected</strong><span class="small muted">Free-form errors are not used for retries.</span></div>
+            <div class="health-item"><span class="muted">Automatic retry</span><strong>Not active</strong><span class="small muted">Candidate ranking alone does not retry dispatch.</span></div>
+          </div>
+          <section class="section panel">
+            <div class="section-head"><div><h2>Recent verified events</h2><p class="muted small">No runtime events are connected in this prototype.</p></div></div>
+            <div class="notice">No verified dispatch events to show.</div>
+          </section>
+        </section>
+
+        <section class="view-page" id="page-unchanged" hidden>
+          <h1>Not redesigned</h1>
+          <p class="subtle">Inventory and Classification remain outside this Model Policy prototype.</p>
+        </section>
+      </div>
+    </main>
+  </div>
+  <div class="toast" id="toast" role="status" hidden></div>
+  <script>
+    const pageNames = {
+      capabilities: "Capabilities",
+      routing: "Routing Matrix",
+      learning: "Learning",
+      health: "Health",
+      unchanged: "Existing view",
+    };
+    const toast = document.getElementById("toast");
+    let toastTimer;
+    const modelCatalog = {
+      gpt: { name: "GPT-4.1", provider: "Copilot", runtime: "Unverified" },
+      claude: { name: "Claude Sonnet", provider: "Copilot", runtime: "Unverified" },
+      codestral: { name: "Codestral", provider: "Mistral DC", runtime: "Unverified" },
+    };
+    const sampleCapabilities = {
+      gpt: { Code: ["Easy", "Standard"], Research: ["Complex"] },
+      claude: { Code: ["Standard", "Complex"] },
+      codestral: { Code: ["Standard"] },
+    };
+    const difficulties = ["Easy", "Standard", "Complex"];
+    const defaultPriority = {
+      "Code|Easy": ["gpt"],
+      "Code|Standard": ["gpt", "claude", "codestral"],
+      "Code|Complex": ["claude"],
+      "Research|Complex": ["gpt"],
+    };
+    const taskLists = {};
+    for (const domain of ["Code", "Research", "Data", "General"]) {
+      for (const difficulty of difficulties) {
+        const key = `${domain}|${difficulty}`;
+        const eligible = Object.keys(modelCatalog).filter((id) =>
+          sampleCapabilities[id]?.[domain]?.includes(difficulty),
+        );
+        taskLists[key] = {
+          ranked: (defaultPriority[key] ?? eligible).filter((id) => eligible.includes(id)),
+          excluded: [],
+        };
+      }
+    }
+    let savedRoutingSnapshot = JSON.stringify(taskLists);
+    let pointerDrag = null;
+
+    function announce(message) {
+      toast.textContent = message;
+      toast.hidden = false;
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { toast.hidden = true; }, 2600);
+    }
+
+    function showPage(name) {
+      document.querySelectorAll(".view-page").forEach((page) => {
+        page.hidden = page.id !== `page-${name}`;
+      });
+      document.querySelectorAll("[data-page]").forEach((item) => {
+        const selected = item.dataset.page === name;
+        item.classList.toggle("selected", selected);
+        if (selected) item.setAttribute("aria-current", "page");
+        else item.removeAttribute("aria-current");
+      });
+      document.getElementById("crumb-page").textContent = pageNames[name] ?? "Models";
+      document.getElementById("sidebar").classList.remove("open");
+    }
+
+    document.querySelectorAll("[data-folder]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const expanded = button.getAttribute("aria-expanded") === "true";
+        button.setAttribute("aria-expanded", String(!expanded));
+        button.querySelector(".caret").textContent = expanded ? "+" : "-";
+        document.getElementById(`${button.dataset.folder}-children`).hidden = expanded;
+      });
+    });
+    document.querySelectorAll("[data-page]").forEach((button) => {
+      button.addEventListener("click", () => {
+        showPage(button.dataset.page);
+        if (button.dataset.page === "unchanged") announce("This view is outside the Model Policy redesign.");
+      });
+    });
+    document.querySelectorAll("[data-go]").forEach((button) => {
+      button.addEventListener("click", () => showPage(button.dataset.go));
+    });
+    document.getElementById("menu").addEventListener("click", () => {
+      document.getElementById("sidebar").classList.toggle("open");
+    });
+    document.getElementById("scope").addEventListener("change", (event) => {
+      const workspace = event.target.value === "Workspace";
+      document.getElementById("scope-note").innerHTML = workspace
+        ? "<strong>Workspace scope.</strong> This pool replaces the matching Global pool. Unset cells inherit Global."
+        : "<strong>Global scope.</strong> These candidates are shared defaults for workspaces without an override.";
+      announce(`${event.target.value} scope selected.`);
+    });
+    const domainSelect = document.getElementById("domain");
+    const difficultyList = document.getElementById("difficulty-list");
+
+    function taskKey(difficulty) {
+      return `${domainSelect.value}|${difficulty}`;
+    }
+
+    function updateRoutingControls() {
+      const changed = JSON.stringify(taskLists) !== savedRoutingSnapshot;
+      document.getElementById("save-routing").disabled = !changed;
+      document.getElementById("discard-routing").disabled = !changed;
+      document.getElementById("save-status").textContent = changed ? "Unsaved changes" : "No unsaved changes";
+    }
+
+    function renderDifficultySections() {
+      const domain = domainSelect.value;
+      difficultyList.innerHTML = difficulties.map((difficulty) => {
+        const key = taskKey(difficulty);
+        const state = taskLists[key];
+        const ranked = state.ranked.map((id) => {
+          const model = modelCatalog[id];
+          return `<li class="priority-item" data-model-id="${id}" data-dropzone="ranked" data-difficulty="${difficulty}">
+            <span class="drag-handle" role="group" tabindex="0" data-model-id="${id}" data-difficulty="${difficulty}" aria-label="Reorder ${model.name}; use the arrow keys" aria-keyshortcuts="ArrowUp ArrowDown" title="Drag or use the arrow keys to reorder">⠿</span>
+            <span><strong>${model.name}</strong><br><span class="model-meta">${model.provider} · ${model.runtime}</span></span>
+            <span class="row-controls">
+              <button class="exclude-button" data-action="exclude" data-model-id="${id}" data-difficulty="${difficulty}" aria-label="Exclude ${model.name} from this task" title="Exclude ${model.name} from this task"><span class="exclude-icon" aria-hidden="true"></span></button>
+            </span>
+          </li>`;
+        }).join("");
+        const excluded = state.excluded.map((id) => {
+          const model = modelCatalog[id];
+          return `<li class="excluded-item" data-model-id="${id}" data-difficulty="${difficulty}">
+            <span><strong>${model.name}</strong></span>
+            <button class="restore-button" data-action="restore" data-model-id="${id}" data-difficulty="${difficulty}" aria-label="Restore ${model.name} to priority" title="Restore ${model.name} to priority"><span class="restore-icon" aria-hidden="true">↶</span></button>
+          </li>`;
+        }).join("");
+        return `<section class="difficulty-card" data-difficulty-card="${difficulty}">
+          <div class="difficulty-title"><h2>${difficulty}</h2><span class="muted small">${domain}</span></div>
+          <div class="section">
+            <div class="section-head"><h3>Aro priority</h3><span class="muted small">Drag to reorder.</span></div>
+            <ol class="priority-list" data-dropzone="ranked" data-difficulty="${difficulty}">
+              ${ranked || `<li class="empty-list">No enabled models with a matching capability.</li>`}
+            </ol>
+          </div>
+          <div class="section">
+            <div class="section-head"><h3>Excluded</h3><span class="muted small">This task only</span></div>
+            <ul class="excluded-list drop-zone" data-dropzone="excluded" data-difficulty="${difficulty}">
+              ${excluded || `<li class="empty-list">Drop here to exclude</li>`}
+            </ul>
+          </div>
+        </section>`;
+      }).join("");
+      updateRoutingControls();
+    }
+
+    function moveModel(modelId, difficulty, action, targetId = null, insertAfterTarget = false) {
+      const state = taskLists[taskKey(difficulty)];
+      const currentIndex = state.ranked.indexOf(modelId);
+      if (action === "exclude" && currentIndex !== -1) {
+        state.ranked.splice(currentIndex, 1);
+        state.excluded.push(modelId);
+      } else if (action === "restore" && state.excluded.includes(modelId)) {
+        state.excluded = state.excluded.filter((id) => id !== modelId);
+        state.ranked.push(modelId);
+      } else if (action === "up" && currentIndex > 0) {
+        [state.ranked[currentIndex - 1], state.ranked[currentIndex]] = [state.ranked[currentIndex], state.ranked[currentIndex - 1]];
+      } else if (action === "down" && currentIndex !== -1 && currentIndex < state.ranked.length - 1) {
+        [state.ranked[currentIndex + 1], state.ranked[currentIndex]] = [state.ranked[currentIndex], state.ranked[currentIndex + 1]];
+      } else if (action === "ranked" && state.excluded.includes(modelId)) {
+        state.excluded = state.excluded.filter((id) => id !== modelId);
+      } else if (action === "ranked" && currentIndex !== -1) {
+        state.ranked.splice(currentIndex, 1);
+      }
+      if (action === "ranked") {
+        const insertAt = targetId ? state.ranked.indexOf(targetId) : state.ranked.length;
+        state.ranked.splice(insertAt < 0 ? state.ranked.length : insertAt + Number(insertAfterTarget), 0, modelId);
+      }
+      renderDifficultySections();
+    }
+
+    domainSelect.addEventListener("change", renderDifficultySections);
+    difficultyList.addEventListener("click", (event) => {
+      const button = event.target.closest("button[data-action]");
+      if (!button) return;
+      moveModel(button.dataset.modelId, button.dataset.difficulty, button.dataset.action);
+    });
+    difficultyList.addEventListener("keydown", (event) => {
+      const handle = event.target.closest(".drag-handle[data-model-id]");
+      if (!handle || !["ArrowUp", "ArrowDown"].includes(event.key)) return;
+      event.preventDefault();
+      const modelId = handle.dataset.modelId;
+      const difficulty = handle.dataset.difficulty;
+      moveModel(modelId, difficulty, event.key === "ArrowUp" ? "up" : "down");
+      [...difficultyList.querySelectorAll(".drag-handle[data-model-id]")].find((item) => item.dataset.modelId === modelId && item.dataset.difficulty === difficulty)?.focus();
+    });
+    difficultyList.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0 || event.target.closest("button")) return;
+      const item = event.target.closest(".priority-item[data-model-id]");
+      if (!item) return;
+      event.preventDefault();
+      item.setPointerCapture(event.pointerId);
+      pointerDrag = {
+        modelId: item.dataset.modelId,
+        difficulty: item.dataset.difficulty,
+        item,
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+        active: false,
+      };
+    });
+    difficultyList.addEventListener("pointermove", (event) => {
+      if (!pointerDrag || event.pointerId !== pointerDrag.pointerId) return;
+      if (!pointerDrag.active) {
+        const distance = Math.hypot(event.clientX - pointerDrag.startX, event.clientY - pointerDrag.startY);
+        if (distance < 5) return;
+        pointerDrag.active = true;
+        pointerDrag.item.classList.add("dragging");
+      }
+      event.preventDefault();
+      difficultyList.querySelectorAll(".drag-over").forEach((item) => item.classList.remove("drag-over"));
+      const target = document.elementFromPoint(event.clientX, event.clientY)?.closest("[data-dropzone]");
+      if (target) target.classList.add("drag-over");
+    });
+    function finishPointerDrag(event) {
+      if (!pointerDrag || event.pointerId !== pointerDrag.pointerId) return;
+      const drag = pointerDrag;
+      if (drag.active) {
+        const hit = document.elementFromPoint(event.clientX, event.clientY);
+        const target = hit?.closest("[data-dropzone]");
+        if (target && target.dataset.difficulty !== drag.difficulty) {
+          announce("Move models within the same difficulty.");
+        } else if (target?.dataset.dropzone === "excluded") {
+          moveModel(drag.modelId, drag.difficulty, "exclude");
+        } else if (target?.dataset.dropzone === "ranked") {
+          const targetItem = hit?.closest(".priority-item[data-model-id]");
+          if (targetItem?.dataset.modelId !== drag.modelId) {
+            const state = taskLists[taskKey(drag.difficulty)];
+            const sourceIndex = state.ranked.indexOf(drag.modelId);
+            const targetIndex = targetItem ? state.ranked.indexOf(targetItem.dataset.modelId) : -1;
+            const targetBounds = targetItem?.getBoundingClientRect();
+            const midpoint = targetBounds ? targetBounds.top + targetBounds.height / 2 : 0;
+            const insertAfterTarget = targetItem && (
+              event.clientY > midpoint ||
+              (Math.abs(event.clientY - midpoint) < 1 && sourceIndex < targetIndex)
+            );
+            moveModel(drag.modelId, drag.difficulty, "ranked", targetItem?.dataset.modelId ?? null, insertAfterTarget);
+          }
+        }
+      }
+      drag.item.classList.remove("dragging");
+      difficultyList.querySelectorAll(".drag-over").forEach((item) => item.classList.remove("drag-over"));
+      pointerDrag = null;
+    }
+    difficultyList.addEventListener("pointerup", finishPointerDrag);
+    difficultyList.addEventListener("pointercancel", () => {
+      if (!pointerDrag) return;
+      pointerDrag.item.classList.remove("dragging");
+      difficultyList.querySelectorAll(".drag-over").forEach((item) => item.classList.remove("drag-over"));
+      pointerDrag = null;
+    });
+    renderDifficultySections();
+    document.getElementById("research").addEventListener("click", () => announce("Researcher would check for missing capability declarations."));
+    document.getElementById("research-settings").addEventListener("click", () => announce("Research settings would open here."));
+    document.getElementById("refresh-models").addEventListener("click", () => announce("Model inventory refresh requested."));
+    document.querySelectorAll(".provider-group[data-provider]").forEach((group) => {
+      const providerToggle = group.querySelector("[data-provider-toggle]");
+      const modelToggles = [...group.querySelectorAll("[data-model-toggle]")];
+      const count = group.querySelector("[data-provider-count]");
+      function updateProviderState() {
+        const enabledCount = modelToggles.filter((toggle) => toggle.checked).length;
+        providerToggle.checked = enabledCount === modelToggles.length;
+        providerToggle.indeterminate = enabledCount > 0 && enabledCount < modelToggles.length;
+        count.textContent = `${enabledCount} of ${modelToggles.length} enabled`;
+      }
+      providerToggle.addEventListener("change", () => {
+        modelToggles.forEach((toggle) => { toggle.checked = providerToggle.checked; });
+        updateProviderState();
+        announce(`${group.dataset.provider} provider ${providerToggle.checked ? "enabled" : "disabled"} for detected models.`);
+      });
+      modelToggles.forEach((toggle) => toggle.addEventListener("change", updateProviderState));
+      updateProviderState();
+    });
+    document.getElementById("save-routing").addEventListener("click", () => {
+      savedRoutingSnapshot = JSON.stringify(taskLists);
+      updateRoutingControls();
+      announce("Priority saved in this prototype.");
+    });
+    document.getElementById("discard-routing").addEventListener("click", () => {
+      const saved = JSON.parse(savedRoutingSnapshot);
+      Object.keys(taskLists).forEach((key) => delete taskLists[key]);
+      Object.assign(taskLists, saved);
+      renderDifficultySections();
+      announce("Changes discarded.");
+    });
+  </script>
+</body>
+</html>
