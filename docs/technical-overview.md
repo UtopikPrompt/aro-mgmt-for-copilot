@@ -95,6 +95,13 @@ Missing declarations mean suitability is unknown; they do not imply General.
 Capability edits do not toggle model enablement or rewrite explicit Routing
 Matrix choices.
 
+The Routing Matrix shows eligibility against the model inventory loaded for the
+view. Runtime policy rechecks model availability on each lookup, so a candidate
+can disappear between refreshes; use **Refresh inventory** to update the view.
+When no candidate is eligible, the policy result includes per-candidate
+exclusion statuses. A failed runtime inventory check is reported separately
+from a successfully checked inventory with no eligible candidates.
+
 `customendpoint` models remain visible and use the provider name shown in
 Capabilities for agent routing. An explicitly assigned model that policy
 reports unavailable is terminal: Aro stops with the policy reason and does not

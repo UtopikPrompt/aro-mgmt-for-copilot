@@ -1277,8 +1277,18 @@ async function activate(context) {
         let available = [];
         try {
           available = await vscode.lm.selectChatModels();
-        } catch {
-          available = [];
+        } catch (error) {
+          const inventoryError = error instanceof Error ? error.message : String(error);
+          return createLanguageModelToolResult({
+            domain: resolvePolicyDomain(input.domain),
+            difficulty: input.difficulty,
+            configured: false,
+            eligible: false,
+            inventoryStatus: "unavailable",
+            reason: `Could not check current VS Code Chat model availability: ${inventoryError}`,
+            candidates: [],
+            moreCandidatesAvailable: false,
+          });
         }
         const policy = getModelPolicy();
         const eligibleModels = resolveEffectiveEligibleModels({
@@ -1302,6 +1312,38 @@ async function activate(context) {
         const excludedIdentities = new Set(excludeModels.map((model) =>
           `${model.vendor}\u0000${model.id}`,
         ));
+        const disabledModels = effectiveDisabledModels(policy);
+        const candidateDiagnostics = applicableCandidates.map((candidate) => {
+          const identity = `${candidate.vendor}\u0000${candidate.id}`;
+          const detectedModel = available.find((model) =>
+            model.id === candidate.id && model.vendor === candidate.vendor,
+          );
+          const capabilityDeclared = normalizeModelCapabilities(capabilities).some((entry) =>
+            entry.id === candidate.id
+            && entry.vendor === candidate.vendor
+            && entry.domain === domain
+            && entry.difficulty === input.difficulty,
+          );
+          const status = !isModelEnabled(candidate, disabledModels)
+            ? "disabled-by-policy"
+            : !detectedModel
+              ? "not-detected"
+              : !capabilityDeclared
+                ? "capability-not-declared"
+                : isModelQuarantined(availabilityState, candidate, now)
+                  ? "quarantined"
+                  : excludedIdentities.has(identity)
+                    ? "excluded-by-previous-lookup"
+                    : !getAgentModelArgument(detectedModel)
+                      ? "unsupported-for-agent-routing"
+                      : "not-eligible";
+          return { vendor: candidate.vendor, id: candidate.id, status };
+        });
+        const candidateExclusionReason = candidateDiagnostics.length
+          ? ` Candidate status: ${candidateDiagnostics.map(({ vendor, id, status }) =>
+            `${vendor}/${id}: ${status}`,
+          ).join("; ")}.`
+          : "";
         const routableModels = eligibleModels.filter((model) => {
           if (!applicableIdentities.has(`${model.vendor}\u0000${model.id}`)) return false;
           if (excludedIdentities.has(`${model.vendor}\u0000${model.id}`)) return false;
@@ -1346,12 +1388,13 @@ async function activate(context) {
             difficulty: input.difficulty,
             configured: false,
             eligible: false,
-            reason: resolved?.reason ?? "No eligible model is available for the current policy.",
+            reason: `${resolved?.reason ?? "No eligible model is available for the current policy."}${candidateExclusionReason}`,
             learningMode: adaptive.mode,
             rankBasis: adaptive.rankBasis,
             exactSamples: adaptive.exactSamples,
             pooledSamples: adaptive.pooledSamples,
             candidates: [],
+            candidateDiagnostics,
             moreCandidatesAvailable: false,
           });
         }
@@ -1364,11 +1407,12 @@ async function activate(context) {
             difficulty: input.difficulty,
             configured: false,
             eligible: false,
-            reason: "No eligible model is available for the current policy.",
+            reason: `No eligible model is available for the current policy.${candidateExclusionReason}`,
             learningMode: adaptive.mode,
             rankBasis: adaptive.rankBasis,
             exactSamples: adaptive.exactSamples,
             pooledSamples: adaptive.pooledSamples,
+            candidateDiagnostics,
             moreCandidatesAvailable: false,
           });
         }
@@ -3590,7 +3634,7 @@ async function activate(context) {
                 const stats = candidateStats.get(identityKey);
                 const isRanked = displayedIdentities.has(identityKey);
                 const status = isRanked
-                  ? "Eligible"
+                  ? "Eligible in last inventory check"
                   : modelInventoryStatus === "loading"
                     ? "Checking availability"
                     : modelInventoryStatus === "error"
@@ -3802,12 +3846,14 @@ async function activate(context) {
         </div>
       </section>`;
       const matrixPage = `<section class="view-page">
-        <div class="page-head"><div><h1>Routing Matrix</h1><p class="subtle">In Auto mode, each unsaved task pool is derived from matching Model Capabilities. Saved pools can be curated; Aro ranks eligible candidates using verified outcomes and scoped preferences.</p></div><div class="status-line"><span class="dot"></span><span>Runtime routing not verified</span></div></div>
+        <div class="page-head"><div><h1>Routing Matrix</h1><p class="subtle">In Auto mode, each unsaved task pool is derived from matching Model Capabilities. Saved pools can be curated; Aro ranks eligible candidates using verified outcomes and scoped preferences.</p></div><div class="status-line"><span class="dot"></span><span>Inventory snapshot; runtime rechecks availability</span></div></div>
         <div class="notice info"><strong>${isWorkspace ? "Workspace scope." : "Global scope."}</strong> ${escapeHtml(guidance)} ${isWorkspace ? "An unset cell inherits the matching Global pool." : "These candidate pools are shared defaults for workspaces without an override."}</div>
+        <div class="notice info">Candidate eligibility reflects the last model inventory check. Runtime policy checks availability again when called. Refresh this view to update the snapshot.</div>
         <div class="toolbar">
           <label class="field-label" for="domain">Domain</label>
           <select id="domain">${domainOptions}</select>
           <span class="muted small">Each difficulty has its own candidate pool.</span>
+          <button class="action toolbar-end" id="refresh-routing-models" ${modelInventoryStatus === "loading" ? "disabled" : ""}>Refresh inventory</button>
         </div>
         ${fileLabel}
         ${conflictNotice}
@@ -3978,6 +4024,7 @@ async function activate(context) {
           document.getElementById("discard")?.addEventListener("click", () => vscode.postMessage({ type: "discard" }));
           document.getElementById("reset")?.addEventListener("click", () => vscode.postMessage({ type: "reset" }));
           document.getElementById("refresh-models")?.addEventListener("click", () => vscode.postMessage({ type: "refreshModels" }));
+          document.getElementById("refresh-routing-models")?.addEventListener("click", () => vscode.postMessage({ type: "refreshModels" }));
           document.getElementById("research-model-capabilities")?.addEventListener("click", () =>
             vscode.postMessage({ type: "researchModelCapabilities" }));
           document.querySelectorAll("[data-research-provider]").forEach((button) =>
