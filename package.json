@@ -21,6 +21,8 @@
     "onStartupFinished",
     "onView:aro-mgmt.agentManagement",
     "onLanguageModelTool:aroGetModelPolicy",
+    "onLanguageModelTool:aroSetModelPreference",
+    "onLanguageModelTool:aroRecordModelAvailabilityObservation",
     "onLanguageModelTool:aroGetModelCapabilityResearchContext",
     "onLanguageModelTool:aroApplyModelCapabilityResearch",
     "onLanguageModelTool:aroGetAgentCatalog",
@@ -35,6 +37,7 @@
     "onCommand:aro-mgmt.researchModelCapabilities",
     "onCommand:aro-mgmt.openModelCapabilityResearcherSettings",
     "onCommand:aro-mgmt.openAgentCatalog",
+    "onCommand:aro-mgmt.openAgentInventory",
     "onCommand:aro-mgmt.openRoutingHealth",
     "onCommand:aro-mgmt.openModelLearning"
   ],
@@ -106,8 +109,13 @@
       },
       {
         "command": "aro-mgmt.openAgentCatalog",
-        "title": "Aro Management: Open Agent Catalog",
+        "title": "Aro Management: Open Agent Classification",
         "icon": "$(organization)"
+      },
+      {
+        "command": "aro-mgmt.openAgentInventory",
+        "title": "Aro Management: Open Agent Inventory",
+        "icon": "$(list-tree)"
       },
       {
         "command": "aro-mgmt.openRoutingHealth",
@@ -325,8 +333,8 @@
         "displayName": "Read Aro model policy",
         "toolReferenceName": "aroGetModelPolicy",
         "canBeReferencedInPrompt": true,
-        "userDescription": "Read the resolved Global or Workspace model policy for a canonical model-policy domain and difficulty.",
-        "modelDescription": "Read the resolved model policy for an exact canonical modelPolicyDomain and difficulty. Use the agent catalog's modelPolicyDomain, not the agent's display name or display group. The domain must exactly match one of General, Code, Infrastructure, Data, Security, Business, Architecture, Research, Content, AI, Orchestrator; other values are rejected. A matching Workspace assignment takes priority over Global; unset Workspace assignments inherit Global. All detected models are Enabled by default; only explicitly disabled models are unavailable, and Workspace can disable additional models but cannot re-enable models disabled Globally. Model inventory and capability declarations describe Chat availability and declared suitability; they do not prove agent-delegation routability. In Auto mode, enabled models must also have an explicit matching Model Capabilities declaration, then verified learning is applied within that candidate set; no declaration means unknown and produces no automatic recommendation. customendpoint models remain visible in Chat and policy settings but are excluded from Auto recommendations for agent delegation. An explicit customendpoint assignment is reported as configured but unavailable for agent delegation, with no model argument and no substitution. Returns model ID and vendor from the current chat-model inventory, plus a modelArgument only for eligible routable choices: Copilot-hosted models use their runtime model ID; non-Copilot arguments use the existing vendor/modelId form. Whether the runtime accepts or applies a given argument is unverified. This tool does not change agent frontmatter or bypass routing.",
+        "userDescription": "Read ordered Global or Workspace policy candidates for a canonical task domain and difficulty.",
+        "modelDescription": "Read the effective Routing Matrix candidate order for a canonical task domain and difficulty. Supply the task's canonical domain; policy resolution does not use agent names or catalog aliases. Workspace candidate lists replace Global lists for the same cell; an unset Workspace cell inherits Global, while an explicitly empty cell offers no candidates. Only candidates in that pool that are enabled, declared capable for the task, available, and supported by the current agent-routing restriction are returned. Verified outcomes rank eligible candidates; limited evidence uses a deterministic default with low confidence. A confirmed user downrank changes rank only, never eligibility or outcome evidence. All detected models are Enabled by default; Workspace can disable additional models but cannot re-enable models disabled Globally. Quarantine uses closed typed synthetic observations only and is not connected to live runtime failures. customendpoint models remain visible but are excluded from agent recommendations until runtime invocation is verified. Use the exact {vendor,id} pair as model identity. Returned model arguments and ordered candidates do not prove host resolution. Runtime retries are not implemented; Aro must not automatically retry. If no eligible candidate exists, omit the model argument and use the selected Chat model.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -359,6 +367,80 @@
             "difficulty"
           ],
           "additionalProperties": false
+        }
+      },
+      {
+        "name": "aroSetModelPreference",
+        "displayName": "Set Aro model rank preference",
+        "toolReferenceName": "aroSetModelPreference",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Set or restore a user-confirmed model downrank in Global or Workspace scope.",
+        "modelDescription": "Change only the user's structured rank preference. Invoke only after the user confirms the exact model vendor/id, canonical domain, difficulty, and scope. Downrank never changes eligibility or outcome evidence. Restore removes that exact downrank. Store no prompt, response, or free-text content.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "action": { "type": "string", "enum": ["downrank", "restore"] },
+            "scope": { "type": "string", "enum": ["global", "workspace"] },
+            "vendor": { "type": "string", "minLength": 1, "maxLength": 300 },
+            "id": { "type": "string", "minLength": 1, "maxLength": 300 },
+            "domain": {
+              "type": "string",
+              "enum": [
+                "General",
+                "Code",
+                "Infrastructure",
+                "Data",
+                "Security",
+                "Business",
+                "Architecture",
+                "Research",
+                "Content",
+                "AI",
+                "Orchestrator"
+              ]
+            },
+            "difficulty": { "type": "string", "enum": ["easy", "standard", "complex"] },
+            "confirmed": { "type": "boolean", "const": true }
+          },
+          "required": ["action", "scope", "vendor", "id", "domain", "difficulty", "confirmed"],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "aroRecordModelAvailabilityObservation",
+        "displayName": "Record synthetic model availability observation",
+        "toolReferenceName": "aroRecordModelAvailabilityObservation",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Apply a closed typed synthetic availability-state transition for this workspace.",
+        "modelDescription": "Synthetic/test state contract only. Never invoke this tool based on natural-language agent errors, infer a live runtime failure, or assert runtime resolution. The caller must provide only one closed observation: availability_failure with model_unavailable/provider_unavailable and exact vendor/id, or verified_success with resolvedModelVerified=true and exact resolved vendor/id. No free-form text is accepted or stored. Three availability failures in a rolling 24-hour window quarantine for one hour. This tool updates workspace-scoped availability state only; it is separate from routing/quality history. It does not verify host signals or implement retries.",
+        "inputSchema": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "kind": { "type": "string", "const": "availability_failure" },
+                "failureType": {
+                  "type": "string",
+                  "enum": ["model_unavailable", "provider_unavailable"]
+                },
+                "vendor": { "type": "string", "minLength": 1, "maxLength": 300 },
+                "id": { "type": "string", "minLength": 1, "maxLength": 300 }
+              },
+              "required": ["kind", "failureType", "vendor", "id"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": { "type": "string", "const": "verified_success" },
+                "resolvedModelVerified": { "type": "boolean", "const": true },
+                "vendor": { "type": "string", "minLength": 1, "maxLength": 300 },
+                "id": { "type": "string", "minLength": 1, "maxLength": 300 }
+              },
+              "required": ["kind", "resolvedModelVerified", "vendor", "id"],
+              "additionalProperties": false
+            }
+          ]
         }
       },
       {

@@ -50,23 +50,23 @@ function createWebviewState(initialState = {}) {
   };
 }
 
-test("provider sections start collapsed and expand/collapse accessibly", () => {
+test("provider sections start expanded and collapse/expand accessibly", () => {
   const button = createDisclosure("provider-a");
   const vscode = createWebviewState();
 
   initializeCapabilityDisclosure([button], vscode);
-  assert.equal(button.expanded, "false");
-  assert.equal(button.modelList.hidden, true);
-
-  button.click();
   assert.equal(button.expanded, "true");
   assert.equal(button.modelList.hidden, false);
-  assert.deepEqual(vscode.read().expandedCapabilityProviders, ["provider-a"]);
 
   button.click();
   assert.equal(button.expanded, "false");
   assert.equal(button.modelList.hidden, true);
   assert.deepEqual(vscode.read().expandedCapabilityProviders, []);
+
+  button.click();
+  assert.equal(button.expanded, "true");
+  assert.equal(button.modelList.hidden, false);
+  assert.deepEqual(vscode.read().expandedCapabilityProviders, ["provider-a"]);
 });
 
 test("provider disclosure state is independent and survives a webview rerender", () => {
@@ -78,17 +78,17 @@ test("provider disclosure state is independent and survives a webview rerender",
 
   initializeCapabilityDisclosure(firstRender, vscode);
   firstRender[0].click();
-  assert.equal(firstRender[0].modelList.hidden, false);
-  assert.equal(firstRender[1].modelList.hidden, true);
+  assert.equal(firstRender[0].modelList.hidden, true);
+  assert.equal(firstRender[1].modelList.hidden, false);
 
   const rerendered = [
     createDisclosure("provider-a"),
     createDisclosure("provider-b"),
   ];
   initializeCapabilityDisclosure(rerendered, vscode);
-  assert.equal(rerendered[0].expanded, "true");
-  assert.equal(rerendered[0].modelList.hidden, false);
-  assert.equal(rerendered[1].expanded, "false");
-  assert.equal(rerendered[1].modelList.hidden, true);
+  assert.equal(rerendered[0].expanded, "false");
+  assert.equal(rerendered[0].modelList.hidden, true);
+  assert.equal(rerendered[1].expanded, "true");
+  assert.equal(rerendered[1].modelList.hidden, false);
   assert.equal(vscode.read().unrelated, "preserved");
 });

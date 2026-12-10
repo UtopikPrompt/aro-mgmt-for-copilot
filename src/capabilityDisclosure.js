@@ -1,9 +1,10 @@
 function initializeCapabilityDisclosure(disclosureButtons, vscode) {
   const savedState = vscode.getState() ?? {};
+  const hasSavedState = Array.isArray(savedState.expandedCapabilityProviders);
   const expandedProviders = new Set(
-    Array.isArray(savedState.expandedCapabilityProviders)
+    hasSavedState
       ? savedState.expandedCapabilityProviders
-      : [],
+      : [...disclosureButtons].map((button) => button.dataset.providerDisclosure),
   );
 
   for (const button of disclosureButtons) {
