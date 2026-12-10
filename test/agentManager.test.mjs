@@ -2518,7 +2518,7 @@ test("Workspace enablement inherits Global and can only disable additional model
   }), [globalModel]);
 });
 
-test("model assignment helper changes only the selected difficulty", () => {
+test("model assignment helper changes only the selected difficulty", async (t) => {
   const existing = {
     easy: { id: "easy-existing", vendor: "copilot", name: "Easy existing" },
     standard: { id: "standard-existing", vendor: "copilot", name: "Standard existing" },
@@ -2537,7 +2537,7 @@ test("model assignment helper changes only the selected difficulty", () => {
     complex: [existing.complex],
   });
 
-  test("legacy assignments normalize to ordered identities without modifying saved data", () => {
+  await t.test("legacy assignments normalize to ordered identities without modifying saved data", () => {
     const legacy = { id: "legacy-id", vendor: "legacy-vendor", name: "Legacy model" };
     const ordered = normalizeModelCandidateList([
       legacy,
@@ -2561,7 +2561,7 @@ test("model assignment helper changes only the selected difficulty", () => {
     );
   });
 
-  test("candidate pool helper adds and removes exact vendor/id identities without reordering", () => {
+  await t.test("candidate pool helper adds and removes exact vendor/id identities without reordering", () => {
     const first = { id: "same", vendor: "vendor-a", name: "A" };
     const second = { id: "same", vendor: "vendor-b", name: "B" };
     let assignments = updateModelCandidatePool({}, "standard", "add", "", first);
@@ -2583,7 +2583,7 @@ test("model assignment helper changes only the selected difficulty", () => {
     assert.deepEqual(assignments.standard, []);
   });
 
-  test("availability quarantine uses closed typed observations, rolling threshold, cooldown and one probe claim", () => {
+  await t.test("availability quarantine uses closed typed observations, rolling threshold, cooldown and one probe claim", () => {
     const now = Date.parse("2026-12-01T12:00:00.000Z");
     const model = { vendor: "availability-test-vendor", id: "availability-test-model" };
     const failure = {
@@ -3570,7 +3570,7 @@ test("candidate pool edits save and reset restores inherited Global policy", asy
   }
 });
 
-test("Global and Workspace tabs persist separately and workspace-file assignments take precedence", async () => {
+test("Global and Workspace tabs persist separately and workspace-file assignments take precedence", async (t) => {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "aro-model-policy-"));
   const firstFolder = path.join(tempRoot, "first");
   const secondFolder = path.join(tempRoot, "second");
@@ -3606,7 +3606,7 @@ test("Global and Workspace tabs persist separately and workspace-file assignment
     models: [globalEasy, globalStandard, workspaceStandard, workspaceComplex, changedGlobal],
   });
 
-  test("legacy Global and Workspace assignments resolve without read writes and migrate on explicit save", async () => {
+  await t.test("legacy Global and Workspace assignments resolve without read writes and migrate on explicit save", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "aro-policy-list-migration-"));
     const settingsFile = path.join(root, ".vscode", "aro-model-policy.json");
     fs.mkdirSync(path.dirname(settingsFile), { recursive: true });
