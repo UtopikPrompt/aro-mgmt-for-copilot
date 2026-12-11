@@ -88,8 +88,11 @@ changes.
 The final review compares the delivered result with both the original
 acceptance criteria and the approved plan, using actual changes, side effects,
 tests, and evidence—not the worker's description alone. A rejected result is
-not retried automatically. Missing information or authorization stops the flow
-until the specific gap is resolved.
+not retried automatically: Aro reports the Judge's specific defect and
+supporting evidence to the user, then proposes one bounded remediation tied to
+that evidence. The proposal does not authorize edits, retries, or escalation;
+Aro seeks explicit confirmation before proceeding. Missing information or
+authorization stops the flow until the specific gap is resolved.
 
 ## Project assessments
 

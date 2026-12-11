@@ -200,6 +200,15 @@ The Judge may return `APPROVED`, `NEEDS_REVISION`, `REJECTED`, or `NEEDS_INPUT`.
   escalate to a stronger worker after confirmation.
 - `NEEDS_INPUT`: ask only for the missing fact or authorization.
 
+For `REJECTED`, tell the user the Judge's specific defect, why it warrants
+rejection, and the supporting evidence cited in the verdict. Do not give only a
+generic rejection or invent a reason. Then offer one bounded remediation
+grounded in that defect and evidence, stating its proposed scope and how it
+addresses the defect. This is a proposal only: do not edit, retry, or escalate
+automatically; ask for explicit confirmation before a materially different
+retry, escalation, or mutating execution. If no safe, evidence-based remediation
+can be identified, say what information is missing instead of guessing.
+
 Do not loop indefinitely. Allow one revision for Standard tasks and two revisions
 for Complex tasks. Mutating work always requires explicit user approval before
 the first edit and before a materially different retry. A preflight approval does

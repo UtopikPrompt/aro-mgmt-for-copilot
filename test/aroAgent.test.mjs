@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const aroAgent = fs.readFileSync(path.join(root, "agents", "Aro.agent.md"), "utf8");
+const judgeAgent = fs.readFileSync(path.join(root, "agents", "AroJudge.agent.md"), "utf8");
 const frontmatter = aroAgent.match(/^---\r?\n([\s\S]*?)\r?\n---/m)?.[1];
 const researcherAgent = fs.readFileSync(
   path.join(root, "agents", "ModelCapabilityResearcher.agent.md"),
@@ -17,6 +18,25 @@ const manifest = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "ut
 test("Aro leaves its Chat model to the current VS Code selection", () => {
   assert.ok(frontmatter, "Aro agent frontmatter must be present");
   assert.doesNotMatch(frontmatter, /^model(?:-policy)?:/m);
+});
+
+test("AroJudge grounds rejections in evidence and Aro explains them to the user", () => {
+  assert.match(
+    judgeAgent,
+    /For `REJECTED`, identify the specific defect in `Defects or gaps`, explain why it\s+warrants rejection against the acceptance criteria or safety and scope constraints,\s+and cite the supporting facts in `Evidence`\./,
+  );
+  assert.match(
+    aroAgent,
+    /For `REJECTED`, tell the user the Judge's specific defect, why it warrants\s+rejection, and the supporting evidence cited in the verdict\./,
+  );
+  assert.match(
+    aroAgent.replace(/\s+/g, " "),
+    /Then offer one bounded remediation grounded in that defect and evidence, stating its proposed scope and how it addresses the defect\. This is a proposal only: do not edit, retry, or escalate automatically; ask for explicit confirmation before a materially different retry, escalation, or mutating execution\./,
+  );
+  assert.match(
+    aroAgent.replace(/\s+/g, " "),
+    /If no safe, evidence-based remediation can be identified, say what information is missing instead of guessing\./,
+  );
 });
 
 test("Aro decomposes composite work and coordinates suitable exposed specialists", () => {
