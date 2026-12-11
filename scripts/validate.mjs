@@ -55,7 +55,7 @@ if (
   || !modelPolicyTool?.modelDescription?.includes(
     "use the provider name shown in Capabilities as the middle segment of the modelArgument",
   )
-  || !/missing or ambiguous catalog results must not skip\s+the policy lookup\./.test(aroAgent)
+  || !/missing or ambiguous catalog results must not skip\s+the Routing Matrix lookup\./.test(aroAgent)
 ) {
   console.error("Aro must resolve canonical task-domain policy and use the Capabilities provider name for customendpoint routing.");
   process.exit(1);

@@ -12,8 +12,9 @@ Detailed extension behavior and model-policy boundaries are documented in the
 ```mermaid
 flowchart TD
     Request["Receive request"] --> Scope["Define scope and acceptance criteria"]
-    Scope --> Classify["Classify task domain and difficulty"]
-    Classify --> Policy["Read model policy before worker dispatch"]
+    Scope --> Decompose["Identify bounded subtasks and dependencies"]
+    Decompose --> Classify["Classify each subtask domain and difficulty"]
+    Classify --> Policy["Resolve Routing Matrix policy for each worker invocation"]
     Policy --> Candidate{"Eligible model returned?"}
     Candidate -->|Yes| Assign["Pass exact modelArgument as model parameter"]
     Candidate -->|No eligible candidate| Selected["Use current VS Code Chat model"]
@@ -46,11 +47,15 @@ flowchart TD
     Complete -->|No| Stop
 ```
 
-The diagram is a high-level view. Before **each worker invocation**, including
-specialists and AroJudge, Aro classifies that scoped task's canonical domain and
-difficulty, reads the applicable policy, and passes the selected model as the
-top-level `model` parameter when a candidate is returned. For composite work,
-policy is resolved separately for each distinct domain and difficulty.
+The diagram is a high-level view. Aro identifies bounded subtasks and their
+dependencies before dispatch. Independent subtasks can go to suitable
+specialists in parallel; dependent subtasks run in order. Aro then integrates
+the returned work against the original acceptance criteria. Before **each
+worker invocation**, including specialists and AroJudge, Aro classifies that
+scoped subtask's canonical domain and difficulty, resolves the applicable
+Routing Matrix policy, and passes the selected model as the top-level `model`
+parameter when a candidate is returned. Policy is resolved separately for
+each invocation.
 
 If the agent tool cannot accept the required `model` parameter, Aro must stop
 that dispatch rather than invoke the worker without the assignment. If policy
@@ -60,10 +65,13 @@ unavailable is terminal; Aro does not substitute another candidate.
 
 ## Request classes and review gates
 
-- **Easy, read-only:** delegate once and report only if the result is complete.
-- **Standard:** delegate once. Use AroJudge for correctness-sensitive,
-  multi-source, or user-impacting results. Final review may be omitted only for
-  clearly lowest-risk read-only work.
+- **Easy, read-only:** a cohesive task normally needs one worker; split and
+  route separable subtasks when the request requires them. Report only if the
+  requested results are complete.
+- **Standard:** decompose multi-part work into bounded subtasks and route each
+  to suitable worker(s). Use AroJudge for correctness-sensitive, multi-source,
+  or user-impacting results. Final review may be omitted only for clearly
+  lowest-risk read-only work.
 - **Complex:** use AroJudge for plan preflight and final review unless the user
   explicitly authorizes bypassing a gate. Allow at most two bounded revisions.
 - **Mutating:** require plan preflight, explicit user approval of the exact

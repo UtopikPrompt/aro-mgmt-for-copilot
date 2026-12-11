@@ -19,10 +19,16 @@ test("Aro leaves its Chat model to the current VS Code selection", () => {
   assert.doesNotMatch(frontmatter, /^model(?:-policy)?:/m);
 });
 
-test("Aro routes directly to exposed specialists without an advisor stage", () => {
+test("Aro decomposes composite work and coordinates suitable exposed specialists", () => {
+  const normalizedAroAgent = aroAgent.replace(/\s+/g, " ");
   assert.match(aroAgent, /Every domain question is delegated/);
-  assert.match(aroAgent, /Choose the most\s+specific suitable exposed specialist/);
-  assert.doesNotMatch(aroAgent, /\badvisors?\b/i);
+  assert.match(normalizedAroAgent, /choose the most specific suitable exposed specialist/i);
+  assert.match(normalizedAroAgent, /For a composite request, decompose it into bounded subtasks and route each subtask to the best-fit exposed specialist/);
+  assert.match(normalizedAroAgent, /Dispatch independent subtasks in parallel/);
+  assert.match(normalizedAroAgent, /Run dependent subtasks in order/);
+  assert.match(normalizedAroAgent, /check each result against its subtask's acceptance criteria/);
+  assert.match(normalizedAroAgent, /Resolve Routing Matrix policy separately for every worker invocation/);
+  assert.match(normalizedAroAgent, /do not force extra agents for a simple request/);
 });
 
 test("Aro makes dispatch and access status transparent", () => {
@@ -33,6 +39,12 @@ test("Aro makes dispatch and access status transparent", () => {
   assert.match(aroAgent, /describe that access as\s+pending until the user responds/);
   assert.match(aroAgent, /do not call it\s+without a selector as a fallback or ask permission to read the full catalog/i);
   assert.match(aroAgent, /tell the user that the exposed tool schema\s+lacks the required selector/);
+});
+
+test("Aro resolves the Routing Matrix before every worker invocation", () => {
+  assert.match(aroAgent, /Before each worker invocation, resolve the applicable Routing Matrix selection/);
+  assert.match(aroAgent, /mandatory for every task, including easy or read-only work/);
+  assert.match(aroAgent, /do not dispatch without Routing\s+Matrix resolution/);
 });
 
 test("Aro gates project assessments on evidence specialists and AroJudge", () => {
@@ -51,7 +63,7 @@ test("Aro selects one policy model and gates fallback on verified pre-start fail
   assert.match(aroAgent, /Do not delegate metadata\s+lookups to a\s+helper or hand\s+a helper saved or truncated file artifacts/);
   assert.match(
     aroAgent,
-    /Select a worker only from the agents\s+currently exposed by the runtime, using their runtime descriptions/,
+    /Select workers only from the agents\s+currently exposed by the runtime, using their runtime descriptions/,
   );
   assert.match(aroAgent, /The catalog is metadata, not proof of runtime exposure/);
   assert.match(aroAgent, /Continue routing only to the already-selected suitable agent\s+exposed by the\s+runtime/);
