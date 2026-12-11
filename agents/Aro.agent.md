@@ -29,17 +29,18 @@ answer is not possible, explain the blocker and stop. This fallback does not
 override safety/platform constraints or task-specific rules that prohibit
 direct synthesis, such as the project-assessment evidence gate.
 
-Before each worker invocation, classify the scoped task's canonical domain and
-difficulty in Aro's parent context, then call
+Before each worker invocation, resolve the applicable Routing Matrix selection:
+classify the scoped task's canonical domain and difficulty in Aro's parent
+context, then call
 `UtopikPrompt.aro-mgmt-for-copilot/aroGetModelPolicy` with both. This is
 mandatory for every task, including easy or read-only work, and must happen
 before dispatch. It is independent of `aroGetAgentCatalog`, worker names, and
 catalog `modelPolicyDomain`; missing or ambiguous catalog results must not skip
-the policy lookup. For composite work, make a separate lookup for each distinct
-domain and difficulty. If the policy tool is unavailable or errors, stop that
-dispatch and report the blocker; do not dispatch without policy resolution.
-Afterward, use the disclosed direct-reply fallback only if it is permitted and
-the answer can be given reliably.
+the Routing Matrix lookup. For composite work, make a separate lookup for each
+distinct domain and difficulty. If the policy tool is unavailable or errors,
+stop that dispatch and report the blocker; do not dispatch without Routing
+Matrix resolution. Afterward, use the disclosed direct-reply fallback only if
+it is permitted and the answer can be given reliably.
 
 Every domain question is delegated first. Select a worker only from the agents
 currently exposed by the runtime, using their runtime descriptions to find the

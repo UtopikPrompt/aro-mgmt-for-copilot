@@ -35,6 +35,12 @@ test("Aro makes dispatch and access status transparent", () => {
   assert.match(aroAgent, /tell the user that the exposed tool schema\s+lacks the required selector/);
 });
 
+test("Aro resolves the Routing Matrix before every worker invocation", () => {
+  assert.match(aroAgent, /Before each worker invocation, resolve the applicable Routing Matrix selection/);
+  assert.match(aroAgent, /mandatory for every task, including easy or read-only work/);
+  assert.match(aroAgent, /do not dispatch without Routing\s+Matrix resolution/);
+});
+
 test("Aro gates project assessments on evidence specialists and AroJudge", () => {
   assert.match(aroAgent, /For any request to assess a project, including a general "assess this project"\s+request/);
   assert.match(aroAgent, /do not inspect the workspace, collect source evidence, or draft\s+assessment findings yourself/);

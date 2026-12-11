@@ -13,7 +13,7 @@ Detailed extension behavior and model-policy boundaries are documented in the
 flowchart TD
     Request["Receive request"] --> Scope["Define scope and acceptance criteria"]
     Scope --> Classify["Classify task domain and difficulty"]
-    Classify --> Policy["Read model policy before worker dispatch"]
+    Classify --> Policy["Resolve Routing Matrix policy before worker dispatch"]
     Policy --> Candidate{"Eligible model returned?"}
     Candidate -->|Yes| Assign["Pass exact modelArgument as model parameter"]
     Candidate -->|No eligible candidate| Selected["Use current VS Code Chat model"]
@@ -48,9 +48,10 @@ flowchart TD
 
 The diagram is a high-level view. Before **each worker invocation**, including
 specialists and AroJudge, Aro classifies that scoped task's canonical domain and
-difficulty, reads the applicable policy, and passes the selected model as the
-top-level `model` parameter when a candidate is returned. For composite work,
-policy is resolved separately for each distinct domain and difficulty.
+difficulty, resolves the applicable Routing Matrix policy, and passes the
+selected model as the top-level `model` parameter when a candidate is returned.
+For composite work, policy is resolved separately for each distinct domain and
+difficulty.
 
 If the agent tool cannot accept the required `model` parameter, Aro must stop
 that dispatch rather than invoke the worker without the assignment. If policy
