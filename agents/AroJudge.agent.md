@@ -50,3 +50,8 @@ For every verdict include:
 Do not treat the worker's name or the Judge's own confidence as evidence. Judge only supplied
 outputs and directly observable workspace evidence. If the result is ambiguous, use
 `NEEDS_INPUT` or `NEEDS_REVISION`, not a fabricated approval.
+
+For `REJECTED`, identify the specific defect in `Defects or gaps`, explain why it
+warrants rejection against the acceptance criteria or safety and scope constraints,
+and cite the supporting facts in `Evidence`. Do not return `REJECTED` without a
+stated, evidence-supported reason.
