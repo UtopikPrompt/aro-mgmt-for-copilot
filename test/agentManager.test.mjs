@@ -3016,6 +3016,91 @@ test("Model Capabilities folds provider model tables by default while preserving
   }
 });
 
+test("Model Capabilities filters models by domain and difficulty", async () => {
+  const models = [
+    { id: "model-a", vendor: "copilot", name: "Model A" },
+    { id: "model-b", vendor: "mistral", name: "Model B" },
+  ];
+  const capabilities = [
+    { vendor: "copilot", id: "model-a", domain: "Code", difficulty: "easy" },
+    { vendor: "copilot", id: "model-a", domain: "Research", difficulty: "complex" },
+    { vendor: "mistral", id: "model-b", domain: "Code", difficulty: "complex" },
+  ];
+  const harness = await openModelSettingsHarness({
+    models,
+    globalEntries: [[MODEL_CAPABILITIES_KEY, capabilities]],
+  });
+  try {
+    await harness.commands.get("aro-mgmt.openModelCapabilities")();
+    let html = harness.settingsPanel.webview.html;
+
+    assert.match(html, /id="capability-filter-domain"/);
+    assert.match(html, /id="capability-filter-difficulty"/);
+    assert.match(html, /<option value="">All domains<\/option>/);
+    assert.match(html, /<option value="">All difficulties<\/option>/);
+    assert.match(html, /<option value="Code"/);
+    assert.match(html, /<option value="easy">Easy<\/option>/);
+
+    // Initial state: neither row is hidden
+    assert.doesNotMatch(html, /<tr data-provider-model[^>]*hidden/);
+
+    // Filter by domain: Code
+    await harness.settingsPanel.webview.receiveMessage({
+      type: "setCapabilityFilter",
+      domain: "Code",
+      difficulty: "",
+    });
+    html = harness.settingsPanel.webview.html;
+    assert.match(html, /<option value="Code" selected>/);
+    assert.doesNotMatch(html, /<tr data-provider-model[^>]*hidden/);
+
+    // Filter by domain: Code and difficulty: easy
+    await harness.settingsPanel.webview.receiveMessage({
+      type: "setCapabilityFilter",
+      domain: "Code",
+      difficulty: "easy",
+    });
+    html = harness.settingsPanel.webview.html;
+    assert.match(html, /<option value="easy" selected>/);
+    assert.match(html, /<tr data-provider-model data-capabilities="[^"]*">\s*<td><span class="model-name">Model A<\/span>/);
+    assert.match(html, /<tr data-provider-model data-capabilities="[^"]*" hidden>\s*<td><span class="model-name">Model B<\/span>/);
+    assert.match(html, /<section class="provider-group capability-provider" hidden><details data-provider-details="mistral">/);
+    assert.match(html, /<section class="provider-group capability-provider"><details data-provider-details="copilot">/);
+
+    // Filter by domain with no match
+    await harness.settingsPanel.webview.receiveMessage({
+      type: "setCapabilityFilter",
+      domain: "Security",
+      difficulty: "",
+    });
+    html = harness.settingsPanel.webview.html;
+    assert.match(html, /<p class="notice" id="capability-filter-empty">No models match the selected domain and difficulty filter.<\/p>/);
+
+    // Reset filter
+    await harness.settingsPanel.webview.receiveMessage({
+      type: "setCapabilityFilter",
+      domain: "",
+      difficulty: "",
+    });
+    html = harness.settingsPanel.webview.html;
+    assert.doesNotMatch(html, /<tr data-provider-model[^>]*hidden/);
+    assert.match(html, /<p class="notice" id="capability-filter-empty" hidden>/);
+
+    // Open with pre-selected capability filter
+    await harness.commands.get("aro-mgmt.openModelCapabilities")({
+      capabilityDomain: "Research",
+      capabilityDifficulty: "complex",
+    });
+    html = harness.settingsPanel.webview.html;
+    assert.match(html, /<option value="Research" selected>/);
+    assert.match(html, /<option value="complex" selected>/);
+    assert.match(html, /<tr data-provider-model data-capabilities="[^"]*">\s*<td><span class="model-name">Model A<\/span>/);
+    assert.match(html, /<tr data-provider-model data-capabilities="[^"]*" hidden>\s*<td><span class="model-name">Model B<\/span>/);
+  } finally {
+    await harness.dispose();
+  }
+});
+
 test("provider header displays and edits aliases while keeping the vendor ID visible", async () => {
   const model = { id: "model-a", vendor: "customendpoint", name: "Model A" };
   let inputValue;
