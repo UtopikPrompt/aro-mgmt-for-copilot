@@ -389,6 +389,7 @@ function normalizeWorkspaceModelPolicy(value) {
     : {};
   return {
     version: 1,
+    ...(typeof policy.enabled === "boolean" ? { enabled: policy.enabled } : {}),
     mode: normalizeModelPolicyMode(policy.mode) ?? "auto",
     domains: normalizeDomainAssignments(policy.domains),
     disabledModels: policy.disabledModels === undefined || policy.disabledModels === null
@@ -409,10 +410,10 @@ function setModelAssignment(assignments, difficulty, model) {
   return updated;
 }
 
-function updateModelCandidatePool(assignments, difficulty, action, identity, candidate) {
+function updateModelCandidatePool(assignments, difficulty, action, identity, candidate, toIndex) {
   const updated = normalizeDifficultyMap(assignments);
   if (!DIFFICULTIES.includes(difficulty)
-    || !["add", "remove"].includes(action)) return updated;
+    || !["add", "remove", "move"].includes(action)) return updated;
   const list = [...(updated[difficulty] ?? [])];
   const keyOf = (model) => `${model.vendor}\u0000${model.id}`;
   if (action === "add") {
@@ -420,9 +421,40 @@ function updateModelCandidatePool(assignments, difficulty, action, identity, can
     if (normalized && !list.some((item) => keyOf(item) === keyOf(normalized))) {
       list.push(normalized);
     }
-  } else {
+  } else if (action === "remove") {
     const index = list.findIndex((item) => keyOf(item) === identity);
-    if (index >= 0 && action === "remove") list.splice(index, 1);
+    if (index >= 0) list.splice(index, 1);
+  } else {
+    const normalizedIdentity = typeof identity === "string"
+      ? identity
+      : typeof candidate?.vendor === "string" && typeof candidate?.id === "string"
+        ? `${candidate.vendor}\u0000${candidate.id}`
+        : "";
+    if (typeof candidate === "object" && candidate
+      && `${candidate.vendor}\u0000${candidate.id}` !== normalizedIdentity) {
+      return updated;
+    }
+    const sourceIndex = typeof identity === "number"
+      ? identity
+      : Number.isInteger(candidate?.fromIndex)
+        ? candidate.fromIndex
+        : list.findIndex((item) => keyOf(item) === normalizedIdentity);
+    const destinationIndex = Number.isInteger(toIndex)
+      ? toIndex
+      : Number.isInteger(candidate?.toIndex)
+        ? candidate.toIndex
+        : -1;
+    if (!Number.isInteger(sourceIndex) || sourceIndex < 0
+      || sourceIndex >= list.length
+      || !Number.isInteger(destinationIndex) || destinationIndex < 0
+      || destinationIndex >= list.length
+      || keyOf(list[sourceIndex]) !== normalizedIdentity) {
+      return updated;
+    }
+    if (sourceIndex !== destinationIndex) {
+      const [moved] = list.splice(sourceIndex, 1);
+      list.splice(destinationIndex, 0, moved);
+    }
   }
   if (list.length || action === "remove") updated[difficulty] = list;
   else delete updated[difficulty];
@@ -432,6 +464,7 @@ function updateModelCandidatePool(assignments, difficulty, action, identity, can
 function normalizeModelPolicy(value) {
   const policy = value && typeof value === "object" ? value : {};
   return {
+    ...(typeof policy.enabled === "boolean" ? { enabled: policy.enabled } : {}),
     domains: normalizeDomainAssignments(policy.domains),
     mode: normalizeModelPolicyMode(policy.mode),
     disabledModels: normalizeDisabledModels(policy.disabledModels),
@@ -439,6 +472,11 @@ function normalizeModelPolicy(value) {
       ? normalizeWorkspaceModelPolicy(policy.workspacePolicy)
       : null,
   };
+}
+
+function isModelPolicyEnabled(policy) {
+  const normalized = normalizeModelPolicy(policy);
+  return normalized.workspacePolicy?.enabled ?? normalized.enabled ?? true;
 }
 
 function resolveModelPolicy(policy, target) {
@@ -968,9 +1006,10 @@ function canonicalModelCostName(value) {
 }
 
 function getModelInputCost(model) {
-  if (Number.isFinite(Number(model?.inputCost))) {
-    return Number(model.inputCost);
-  }
+  const profile = resolveModelCostProfile(model);
+  if (profile.input !== null) return profile.input;
+  if (typeof model?.vendor === "string"
+    && model.vendor.trim().toLowerCase() === "customendpoint") return null;
   const names = [model?.id, model?.name, model?.family]
     .map(canonicalModelCostName)
     .filter(Boolean);
@@ -987,6 +1026,90 @@ function getModelInputCost(model) {
     }
   }
   return null;
+}
+
+function finiteCost(value) {
+  if (typeof value === "number") {
+    return Number.isFinite(value) && value >= 0 ? value : null;
+  }
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Number(value.trim());
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+  }
+  return null;
+}
+
+function findLiveCostValue(model, dimension) {
+  if (!model || typeof model !== "object") return null;
+  const patterns = {
+    input: /^(input(?:cost|credits)?|costinput|prompt(?:cost|credits)?|prompttokens?)$/i,
+    output: /^(output(?:cost|credits)?|costoutput|completion(?:cost|credits)?|completiontokens?)$/i,
+    cacheRead: /^(cache(?:read|input)(?:cost|credits)?|cachedinput(?:cost|credits)?|inputcache(?:cost|credits)?)$/i,
+    cacheWrite: /^(cache(?:write|creation)(?:cost|credits)?|cachecreation(?:cost|credits)?|cachedoutput(?:cost|credits)?|cacheoutput(?:cost|credits)?)$/i,
+    longContext: /^(long(?:[-_ ]?)context(?:cost|credits|input)?|longcontext(?:cost|credits)?|context(?:1m|window)(?:cost|credits)?)$/i,
+  };
+  const containerNames = new Set([
+    "cost", "costs", "pricing", "price", "prices", "billing",
+    "modelcost", "modelcosts", "modelpricing", "tokenpricing",
+    "costprofile", "costsprofile",
+  ]);
+
+  function visit(value, depth) {
+    if (!value || typeof value !== "object" || depth > 4) return null;
+    for (const [key, candidate] of Object.entries(value)) {
+      if (typeof candidate === "object" && candidate !== null) {
+        const normalizedKey = String(key).replace(/[^a-z0-9]/gi, "").toLowerCase();
+        if (containerNames.has(normalizedKey)) {
+          const found = visit(candidate, depth + 1);
+          if (found !== null) return found;
+        }
+        if (patterns[dimension].test(String(key))) {
+          const nested = finiteCost(candidate.value ?? candidate.credits ?? candidate.amount ?? candidate.cost);
+          if (nested !== null) return nested;
+        }
+        continue;
+      }
+      if (patterns[dimension].test(String(key))) {
+        const found = finiteCost(candidate);
+        if (found !== null) return found;
+      }
+    }
+    return null;
+  }
+
+  return visit(model, 0);
+}
+
+function resolveModelCostProfile(model) {
+  const profile = {
+    input: findLiveCostValue(model, "input"),
+    output: findLiveCostValue(model, "output"),
+    cacheRead: findLiveCostValue(model, "cacheRead"),
+    cacheWrite: findLiveCostValue(model, "cacheWrite"),
+    longContext: findLiveCostValue(model, "longContext"),
+  };
+
+  const vendor = typeof model?.vendor === "string" ? model.vendor.trim().toLowerCase() : "";
+  if (profile.input === null && vendor !== "customendpoint") {
+    const names = [model?.id, model?.name, model?.family]
+      .map(canonicalModelCostName)
+      .filter(Boolean);
+    for (const name of names) {
+      if (Object.prototype.hasOwnProperty.call(MODEL_INPUT_COST_SNAPSHOT, name)) {
+        profile.input = MODEL_INPUT_COST_SNAPSHOT[name];
+        break;
+      }
+    }
+  }
+
+  Object.defineProperties(profile, {
+    inputCost: { value: profile.input, enumerable: false },
+    outputCost: { value: profile.output, enumerable: false },
+    cacheReadCost: { value: profile.cacheRead, enumerable: false },
+    cacheWriteCost: { value: profile.cacheWrite, enumerable: false },
+    longContextCost: { value: profile.longContext, enumerable: false },
+  });
+  return profile;
 }
 
 function adaptiveModelRecommendation({
@@ -1200,6 +1323,35 @@ function resolveEffectiveModelAssignment({
       )
       && !isModelQuarantined(availabilityState, candidate, now),
     );
+    if (assignment.configured === true) {
+      const capabilityDeclaredCandidates = candidatePool.filter((candidate) =>
+        normalizeModelCapabilities(capabilities).some((entry) =>
+          entry.id === candidate.id
+          && entry.vendor === candidate.vendor
+          && entry.domain === target?.domain
+          && entry.difficulty === assignment.difficulty,
+        ),
+      );
+      if (!capabilityDeclaredCandidates.length) {
+        return {
+          source: "none",
+          difficulty: assignment.difficulty,
+          configured: true,
+          eligible: false,
+          candidates: [],
+          reason: "No eligible model is available for the current policy.",
+        };
+      }
+      return {
+        ...assignment,
+        ...capabilityDeclaredCandidates[0],
+        source: assignment.source,
+        configured: true,
+        eligible: true,
+        candidates: capabilityDeclaredCandidates,
+        rankBasis: "manual",
+      };
+    }
     const adaptive = resolveAutoModelAssignment({
       history,
       eligibleModels: candidatePool,
@@ -1332,7 +1484,7 @@ function verifiedRoutingHistory(value) {
   return normalizeRoutingHistory(value).filter((record) => record.resolvedModelVerified);
 }
 
-function modelLearningEvidence(history, domain) {
+function routingInsightsEvidence(history, domain) {
   return verifiedRoutingHistory(history).filter((record) =>
     (record.requestedModelVerifiedId || record.requestedModelId)
     && record.domain === domain
@@ -1593,6 +1745,7 @@ module.exports = {
   setModelAssignment,
   updateModelCandidatePool,
   normalizeModelPolicy,
+  isModelPolicyEnabled,
   resolveModelCandidatePool,
   resolveModelPolicy,
   normalizeModelPolicyMode,
@@ -1602,6 +1755,7 @@ module.exports = {
   resolveEffectiveModelAssignment,
   adaptiveModelRecommendation,
   getModelInputCost,
+  resolveModelCostProfile,
   MODEL_POLICY_DOMAINS,
   resolveModelPolicyDomain,
   cleanModelPolicyDomainState,
@@ -1614,7 +1768,7 @@ module.exports = {
   isModelDownranked,
   rankCandidatesByPreference,
   verifiedRoutingHistory,
-  modelLearningEvidence,
+  routingInsightsEvidence,
   summarizeRoutingHistory,
   parseAgentName,
 };

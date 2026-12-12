@@ -18,6 +18,7 @@ const requiredCommands = [
   "aro-mgmt.openModelCapabilityResearcherSettings",
   "aro-mgmt.openAgentCatalog",
   "aro-mgmt.openRoutingHealth",
+  "aro-mgmt.openRoutingInsights",
   "aro-mgmt.openModelLearning",
 ];
 const requiredTools = [
@@ -157,6 +158,7 @@ for (const command of requiredCommands) {
 
 for (const activationEvent of [
   "onCommand:aro-mgmt.openRoutingHealth",
+  "onCommand:aro-mgmt.openRoutingInsights",
   "onCommand:aro-mgmt.researchModelCapabilities",
   "onCommand:aro-mgmt.openModelCapabilityResearcherSettings",
   "onLanguageModelTool:aroRecordUserFeedback",
@@ -192,7 +194,6 @@ for (const path of [
   "src/extension.js",
   "src/capabilityTransfer.js",
   "src/providerDisplayNames.js",
-  "src/capabilityDisclosure.js",
   "src/diagnostics.js",
   "src/agentManager.js",
   "agents/Aro.agent.md",

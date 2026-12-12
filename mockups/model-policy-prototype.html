@@ -224,12 +224,12 @@
       <div class="tree-children" id="models-children">
         <button class="tree-row page" data-page="capabilities">Capabilities</button>
         <button class="tree-row page selected" aria-current="page" data-page="routing">Routing Matrix</button>
-        <button class="tree-row page" data-page="learning">Learning</button>
       </div>
       <div class="tree-heading">Operations</div>
       <button class="tree-row folder" aria-expanded="true" data-folder="operations"><span class="caret">-</span>Operations</button>
       <div class="tree-children" id="operations-children">
         <button class="tree-row page" data-page="health">Health</button>
+        <button class="tree-row page" data-page="insights">Routing Insights</button>
       </div>
     </aside>
 
@@ -247,7 +247,7 @@
       </header>
 
       <div class="content">
-        <div class="notice warning" role="note"><strong>Prototype.</strong> Model names, outcomes, and counts are illustrative; nothing is connected to live settings.</div>
+        <div class="notice warning" role="note"><strong>Presentation-only prototype.</strong> Model names, outcomes, preferences, and counts are illustrative; no controls or navigation are connected to live settings.</div>
         <section class="view-page" id="page-routing">
           <div class="page-head">
             <div>
@@ -328,10 +328,10 @@
           <p class="muted small">A provider switch applies to currently detected models; new models default to enabled. Workspace can disable additional models but cannot re-enable models disabled globally. Enabled means eligible for policy consideration, not confirmed agent routing. Use Routing Matrix to include candidates by task.</p>
         </section>
 
-        <section class="view-page" id="page-learning" hidden>
+        <section class="view-page" id="page-insights" hidden>
           <div class="page-head">
             <div>
-              <h1>Learning</h1>
+              <h1>Routing Insights</h1>
               <p class="subtle">Review verified outcome evidence. Set task priority in Routing Matrix.</p>
             </div>
           </div>
@@ -379,7 +379,7 @@
     const pageNames = {
       capabilities: "Capabilities",
       routing: "Routing Matrix",
-      learning: "Learning",
+      insights: "Routing Insights",
       health: "Health",
       unchanged: "Existing view",
     };
@@ -491,6 +491,8 @@
             <span class="drag-handle" role="group" tabindex="0" data-model-id="${id}" data-difficulty="${difficulty}" aria-label="Reorder ${model.name}; use the arrow keys" aria-keyshortcuts="ArrowUp ArrowDown" title="Drag or use the arrow keys to reorder">⠿</span>
             <span><strong>${model.name}</strong><br><span class="model-meta">${model.provider} · ${model.runtime}</span></span>
             <span class="row-controls">
+              <button class="action rank-preference" type="button" disabled title="Presentation only">Global Downrank</button>
+              <button class="action rank-preference" type="button" disabled title="Presentation only">Workspace Downrank</button>
               <button class="exclude-button" data-action="exclude" data-model-id="${id}" data-difficulty="${difficulty}" aria-label="Exclude ${model.name} from this task" title="Exclude ${model.name} from this task"><span class="exclude-icon" aria-hidden="true"></span></button>
             </span>
           </li>`;

@@ -10,18 +10,16 @@ routing, research model capabilities, and review routing outcomes.
 - **Agent inventory** — Browse configured and discovered agents, review their capabilities, and manage supported visibility settings.
 - **Model routing** — Organize model candidates for different kinds of work.
 - **Model capabilities** — Declare model strengths or research all providers or one selected provider with the Model Capability Researcher.
-- **Routing insights** — Review routing outcomes and optional user feedback.
+- **Routing Insights** — Review routing outcomes and optional user feedback under Operations.
 - **Built-in diagnostics** — Check extension setup and quickly share diagnostic information.
 
 ## Screenshots
 
-### Model capabilities
-
-Synthetic demo models are shown.
-
-<img src="resources/capabilities.png" alt="Model Capabilities with synthetic demo models" width="800">
-
 ### Routing matrix
+
+The matrix is on by default. Change its Global default or set a Workspace
+on/off override; **Inherit Global** removes the override. When off, workers
+use the selected Chat model and existing matrix settings are retained.
 
 <img src="resources/routing-matrix.png" alt="Routing Matrix showing model candidate pools by difficulty" width="800">
 

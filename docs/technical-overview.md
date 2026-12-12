@@ -15,7 +15,7 @@ The Management view groups its features as:
 
 - **Agents:** inventory and classification.
 - **Model Policy:** Routing Matrix and Model Capabilities.
-- **Operations:** Routing Health and Model Learning.
+- **Operations:** Routing Health and Routing Insights.
 
 Diagnostics and health checks are available from the Command Palette.
 
@@ -65,12 +65,24 @@ Other provider labels are display-only, and their model arguments use
 
 ### Routing Matrix scope
 
+The Routing Matrix is on by default globally. Its Global default can be turned
+on or off; Workspace can explicitly turn it on or off, or choose **Inherit
+Global** to remove the override. Changes save immediately and preserve pools,
+modes, model enablement, and capabilities, even if inventory is unavailable.
+When off, the required policy lookup returns `disabled: true` without checking
+inventory; Aro dispatches the same worker without a model parameter, using the
+selected Chat model. Policy read and validation errors still block dispatch.
+
 Routing Matrix cells are keyed by canonical domain and difficulty:
 
 - A Workspace candidate list replaces the corresponding Global list.
 - An unset Workspace cell inherits Global; candidate lists are not merged.
 - An explicitly empty candidate list offers no candidates.
 - A saved pool is explicit curation and limits the candidates in that cell.
+- A saved pool's array order is the manual resolution rank. Move controls and
+  drag-and-drop reorder exact `{vendor, id}` identities within that same
+  domain/difficulty/scope; eligibility is checked after rank order and does not
+  rewrite the pool.
 - When Auto has no saved pool, candidates can be derived from matching Model
   Capabilities.
 - Manual mode uses only its configured candidate list.
@@ -197,9 +209,9 @@ cancellation leave state unchanged.
 
 ## Routing outcomes and user feedback
 
-The Learning view summarizes verified outcome evidence and rank preferences.
+The Routing Insights view summarizes verified outcome evidence and rank preferences.
 
-![Model Learning view](images/learning.png)
+![Routing Insights view](images/learning.png)
 
 Verified routing outcomes and optional user-reported feedback are stored and
 reviewed separately. Outcomes can inform the ordering of eligible policy
