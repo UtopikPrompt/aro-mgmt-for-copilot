@@ -389,6 +389,7 @@ function normalizeWorkspaceModelPolicy(value) {
     : {};
   return {
     version: 1,
+    ...(typeof policy.enabled === "boolean" ? { enabled: policy.enabled } : {}),
     mode: normalizeModelPolicyMode(policy.mode) ?? "auto",
     domains: normalizeDomainAssignments(policy.domains),
     disabledModels: policy.disabledModels === undefined || policy.disabledModels === null
@@ -409,10 +410,10 @@ function setModelAssignment(assignments, difficulty, model) {
   return updated;
 }
 
-function updateModelCandidatePool(assignments, difficulty, action, identity, candidate) {
+function updateModelCandidatePool(assignments, difficulty, action, identity, candidate, toIndex) {
   const updated = normalizeDifficultyMap(assignments);
   if (!DIFFICULTIES.includes(difficulty)
-    || !["add", "remove"].includes(action)) return updated;
+    || !["add", "remove", "move"].includes(action)) return updated;
   const list = [...(updated[difficulty] ?? [])];
   const keyOf = (model) => `${model.vendor}\u0000${model.id}`;
   if (action === "add") {
@@ -420,9 +421,40 @@ function updateModelCandidatePool(assignments, difficulty, action, identity, can
     if (normalized && !list.some((item) => keyOf(item) === keyOf(normalized))) {
       list.push(normalized);
     }
-  } else {
+  } else if (action === "remove") {
     const index = list.findIndex((item) => keyOf(item) === identity);
-    if (index >= 0 && action === "remove") list.splice(index, 1);
+    if (index >= 0) list.splice(index, 1);
+  } else {
+    const normalizedIdentity = typeof identity === "string"
+      ? identity
+      : typeof candidate?.vendor === "string" && typeof candidate?.id === "string"
+        ? `${candidate.vendor}\u0000${candidate.id}`
+        : "";
+    if (typeof candidate === "object" && candidate
+      && `${candidate.vendor}\u0000${candidate.id}` !== normalizedIdentity) {
+      return updated;
+    }
+    const sourceIndex = typeof identity === "number"
+      ? identity
+      : Number.isInteger(candidate?.fromIndex)
+        ? candidate.fromIndex
+        : list.findIndex((item) => keyOf(item) === normalizedIdentity);
+    const destinationIndex = Number.isInteger(toIndex)
+      ? toIndex
+      : Number.isInteger(candidate?.toIndex)
+        ? candidate.toIndex
+        : -1;
+    if (!Number.isInteger(sourceIndex) || sourceIndex < 0
+      || sourceIndex >= list.length
+      || !Number.isInteger(destinationIndex) || destinationIndex < 0
+      || destinationIndex >= list.length
+      || keyOf(list[sourceIndex]) !== normalizedIdentity) {
+      return updated;
+    }
+    if (sourceIndex !== destinationIndex) {
+      const [moved] = list.splice(sourceIndex, 1);
+      list.splice(destinationIndex, 0, moved);
+    }
   }
   if (list.length || action === "remove") updated[difficulty] = list;
   else delete updated[difficulty];
@@ -432,6 +464,7 @@ function updateModelCandidatePool(assignments, difficulty, action, identity, can
 function normalizeModelPolicy(value) {
   const policy = value && typeof value === "object" ? value : {};
   return {
+    ...(typeof policy.enabled === "boolean" ? { enabled: policy.enabled } : {}),
     domains: normalizeDomainAssignments(policy.domains),
     mode: normalizeModelPolicyMode(policy.mode),
     disabledModels: normalizeDisabledModels(policy.disabledModels),
@@ -439,6 +472,11 @@ function normalizeModelPolicy(value) {
       ? normalizeWorkspaceModelPolicy(policy.workspacePolicy)
       : null,
   };
+}
+
+function isModelPolicyEnabled(policy) {
+  const normalized = normalizeModelPolicy(policy);
+  return normalized.workspacePolicy?.enabled ?? normalized.enabled ?? true;
 }
 
 function resolveModelPolicy(policy, target) {
@@ -1200,6 +1238,35 @@ function resolveEffectiveModelAssignment({
       )
       && !isModelQuarantined(availabilityState, candidate, now),
     );
+    if (assignment.configured === true) {
+      const capabilityDeclaredCandidates = candidatePool.filter((candidate) =>
+        normalizeModelCapabilities(capabilities).some((entry) =>
+          entry.id === candidate.id
+          && entry.vendor === candidate.vendor
+          && entry.domain === target?.domain
+          && entry.difficulty === assignment.difficulty,
+        ),
+      );
+      if (!capabilityDeclaredCandidates.length) {
+        return {
+          source: "none",
+          difficulty: assignment.difficulty,
+          configured: true,
+          eligible: false,
+          candidates: [],
+          reason: "No eligible model is available for the current policy.",
+        };
+      }
+      return {
+        ...assignment,
+        ...capabilityDeclaredCandidates[0],
+        source: assignment.source,
+        configured: true,
+        eligible: true,
+        candidates: capabilityDeclaredCandidates,
+        rankBasis: "manual",
+      };
+    }
     const adaptive = resolveAutoModelAssignment({
       history,
       eligibleModels: candidatePool,
@@ -1332,7 +1399,7 @@ function verifiedRoutingHistory(value) {
   return normalizeRoutingHistory(value).filter((record) => record.resolvedModelVerified);
 }
 
-function modelLearningEvidence(history, domain) {
+function routingInsightsEvidence(history, domain) {
   return verifiedRoutingHistory(history).filter((record) =>
     (record.requestedModelVerifiedId || record.requestedModelId)
     && record.domain === domain
@@ -1593,6 +1660,7 @@ module.exports = {
   setModelAssignment,
   updateModelCandidatePool,
   normalizeModelPolicy,
+  isModelPolicyEnabled,
   resolveModelCandidatePool,
   resolveModelPolicy,
   normalizeModelPolicyMode,
@@ -1614,7 +1682,7 @@ module.exports = {
   isModelDownranked,
   rankCandidatesByPreference,
   verifiedRoutingHistory,
-  modelLearningEvidence,
+  routingInsightsEvidence,
   summarizeRoutingHistory,
   parseAgentName,
 };

@@ -28,6 +28,17 @@ For preflight, missing authorization or a materially unsafe scope means
 `NEEDS_INPUT` or `REJECTED`. For final review, missing evidence for a required
 criterion means `NEEDS_REVISION` or `NEEDS_INPUT`, not an assumed approval.
 
+Assess authorization against the user's actual request and limits. A direct
+instruction to perform bounded work authorizes that work and necessary routine
+steps with reasonable defaults; do not require a separate confirmation merely
+because it mutates state. A proposal-only request does not authorize execution,
+and Judge approval is not user authorization. Require the missing fact or
+authorization for material ambiguity, out-of-scope actions, materially different
+retries, or destructive effects not explicitly authorized for the specific
+operation and target. Honor mandatory platform consent and other applicable
+gates; do not demand another confirmation when the direct request already
+supplies the required authorization.
+
 ## Verdict Contract
 
 Return one structured verdict:
@@ -46,6 +57,9 @@ For every verdict include:
 5. `Defects or gaps`
 6. `Required follow-up`
 7. `Confidence`
+
+Keep the verdict concise without repeating the same evidence in each field;
+retain all material facts, uncertainty, defects and required follow-up.
 
 Do not treat the worker's name or the Judge's own confidence as evidence. Judge only supplied
 outputs and directly observable workspace evidence. If the result is ambiguous, use

@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const aroAgent = fs.readFileSync(path.join(root, "agents", "Aro.agent.md"), "utf8");
 const judgeAgent = fs.readFileSync(path.join(root, "agents", "AroJudge.agent.md"), "utf8");
+const executionFlow = fs.readFileSync(path.join(root, "docs", "approved-execution-flow.md"), "utf8");
 const frontmatter = aroAgent.match(/^---\r?\n([\s\S]*?)\r?\n---/m)?.[1];
 const researcherAgent = fs.readFileSync(
   path.join(root, "agents", "ModelCapabilityResearcher.agent.md"),
@@ -31,12 +32,71 @@ test("AroJudge grounds rejections in evidence and Aro explains them to the user"
   );
   assert.match(
     aroAgent.replace(/\s+/g, " "),
-    /Then offer one bounded remediation grounded in that defect and evidence, stating its proposed scope and how it addresses the defect\. This is a proposal only: do not edit, retry, or escalate automatically; ask for explicit confirmation before a materially different retry, escalation, or mutating execution\./,
+    /Then offer one bounded remediation grounded in that defect and evidence, stating its proposed scope and how it addresses the defect\. This is a proposal only: do not edit, retry, or escalate automatically\. Obtain authorization before a materially different retry, escalation, or mutating execution not already authorized\./,
   );
   assert.match(
     aroAgent.replace(/\s+/g, " "),
     /If no safe, evidence-based remediation can be identified, say what information is missing instead of guessing\./,
   );
+});
+
+test("Aro and Judge distinguish direct authorization from proposals and missing scope", () => {
+  const aro = aroAgent.replace(/\s+/g, " ");
+  const judge = judgeAgent.replace(/\s+/g, " ");
+  assert.match(aro, /A direct instruction to perform bounded work is authorization for that work and its necessary routine steps; do not request it again/);
+  assert.match(aro, /For work requiring preflight, execute only after an `APPROVED` preflight and all applicable gates/);
+  assert.match(aro, /retain required preflight and final review where applicable, and honor mandatory platform consent/);
+  assert.match(aro, /Stop for genuinely material ambiguity or missing authorization, including for a materially different retry or an action outside the requested scope/);
+  assert.match(aro, /Destructive effects require explicit authorization for the specific operation and target; a direct request that supplies it is sufficient without another confirmation/);
+  assert.match(aro, /A request only for a proposal does not authorize execution/);
+  assert.match(aro, /Convey the user's direct authorization, its exact scope, and applicable limits to each worker/);
+  assert.match(aro, /General task authorization is not approval to discard edits/);
+  assert.doesNotMatch(aro, /wait for the user's approval/);
+  assert.match(judge, /A direct instruction to perform bounded work authorizes that work and necessary routine steps with reasonable defaults/);
+  assert.match(judge, /A proposal-only request does not authorize execution, and Judge approval is not user authorization/);
+  assert.match(judge, /material ambiguity, out-of-scope actions, materially different retries, or destructive effects not explicitly authorized for the specific operation and target/);
+  assert.match(judge, /do not demand another confirmation when the direct request already supplies the required authorization/);
+});
+
+test("Aro separates authorized execution from the read-only preflight plan", () => {
+  const aro = aroAgent.replace(/\s+/g, " ");
+  assert.match(aro, /For work requiring preflight, the initial specialist invocation is read-only and plan-only: prohibit execution and mutation until AroJudge approves the preflight/);
+  assert.match(aro, /Communicate that the user has authorized the exact scoped execution, when applicable, but that authorization does not permit acting before preflight approval/);
+  assert.match(aro, /Keep preflight plan revisions read-only and plan-only as well/);
+  assert.match(aro, /After an `APPROVED` preflight, dispatch execution of the exact authorized scope without asking the user again; preserve mandatory external permissions and resolve any needed scope decisions/);
+});
+
+test("Aro uses both Judge gates for complex work and consequential mutations", () => {
+  const aro = aroAgent.replace(/\s+/g, " ");
+  assert.match(aro, /Complex requests: use AroJudge for both plan preflight and final review\. For non-mutating complex requests only, the user may explicitly authorize bypassing a gate unless a task-specific gate is mandatory/);
+  assert.match(aro, /Consequential mutations, including destructive, security-sensitive, or externally impactful operations, require AroJudge plan preflight, user authorization, specialist execution, and AroJudge final review\. Neither direct authorization nor an explicit request to bypass a gate waives either Judge gate/);
+  assert.match(aro, /For work requiring preflight, execute only after an `APPROVED` preflight and all applicable gates/);
+  assert.doesNotMatch(aro, /Mutating requests: always require AroJudge plan preflight/);
+  assert.doesNotMatch(aro, /when any work is mutating/);
+});
+
+test("Aro selects the easy flow for safe local branch and small change scenarios", () => {
+  const aro = aroAgent.replace(/\s+/g, " ");
+  const flow = executionFlow.replace(/\s+/g, " ");
+  assert.match(aro, /explicitly authorized, bounded, reversible, low-risk local task, dispatch one suitable worker to execute and validate the scope, then check its result against the acceptance criteria and evidence\. No separate Judge is required unless a task-specific gate applies/);
+  assert.match(aro, /creating and checking out a new branch at current HEAD in one or more repositories can be Easy when explicitly authorized and local, provided the worker verifies existing edits are preserved and stops before any overwrite/);
+  assert.match(aro, /Multiple steps, files, repositories, dependent stages, or workers alone do not make work Complex/);
+  assert.match(aro, /small documentation correction or localized code change can qualify when it has no consequential behavior or external effects and can be validated and reverted safely/);
+  assert.match(flow, /worker verifies existing edits are preserved and stops before overwrite/);
+  assert.match(flow, /Multiple steps, files, repositories, stages, or workers alone do not make a task complex/);
+});
+
+test("Aro escalates risky changes and stops for missing authority or changed evidence", () => {
+  const aro = aroAgent.replace(/\s+/g, " ");
+  const flow = executionFlow.replace(/\s+/g, " ");
+  assert.match(aro, /A consequential code change belongs here, even if it is small/);
+  assert.match(aro, /A reset requires explicit authorization for the specific destructive operation and target; a push requires explicit authorization for that external effect\. Both require the consequential-mutation gates/);
+  assert.match(aro, /Do not reset, overwrite edits, push, or perform an out-of-scope action as a routine part of branch creation/);
+  assert.match(aro, /A proposal-only request never authorizes execution, even for an Easy task/);
+  assert.match(aro, /Reassess the flow when new evidence changes these factors, and stop before proceeding if a newly required gate or authorization is missing/);
+  assert.match(aro, /worker to stop and report evidence that changes the risk, scope, or required authorization/);
+  assert.match(flow, /A small consequential code change still requires the higher gates/);
+  assert.match(flow, /A proposal-only request does not authorize execution/);
 });
 
 test("Aro decomposes composite work and coordinates suitable exposed specialists", () => {
@@ -61,10 +121,42 @@ test("Aro makes dispatch and access status transparent", () => {
   assert.match(aroAgent, /tell the user that the exposed tool schema\s+lacks the required selector/);
 });
 
+test("Aro narrates concise results without losing required disclosures or artifacts", () => {
+  const text = aroAgent.replace(/\s+/g, " ");
+  assert.match(text, /name it and quote a short relevant excerpt of its reply/);
+  assert.match(text, /Preserve the full content of any user-requested artifact and any required evidence or disclosure/);
+  assert.match(text, /Narrate the result in Aro's own natural voice, integrating named workers/);
+  assert.match(text, /contextual title when a report helps; a simple answer needs no report or fixed headings/);
+  assert.match(text, /actual completion status and material limitations, and give a useful next action when one is needed/);
+  assert.match(text, /retain all required dispatch, access, policy, fallback, and rejection disclosures/);
+  assert.match(text, /direct-reply fallback, label it as such and state that no worker returned/);
+  assert.match(text, /End the proposal with a visually distinct, standalone \*\*`Approve` or `Adjust`\*\* as the final line; nothing may follow it/);
+});
+
+test("Aro attributes an unchanged full artifact without repeating its quoted passage", () => {
+  const text = aroAgent.replace(/\s+/g, " ");
+  assert.match(text, /If a complete unchanged artifact contains a suitable excerpt, attribute the artifact to the worker and identify the short quoted passage by its location within that artifact/);
+  assert.match(text, /the passage in the artifact itself satisfies the quote requirement\. Do not copy it separately or alter the artifact/);
+  assert.match(text, /Otherwise quote a short excerpt outside the artifact and deliver the artifact once unchanged/);
+});
+
+test("Aro and its management workers avoid redundant handoff and report content", () => {
+  const text = aroAgent.replace(/\s+/g, " ");
+  assert.match(text, /For dependent handoffs, send only the required new results and context, except where complete records or artifacts are required/);
+  assert.match(text, /without omitting required evidence, uncertainty, checks, or requested artifacts/);
+  assert.match(judgeAgent.replace(/\s+/g, " "), /without repeating the same evidence in each field; retain all material facts, uncertainty, defects and required follow-up/);
+  assert.match(researcherAgent.replace(/\s+/g, " "), /retain the required counts, tuple identities, findings, source support and gaps/);
+});
+
 test("Aro resolves the Routing Matrix before every worker invocation", () => {
   assert.match(aroAgent, /Before each worker invocation, resolve the applicable Routing Matrix selection/);
   assert.match(aroAgent, /mandatory for every task, including easy or read-only work/);
   assert.match(aroAgent, /do not dispatch without Routing\s+Matrix resolution/);
+  assert.match(aroAgent, /`disabled: true`, still dispatch the selected worker without a `model`\s+parameter/);
+  assert.match(aroAgent, /If the policy tool is unavailable or errors,\s+stop that dispatch/);
+  const text = aroAgent.replace(/\s+/g, " ");
+  assert.match(text, /Explicit pools preserve their manual order after eligibility filtering; verified outcomes and confirmed user downranks do not reorder them/);
+  assert.match(text, /For unconfigured pools, verified outcomes can inform ranking/);
 });
 
 test("Aro gates project assessments on evidence specialists and AroJudge", () => {
@@ -132,6 +224,8 @@ test("Aro selects one policy model and gates fallback on verified pre-start fail
   assert.ok(policyTool);
   assert.match(policyTool.modelDescription, /canonical task domain and difficulty/);
   assert.match(policyTool.modelDescription, /Workspace candidate lists replace Global lists/);
+  assert.match(policyTool.modelDescription, /disabled=true and no candidates/);
+  assert.match(policyTool.modelDescription, /Policy read or validation errors still block dispatch/);
   assert.match(policyTool.modelDescription, /exact \{vendor,id\} pair/);
   assert.match(policyTool.modelDescription, /returns only the highest-ranked candidate/i);
   assert.match(policyTool.modelDescription, /excludeModels/);

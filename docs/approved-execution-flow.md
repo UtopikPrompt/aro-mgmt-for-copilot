@@ -11,38 +11,62 @@ Detailed extension behavior and model-policy boundaries are documented in the
 
 ```mermaid
 flowchart TD
-    Request["Receive request"] --> Scope["Define scope and acceptance criteria"]
-    Scope --> Decompose["Identify bounded subtasks and dependencies"]
-    Decompose --> Classify["Classify each subtask domain and difficulty"]
-    Classify --> Policy["Resolve Routing Matrix policy for each worker invocation"]
-    Policy --> Candidate{"Eligible model returned?"}
-    Candidate -->|Yes| Assign["Pass exact modelArgument as model parameter"]
-    Candidate -->|No eligible candidate| Selected["Use current VS Code Chat model"]
-    Candidate -->|Explicit assignment unavailable| StopPolicy["Stop and report policy reason"]
-    Assign --> Worker["Choose exposed worker and tell user"]
+    Request["Receive request"]
+    Scope["Define scope and acceptance criteria"]
+    Classify["Classify task type risk and difficulty"]
+    Policy["Resolve policy for each worker invocation"]
+    Candidate{"Eligible model returned?"}
+    Assign["Pass exact model argument"]
+    Selected["Use current Chat model"]
+    StopPolicy["Stop and report policy reason"]
+    Worker["Choose exposed worker and tell user"]
+    Type{"Request type?"}
+    ProposalOnly["Produce proposal without execution"]
+    Easy["Execute or inspect with one worker"]
+    Standard["Dispatch suitable workers"]
+    Proposal["Get specialist proposal"]
+    Preflight["AroJudge preflight"]
+    PreflightOK{"Approved?"}
+    Stop["Stop and report verdict or gap"]
+    Authorization{"Execution authorized?"}
+    Execute["Execute within authorized scope"]
+    StopAuthorization["Stop or request missing authorization"]
+    Result["Collect result and evidence"]
+    Review{"Final Judge review required?"}
+    FinalReview["AroJudge final review"]
+    FinalOK{"Approved?"}
+    Report["Report result and remaining gaps"]
+    Complete{"Result complete and verified?"}
+    Request --> Scope
+    Scope --> Classify
+    Classify --> Policy
+    Policy --> Candidate
+    Candidate -->|Yes| Assign
+    Candidate -->|No eligible candidate| Selected
+    Candidate -->|Explicit assignment unavailable| StopPolicy
+    Assign --> Worker
     Selected --> Worker
-    Worker --> Type{"Request type?"}
-    Type -->|Easy read-only| Easy["Dispatch once"]
-    Type -->|Standard| Standard["Dispatch once"]
-    Type -->|Complex or mutating| Proposal["Get specialist proposal"]
-    Proposal --> Preflight["AroJudge preflight"]
-    Preflight --> PreflightOK{"Approved?"}
-    PreflightOK -->|No| Stop["Stop and report verdict"]
-    PreflightOK -->|Yes| Mutating{"Will work make changes?"}
-    Mutating -->|Yes| Approval["Ask user to approve exact scope"]
-    Approval --> UserApproved{"Approved?"}
-    UserApproved -->|No| Stop
-    UserApproved -->|Yes| Execute["Execute within approved scope"]
-    Mutating -->|No| Execute
-    Easy --> Result["Collect result and evidence"]
+    Worker --> Type
+    Type -->|Proposal only| ProposalOnly
+    ProposalOnly --> Report
+    Type -->|Easy read-only or authorized local| Easy
+    Type -->|Standard| Standard
+    Type -->|Complex or consequential| Proposal
+    Proposal --> Preflight
+    Preflight --> PreflightOK
+    PreflightOK -->|No| Stop
+    PreflightOK -->|Yes| Authorization
+    Authorization -->|Yes| Execute
+    Authorization -->|No| StopAuthorization
+    Easy --> Result
     Standard --> Result
     Execute --> Result
-    Result --> Review{"Final Judge review required?"}
-    Review -->|Yes| FinalReview["AroJudge final review"]
-    FinalReview --> FinalOK{"Approved?"}
+    Result --> Review
+    Review -->|Yes| FinalReview
+    FinalReview --> FinalOK
     FinalOK -->|No| Stop
-    FinalOK -->|Yes| Report["Report result and remaining gaps"]
-    Review -->|No| Complete{"Result complete?"}
+    FinalOK -->|Yes| Report
+    Review -->|No| Complete
     Complete -->|Yes| Report
     Complete -->|No| Stop
 ```
@@ -57,6 +81,10 @@ Routing Matrix policy, and passes the selected model as the top-level `model`
 parameter when a candidate is returned. Policy is resolved separately for
 each invocation.
 
+When the matrix is disabled, the lookup returns `disabled: true` without an
+inventory check. Aro still dispatches the selected worker without a `model`
+parameter. Policy read and validation errors remain blockers.
+
 If the agent tool cannot accept the required `model` parameter, Aro must stop
 that dispatch rather than invoke the worker without the assignment. If policy
 returns no eligible model for an ordinary reason, Aro omits the parameter and
@@ -65,25 +93,49 @@ unavailable is terminal; Aro does not substitute another candidate.
 
 ## Request classes and review gates
 
-- **Easy, read-only:** a cohesive task normally needs one worker; split and
-  route separable subtasks when the request requires them. Report only if the
-  requested results are complete.
-- **Standard:** decompose multi-part work into bounded subtasks and route each
-  to suitable worker(s). Use AroJudge for correctness-sensitive, multi-source,
-  or user-impacting results. Final review may be omitted only for clearly
-  lowest-risk read-only work.
-- **Complex:** use AroJudge for plan preflight and final review unless the user
-  explicitly authorizes bypassing a gate. Allow at most two bounded revisions.
-- **Mutating:** require plan preflight, explicit user approval of the exact
-  scope, specialist execution, and final review. Approval does not authorize
-  work outside that scope. Allow at most one bounded revision for standard
-  work; materially different retries require approval.
+- **Easy:** an explicitly authorized, bounded, reversible, low-risk local task
+  goes to one suitable worker for execution and validation, followed by Aro's
+  check of the returned evidence against the criteria. No separate Judge is
+  required unless a task-specific gate applies. Small local documentation or
+  code changes may qualify when their effects are nonconsequential, do not change
+  user-facing or operational behavior, and can be validated and reverted safely.
+  Easy read-only work follows the same principle.
+- **Standard:** route bounded work to suitable workers. Use AroJudge for final
+  review for correctness-sensitive synthesis of independent sources, or changes
+  to user-facing or operational behavior that do not meet the Complex criteria.
+  Allow at most one bounded revision.
+- **Complex or consequential mutation:** use AroJudge for plan preflight and
+  final review. For non-mutating complex work only, a user may explicitly
+  authorize bypassing a gate unless a task-specific gate is mandatory. A
+  consequential mutation cannot bypass either gate. Allow at most two bounded
+  revisions for complex work; materially different retries require authorization.
 
-For complex or mutating work, the specialist first proposes a plan. AroJudge
+Classify task type, impact, reversibility, consequences, domain complexity, and
+uncertainty; reassess when evidence changes. Multiple steps, files, repositories,
+stages, or workers alone do not make a task complex. Mutation alone does not
+make it either easy or complex. A small consequential code change still requires
+the higher gates.
+
+For example, creating and checking out a new branch at current HEAD in one or
+more repositories can use the Easy flow if explicitly authorized and local:
+the worker verifies existing edits are preserved and stops before overwrite or
+other destructive effects. Reset requires explicit authorization for the
+specific operation and target; push requires explicit authorization for the
+external effect. Both use the consequential-mutation gates, and neither is a
+routine part of branch creation.
+
+For work requiring preflight, the specialist first proposes a plan. AroJudge
 checks the proposal against the request, acceptance criteria, constraints,
 repository conventions, safety, and required authorization. A preflight
-approval permits proceeding to the next gate; it is not user approval to make
-changes.
+approval permits proceeding to the next gate; it is not user authorization to
+make changes. A direct instruction authorizes the requested scope and necessary
+routine steps with reasonable defaults; do not ask again for already authorized
+work. A proposal-only request does not authorize execution. Stop for material
+ambiguity, missing authorization, out-of-scope actions, external effects not
+explicitly authorized, or destructive effects not explicitly authorized for
+the specific operation and target. Never discard existing edits without
+authorization naming the affected files and proposed restoration. Honor
+mandatory platform consent even when the user has authorized the task.
 
 The final review compares the delivered result with both the original
 acceptance criteria and the approved plan, using actual changes, side effects,
@@ -91,8 +143,8 @@ tests, and evidence—not the worker's description alone. A rejected result is
 not retried automatically: Aro reports the Judge's specific defect and
 supporting evidence to the user, then proposes one bounded remediation tied to
 that evidence. The proposal does not authorize edits, retries, or escalation;
-Aro seeks explicit confirmation before proceeding. Missing information or
-authorization stops the flow until the specific gap is resolved.
+Aro obtains any authorization not already supplied before proceeding. Missing
+information or authorization stops the flow until the specific gap is resolved.
 
 ## Project assessments
 
@@ -119,10 +171,16 @@ worker is available, Aro stops.
 Workers must remain within the approved scope and report actual changes,
 observable side effects, validation, and remaining gaps. Aro reports only
 results that were returned and distinguishes confirmed evidence from
-hypotheses. It records observed routing outcomes after worker or Judge
+hypotheses. Aro narrates results in its own voice, naming each returned worker
+and quoting a relevant excerpt instead of repeating the full reply by default.
+Reports use contextual titles when useful; simple answers need no report.
+Required disclosures, evidence and user-requested artifacts remain complete.
+It records observed routing outcomes after worker or Judge
 outcomes; optional user feedback is collected only with explicit opt-in.
 
-The model policy returns one highest-ranked candidate per lookup; Aro can query
+Explicit Routing Matrix pools resolve in their manually ordered array order;
+eligibility removes unavailable entries without changing that rank. The model
+policy returns one highest-ranked eligible candidate per lookup; Aro can query
 the next candidate by excluding previously attempted identities. After an
 explicit failed task-tool invocation, Aro may automatically try each remaining
 candidate for a verified side-effect-free agent: tool-free (`tools: []`) or
