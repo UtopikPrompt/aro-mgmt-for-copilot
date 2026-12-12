@@ -2094,39 +2094,6 @@ async function activate(context) {
           </main>
           <script>
             const vscode = acquireVsCodeApi();
-            {
-              const savedDisclosureState = vscode.getState() ?? {};
-              const expandedProviders = new Set(
-                Array.isArray(savedDisclosureState.expandedCapabilityProviders)
-                  ? savedDisclosureState.expandedCapabilityProviders
-                  : [],
-              );
-              document.querySelectorAll("[data-provider-disclosure]").forEach((button) => {
-                const provider = String(button.dataset.providerDisclosure ?? "").trim();
-                const group = button.closest(".capability-provider");
-                const controlledId = button.getAttribute("aria-controls");
-                const modelList = controlledId && group
-                  ? [...group.querySelectorAll(".capability-model-list")].find((candidate) =>
-                      candidate.id === controlledId,
-                    ) ?? null
-                  : group?.querySelector(".capability-model-list");
-                if (!provider || !modelList) return;
-                const setExpanded = (expanded) => {
-                  button.setAttribute("aria-expanded", String(expanded));
-                  modelList.hidden = !expanded;
-                  if (expanded) expandedProviders.add(provider);
-                  else expandedProviders.delete(provider);
-                };
-                setExpanded(expandedProviders.has(provider));
-                button.addEventListener("click", () => {
-                  setExpanded(button.getAttribute("aria-expanded") !== "true");
-                  vscode.setState({
-                    ...(vscode.getState() ?? {}),
-                    expandedCapabilityProviders: [...expandedProviders],
-                  });
-                });
-              });
-            }
             document.getElementById("refresh").addEventListener("click", () => vscode.postMessage({ type: "refresh" }));
             document.getElementById("filter").addEventListener("input", (event) => {
               const query = event.target.value.trim().toLowerCase();
@@ -3406,46 +3373,6 @@ async function activate(context) {
       return scopeDrafts.get(key);
     }
 
-    function assignmentConflicts(draft, targetType = activeTargetType) {
-      const disabledModels = effectiveDraftDisabledModels(targetType, draft);
-      const conflicts = [];
-      const globalDomains = targetType === "workspace"
-        ? savedScopeDraft("global").domains
-        : {};
-      const domains = new Set([
-        ...Object.keys(draft.domains),
-        ...Object.keys(globalDomains),
-      ]);
-      for (const domain of domains) {
-        const localAssignments = normalizeDifficultyMap(draft.domains[domain]);
-        const inheritedAssignments = normalizeDifficultyMap(globalDomains[domain]);
-        for (const difficulty of ["easy", "standard", "complex"]) {
-          const hasLocalPool = Object.hasOwn(localAssignments, difficulty);
-          const localCandidates = localAssignments[difficulty] ?? [];
-          const candidates = localCandidates.length
-            ? localCandidates
-            : hasLocalPool
-              ? []
-              : inheritedAssignments[difficulty] ?? [];
-          for (const model of candidates) {
-            const detected = modelInventoryStatus !== "loaded"
-              || allModelOptions.some((candidate) =>
-                candidate.id === model.id && candidate.vendor === model.vendor,
-              );
-            if (!isModelEnabled(model, disabledModels) || !detected) {
-              conflicts.push({
-                domain,
-                difficulty,
-                model,
-                inherited: localCandidates.length === 0,
-              });
-            }
-          }
-        }
-      }
-      return conflicts;
-    }
-
     function scopeHasUnsavedChanges(targetType) {
       const key = targetType === "global" ? "global" : `workspace:${getWorkspaceKey()}`;
       const draft = scopeDrafts.get(key);
@@ -3475,7 +3402,6 @@ async function activate(context) {
       const mode = activeDraft.mode ?? "auto";
       const isDirty = scopeHasUnsavedChanges(activeTargetType);
       const hasWorkspaceFile = Boolean(workspaceFileState.filePath);
-      const conflicts = assignmentConflicts(activeDraft);
       const hasInventory = modelInventoryStatus === "loaded";
       const effectiveDisabled = effectiveDraftDisabledModels(activeTargetType, activeDraft);
       const inheritsGlobalEligibility = isWorkspace
@@ -3707,9 +3633,6 @@ async function activate(context) {
           : allModelOptions.length === 0
             ? `<p class="inventory-state" role="status">No detected chat models. An empty inventory does not imply access or permission; there are currently no models to offer for routing.</p>`
             : "";
-      const conflictNotice = conflicts.length
-        ? `<div class="error" role="status"><p>${conflicts.length} Routing Matrix assignment${conflicts.length === 1 ? " refers" : "s refer"} to a disabled or unavailable model. The saved assignment is preserved and will not be offered for new routing. Choose an enabled model or explicitly clear the assignment if you want to repair it.</p><ul>${conflicts.map((conflict) => `<li>${escapeHtml(conflict.domain)} · ${escapeHtml(conflict.difficulty)}: ${escapeHtml(conflict.model.name ?? conflict.model.id)}${conflict.inherited ? " (inherited Global)" : ""}</li>`).join("")}</ul><button class="action section-link" data-section="matrix">Open Routing Matrix</button></div>`
-        : "";
       const capabilityDomainOptions = [...capabilityDomainNames]
         .sort((left, right) => left.localeCompare(right))
         .map((domain) => `<option value="${escapeHtml(domain)}">${escapeHtml(domain)}</option>`)
@@ -3809,9 +3732,8 @@ async function activate(context) {
               <td><span class="badge">Not verified</span></td>
             </tr>`;
           }).join("");
-          const providerKey = group.name;
           const modelListId = `capability-models-${groupIndex}`;
-          return `<section class="provider-group capability-provider"><details><summary class="provider-disclosure" data-provider-disclosure="${escapeHtml(providerKey)}"><span class="provider-disclosure-icon" aria-hidden="true">▸</span><span>${escapeHtml(providerDisplayName)}</span><small>Vendor ID: ${escapeHtml(providerId || group.name)}</small></summary><div class="capability-model-list" id="${modelListId}"><table><thead><tr><th>Model</th><th>Enabled</th><th>Declared capabilities</th><th>Runtime</th></tr></thead><tbody>${models}</tbody></table></div></details><div class="provider-actions">${providerCount}${providerResearchButton}${providerToggle ? ` ${providerToggle}` : ""}${providerNameControls ? ` ${providerNameControls}` : ""}${transferControls ? ` ${transferControls}` : ""}</div></section>`;
+          return `<section class="provider-group capability-provider"><details data-provider-details="${escapeHtml(providerId || group.name)}"><summary class="provider-disclosure"><span class="provider-disclosure-icon" aria-hidden="true">▸</span><span>${escapeHtml(providerDisplayName)}</span><small>Vendor ID: ${escapeHtml(providerId || group.name)}</small></summary><div class="capability-model-list" id="${modelListId}"><table><thead><tr><th>Model</th><th>Enabled</th><th>Declared capabilities</th><th>Runtime</th></tr></thead><tbody>${models}</tbody></table></div></details><div class="provider-actions">${providerCount}${providerResearchButton}${providerToggle ? ` ${providerToggle}` : ""}${providerNameControls ? ` ${providerNameControls}` : ""}${transferControls ? ` ${transferControls}` : ""}</div></section>`;
         }).join("")
         : "";
       const capabilityPage = `<section class="view-page">
@@ -3827,7 +3749,6 @@ async function activate(context) {
         ${fileLabel}
         ${workspaceEligibility}
         ${inventoryMessage}
-        ${conflictNotice}
         ${modelInventoryStatus === "loaded" && allModelOptions.length > 0 && modelCapabilities.length === 0
           ? `<p class="unknown-capability">No model capabilities declared. All model/domain/difficulty suitability is currently unknown.</p>`
           : ""}
@@ -3860,7 +3781,6 @@ async function activate(context) {
           <button class="action toolbar-end" id="refresh-routing-models" ${modelInventoryStatus === "loading" ? "disabled" : ""}>Refresh inventory</button>
         </div>
         ${fileLabel}
-        ${conflictNotice}
         ${inventoryMessage}
         <div class="difficulty-stack">${difficultyCards}</div>
         <div class="actions">
@@ -3929,14 +3849,14 @@ async function activate(context) {
           .provider-group, .eligibility-mode { min-width: 0; margin: 12px 0; padding: 10px; border: 1px solid var(--border); border-radius: 4px; }
           .provider-group { position: relative; }
           .provider-actions { position: absolute; top: 9px; left: 255px; right: 10px; display: flex; align-items: center; gap: 6px; }
-          .provider-group legend, .eligibility-mode legend { padding: 0 5px; font-weight: 600; }
+          .eligibility-mode legend { padding: 0 5px; font-weight: 600; }
           .provider-disclosure { display: inline-flex; align-items: center; gap: 5px; padding: 4px; color: inherit; font: inherit; cursor: pointer; list-style: none; }
           .provider-disclosure::-webkit-details-marker { display: none; }
           .provider-disclosure small { color: var(--muted); font-size: 11px; font-weight: 400; } .provider-disclosure:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
           .provider-disclosure-icon { display: inline-block; width: 10px; text-align: center; transform-origin: center; transition: transform 120ms ease; } details[open] > .provider-disclosure .provider-disclosure-icon { transform: rotate(90deg); }
           .provider-transfer { display: inline-flex; gap: 5px; margin-left: 6px; } .provider-transfer .action { min-height: 26px; padding: 4px 8px; font-size: 12px; }
           .provider-enabled, .model-enabled { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
-          .capability-model-list { margin-top: 10px; overflow-x: auto; } .capability-model-list[hidden] { display: none; }
+          .capability-model-list { margin-top: 10px; overflow-x: auto; }
           .capability-model-list table { width: 100%; border-collapse: collapse; background: var(--surface); }
           .capability-model-list th, .capability-model-list td { padding: 10px 12px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: middle; }
           .capability-model-list th { color: var(--muted); font-size: 11px; font-weight: 600; white-space: nowrap; }
@@ -3964,6 +3884,26 @@ async function activate(context) {
           ${activeSection === "capabilities" ? capabilityPage : matrixPage}
         </main><script>
           const vscode = acquireVsCodeApi();
+          {
+            const state = vscode.getState() ?? {};
+            const expandedProviders = new Set(
+              Array.isArray(state.expandedCapabilityProviders)
+                ? state.expandedCapabilityProviders
+                : [],
+            );
+            document.querySelectorAll("[data-provider-details]").forEach((details) => {
+              const provider = details.dataset.providerDetails;
+              details.open = expandedProviders.has(provider);
+              details.addEventListener("toggle", () => {
+                if (details.open) expandedProviders.add(provider);
+                else expandedProviders.delete(provider);
+                vscode.setState({
+                  ...(vscode.getState() ?? {}),
+                  expandedCapabilityProviders: [...expandedProviders],
+                });
+              });
+            });
+          }
           ${timingEnabled ? `const readinessStage = ${JSON.stringify(readinessStage ?? "")};
           if (readinessStage) {
             requestAnimationFrame(() => requestAnimationFrame(() => {

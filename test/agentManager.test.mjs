@@ -2989,20 +2989,22 @@ test("Model Capabilities folds provider model tables by default while preserving
     await harness.commands.get("aro-mgmt.openModelCapabilities")();
     const html = harness.settingsPanel.webview.html;
     const groups = [...html.matchAll(
-      /<section class="provider-group capability-provider"><details><summary class="provider-disclosure"[^>]*data-provider-disclosure="([^"]+)"[^>]*>[\s\S]*?<\/summary><div class="capability-model-list" id="([^"]+)">/g,
+      /<section class="provider-group capability-provider"><details data-provider-details="([^"]+)"><summary class="provider-disclosure">[\s\S]*?Vendor ID: ([^<]+)<\/small><\/summary><div class="capability-model-list" id="([^"]+)">/g,
     )];
     assert.equal(groups.length, 2, "each provider has its own initially folded model table");
-    assert.match(html, /data-provider-disclosure="provider-a"/);
-    assert.match(html, /data-provider-disclosure="provider-b"/);
+    assert.doesNotMatch(html, /data-provider-disclosure=/);
     assert.match(html, /id="capability-models-0"/);
     assert.match(html, /id="capability-models-1"/);
     assert.match(html, /<\/details><div class="provider-actions">[\s\S]*?<label class="model-enabled provider-enabled"/,
       "provider controls remain beside the folder button");
 
-    for (const [, provider, modelListId] of groups) {
+    for (const [, provider, vendorLabel, modelListId] of groups) {
       assert.ok(provider, "provider identity is rendered");
+      assert.ok(vendorLabel, "provider vendor label is rendered");
       assert.ok(modelListId, "model list has an ID");
     }
+    assert.match(html, /details\.open = expandedProviders\.has\(provider\)/);
+    assert.match(html, /expandedCapabilityProviders/);
     assert.match(html, /data-enabled-provider=/, "provider enablement is rendered");
     assert.match(html, /data-capability-export=/, "Export is rendered");
     assert.match(html, /data-capability-import=/, "Import is rendered");
