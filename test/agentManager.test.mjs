@@ -112,6 +112,7 @@ const {
   isCapabilityReferencedByMatrix,
   adaptiveModelRecommendation,
   getModelInputCost,
+  resolveModelCostProfile,
   parseAgentName,
   normalizeRoutingHistory,
   verifiedRoutingHistory,
@@ -2761,7 +2762,7 @@ test("fresh Global Model Capabilities enables detected models by default and gro
     assert.match(harness.settingsPanel.webview.html, /<h1>Capabilities<\/h1>/);
     assert.match(harness.settingsPanel.webview.html, /<summary class="provider-disclosure"[^>]*>[\s\S]*?provider-a[\s\S]*?<\/summary>/);
     assert.match(harness.settingsPanel.webview.html, /class="capability-model-list" id="capability-models-0"/);
-    assert.match(harness.settingsPanel.webview.html, /<th>Model<\/th><th>Enabled<\/th><th>Declared capabilities<\/th><th>Runtime<\/th>/);
+    assert.match(harness.settingsPanel.webview.html, /<th>Model<\/th><th>Enabled<\/th><th>Declared capabilities<\/th><th><span>Credits \/ 1M<\/span><br><small>Input<\/small><\/th><th><span>Credits \/ 1M<\/span><br><small>Output<\/small><\/th><th>Runtime<\/th>/);
     assert.match(harness.settingsPanel.webview.html, /<span class="model-name">Model A<\/span>/);
     assert.match(harness.settingsPanel.webview.html, /aria-label="Enable Model A in Chat policy" checked/);
     assert.match(harness.settingsPanel.webview.html, /<span class="badge">Not verified<\/span>/);
@@ -5765,6 +5766,107 @@ test("equivalent verified quality prefers lower input cost", () => {
   assert.equal(getModelInputCost(models[1]), 0.5);
 });
 
+test("resolveModelCostProfile extracts live top-level and nested cost fields defensively", () => {
+  const topLevel = resolveModelCostProfile({
+    id: "live-model",
+    vendor: "provider",
+    inputCost: 1.25,
+    outputCost: "2.5",
+    cacheReadCost: 0.125,
+    cacheWriteCost: 0.25,
+    longContextCost: 3,
+  });
+  assert.deepEqual(topLevel, {
+    input: 1.25,
+    output: 2.5,
+    cacheRead: 0.125,
+    cacheWrite: 0.25,
+    longContext: 3,
+  });
+
+  const nested = resolveModelCostProfile({
+    id: "nested-model",
+    vendor: "provider",
+    pricing: {
+      input: 4,
+      output: { credits: 5 },
+      cacheRead: 0.5,
+      cacheWrite: 0.75,
+      longContext: 6,
+    },
+  });
+  assert.equal(nested.input, 4);
+  assert.equal(nested.output, 5);
+  assert.equal(nested.cacheRead, 0.5);
+  assert.equal(nested.cacheWrite, 0.75);
+  assert.equal(nested.longContext, 6);
+
+  const unknown = resolveModelCostProfile({
+    id: "unknown-model",
+    vendor: "provider",
+    inputCost: -1,
+  });
+  assert.equal(unknown.input, null);
+  assert.equal(unknown.output, null);
+  assert.equal(unknown.cacheRead, null);
+  assert.equal(unknown.cacheWrite, null);
+  assert.equal(unknown.longContext, null);
+});
+
+test("resolveModelCostProfile uses only the known input snapshot and keeps custom endpoints unknown", () => {
+  assert.equal(resolveModelCostProfile({ id: "claude-haiku-5-5", vendor: "copilot" }).input, 0.10);
+  assert.equal(resolveModelCostProfile({ id: "unknown-model", vendor: "provider" }).input, null);
+
+  const custom = resolveModelCostProfile({
+    id: "claude-haiku-5-5",
+    vendor: "customendpoint",
+  });
+  assert.equal(custom.input, null);
+  assert.equal(custom.output, null);
+  assert.equal(custom.cacheRead, null);
+  assert.equal(custom.cacheWrite, null);
+  assert.equal(custom.longContext, null);
+});
+
+test("Model Capabilities webview displays separated Credits per 1M cost columns", async () => {
+  const harness = await openModelSettingsHarness({
+    models: [
+      {
+        id: "model-priced",
+        vendor: "provider-a",
+        name: "Priced Model",
+        inputCost: 1,
+        outputCost: 2,
+        cacheReadCost: 0.25,
+        cacheWriteCost: 0.5,
+        longContextCost: 3,
+      },
+      {
+        id: "model-unpriced",
+        vendor: "provider-a",
+        name: "Unpriced Model",
+      },
+    ],
+  });
+  try {
+    await harness.commands.get("aro-mgmt.openModelCapabilities")();
+    const html = harness.settingsPanel.webview.html;
+    assert.match(html, /Credits \/ 1M/);
+    assert.match(html, /<small>Input<\/small>/);
+    assert.match(html, /<small>Output<\/small>/);
+    assert.match(html, /<small>Cache read<\/small>/);
+    assert.match(html, /<small>Cache write<\/small>/);
+    assert.match(html, /<small>Long context<\/small>/);
+    assert.match(html, /class="cost-value cost-input">1<\/span>/);
+    assert.match(html, /class="cost-value cost-output">2<\/span>/);
+    assert.match(html, /class="cost-value cost-cache-read">[^<]*<\/span>/);
+    assert.match(html, /class="cost-value cost-cache-write">[^<]*<\/span>/);
+    assert.match(html, /class="cost-value cost-long-context">[^<]*<\/span>/);
+  } finally {
+    await harness.dispose();
+  }
+});
+
 test("existing model-policy taxonomy contains General as a domain, not an Auto fallback", () => {
   assert.ok(MODEL_POLICY_DOMAINS.includes("General"));
   assert.ok(MODEL_POLICY_DOMAINS.includes("Code"));
@@ -6158,6 +6260,185 @@ test("Workspace model disablement preserves inherited Global assignments as unav
       normalizeModelPolicy(harness.globalValues.get(MODEL_POLICY_KEY)).domains.Code.standard[0].id,
       inherited.id,
       "resolving a Workspace conflict must leave the Global assignment unchanged",
+    );
+  } finally {
+    await harness.dispose();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Routing Matrix Reset in Global scope clears candidate pools, preserves disabledModels and mode, and persists on Save", async () => {
+  const modelA = { id: "model-a", vendor: "copilot", name: "Model A" };
+  const modelB = { id: "model-b", vendor: "copilot", name: "Model B" };
+  const modelC = { id: "model-c", vendor: "copilot", name: "Model C" };
+  const harness = await openModelSettingsHarness({
+    models: [modelA, modelB, modelC],
+    globalEntries: [
+      [MODEL_POLICY_KEY, {
+        mode: "manual",
+        domains: { Code: { easy: [modelA] } },
+        disabledModels: [{ id: modelB.id, vendor: modelB.vendor }],
+      }],
+      [MODEL_POLICY_MODE_KEY, { system: "manual" }],
+    ],
+  });
+
+  try {
+    const panel = harness.settingsPanel;
+    assert.match(panel.webview.html, /<h1>Routing Matrix<\/h1>/);
+    assert.match(panel.webview.html, /Model A/);
+    assert.match(panel.webview.html, /No unsaved changes/);
+
+    // Reset Routing Matrix
+    await panel.webview.receiveMessage({ type: "reset" });
+    assert.match(panel.webview.html, /Unsaved changes/);
+    assert.match(panel.webview.html, /No candidates in this pool/);
+
+    // Save
+    await panel.webview.receiveMessage({ type: "save" });
+    const savedGlobal = normalizeModelPolicy(harness.globalValues.get(MODEL_POLICY_KEY));
+    assert.deepEqual(savedGlobal.domains, {}, "Global candidate pools must be cleared");
+    assert.deepEqual(
+      savedGlobal.disabledModels,
+      [{ id: modelB.id, vendor: modelB.vendor }],
+      "Global disabledModels must remain untouched across Reset and Save",
+    );
+    assert.equal(savedGlobal.mode, "manual", "Global mode must remain untouched across Reset");
+
+    // Verify staging an enablement change, then resetting Routing Matrix preserves the enablement change
+    await panel.webview.receiveMessage({
+      type: "setModelEnabled",
+      id: modelC.id,
+      vendor: modelC.vendor,
+      enabled: false,
+    });
+    await panel.webview.receiveMessage({
+      type: "updateCandidatePool",
+      action: "add",
+      domain: "Code",
+      difficulty: "easy",
+      model: { id: modelA.id, vendor: modelA.vendor },
+    });
+    await panel.webview.receiveMessage({ type: "reset" });
+    await panel.webview.receiveMessage({ type: "save" });
+    const resavedGlobal = normalizeModelPolicy(harness.globalValues.get(MODEL_POLICY_KEY));
+    assert.deepEqual(resavedGlobal.domains, {}, "Global candidate pools must be cleared after reset");
+    assert.deepEqual(
+      resavedGlobal.disabledModels,
+      [
+        { id: modelB.id, vendor: modelB.vendor },
+        { id: modelC.id, vendor: modelC.vendor },
+      ],
+      "Staged enablement change must persist and not be cleared by matrix Reset",
+    );
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("Routing Matrix Reset in Workspace scope clears candidate pools, preserves disabledModels and mode, and persists on Save", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "aro-matrix-reset-workspace-"));
+  const settingsFile = path.join(root, ".vscode", "aro-model-policy.json");
+  fs.mkdirSync(path.dirname(settingsFile), { recursive: true });
+
+  const modelA = { id: "model-a", vendor: "copilot", name: "Model A" };
+  const modelB = { id: "model-b", vendor: "copilot", name: "Model B" };
+  const globalModel = { id: "global-only", vendor: "copilot", name: "Global Model" };
+
+  fs.writeFileSync(settingsFile, JSON.stringify({
+    version: 1,
+    mode: "manual",
+    domains: { Code: { easy: [modelA] } },
+    disabledModels: [{ id: modelB.id, vendor: modelB.vendor }],
+  }, null, 2), "utf8");
+
+  const harness = await openModelSettingsHarness({
+    workspaceFolders: [{ uri: { fsPath: root } }],
+    models: [modelA, modelB, globalModel],
+    globalEntries: [
+      [MODEL_POLICY_KEY, {
+        domains: { Code: { standard: [globalModel] } },
+        disabledModels: [{ id: "global-disabled", vendor: "copilot" }],
+      }],
+    ],
+  });
+
+  try {
+    const panel = harness.settingsPanel;
+    await panel.webview.receiveMessage({ type: "select", targetType: "workspace" });
+    assert.match(panel.webview.html, /Workspace override/);
+    assert.match(panel.webview.html, /No unsaved changes/);
+
+    // Reset Routing Matrix in Workspace
+    await panel.webview.receiveMessage({ type: "reset" });
+    assert.match(panel.webview.html, /Unsaved changes/);
+
+    // Save
+    await panel.webview.receiveMessage({ type: "save" });
+    const savedWorkspace = normalizeWorkspaceModelPolicy(
+      JSON.parse(fs.readFileSync(settingsFile, "utf8")),
+    );
+    assert.deepEqual(savedWorkspace.domains, {}, "Workspace candidate pools must be cleared");
+    assert.deepEqual(
+      savedWorkspace.disabledModels,
+      [{ id: modelB.id, vendor: modelB.vendor }],
+      "Workspace disabledModels must remain untouched across Reset and Save",
+    );
+    assert.equal(savedWorkspace.mode, "manual", "Workspace mode must remain untouched across Reset");
+
+    // Global policy remains untouched
+    const globalPolicy = normalizeModelPolicy(harness.globalValues.get(MODEL_POLICY_KEY));
+    assert.equal(globalPolicy.domains.Code.standard[0].id, globalModel.id);
+    assert.deepEqual(globalPolicy.disabledModels, [{ id: "global-disabled", vendor: "copilot" }]);
+  } finally {
+    await harness.dispose();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Routing Matrix Reset in Workspace scope preserves inherited Global enablement (disabledModels: null)", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "aro-matrix-reset-inherit-"));
+  const settingsFile = path.join(root, ".vscode", "aro-model-policy.json");
+  fs.mkdirSync(path.dirname(settingsFile), { recursive: true });
+
+  const modelA = { id: "model-a", vendor: "copilot", name: "Model A" };
+  const globalModel = { id: "global-only", vendor: "copilot", name: "Global Model" };
+
+  fs.writeFileSync(settingsFile, JSON.stringify({
+    version: 1,
+    mode: "auto",
+    domains: { Code: { complex: [modelA] } },
+    disabledModels: null,
+  }, null, 2), "utf8");
+
+  const harness = await openModelSettingsHarness({
+    workspaceFolders: [{ uri: { fsPath: root } }],
+    models: [modelA, globalModel],
+    globalEntries: [
+      [MODEL_POLICY_KEY, {
+        domains: { Code: { standard: [globalModel] } },
+        disabledModels: [{ id: "global-disabled", vendor: "copilot" }],
+      }],
+    ],
+  });
+
+  try {
+    const panel = harness.settingsPanel;
+    await panel.webview.receiveMessage({ type: "select", targetType: "workspace" });
+    assert.match(panel.webview.html, /Workspace override/);
+
+    await panel.webview.receiveMessage({ type: "reset" });
+    assert.match(panel.webview.html, /Unsaved changes/);
+
+    await panel.webview.receiveMessage({ type: "save" });
+    const savedWorkspace = normalizeWorkspaceModelPolicy(
+      JSON.parse(fs.readFileSync(settingsFile, "utf8")),
+    );
+    assert.deepEqual(savedWorkspace.domains, {}, "Workspace candidate pools must be cleared");
+    assert.equal(
+      savedWorkspace.disabledModels,
+      null,
+      "Workspace inheriting Global enablement (disabledModels: null) must remain null across Reset and Save",
     );
   } finally {
     await harness.dispose();

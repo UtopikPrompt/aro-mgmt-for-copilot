@@ -1006,9 +1006,10 @@ function canonicalModelCostName(value) {
 }
 
 function getModelInputCost(model) {
-  if (Number.isFinite(Number(model?.inputCost))) {
-    return Number(model.inputCost);
-  }
+  const profile = resolveModelCostProfile(model);
+  if (profile.input !== null) return profile.input;
+  if (typeof model?.vendor === "string"
+    && model.vendor.trim().toLowerCase() === "customendpoint") return null;
   const names = [model?.id, model?.name, model?.family]
     .map(canonicalModelCostName)
     .filter(Boolean);
@@ -1025,6 +1026,90 @@ function getModelInputCost(model) {
     }
   }
   return null;
+}
+
+function finiteCost(value) {
+  if (typeof value === "number") {
+    return Number.isFinite(value) && value >= 0 ? value : null;
+  }
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Number(value.trim());
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+  }
+  return null;
+}
+
+function findLiveCostValue(model, dimension) {
+  if (!model || typeof model !== "object") return null;
+  const patterns = {
+    input: /^(input(?:cost|credits)?|costinput|prompt(?:cost|credits)?|prompttokens?)$/i,
+    output: /^(output(?:cost|credits)?|costoutput|completion(?:cost|credits)?|completiontokens?)$/i,
+    cacheRead: /^(cache(?:read|input)(?:cost|credits)?|cachedinput(?:cost|credits)?|inputcache(?:cost|credits)?)$/i,
+    cacheWrite: /^(cache(?:write|creation)(?:cost|credits)?|cachecreation(?:cost|credits)?|cachedoutput(?:cost|credits)?|cacheoutput(?:cost|credits)?)$/i,
+    longContext: /^(long(?:[-_ ]?)context(?:cost|credits|input)?|longcontext(?:cost|credits)?|context(?:1m|window)(?:cost|credits)?)$/i,
+  };
+  const containerNames = new Set([
+    "cost", "costs", "pricing", "price", "prices", "billing",
+    "modelcost", "modelcosts", "modelpricing", "tokenpricing",
+    "costprofile", "costsprofile",
+  ]);
+
+  function visit(value, depth) {
+    if (!value || typeof value !== "object" || depth > 4) return null;
+    for (const [key, candidate] of Object.entries(value)) {
+      if (typeof candidate === "object" && candidate !== null) {
+        const normalizedKey = String(key).replace(/[^a-z0-9]/gi, "").toLowerCase();
+        if (containerNames.has(normalizedKey)) {
+          const found = visit(candidate, depth + 1);
+          if (found !== null) return found;
+        }
+        if (patterns[dimension].test(String(key))) {
+          const nested = finiteCost(candidate.value ?? candidate.credits ?? candidate.amount ?? candidate.cost);
+          if (nested !== null) return nested;
+        }
+        continue;
+      }
+      if (patterns[dimension].test(String(key))) {
+        const found = finiteCost(candidate);
+        if (found !== null) return found;
+      }
+    }
+    return null;
+  }
+
+  return visit(model, 0);
+}
+
+function resolveModelCostProfile(model) {
+  const profile = {
+    input: findLiveCostValue(model, "input"),
+    output: findLiveCostValue(model, "output"),
+    cacheRead: findLiveCostValue(model, "cacheRead"),
+    cacheWrite: findLiveCostValue(model, "cacheWrite"),
+    longContext: findLiveCostValue(model, "longContext"),
+  };
+
+  const vendor = typeof model?.vendor === "string" ? model.vendor.trim().toLowerCase() : "";
+  if (profile.input === null && vendor !== "customendpoint") {
+    const names = [model?.id, model?.name, model?.family]
+      .map(canonicalModelCostName)
+      .filter(Boolean);
+    for (const name of names) {
+      if (Object.prototype.hasOwnProperty.call(MODEL_INPUT_COST_SNAPSHOT, name)) {
+        profile.input = MODEL_INPUT_COST_SNAPSHOT[name];
+        break;
+      }
+    }
+  }
+
+  Object.defineProperties(profile, {
+    inputCost: { value: profile.input, enumerable: false },
+    outputCost: { value: profile.output, enumerable: false },
+    cacheReadCost: { value: profile.cacheRead, enumerable: false },
+    cacheWriteCost: { value: profile.cacheWrite, enumerable: false },
+    longContextCost: { value: profile.longContext, enumerable: false },
+  });
+  return profile;
 }
 
 function adaptiveModelRecommendation({
@@ -1670,6 +1755,7 @@ module.exports = {
   resolveEffectiveModelAssignment,
   adaptiveModelRecommendation,
   getModelInputCost,
+  resolveModelCostProfile,
   MODEL_POLICY_DOMAINS,
   resolveModelPolicyDomain,
   cleanModelPolicyDomainState,

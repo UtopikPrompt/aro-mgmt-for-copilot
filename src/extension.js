@@ -75,6 +75,7 @@ const {
   resolveEffectiveModelAssignment,
   adaptiveModelRecommendation,
   getModelInputCost,
+  resolveModelCostProfile,
   summarizeRoutingHistory,
   normalizeRoutingHistory,
   verifiedRoutingHistory,
@@ -3187,6 +3188,7 @@ async function activate(context) {
           `${left.name ?? left.id}`.localeCompare(right.name ?? right.id),
         )
         .map((model) => ({
+          ...model,
           id: model.id,
           vendor: model.vendor,
           name: model.name ?? model.id,
@@ -3373,6 +3375,45 @@ async function activate(context) {
       return scopeDrafts.get(key);
     }
 
+    function assignmentConflicts(draft, targetType = activeTargetType) {
+      const disabledModels = effectiveDraftDisabledModels(targetType, draft);
+      const conflicts = [];
+      const globalDomains = targetType === "workspace"
+        ? savedScopeDraft("global").domains
+        : {};
+      const domains = new Set([
+        ...Object.keys(draft.domains),
+        ...Object.keys(globalDomains),
+      ]);
+      for (const domain of domains) {
+        const localAssignments = normalizeDifficultyMap(draft.domains[domain]);
+        const inheritedAssignments = normalizeDifficultyMap(globalDomains[domain]);
+        for (const difficulty of ["easy", "standard", "complex"]) {
+          const hasLocalPool = Object.hasOwn(localAssignments, difficulty);
+          const localCandidates = localAssignments[difficulty] ?? [];
+          const candidates = localCandidates.length
+            ? localCandidates
+            : hasLocalPool
+              ? []
+              : inheritedAssignments[difficulty] ?? [];
+          for (const model of candidates) {
+            const detected = modelInventoryStatus !== "loaded"
+              || allModelOptions.some((candidate) =>
+                candidate.id === model.id && candidate.vendor === model.vendor,
+              );
+            if (!isModelEnabled(model, disabledModels) || !detected) {
+              conflicts.push({
+                domain,
+                difficulty,
+                model,
+                inherited: localCandidates.length === 0,
+              });
+            }
+          }
+        }
+      }
+      return conflicts;
+    }
     function scopeHasUnsavedChanges(targetType) {
       const key = targetType === "global" ? "global" : `workspace:${getWorkspaceKey()}`;
       const draft = scopeDrafts.get(key);
@@ -3402,6 +3443,7 @@ async function activate(context) {
       const mode = activeDraft.mode ?? "auto";
       const isDirty = scopeHasUnsavedChanges(activeTargetType);
       const hasWorkspaceFile = Boolean(workspaceFileState.filePath);
+      const conflicts = assignmentConflicts(activeDraft);
       const hasInventory = modelInventoryStatus === "loaded";
       const effectiveDisabled = effectiveDraftDisabledModels(activeTargetType, activeDraft);
       const inheritsGlobalEligibility = isWorkspace
@@ -3633,6 +3675,9 @@ async function activate(context) {
           : allModelOptions.length === 0
             ? `<p class="inventory-state" role="status">No detected chat models. An empty inventory does not imply access or permission; there are currently no models to offer for routing.</p>`
             : "";
+      const conflictNotice = conflicts.length
+        ? `<div class="error" role="status"><p>${conflicts.length} Routing Matrix assignment${conflicts.length === 1 ? " refers" : "s refer"} to a disabled or unavailable model. The saved assignment is preserved and will not be offered for new routing. Choose an enabled model or explicitly clear the assignment if you want to repair it.</p><ul>${conflicts.map((conflict) => `<li>${escapeHtml(conflict.domain)} \u00b7 ${escapeHtml(conflict.difficulty)}: ${escapeHtml(conflict.model.name ?? conflict.model.id)}${conflict.inherited ? " (inherited Global)" : ""}</li>`).join("")}</ul><button class="action section-link" data-section="matrix">Open Routing Matrix</button></div>`
+        : "";
       const capabilityDomainOptions = [...capabilityDomainNames]
         .sort((left, right) => left.localeCompare(right))
         .map((domain) => `<option value="${escapeHtml(domain)}">${escapeHtml(domain)}</option>`)
@@ -3678,6 +3723,13 @@ async function activate(context) {
             ? `<button class="action provider-research" type="button" data-research-provider="${escapeHtml(providerId)}" aria-label="Research capabilities for ${escapeHtml(providerDisplayName)}">Research</button>`
             : "";
           const providerCount = `<span class="provider-count">${enabledCount} of ${group.members.length} enabled</span>`;
+          const showCacheColumns = group.members.some((model) => {
+            const profile = resolveModelCostProfile(model);
+            return profile.cacheRead !== null || profile.cacheWrite !== null;
+          });
+          const showLongContextColumn = group.members.some((model) =>
+            resolveModelCostProfile(model).longContext !== null,
+          );
           const models = group.members.map((model) => {
             const enabled = isModelEnabled(model, effectiveDisabled);
             const modelHasProvider = typeof model.vendor === "string" && model.vendor.trim();
@@ -3712,6 +3764,8 @@ async function activate(context) {
             const enabledStatus = enabled
               ? "Enabled in Chat policy · agent routability is unverified"
               : "Disabled in Chat policy · excluded from policy candidates";
+              const costProfile = resolveModelCostProfile(model);
+              model.costProfile = costProfile;
             return `<tr data-provider-model>
               <td><span class="model-name">${escapeHtml(model.name)}</span><br><span class="model-meta">${modelHasProvider
                 ? `${escapeHtml(model.vendor)} · ${escapeHtml(model.id)}`
@@ -3729,11 +3783,20 @@ async function activate(context) {
                   <button class="action capability-add" data-model-id="${escapeHtml(model.id)}" data-model-vendor="${escapeHtml(model.vendor ?? "")}" ${modelHasProvider ? "" : "disabled"}>Add capability</button>
                 </div>
               </article></details></td>
+              <td><span class="cost-value cost-input">${costProfile.input === null ? "—" : costProfile.input.toLocaleString(undefined, { maximumFractionDigits: 6 })}</span></td>
+              <td><span class="cost-value cost-output">${costProfile.output === null ? "—" : costProfile.output.toLocaleString(undefined, { maximumFractionDigits: 6 })}</span></td>
+              ${showCacheColumns
+                ? `<td><span class="cost-value cost-cache-read">${costProfile.cacheRead === null ? "—" : costProfile.cacheRead.toLocaleString(undefined, { maximumFractionDigits: 6 })}</span><br><small>Read</small></td>
+                   <td><span class="cost-value cost-cache-write">${costProfile.cacheWrite === null ? "—" : costProfile.cacheWrite.toLocaleString(undefined, { maximumFractionDigits: 6 })}</span><br><small>Write</small></td>`
+                : ""}
+              ${showLongContextColumn
+                ? `<td><span class="cost-value cost-long-context">${costProfile.longContext === null ? "—" : costProfile.longContext.toLocaleString(undefined, { maximumFractionDigits: 6 })}</span></td>`
+                : ""}
               <td><span class="badge">Not verified</span></td>
             </tr>`;
           }).join("");
           const modelListId = `capability-models-${groupIndex}`;
-          return `<section class="provider-group capability-provider"><details data-provider-details="${escapeHtml(providerId || group.name)}"><summary class="provider-disclosure"><span class="provider-disclosure-icon" aria-hidden="true">▸</span><span>${escapeHtml(providerDisplayName)}</span><small>Vendor ID: ${escapeHtml(providerId || group.name)}</small></summary><div class="capability-model-list" id="${modelListId}"><table><thead><tr><th>Model</th><th>Enabled</th><th>Declared capabilities</th><th>Runtime</th></tr></thead><tbody>${models}</tbody></table></div></details><div class="provider-actions">${providerCount}${providerResearchButton}${providerToggle ? ` ${providerToggle}` : ""}${providerNameControls ? ` ${providerNameControls}` : ""}${transferControls ? ` ${transferControls}` : ""}</div></section>`;
+          return `<section class="provider-group capability-provider"><details data-provider-details="${escapeHtml(providerId || group.name)}"><summary class="provider-disclosure"><span class="provider-disclosure-icon" aria-hidden="true">▸</span><span>${escapeHtml(providerDisplayName)}</span><small>Vendor ID: ${escapeHtml(providerId || group.name)}</small></summary><div class="capability-model-list" id="${modelListId}"><table><thead><tr><th>Model</th><th>Enabled</th><th>Declared capabilities</th><th><span>Credits / 1M</span><br><small>Input</small></th><th><span>Credits / 1M</span><br><small>Output</small></th>${showCacheColumns ? '<th><span>Credits / 1M</span><br><small>Cache read</small></th><th><span>Credits / 1M</span><br><small>Cache write</small></th>' : ""}${showLongContextColumn ? '<th><span>Credits / 1M</span><br><small>Long context</small></th>' : ""}<th>Runtime</th></tr></thead><tbody>${models}</tbody></table></div></details><div class="provider-actions">${providerCount}${providerResearchButton}${providerToggle ? ` ${providerToggle}` : ""}${providerNameControls ? ` ${providerNameControls}` : ""}${transferControls ? ` ${transferControls}` : ""}</div></section>`;
         }).join("")
         : "";
       const capabilityPage = `<section class="view-page">
@@ -3749,6 +3812,7 @@ async function activate(context) {
         ${fileLabel}
         ${workspaceEligibility}
         ${inventoryMessage}
+        ${conflictNotice}
         ${modelInventoryStatus === "loaded" && allModelOptions.length > 0 && modelCapabilities.length === 0
           ? `<p class="unknown-capability">No model capabilities declared. All model/domain/difficulty suitability is currently unknown.</p>`
           : ""}
@@ -3781,6 +3845,7 @@ async function activate(context) {
           <button class="action toolbar-end" id="refresh-routing-models" ${modelInventoryStatus === "loading" ? "disabled" : ""}>Refresh inventory</button>
         </div>
         ${fileLabel}
+        ${conflictNotice}
         ${inventoryMessage}
         <div class="difficulty-stack">${difficultyCards}</div>
         <div class="actions">
@@ -4537,8 +4602,6 @@ async function activate(context) {
       if (message.type === "reset") {
         const draft = currentDraft();
         draft.domains = {};
-        draft.mode = "auto";
-        draft.disabledModels = activeTargetType === "workspace" ? null : [];
         render();
       }
     });
