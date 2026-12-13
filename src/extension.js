@@ -3170,6 +3170,12 @@ async function activate(context) {
     let policyModes = getModelPolicyModes();
     let activeTargetType = selection?.targetType === "workspace" ? "workspace" : "global";
     let activeSection = requestedSection;
+    let selectedCapabilityDomainFilter = typeof selection?.capabilityDomain === "string"
+      ? selection.capabilityDomain
+      : (selection?.section === "capabilities" && typeof selection?.domain === "string" ? selection.domain : "");
+    let selectedCapabilityDifficultyFilter = typeof selection?.capabilityDifficulty === "string"
+      ? selection.capabilityDifficulty
+      : "";
 
     function setActiveSection(section) {
       activeSection = section;
@@ -3311,6 +3317,14 @@ async function activate(context) {
         ? section
         : "matrix");
       if (domainTabNames.has(selection?.targetId)) selectedDomainId = selection.targetId;
+      if (typeof selection?.capabilityDomain === "string") {
+        selectedCapabilityDomainFilter = selection.capabilityDomain;
+      } else if (selection?.section === "capabilities" && typeof selection?.domain === "string") {
+        selectedCapabilityDomainFilter = selection.domain;
+      }
+      if (typeof selection?.capabilityDifficulty === "string") {
+        selectedCapabilityDifficultyFilter = selection.capabilityDifficulty;
+      }
       render();
     }
 
@@ -3682,11 +3696,26 @@ async function activate(context) {
         .sort((left, right) => left.localeCompare(right))
         .map((domain) => `<option value="${escapeHtml(domain)}">${escapeHtml(domain)}</option>`)
         .join("");
+      const capabilityFilterDomainOptions = [
+        `<option value="">All domains</option>`,
+        ...[...capabilityDomainNames]
+          .sort((left, right) => left.localeCompare(right))
+          .map((domain) => `<option value="${escapeHtml(domain)}" ${domain === selectedCapabilityDomainFilter ? "selected" : ""}>${escapeHtml(domain)}</option>`),
+      ].join("");
+      const capabilityFilterDifficultyOptions = [
+        `<option value="">All difficulties</option>`,
+        ...DIFFICULTIES.map((difficulty) => {
+          const label = `${difficulty[0].toUpperCase()}${difficulty.slice(1)}`;
+          return `<option value="${difficulty}" ${difficulty === selectedCapabilityDifficultyFilter ? "selected" : ""}>${label}</option>`;
+        }),
+      ].join("");
       const workspaceEligibility = isWorkspace
         ? `<fieldset class="eligibility-mode" aria-describedby="workspace-enablement-help"><legend>Workspace model enablement</legend><label><input type="radio" name="eligibility-mode" data-eligibility-mode="inherit" ${inheritsGlobalEligibility ? "checked" : ""}> Use Global enabled models</label><label><input type="radio" name="eligibility-mode" data-eligibility-mode="restrict" ${inheritsGlobalEligibility ? "" : "checked"}> Restrict further</label><p id="workspace-enablement-help">Inherited controls are disabled because they follow Global. Choose <strong>Restrict further</strong> to stage additional Workspace disablements. Global disabled models remain unavailable; Workspace may disable additional models.</p></fieldset>`
         : "";
+      let totalMatchingModels = 0;
       const capabilityGroups = modelInventoryStatus === "loaded"
         ? groupModelsByProvider(allModelOptions).map((group, groupIndex) => {
+          let providerMatchingCount = 0;
           const enabledCount = group.members.filter((model) =>
             isModelEnabled(model, effectiveDisabled),
           ).length;
@@ -3766,12 +3795,28 @@ async function activate(context) {
               : "Disabled in Chat policy · excluded from policy candidates";
               const costProfile = resolveModelCostProfile(model);
               model.costProfile = costProfile;
-            return `<tr data-provider-model>
+            const matchesFilter = (!selectedCapabilityDomainFilter && !selectedCapabilityDifficultyFilter)
+              || declared.some(({ capability }) => {
+                const matchDomain = !selectedCapabilityDomainFilter || capability.domain === selectedCapabilityDomainFilter;
+                const matchDiff = !selectedCapabilityDifficultyFilter || capability.difficulty.toLowerCase() === selectedCapabilityDifficultyFilter.toLowerCase();
+                return matchDomain && matchDiff;
+              });
+            if (matchesFilter) {
+              providerMatchingCount++;
+              totalMatchingModels++;
+            }
+            const capabilitiesPayload = escapeHtml(JSON.stringify(
+              declared.map(({ capability }) => ({
+                domain: capability.domain,
+                difficulty: capability.difficulty.toLowerCase(),
+              }))
+            ));
+            return `<tr data-provider-model data-capabilities="${capabilitiesPayload}"${matchesFilter ? "" : " hidden"}>
               <td><span class="model-name">${escapeHtml(model.name)}</span><br><span class="model-meta">${modelHasProvider
                 ? `${escapeHtml(model.vendor)} · ${escapeHtml(model.id)}`
                 : `Provider metadata unavailable · ${escapeHtml(model.id)}`}</span></td>
               <td><label class="model-enabled"><input type="checkbox" data-enabled-model data-model-id="${escapeHtml(model.id)}" data-model-vendor="${escapeHtml(model.vendor ?? "")}" aria-label="Enable ${escapeHtml(model.name)} in Chat policy" ${enabled ? "checked" : ""} ${canEditEnabled ? "" : "disabled"} ${isWorkspace && inheritsGlobalEligibility ? 'title="Inherited from Global. Choose Restrict further to stage model changes." data-inherited-control="true"' : isWorkspace && !isModelEnabled(model, savedScopeDraft("global").disabledModels) ? 'title="Globally disabled and cannot be re-enabled in Workspace." data-globally-disabled-control="true"' : ""}>Enabled</label></td>
-              <td>${declarationSummary || `<span class="unknown-capability">Unknown · no capabilities declared.</span>`}<br><small class="model-enabled-status">${escapeHtml(enabledStatus)}</small><details class="capability-editor"><summary>Edit declarations</summary><article class="capability-model">
+              <td>${declarationSummary || `<span class="unknown-capability">Unknown · no capabilities declared.</span>`}<br><small class="model-enabled-status">${escapeHtml(enabledStatus)}</small><details class="capability-editor" data-capability-editor="${escapeHtml(`${model.vendor ?? ""}/${model.id}`)}"><summary>Edit declarations</summary><article class="capability-model">
                 ${declarations || `<p class="unknown-capability">No declarations to edit.</p>`}
                 <div class="capability-add-row">
                   <select data-add-domain="${escapeHtml(model.vendor ?? "")}/${escapeHtml(model.id)}" aria-label="New capability domain for ${escapeHtml(model.name)}">
@@ -3795,8 +3840,9 @@ async function activate(context) {
               <td><span class="badge">Not verified</span></td>
             </tr>`;
           }).join("");
+          const isProviderHidden = (Boolean(selectedCapabilityDomainFilter) || Boolean(selectedCapabilityDifficultyFilter)) && providerMatchingCount === 0;
           const modelListId = `capability-models-${groupIndex}`;
-          return `<section class="provider-group capability-provider"><details data-provider-details="${escapeHtml(providerId || group.name)}"><summary class="provider-disclosure"><span class="provider-disclosure-icon" aria-hidden="true">▸</span><span>${escapeHtml(providerDisplayName)}</span><small>Vendor ID: ${escapeHtml(providerId || group.name)}</small></summary><div class="capability-model-list" id="${modelListId}"><table><thead><tr><th>Model</th><th>Enabled</th><th>Declared capabilities</th><th><span>Credits / 1M</span><br><small>Input</small></th><th><span>Credits / 1M</span><br><small>Output</small></th>${showCacheColumns ? '<th><span>Credits / 1M</span><br><small>Cache read</small></th><th><span>Credits / 1M</span><br><small>Cache write</small></th>' : ""}${showLongContextColumn ? '<th><span>Credits / 1M</span><br><small>Long context</small></th>' : ""}<th>Runtime</th></tr></thead><tbody>${models}</tbody></table></div></details><div class="provider-actions">${providerCount}${providerResearchButton}${providerToggle ? ` ${providerToggle}` : ""}${providerNameControls ? ` ${providerNameControls}` : ""}${transferControls ? ` ${transferControls}` : ""}</div></section>`;
+          return `<section class="provider-group capability-provider"${isProviderHidden ? " hidden" : ""}><details data-provider-details="${escapeHtml(providerId || group.name)}"><summary class="provider-disclosure"><span class="provider-disclosure-icon" aria-hidden="true">▸</span><span>${escapeHtml(providerDisplayName)}</span><small>Vendor ID: ${escapeHtml(providerId || group.name)}</small></summary><div class="capability-model-list" id="${modelListId}"><table><thead><tr><th>Model</th><th>Enabled</th><th>Declared capabilities</th><th><span>Credits / 1M</span><br><small>Input</small></th><th><span>Credits / 1M</span><br><small>Output</small></th>${showCacheColumns ? '<th><span>Credits / 1M</span><br><small>Cache read</small></th><th><span>Credits / 1M</span><br><small>Cache write</small></th>' : ""}${showLongContextColumn ? '<th><span>Credits / 1M</span><br><small>Long context</small></th>' : ""}<th>Runtime</th></tr></thead><tbody>${models}</tbody></table></div></details><div class="provider-actions">${providerCount}${providerResearchButton}${providerToggle ? ` ${providerToggle}` : ""}${providerNameControls ? ` ${providerNameControls}` : ""}${transferControls ? ` ${transferControls}` : ""}</div></section>`;
         }).join("")
         : "";
       const capabilityPage = `<section class="view-page">
@@ -3804,7 +3850,14 @@ async function activate(context) {
         <div class="capability-research">
           <button class="action primary" id="research-model-capabilities" aria-label="Research all capabilities"><span class="research-icon" aria-hidden="true"></span>Research all</button>
           <button class="action" id="refresh-models" ${modelInventoryStatus === "loading" ? "disabled" : ""}>Refresh</button>
+          <button class="action" id="clear-all-capabilities" ${modelCapabilities.length === 0 ? "disabled" : ""}>Clear all</button>
           <button class="action toolbar-end" id="researcher-settings">Research settings</button>
+        </div>
+        <div class="toolbar capability-filters">
+          <label class="field-label" for="capability-filter-domain">Domain</label>
+          <select id="capability-filter-domain" aria-label="Filter models by domain" ${modelInventoryStatus === "loading" ? "disabled" : ""}>${capabilityFilterDomainOptions}</select>
+          <label class="field-label" for="capability-filter-difficulty">Difficulty</label>
+          <select id="capability-filter-difficulty" aria-label="Filter models by difficulty" ${modelInventoryStatus === "loading" ? "disabled" : ""}>${capabilityFilterDifficultyOptions}</select>
         </div>
         <p class="evidence-mode">Uses the currently selected VS Code Chat model (not a per-agent model setting). Automatically chains bounded batches for the selected scope; progress is saved and only comparable benchmark results rank candidates.</p>
         <p class="muted small">Difficulty: <span class="pill capability" data-difficulty="Easy">Easy</span><span class="pill capability" data-difficulty="Standard">Standard</span><span class="pill capability" data-difficulty="Complex">Complex</span></p>
@@ -3816,6 +3869,7 @@ async function activate(context) {
         ${modelInventoryStatus === "loaded" && allModelOptions.length > 0 && modelCapabilities.length === 0
           ? `<p class="unknown-capability">No model capabilities declared. All model/domain/difficulty suitability is currently unknown.</p>`
           : ""}
+        <p class="notice" id="capability-filter-empty"${totalMatchingModels === 0 && (selectedCapabilityDomainFilter || selectedCapabilityDifficultyFilter) ? "" : " hidden"}>No models match the selected domain and difficulty filter.</p>
         ${capabilityGroups}
         <div class="actions">
           <button class="action primary" id="save" ${isDirty && hasInventory && !(isWorkspace && (!hasWorkspaceFile || workspaceFileState.error)) ? "" : "disabled"}>Save</button>
@@ -3965,6 +4019,23 @@ async function activate(context) {
                 vscode.setState({
                   ...(vscode.getState() ?? {}),
                   expandedCapabilityProviders: [...expandedProviders],
+                });
+              });
+            });
+            const expandedEditors = new Set(
+              Array.isArray(state.expandedCapabilityEditors)
+                ? state.expandedCapabilityEditors
+                : [],
+            );
+            document.querySelectorAll("[data-capability-editor]").forEach((details) => {
+              const editor = details.dataset.capabilityEditor;
+              details.open = expandedEditors.has(editor);
+              details.addEventListener("toggle", () => {
+                if (details.open) expandedEditors.add(editor);
+                else expandedEditors.delete(editor);
+                vscode.setState({
+                  ...(vscode.getState() ?? {}),
+                  expandedCapabilityEditors: [...expandedEditors],
                 });
               });
             });
@@ -4121,6 +4192,8 @@ async function activate(context) {
           document.getElementById("refresh-routing-models")?.addEventListener("click", () => vscode.postMessage({ type: "refreshModels" }));
           document.getElementById("research-model-capabilities")?.addEventListener("click", () =>
             vscode.postMessage({ type: "researchModelCapabilities" }));
+          document.getElementById("clear-all-capabilities")?.addEventListener("click", () =>
+            vscode.postMessage({ type: "clearAllCapabilities" }));
           document.querySelectorAll("[data-research-provider]").forEach((button) =>
             button.addEventListener("click", () => vscode.postMessage({
               type: "researchProviderCapabilities",
@@ -4128,6 +4201,62 @@ async function activate(context) {
             })));
           document.getElementById("researcher-settings")?.addEventListener("click", () =>
             vscode.postMessage({ type: "openResearcherSettings" }));
+          function applyCapabilityFilters() {
+            const domainSelect = document.getElementById("capability-filter-domain");
+            const difficultySelect = document.getElementById("capability-filter-difficulty");
+            if (!domainSelect || !difficultySelect) return;
+            const selectedDomain = domainSelect.value.trim();
+            const selectedDifficulty = difficultySelect.value.trim().toLowerCase();
+            let totalVisible = 0;
+            document.querySelectorAll(".provider-group.capability-provider").forEach((group) => {
+              let providerVisible = 0;
+              group.querySelectorAll("[data-provider-model]").forEach((row) => {
+                let capabilities = [];
+                try {
+                  capabilities = JSON.parse(row.dataset.capabilities || "[]");
+                } catch { capabilities = []; }
+                const matches = (!selectedDomain && !selectedDifficulty) || capabilities.some((cap) => {
+                  const matchDomain = !selectedDomain || cap.domain === selectedDomain;
+                  const matchDiff = !selectedDifficulty || cap.difficulty === selectedDifficulty;
+                  return matchDomain && matchDiff;
+                });
+                row.hidden = !matches;
+                if (matches) {
+                  providerVisible++;
+                  totalVisible++;
+                }
+              });
+              group.hidden = providerVisible === 0 && (Boolean(selectedDomain) || Boolean(selectedDifficulty));
+            });
+            const emptyNotice = document.getElementById("capability-filter-empty");
+            if (emptyNotice) {
+              emptyNotice.hidden = totalVisible > 0 || (!selectedDomain && !selectedDifficulty);
+            }
+          }
+          document.getElementById("capability-filter-domain")?.addEventListener("change", (event) => {
+            applyCapabilityFilters();
+            vscode.setState({
+              ...(vscode.getState() ?? {}),
+              capabilityFilterDomain: event.target.value,
+            });
+            vscode.postMessage({
+              type: "setCapabilityFilter",
+              domain: event.target.value,
+              difficulty: document.getElementById("capability-filter-difficulty")?.value ?? "",
+            });
+          });
+          document.getElementById("capability-filter-difficulty")?.addEventListener("change", (event) => {
+            applyCapabilityFilters();
+            vscode.setState({
+              ...(vscode.getState() ?? {}),
+              capabilityFilterDifficulty: event.target.value,
+            });
+            vscode.postMessage({
+              type: "setCapabilityFilter",
+              domain: document.getElementById("capability-filter-domain")?.value ?? "",
+              difficulty: event.target.value,
+            });
+          });
         </script></body></html>`;
     }
 
@@ -4293,6 +4422,12 @@ async function activate(context) {
         render();
         return;
       }
+      if (message.type === "setCapabilityFilter" || message.type === "filterCapabilities") {
+        selectedCapabilityDomainFilter = typeof message.domain === "string" ? message.domain : "";
+        selectedCapabilityDifficultyFilter = typeof message.difficulty === "string" ? message.difficulty : "";
+        render();
+        return;
+      }
       if (message.type === "select") {
         if (!["global", "workspace"].includes(message.targetType)) return;
         if (message.targetType === "workspace" && !workspaceFileState.filePath) {
@@ -4318,6 +4453,20 @@ async function activate(context) {
           }
         }
         render();
+        return;
+      }
+      if (message.type === "clearAllCapabilities") {
+        if (getModelCapabilities().length === 0) return;
+        const confirmation = await vscode.window.showWarningMessage(
+          "Clear all stored model capability declarations? This affects every provider and cannot be undone. Model enablement and Routing Matrix assignments will not be changed.",
+          { modal: true },
+          "Clear all",
+        );
+        if (confirmation !== "Clear all") return;
+        await context.globalState.update(MODEL_CAPABILITIES_KEY, []);
+        await context.globalState.update(MODEL_CAPABILITY_RANKINGS_KEY, []);
+        render();
+        void vscode.window.showInformationMessage("Cleared all model capability declarations.");
         return;
       }
       if (["addCapability", "updateCapability", "deleteCapability"].includes(message.type)) {

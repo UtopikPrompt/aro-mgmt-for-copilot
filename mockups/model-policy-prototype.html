@@ -282,6 +282,29 @@
           <div class="toolbar">
             <button class="primary" id="research" aria-label="Research capabilities"><span class="research-icon" aria-hidden="true"></span>Capabilities</button>
             <button class="quiet" id="refresh-models">Refresh</button>
+            <button class="quiet" id="clear-all-capabilities">Clear all</button>
+            <label class="field-label" for="capability-filter-domain">Domain</label>
+            <select id="capability-filter-domain" aria-label="Filter models by domain">
+              <option value="">All domains</option>
+              <option value="General">General</option>
+              <option value="Code">Code</option>
+              <option value="Infrastructure">Infrastructure</option>
+              <option value="Data">Data</option>
+              <option value="Security">Security</option>
+              <option value="Business">Business</option>
+              <option value="Architecture">Architecture</option>
+              <option value="Research">Research</option>
+              <option value="Content">Content</option>
+              <option value="AI">AI</option>
+              <option value="Orchestrator">Orchestrator</option>
+            </select>
+            <label class="field-label" for="capability-filter-difficulty">Difficulty</label>
+            <select id="capability-filter-difficulty" aria-label="Filter models by difficulty">
+              <option value="">All difficulties</option>
+              <option value="Easy">Easy</option>
+              <option value="Standard">Standard</option>
+              <option value="Complex">Complex</option>
+            </select>
             <button class="quiet toolbar-end" id="research-settings">Research settings</button>
           </div>
           <p class="muted small">Difficulty: <span class="pill capability" data-difficulty="Easy">Easy</span><span class="pill capability" data-difficulty="Standard">Standard</span><span class="pill capability" data-difficulty="Complex">Complex</span></p>
@@ -326,6 +349,7 @@
             </table>
           </section>
           <p class="muted small">A provider switch applies to currently detected models; new models default to enabled. Workspace can disable additional models but cannot re-enable models disabled globally. Enabled means eligible for policy consideration, not confirmed agent routing. Use Routing Matrix to include candidates by task.</p>
+          <p class="notice" id="capability-filter-empty" hidden>No models match the selected domain and difficulty filter.</p>
         </section>
 
         <section class="view-page" id="page-insights" hidden>
@@ -630,9 +654,48 @@
       pointerDrag = null;
     });
     renderDifficultySections();
+    function filterCapabilitiesModels() {
+      const domainFilter = document.getElementById("capability-filter-domain")?.value || "";
+      const difficultyFilter = (document.getElementById("capability-filter-difficulty")?.value || "").toLowerCase();
+      let totalVisible = 0;
+      document.querySelectorAll("#page-capabilities .provider-group").forEach((group) => {
+        let providerVisible = 0;
+        group.querySelectorAll("[data-provider-model]").forEach((row) => {
+          const pills = [...row.querySelectorAll(".pill.capability")];
+          const matches = (!domainFilter && !difficultyFilter) || pills.some((pill) => {
+            const parts = pill.textContent.trim().split(" ? ");
+            const dom = parts[0]?.trim();
+            const diff = parts[1]?.trim().toLowerCase();
+            const matchDomain = !domainFilter || dom === domainFilter;
+            const matchDiff = !difficultyFilter || diff === difficultyFilter;
+            return matchDomain && matchDiff;
+          });
+          row.hidden = !matches;
+          if (matches) {
+            providerVisible++;
+            totalVisible++;
+          }
+        });
+        group.hidden = providerVisible === 0 && Boolean(domainFilter || difficultyFilter);
+      });
+      const emptyNotice = document.getElementById("capability-filter-empty");
+      if (emptyNotice) {
+        emptyNotice.hidden = totalVisible > 0 || (!domainFilter && !difficultyFilter);
+      }
+    }
+    document.getElementById("capability-filter-domain")?.addEventListener("change", filterCapabilitiesModels);
+    document.getElementById("capability-filter-difficulty")?.addEventListener("change", filterCapabilitiesModels);
+
     document.getElementById("research").addEventListener("click", () => announce("Researcher would check for missing capability declarations."));
     document.getElementById("research-settings").addEventListener("click", () => announce("Research settings would open here."));
     document.getElementById("refresh-models").addEventListener("click", () => announce("Model inventory refresh requested."));
+    document.getElementById("clear-all-capabilities").addEventListener("click", () => {
+      if (!window.confirm("Clear all model capability declarations? This cannot be undone.")) return;
+      document.querySelectorAll("#page-capabilities [data-provider-model] .pill.capability").forEach((pill) => pill.remove());
+      const button = document.getElementById("clear-all-capabilities");
+      button.disabled = true;
+      announce("All model capability declarations cleared.");
+    });
     document.querySelectorAll(".provider-group[data-provider]").forEach((group) => {
       const providerToggle = group.querySelector("[data-provider-toggle]");
       const modelToggles = [...group.querySelectorAll("[data-model-toggle]")];
