@@ -285,7 +285,7 @@
         "toolReferenceName": "aroGetAgentCatalog",
         "canBeReferencedInPrompt": true,
         "userDescription": "Read display groups and canonical model-policy domains for discovered agents.",
-        "modelDescription": "Read the management catalog of extension, workspace, and user agents. Omit both selectors for the legacy full result; provide ids to get only matching {id, modelPolicyDomain} entries, in discovered-agent order, or provide name to get compact metadata for an exact, case-sensitive name match. Unknown IDs or names never trigger a full result. Duplicate exact names are explicitly marked ambiguous. Do not provide both ids and name. Use modelPolicyDomain for routing policy; domain is only a human-readable display group. This inventory is not proof of current Copilot runtime exposure.",
+        "modelDescription": "Read the management catalog of extension, workspace, and user agents. Results include each agent's declared tools: an empty array means explicitly tool-free, while null means its declaration is unavailable. Omit both selectors for the legacy full result; provide ids to get only matching {id, modelPolicyDomain, tools} entries, in discovered-agent order, or provide name for compact metadata from an exact, case-sensitive name match. Unknown IDs or names never trigger a full result. Duplicate exact names are explicitly marked ambiguous. Do not provide both ids and name. Use modelPolicyDomain for routing policy; domain is only a human-readable display group. Declared tools and catalog membership do not prove current Copilot runtime exposure.",
         "inputSchema": {
           "type": "object",
           "properties": {

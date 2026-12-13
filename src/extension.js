@@ -1038,6 +1038,16 @@ async function activate(context) {
       .trim() ?? "";
   }
 
+  function readAgentSourceTools(source) {
+    if (typeof source !== "string") return null;
+    const frontmatter = source.match(/^---\s*\r?\n([\s\S]*?)\r?\n---(?:\s*\r?\n|$)/)?.[1] ?? "";
+    const declaration = frontmatter.match(/^tools:\s*\[(.*?)\]\s*$/m)?.[1];
+    if (declaration === undefined) return null;
+    return [...declaration.matchAll(/["']?([^"',\s]+)["']?/g)]
+      .map((match) => match[1])
+      .filter(Boolean);
+  }
+
   function createLanguageModelToolResult(value) {
     return new vscode.LanguageModelToolResult([
       new vscode.LanguageModelTextPart(JSON.stringify(value)),
@@ -1184,6 +1194,7 @@ async function activate(context) {
                 .map((agent) => ({
                   id: agent.id,
                   modelPolicyDomain: agent.modelPolicyDomain,
+                  tools: readAgentSourceTools(agent.source),
                 })),
             });
           }
@@ -1191,8 +1202,10 @@ async function activate(context) {
             const matches = agents
               .filter((agent) => agent.name === name)
               .map((agent) => ({
+                id: agent.id,
                 name: agent.name,
                 modelPolicyDomain: agent.modelPolicyDomain,
+                tools: readAgentSourceTools(agent.source),
               }));
             return createLanguageModelToolResult({
               agents: matches,
@@ -1207,6 +1220,7 @@ async function activate(context) {
               domain: agent.domain,
               modelPolicyDomain: agent.modelPolicyDomain,
               description: agent.source?.match(/^---[\s\S]*?description:\s*(.+)$/m)?.[1]?.trim() ?? "",
+              tools: readAgentSourceTools(agent.source),
               catalogEntry: catalog[agent.id] ?? null,
             })),
           });
