@@ -159,6 +159,30 @@ test("Aro resolves the Routing Matrix before every worker invocation", () => {
   assert.match(text, /For unconfigured pools, verified outcomes can inform ranking/);
 });
 
+test("Aro enforces tool-agent alignment before dispatching", () => {
+  const normalizedAroAgent = aroAgent.replace(/\s+/g, " ");
+  assert.match(aroAgent, /Tool-Agent Alignment \(MANDATORY\)/);
+  assert.match(normalizedAroAgent, /identify the exact tools or tool families the scoped task requires, including built-in tool sets, extension-provided tools, MCP tools, and runtime-deferred tools/);
+  assert.match(normalizedAroAgent, /Treat tool availability as open-ended and runtime-specific; never rely on, enumerate, or claim a complete universal tool inventory/);
+  assert.match(normalizedAroAgent, /use an exact `name` or `ids` lookup in `aroGetAgentCatalog` to verify its declared `tools`/);
+  assert.match(normalizedAroAgent, /Match exact names or valid wildcard families/);
+  assert.match(normalizedAroAgent, /An explicit empty `tools` array is a verified tool-free agent, while a missing or `null` declaration means tool coverage is unknown/);
+  assert.match(normalizedAroAgent, /Catalog discovery does not prove current runtime exposure; runtime exposure does not prove tool availability\. Both are required/);
+  assert.match(aroAgent, /No exposed agent has verified coverage for the required tool/);
+  assert.match(normalizedAroAgent, /do not dispatch to an agent missing a required tool/i);
+  assert.match(normalizedAroAgent, /When a required tool or family is runtime-deferred, verify it against the candidate's exact declaration or the runtime's explicit exposure information/);
+  assert.match(normalizedAroAgent, /split only when every subtask can be assigned to an exposed agent with complete verified tool coverage/);
+});
+
+test("Aro handles worker reroute requests for missing tools", () => {
+  const normalizedAroAgent = aroAgent.replace(/\s+/g, " ");
+  assert.match(aroAgent, /Worker Reroute Request Handling/);
+  assert.match(normalizedAroAgent, /If a worker discovers during execution that a required tool is not available to it, it must not simulate completion or ask the user to expose a tool/);
+  assert.match(normalizedAroAgent, /return a concise structured reroute request to Aro in the format: `REROUTE: missing tool=\[tool-name\], partial evidence=\[evidence-summary\]`/);
+  assert.match(normalizedAroAgent, /Aro must then attempt to reroute the subtask to another currently exposed agent with verified coverage for the missing tool/);
+  assert.match(normalizedAroAgent, /Only after no exposed agent can be found may Aro report a genuine missing\/unverifiable tool blocker to the user/);
+});
+
 test("Aro gates project assessments on evidence specialists and AroJudge", () => {
   assert.match(aroAgent, /For any request to assess a project, including a general "assess this project"\s+request/);
   assert.match(aroAgent, /do not inspect the workspace, collect source evidence, or draft\s+assessment findings yourself/);
@@ -258,12 +282,13 @@ test("Aro selects one policy model and gates fallback on verified pre-start fail
   });
   assert.deepEqual(catalogTool.inputSchema.not, { required: ["ids", "name"] });
   assert.match(catalogTool.modelDescription, /Omit both selectors for the legacy full result/);
-  assert.match(catalogTool.modelDescription, /provide ids to get only matching \{id, modelPolicyDomain\} entries, in discovered-agent order/);
+  assert.match(catalogTool.modelDescription, /provide ids to get only matching \{id, modelPolicyDomain, tools\} entries, in discovered-agent order/);
   assert.match(catalogTool.modelDescription, /Unknown IDs or names never trigger a full result/);
   assert.match(catalogTool.modelDescription, /exact, case-sensitive name match/);
   assert.match(catalogTool.modelDescription, /Duplicate exact names are explicitly marked ambiguous/);
   assert.match(catalogTool.modelDescription, /Do not provide both ids and name/);
-  assert.match(catalogTool.modelDescription, /This inventory is not proof of current Copilot runtime exposure/);
+  assert.match(catalogTool.modelDescription, /Declared tools and catalog membership do not prove current Copilot runtime exposure/);
+  assert.match(catalogTool.modelDescription, /an empty array means explicitly tool-free, while null means its declaration is unavailable/);
 });
 
 test("Model Capability Researcher uses public research and the scoped automatic merge tools", () => {

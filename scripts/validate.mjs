@@ -82,16 +82,19 @@ if (
   || JSON.stringify(catalogSelectorExclusion) !== JSON.stringify(["ids", "name"])
   || !agentCatalogTool.modelDescription?.includes("Omit both selectors for the legacy full result")
   || !agentCatalogTool.modelDescription?.includes(
-    "provide ids to get only matching {id, modelPolicyDomain} entries, in discovered-agent order",
+    "provide ids to get only matching {id, modelPolicyDomain, tools} entries, in discovered-agent order",
   )
   || !agentCatalogTool.modelDescription?.includes("exact, case-sensitive name match")
   || !agentCatalogTool.modelDescription?.includes("Duplicate exact names are explicitly marked ambiguous")
   || !agentCatalogTool.modelDescription?.includes("Do not provide both ids and name")
   || !agentCatalogTool.modelDescription?.includes(
-    "This inventory is not proof of current Copilot runtime exposure",
+    "Declared tools and catalog membership do not prove current Copilot runtime exposure",
   )
   || !agentCatalogTool.modelDescription?.includes(
     "Unknown IDs or names never trigger a full result",
+  )
+  || !agentCatalogTool.modelDescription?.includes(
+    "an empty array means explicitly tool-free, while null means its declaration is unavailable",
   )
 ) {
   console.error("aroGetAgentCatalog must preserve its optional full/IDs contracts and bound exact-name filtering.");

@@ -991,9 +991,14 @@ test("agent catalog keeps the legacy full result and bounds filtered metadata re
         id: "worker-a",
         name: "Worker A",
         domain: "Miscellaneous",
-        source: "---\ndescription: Worker A description\n---\nInstructions",
+        source: "---\ndescription: Worker A description\ntools: [read, 'mcp/*']\n---\nInstructions",
       },
-      { id: "worker-b", name: "Worker B", domain: "Data", source: "" },
+      {
+        id: "worker-b",
+        name: "Worker B",
+        domain: "Data",
+        source: "---\ntools: []\n---\nInstructions",
+      },
       { id: "worker-b-duplicate", name: "Worker B", domain: "Research", source: "" },
     ],
     globalEntries: [[AGENT_CATALOG_KEY, { "worker-a": firstCatalogEntry }]],
@@ -1008,6 +1013,7 @@ test("agent catalog keeps the legacy full result and bounds filtered metadata re
           domain: "Engineering",
           modelPolicyDomain: "Code",
           description: "Worker A description",
+          tools: ["read", "mcp/*"],
           catalogEntry: firstCatalogEntry,
         },
         {
@@ -1016,6 +1022,7 @@ test("agent catalog keeps the legacy full result and bounds filtered metadata re
           domain: "Data",
           modelPolicyDomain: null,
           description: "",
+          tools: [],
           catalogEntry: null,
         },
         {
@@ -1024,6 +1031,7 @@ test("agent catalog keeps the legacy full result and bounds filtered metadata re
           domain: "Research",
           modelPolicyDomain: null,
           description: "",
+          tools: null,
           catalogEntry: null,
         },
       ],
@@ -1033,8 +1041,8 @@ test("agent catalog keeps the legacy full result and bounds filtered metadata re
       input: { ids: ["unknown-agent", "worker-b", "worker-a", "worker-a"] },
     }), {
       agents: [
-        { id: "worker-a", modelPolicyDomain: "Code" },
-        { id: "worker-b", modelPolicyDomain: null },
+        { id: "worker-a", modelPolicyDomain: "Code", tools: ["read", "mcp/*"] },
+        { id: "worker-b", modelPolicyDomain: null, tools: [] },
       ],
     });
     assert.deepEqual(await invokeTool(harness, "aroGetAgentCatalog", {
@@ -1046,7 +1054,12 @@ test("agent catalog keeps the legacy full result and bounds filtered metadata re
     assert.deepEqual(await invokeTool(harness, "aroGetAgentCatalog", {
       input: { name: "Worker A" },
     }), {
-      agents: [{ name: "Worker A", modelPolicyDomain: "Code" }],
+      agents: [{
+        id: "worker-a",
+        name: "Worker A",
+        modelPolicyDomain: "Code",
+        tools: ["read", "mcp/*"],
+      }],
     });
     assert.deepEqual(await invokeTool(harness, "aroGetAgentCatalog", {
       input: { name: "worker a" },
@@ -1058,8 +1071,8 @@ test("agent catalog keeps the legacy full result and bounds filtered metadata re
       input: { name: "Worker B" },
     }), {
       agents: [
-        { name: "Worker B", modelPolicyDomain: null },
-        { name: "Worker B", modelPolicyDomain: null },
+        { id: "worker-b", name: "Worker B", modelPolicyDomain: null, tools: [] },
+        { id: "worker-b-duplicate", name: "Worker B", modelPolicyDomain: null, tools: null },
       ],
       ambiguous: true,
     }, "duplicate exact names must be explicitly ambiguous");
