@@ -3816,7 +3816,7 @@ async function activate(context) {
                 ? `${escapeHtml(model.vendor)} · ${escapeHtml(model.id)}`
                 : `Provider metadata unavailable · ${escapeHtml(model.id)}`}</span></td>
               <td><label class="model-enabled"><input type="checkbox" data-enabled-model data-model-id="${escapeHtml(model.id)}" data-model-vendor="${escapeHtml(model.vendor ?? "")}" aria-label="Enable ${escapeHtml(model.name)} in Chat policy" ${enabled ? "checked" : ""} ${canEditEnabled ? "" : "disabled"} ${isWorkspace && inheritsGlobalEligibility ? 'title="Inherited from Global. Choose Restrict further to stage model changes." data-inherited-control="true"' : isWorkspace && !isModelEnabled(model, savedScopeDraft("global").disabledModels) ? 'title="Globally disabled and cannot be re-enabled in Workspace." data-globally-disabled-control="true"' : ""}>Enabled</label></td>
-              <td>${declarationSummary || `<span class="unknown-capability">Unknown · no capabilities declared.</span>`}<br><small class="model-enabled-status">${escapeHtml(enabledStatus)}</small><details class="capability-editor"><summary>Edit declarations</summary><article class="capability-model">
+              <td>${declarationSummary || `<span class="unknown-capability">Unknown · no capabilities declared.</span>`}<br><small class="model-enabled-status">${escapeHtml(enabledStatus)}</small><details class="capability-editor" data-capability-editor="${escapeHtml(`${model.vendor ?? ""}/${model.id}`)}"><summary>Edit declarations</summary><article class="capability-model">
                 ${declarations || `<p class="unknown-capability">No declarations to edit.</p>`}
                 <div class="capability-add-row">
                   <select data-add-domain="${escapeHtml(model.vendor ?? "")}/${escapeHtml(model.id)}" aria-label="New capability domain for ${escapeHtml(model.name)}">
@@ -3850,6 +3850,7 @@ async function activate(context) {
         <div class="capability-research">
           <button class="action primary" id="research-model-capabilities" aria-label="Research all capabilities"><span class="research-icon" aria-hidden="true"></span>Research all</button>
           <button class="action" id="refresh-models" ${modelInventoryStatus === "loading" ? "disabled" : ""}>Refresh</button>
+          <button class="action" id="clear-all-capabilities" ${modelCapabilities.length === 0 ? "disabled" : ""}>Clear all</button>
           <button class="action toolbar-end" id="researcher-settings">Research settings</button>
         </div>
         <div class="toolbar capability-filters">
@@ -4021,6 +4022,23 @@ async function activate(context) {
                 });
               });
             });
+            const expandedEditors = new Set(
+              Array.isArray(state.expandedCapabilityEditors)
+                ? state.expandedCapabilityEditors
+                : [],
+            );
+            document.querySelectorAll("[data-capability-editor]").forEach((details) => {
+              const editor = details.dataset.capabilityEditor;
+              details.open = expandedEditors.has(editor);
+              details.addEventListener("toggle", () => {
+                if (details.open) expandedEditors.add(editor);
+                else expandedEditors.delete(editor);
+                vscode.setState({
+                  ...(vscode.getState() ?? {}),
+                  expandedCapabilityEditors: [...expandedEditors],
+                });
+              });
+            });
           }
           ${timingEnabled ? `const readinessStage = ${JSON.stringify(readinessStage ?? "")};
           if (readinessStage) {
@@ -4174,6 +4192,8 @@ async function activate(context) {
           document.getElementById("refresh-routing-models")?.addEventListener("click", () => vscode.postMessage({ type: "refreshModels" }));
           document.getElementById("research-model-capabilities")?.addEventListener("click", () =>
             vscode.postMessage({ type: "researchModelCapabilities" }));
+          document.getElementById("clear-all-capabilities")?.addEventListener("click", () =>
+            vscode.postMessage({ type: "clearAllCapabilities" }));
           document.querySelectorAll("[data-research-provider]").forEach((button) =>
             button.addEventListener("click", () => vscode.postMessage({
               type: "researchProviderCapabilities",
@@ -4433,6 +4453,20 @@ async function activate(context) {
           }
         }
         render();
+        return;
+      }
+      if (message.type === "clearAllCapabilities") {
+        if (getModelCapabilities().length === 0) return;
+        const confirmation = await vscode.window.showWarningMessage(
+          "Clear all stored model capability declarations? This affects every provider and cannot be undone. Model enablement and Routing Matrix assignments will not be changed.",
+          { modal: true },
+          "Clear all",
+        );
+        if (confirmation !== "Clear all") return;
+        await context.globalState.update(MODEL_CAPABILITIES_KEY, []);
+        await context.globalState.update(MODEL_CAPABILITY_RANKINGS_KEY, []);
+        render();
+        void vscode.window.showInformationMessage("Cleared all model capability declarations.");
         return;
       }
       if (["addCapability", "updateCapability", "deleteCapability"].includes(message.type)) {

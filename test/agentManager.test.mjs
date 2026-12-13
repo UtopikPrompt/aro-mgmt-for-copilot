@@ -55,6 +55,30 @@ function assertRoutingHeader(html, scope) {
   assert.match(html, /@media \(max-width: 760px\) \{[^}]*\}[^}]*\.page-head \{ display: block; \} \.page-head\.matrix-head \{ display: flex; \}/);
 }
 
+function executeModelSettingsScript(html, initialState, capabilityEditors = []) {
+  const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(scriptMatch, "Model Settings renders an inline script");
+  let state = initialState;
+  const vscode = {
+    getState: () => state,
+    setState: (nextState) => {
+      state = nextState;
+    },
+    postMessage() {},
+  };
+  vm.runInNewContext(scriptMatch[1], {
+    acquireVsCodeApi: () => vscode,
+    document: {
+      getElementById: () => null,
+      querySelectorAll: (selector) => selector === "[data-capability-editor]"
+        ? capabilityEditors
+        : [],
+    },
+    window: { confirm: () => true },
+  });
+  return () => state;
+}
+
 const {
   getAgentId,
   migrateAgentIds,
@@ -2974,6 +2998,146 @@ test("Model Capabilities generated webview script is syntactically valid", async
     const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
     assert.ok(scriptMatch, "Model Capabilities renders an inline script");
     assert.doesNotThrow(() => new vm.Script(scriptMatch[1]), "Model Capabilities inline script parses");
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("Model Capabilities clear all requires confirmation and clears only capability data", async () => {
+  const model = { id: "model-a", vendor: "provider-a", name: "Model A" };
+  const capability = {
+    id: model.id,
+    vendor: model.vendor,
+    domain: "Code",
+    difficulty: "standard",
+  };
+  const policy = {
+    domains: {
+      Code: {
+        standard: [model],
+      },
+    },
+  };
+  const harness = await openModelSettingsHarness({
+    models: [model],
+    warningConfirmation: (message, options, action) => {
+      assert.match(message, /all stored model capability declarations/i);
+      assert.deepEqual(options, { modal: true });
+      assert.equal(action, "Clear all");
+      return action;
+    },
+    globalEntries: [
+      [MODEL_CAPABILITIES_KEY, [capability]],
+      [MODEL_CAPABILITY_RANKINGS_KEY, [capability]],
+      [MODEL_POLICY_KEY, policy],
+    ],
+  });
+  try {
+    await harness.commands.get("aro-mgmt.openModelCapabilities")();
+    assert.match(harness.settingsPanel.webview.html, /id="clear-all-capabilities" >Clear all<\/button>/);
+
+    await harness.settingsPanel.webview.receiveMessage({ type: "clearAllCapabilities" });
+
+    assert.deepEqual(harness.globalValues.get(MODEL_CAPABILITIES_KEY), []);
+    assert.deepEqual(harness.globalValues.get(MODEL_CAPABILITY_RANKINGS_KEY), []);
+    assert.deepEqual(harness.globalValues.get(MODEL_POLICY_KEY), policy);
+    assert.equal(harness.warningMessages.length, 1);
+    assert.match(harness.settingsPanel.webview.html, /id="clear-all-capabilities" disabled>Clear all<\/button>/);
+    assert.match(harness.settingsPanel.webview.html, /No model capabilities declared/);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("Model Capabilities clear all does nothing when empty or cancelled", async () => {
+  const model = { id: "model-a", vendor: "provider-a", name: "Model A" };
+  const capability = {
+    id: model.id,
+    vendor: model.vendor,
+    domain: "Code",
+    difficulty: "standard",
+  };
+  const emptyHarness = await openModelSettingsHarness({
+    models: [model],
+    globalEntries: [[MODEL_CAPABILITIES_KEY, []]],
+  });
+  try {
+    await emptyHarness.commands.get("aro-mgmt.openModelCapabilities")();
+    assert.match(emptyHarness.settingsPanel.webview.html, /id="clear-all-capabilities" disabled>Clear all<\/button>/);
+    await emptyHarness.settingsPanel.webview.receiveMessage({ type: "clearAllCapabilities" });
+    assert.deepEqual(emptyHarness.globalValues.get(MODEL_CAPABILITIES_KEY), []);
+    assert.equal(emptyHarness.warningMessages.length, 0);
+  } finally {
+    await emptyHarness.dispose();
+  }
+
+  const cancelledHarness = await openModelSettingsHarness({
+    models: [model],
+    warningConfirmation: () => undefined,
+    globalEntries: [[MODEL_CAPABILITIES_KEY, [capability]]],
+  });
+  try {
+    await cancelledHarness.commands.get("aro-mgmt.openModelCapabilities")();
+    const initialHtml = cancelledHarness.settingsPanel.webview.html;
+    await cancelledHarness.settingsPanel.webview.receiveMessage({ type: "clearAllCapabilities" });
+    assert.equal(cancelledHarness.warningMessages.length, 1);
+    assert.deepEqual(cancelledHarness.globalValues.get(MODEL_CAPABILITIES_KEY), [capability]);
+    assert.equal(cancelledHarness.settingsPanel.webview.html, initialHtml);
+  } finally {
+    await cancelledHarness.dispose();
+  }
+});
+
+test("Model Capabilities keeps the Edit section expanded after deleting a capability", async () => {
+  const model = { id: "model-a", vendor: "provider-a", name: "Model A" };
+  const capability = {
+    id: model.id,
+    vendor: model.vendor,
+    domain: "Code",
+    difficulty: "standard",
+  };
+  const harness = await openModelSettingsHarness({
+    models: [model],
+    globalEntries: [[MODEL_CAPABILITIES_KEY, [capability]]],
+  });
+  try {
+    await harness.commands.get("aro-mgmt.openModelCapabilities")();
+    const editorKey = `${model.vendor}/${model.id}`;
+    const listeners = new Map();
+    const editor = {
+      dataset: { capabilityEditor: editorKey },
+      open: false,
+      addEventListener(type, listener) {
+        listeners.set(type, listener);
+      },
+    };
+    const getWebviewState = executeModelSettingsScript(
+      harness.settingsPanel.webview.html,
+      {},
+      [editor],
+    );
+    editor.open = true;
+    listeners.get("toggle")();
+    const webviewState = getWebviewState();
+    assert.deepEqual(Array.from(webviewState.expandedCapabilityEditors), [editorKey]);
+
+    await harness.settingsPanel.webview.receiveMessage({
+      type: "deleteCapability",
+      index: 0,
+    });
+    assert.deepEqual(harness.globalValues.get(MODEL_CAPABILITIES_KEY), []);
+
+    const rerenderedEditor = {
+      dataset: { capabilityEditor: editorKey },
+      open: false,
+      addEventListener() {},
+    };
+    executeModelSettingsScript(
+      harness.settingsPanel.webview.html,
+      webviewState,
+      [rerenderedEditor],
+    );
+    assert.equal(rerenderedEditor.open, true);
   } finally {
     await harness.dispose();
   }

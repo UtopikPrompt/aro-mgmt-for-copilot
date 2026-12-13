@@ -282,6 +282,7 @@
           <div class="toolbar">
             <button class="primary" id="research" aria-label="Research capabilities"><span class="research-icon" aria-hidden="true"></span>Capabilities</button>
             <button class="quiet" id="refresh-models">Refresh</button>
+            <button class="quiet" id="clear-all-capabilities">Clear all</button>
             <label class="field-label" for="capability-filter-domain">Domain</label>
             <select id="capability-filter-domain" aria-label="Filter models by domain">
               <option value="">All domains</option>
@@ -688,6 +689,13 @@
     document.getElementById("research").addEventListener("click", () => announce("Researcher would check for missing capability declarations."));
     document.getElementById("research-settings").addEventListener("click", () => announce("Research settings would open here."));
     document.getElementById("refresh-models").addEventListener("click", () => announce("Model inventory refresh requested."));
+    document.getElementById("clear-all-capabilities").addEventListener("click", () => {
+      if (!window.confirm("Clear all model capability declarations? This cannot be undone.")) return;
+      document.querySelectorAll("#page-capabilities [data-provider-model] .pill.capability").forEach((pill) => pill.remove());
+      const button = document.getElementById("clear-all-capabilities");
+      button.disabled = true;
+      announce("All model capability declarations cleared.");
+    });
     document.querySelectorAll(".provider-group[data-provider]").forEach((group) => {
       const providerToggle = group.querySelector("[data-provider-toggle]");
       const modelToggles = [...group.querySelectorAll("[data-model-toggle]")];
