@@ -1520,6 +1520,7 @@ const SPECIAL_DOMAINS = {
   AgentOptimizer: "Orchestrator",
   ContextSummarizer: "Orchestrator",
   BrainstormingPartner: "General",
+  DiagramSpecialist: "Architecture",
 };
 
 function isAlwaysEnabled(agentId) {
