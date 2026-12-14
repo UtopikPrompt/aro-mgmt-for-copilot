@@ -3553,6 +3553,10 @@ test("provider enablement toggles current models, persists per model, and preser
   }
 });
 
+test("DiagramSpecialist is classified under Architecture domain", () => {
+  assert.equal(getAgentDomain("DiagramSpecialist"), "Architecture");
+});
+
 test("one model persists and renders capabilities across multiple domains and difficulties", async () => {
   const model = { id: "model-a", vendor: "provider-a", name: "Model A" };
   const expected = [
