@@ -3,6 +3,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { collectDiagnostics } = require("./diagnostics");
+const { registerSetup } = require("./setup");
 const {
   createCapabilityTransferHandlers,
   handleCapabilityTransferMessage,
@@ -13,7 +14,6 @@ const {
   editProviderDisplayName,
 } = require("./providerDisplayNames");
 const {
-  AGENT_EXTENSION_ID,
   MANAGEMENT_EXTENSION_ID,
   migrateAgentIds,
   migrateAgentCatalog,
@@ -203,7 +203,6 @@ async function activate(context) {
   let modelCapabilityResearcherSettingsState = null;
   let routingHealthState = null;
   let routingInsightsState = null;
-  const agentExtension = vscode.extensions.getExtension(AGENT_EXTENSION_ID);
   const managementExtension = vscode.extensions.getExtension(MANAGEMENT_EXTENSION_ID);
 
   const stateMigrationStartedAt = startTiming("Extension state migration");
@@ -249,17 +248,14 @@ async function activate(context) {
 
   const agentDiscoveryStartedAt = startTiming("Agent discovery");
   let discoveredAgents = [];
-  if (agentExtension) {
-    try {
-      discoveredAgents = applyAgentCatalog(getAgents(vscode, disabledAgents));
-    } catch {
-      discoveredAgents = [
-        ...(managementExtension?.packageJSON?.contributes?.chatAgents ?? []),
-        ...(agentExtension?.packageJSON?.contributes?.chatAgents ?? []),
-      ].map((agent) => ({
-        id: getAgentId(agent.path),
-      }));
-    }
+  try {
+    discoveredAgents = applyAgentCatalog(getAgents(vscode, disabledAgents));
+  } catch {
+    discoveredAgents = [
+      ...(managementExtension?.packageJSON?.contributes?.chatAgents ?? []),
+    ].map((agent) => ({
+      id: getAgentId(agent.path),
+    }));
   }
   endTiming("Agent discovery", agentDiscoveryStartedAt);
 
@@ -5084,6 +5080,7 @@ async function activate(context) {
     output,
     treeChanges,
     agentTreeView,
+    ...registerSetup(context, vscode),
     registerModelPolicyTool(),
     registerModelPreferenceTool(),
     registerModelAvailabilityObservationTool(),
@@ -5251,8 +5248,6 @@ async function activate(context) {
     vscode.commands.registerCommand("aro-mgmt.runHealthCheck", async () => {
       const text = refreshDiagnostics(true);
       const requiredExtensions = [
-        "UtopikPrompt.aro-agents-for-copilot",
-        "UtopikPrompt.aro-skills-for-copilot",
         "GitHub.copilot-chat",
       ];
       const missing = requiredExtensions.filter(
@@ -5264,7 +5259,9 @@ async function activate(context) {
       });
 
       if (missing.length === 0 && inactive.length === 0) {
-        vscode.window.showInformationMessage("Aro Management: health check passed.");
+        vscode.window.showInformationMessage(
+          "Aro Management: VS Code extension health passed. Native plugin setup remains separately attested as Unknown or Confirmed.",
+        );
       } else {
         const issues = [];
         if (missing.length > 0) {

@@ -11,6 +11,11 @@ const requiredCommands = [
   "aro-mgmt.openDiagnostics",
   "aro-mgmt.runHealthCheck",
   "aro-mgmt.copyDiagnostics",
+  "aro-mgmt.completeAroSetup",
+  "aro-mgmt.retryAroSetup",
+  "aro-mgmt.resetAroSetup",
+  "aro-mgmt.openAroSetup",
+  "aro-mgmt.openAroSetupDocumentation",
   "aro-mgmt.showAgentContent",
   "aro-mgmt.openModelSettings",
   "aro-mgmt.openModelCapabilities",
@@ -147,8 +152,9 @@ for (const tool of requiredTools) {
   }
 }
 
-if (!dependencies.includes("UtopikPrompt.aro-agents-for-copilot")) {
-  console.error("Missing aro-agents-for-copilot extension dependency.");
+if (dependencies.some((id) =>
+  /aro-(?:agents|skills)-for-copilot$/i.test(id))) {
+  console.error("Native Agent Plugins must not be declared as extension dependencies.");
   process.exit(1);
 }
 
@@ -164,6 +170,7 @@ for (const activationEvent of [
   "onCommand:aro-mgmt.openRoutingInsights",
   "onCommand:aro-mgmt.researchModelCapabilities",
   "onCommand:aro-mgmt.openModelCapabilityResearcherSettings",
+  "onCommand:aro-mgmt.completeAroSetup",
   "onLanguageModelTool:aroRecordUserFeedback",
   "onLanguageModelTool:aroGetModelCapabilityResearchContext",
   "onLanguageModelTool:aroApplyModelCapabilityResearch",
@@ -199,10 +206,15 @@ for (const path of [
   "src/providerDisplayNames.js",
   "src/diagnostics.js",
   "src/agentManager.js",
+  "src/setup.js",
   "agents/Aro.agent.md",
   "agents/AroJudge.agent.md",
   "agents/ModelCapabilityResearcher.agent.md",
   "resources/aro-wireframe.svg",
+  "docs/complete-setup.md",
+  "docs/walkthrough-setup.md",
+  "docs/walkthrough-plugins.md",
+  "docs/walkthrough-retry.md",
 ]) {
   if (path === "main") {
     if (!fs.existsSync(manifest.main)) {

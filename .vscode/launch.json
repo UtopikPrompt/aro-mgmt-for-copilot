@@ -7,9 +7,7 @@
       "request": "launch",
       "args": [
         "--disable-extension=UtopikPrompt.agent-roster-for-copilot-chat",
-        "--extensionDevelopmentPath=${workspaceFolder}",
-        "--extensionDevelopmentPath=${workspaceFolder}/../aro-agents-for-copilot",
-        "--extensionDevelopmentPath=${workspaceFolder}/../aro-skills-for-copilot"
+        "--extensionDevelopmentPath=${workspaceFolder}"
       ],
       "outFiles": [
         "${workspaceFolder}/src/**/*.js"
@@ -21,9 +19,7 @@
       "request": "launch",
       "args": [
         "--disable-extension=UtopikPrompt.agent-roster-for-copilot-chat",
-        "--extensionDevelopmentPath=${workspaceFolder}",
-        "--extensionDevelopmentPath=${workspaceFolder}/../aro-agents-for-copilot",
-        "--extensionDevelopmentPath=${workspaceFolder}/../aro-skills-for-copilot"
+        "--extensionDevelopmentPath=${workspaceFolder}"
       ],
       "env": {
         "NODE_OPTIONS": "--trace-warnings"

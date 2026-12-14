@@ -83,7 +83,6 @@ const {
   getAgentId,
   migrateAgentIds,
   migrateAgentCatalog,
-  AGENT_EXTENSION_ID,
   MANAGEMENT_EXTENSION_ID,
   DISABLED_AGENTS_KEY,
   DISABLED_AGENT_GROUPS_KEY,
@@ -196,7 +195,8 @@ async function openModelSettingsHarness({
       event() {}
       fire() {}
     },
-    ViewColumn: { Active: 1 },
+    ViewColumn: { One: 1, Active: 1 },
+    StatusBarAlignment: { Left: 1 },
     TreeItemCheckboxState: { Checked: 1, Unchecked: 0 },
     TreeItemCollapsibleState: { None: 0, Collapsed: 1 },
     TreeItem: class {
@@ -211,14 +211,8 @@ async function openModelSettingsHarness({
     },
     ThemeIcon: class {},
     extensions: {
-      getExtension(id) {
-        return isolateAgentDiscovery && id === AGENT_EXTENSION_ID
-          ? {
-            id,
-            packageJSON: { contributes: { chatAgents: [] } },
-            extensionPath: os.tmpdir(),
-          }
-          : undefined;
+      getExtension() {
+        return undefined;
       },
     },
     commands: {
@@ -248,6 +242,9 @@ async function openModelSettingsHarness({
       },
     },
     window: {
+      createStatusBarItem() {
+        return { command: undefined, text: "", tooltip: "", show() {}, dispose() {} };
+      },
       createOutputChannel: () => ({
         clear() {},
         append() {},
@@ -319,6 +316,8 @@ async function openModelSettingsHarness({
     },
     env: {
       openExternal: async (uri) => externalUris.push(uri),
+      remoteName: undefined,
+      clipboard: { writeText: async () => undefined },
     },
   };
   const context = {
@@ -6216,10 +6215,10 @@ test("agents are grouped by provider with stable provider names", () => {
 test("extension provider names come from the plugin manifest", () => {
   assert.equal(
     getExtensionProviderName(
-      { packageJSON: { displayName: "Aro Agents for Copilot", name: "aro-agents-for-copilot" } },
-      "UtopikPrompt.aro-agents-for-copilot",
+      { packageJSON: { displayName: "Example Agents", name: "example-agents" } },
+      "Example.example-agents",
     ),
-    "Aro Agents for Copilot",
+    "Example Agents",
   );
   assert.equal(
     getExtensionProviderName(
@@ -6265,6 +6264,18 @@ test("getAgents combines Management agents with workers and keeps Aro enabled", 
               },
             },
           },
+          {
+            id: "Example.specialist-extension",
+            extensionPath: agentsDir,
+            packageJSON: {
+              displayName: "Specialist Extension",
+              contributes: {
+                chatAgents: [
+                  { path: "./agents/GeneralCodingSpecialist.agent.md" },
+                ],
+              },
+            },
+          },
         ],
         getExtension(id) {
           if (id === MANAGEMENT_EXTENSION_ID) {
@@ -6272,11 +6283,6 @@ test("getAgents combines Management agents with workers and keeps Aro enabled", 
               { path: "./agents/Aro.agent.md" },
               { path: "./agents/AroJudge.agent.md" },
             ], "Aro Management for Copilot");
-          }
-          if (id === AGENT_EXTENSION_ID) {
-            return makeExtension(agentsDir, [
-              { path: "./agents/GeneralCodingSpecialist.agent.md" },
-            ], "Aro Agents for Copilot");
           }
           return undefined;
         },
@@ -6295,7 +6301,7 @@ test("getAgents combines Management agents with workers and keeps Aro enabled", 
     assert.equal(judge.domain, "Orchestrator");
     assert.equal(worker.enabled, false);
     assert.equal(worker.domain, "Miscellaneous");
-    assert.equal(worker.provider, "Aro Agents for Copilot");
+    assert.equal(worker.provider, "Specialist Extension");
     assert.equal(thirdParty.provider, "Third Party Plugin");
   } finally {
     fs.rmSync(agentsDir, { recursive: true, force: true });
