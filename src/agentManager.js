@@ -2,7 +2,6 @@ const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
 
-const AGENT_EXTENSION_ID = "UtopikPrompt.aro-agents-for-copilot";
 const MANAGEMENT_EXTENSION_ID = "UtopikPrompt.aro-mgmt-for-copilot";
 const RENAMED_AGENT_IDS = {
   ArchitectureRecordsExpert: "ArchitectureRecordsSpecialist",
@@ -1590,11 +1589,6 @@ function getAgents(vscode, disabledAgentIds = []) {
       providerName: "Aro Management for Copilot",
       extension: vscode.extensions.getExtension(MANAGEMENT_EXTENSION_ID),
     },
-    {
-      extensionId: AGENT_EXTENSION_ID,
-      providerName: "Aro Agents for Copilot",
-      extension: vscode.extensions.getExtension(AGENT_EXTENSION_ID),
-    },
   ].filter((source) => source.extension);
   const installedSources = (vscode.extensions.all ?? [])
     .map((extension) => ({
@@ -1611,10 +1605,6 @@ function getAgents(vscode, disabledAgentIds = []) {
     sourcesById.set(source.extensionId, source);
   }
   const sources = [...sourcesById.values()];
-  if (!sources.some((source) => source.extensionId === AGENT_EXTENSION_ID)) {
-    throw new Error(`Required extension is not installed: ${AGENT_EXTENSION_ID}`);
-  }
-
   const disabled = new Set(disabledAgentIds);
   const agentsById = new Map();
 
@@ -1685,7 +1675,6 @@ function getAgents(vscode, disabledAgentIds = []) {
 }
 
 module.exports = {
-  AGENT_EXTENSION_ID,
   MANAGEMENT_EXTENSION_ID,
   RENAMED_AGENT_IDS,
   DISABLED_AGENTS_KEY,

@@ -8,8 +8,14 @@ instructions are maintained in [`agents/Aro.agent.md`](../agents/Aro.agent.md).
 ## Extension components
 
 The extension contributes the Aro dispatcher, AroJudge, and the Model
-Capability Researcher. It depends on the companion Aro Agents for Copilot and
-Aro Skills for Copilot extensions.
+Capability Researcher. Aro Agents for Copilot and Aro Skills for Copilot are
+separate native Agent Plugins, not extension dependencies.
+
+**Complete Aro setup** is a consent-based, environment-scoped attestation flow.
+The extension cannot discover native plugin installation reliably, so it
+records Unknown or explicitly confirmed states and never installs plugins or
+changes settings. Local and remote environments are independent. See
+[Complete Aro setup](complete-setup.md).
 
 The Management view groups its features as:
 
@@ -21,7 +27,7 @@ Diagnostics and health checks are available from the Command Palette.
 
 ## Agent inventory and classification
 
-The inventory includes agents contributed by the Aro extensions and agents
+The inventory includes agents contributed by real VS Code extensions and agents
 discovered from workspace `.github/agents` and user `~/.copilot/agents`
 locations. Configured agents are distinguished from discovered agents.
 Discovery and catalog metadata do not prove an agent is currently exposed to

@@ -1,6 +1,4 @@
 const REQUIRED_EXTENSIONS = [
-  "UtopikPrompt.aro-agents-for-copilot",
-  "UtopikPrompt.aro-skills-for-copilot",
   "GitHub.copilot-chat",
 ];
 
@@ -19,6 +17,11 @@ function collectDiagnostics(vscode) {
       lines.push(`${extensionId}: missing`);
       continue;
     }
+
+    lines.push(
+      "Aro Agents native plugin: Unknown (native plugins are not discoverable as VS Code extensions)",
+      "Aro Skills native plugin: Unknown (use Complete Aro setup for an environment-scoped attestation)",
+    );
 
     const packageJson = extension.packageJSON ?? {};
     const agents = packageJson.contributes?.chatAgents?.length ?? 0;
