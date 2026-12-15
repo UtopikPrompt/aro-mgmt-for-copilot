@@ -11,11 +11,8 @@ const requiredCommands = [
   "aro-mgmt.openDiagnostics",
   "aro-mgmt.runHealthCheck",
   "aro-mgmt.copyDiagnostics",
-  "aro-mgmt.completeAroSetup",
-  "aro-mgmt.retryAroSetup",
-  "aro-mgmt.resetAroSetup",
-  "aro-mgmt.openAroSetup",
-  "aro-mgmt.openAroSetupDocumentation",
+  "aro-mgmt.installAroAgents",
+  "aro-mgmt.installAroSkills",
   "aro-mgmt.showAgentContent",
   "aro-mgmt.openModelSettings",
   "aro-mgmt.openModelCapabilities",
@@ -158,6 +155,7 @@ if (dependencies.some((id) =>
   process.exit(1);
 }
 
+
 for (const command of requiredCommands) {
   if (!commands.some((entry) => entry.command === command)) {
     console.error(`Missing command contribution: ${command}`);
@@ -170,7 +168,6 @@ for (const activationEvent of [
   "onCommand:aro-mgmt.openRoutingInsights",
   "onCommand:aro-mgmt.researchModelCapabilities",
   "onCommand:aro-mgmt.openModelCapabilityResearcherSettings",
-  "onCommand:aro-mgmt.completeAroSetup",
   "onLanguageModelTool:aroRecordUserFeedback",
   "onLanguageModelTool:aroGetModelCapabilityResearchContext",
   "onLanguageModelTool:aroApplyModelCapabilityResearch",
@@ -206,15 +203,10 @@ for (const path of [
   "src/providerDisplayNames.js",
   "src/diagnostics.js",
   "src/agentManager.js",
-  "src/setup.js",
   "agents/Aro.agent.md",
   "agents/AroJudge.agent.md",
   "agents/ModelCapabilityResearcher.agent.md",
   "resources/aro-wireframe.svg",
-  "docs/complete-setup.md",
-  "docs/walkthrough-setup.md",
-  "docs/walkthrough-plugins.md",
-  "docs/walkthrough-retry.md",
 ]) {
   if (path === "main") {
     if (!fs.existsSync(manifest.main)) {

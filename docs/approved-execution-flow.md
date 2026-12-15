@@ -27,7 +27,7 @@ flowchart TD
     Proposal["Get specialist proposal"]
     Preflight["AroJudge preflight"]
     PreflightOK{"Approved?"}
-    Stop["Stop and report verdict or gap"]
+    Stop["Report verdict or blocker"]
     Authorization{"Execution authorized?"}
     Execute["Execute within authorized scope"]
     StopAuthorization["Stop or request missing authorization"]
@@ -37,6 +37,7 @@ flowchart TD
     FinalOK{"Approved?"}
     Report["Report result and remaining gaps"]
     Complete{"Result complete and verified?"}
+    Partial["Try safe partial routes"]
     Request --> Scope
     Scope --> Classify
     Classify --> Policy
@@ -68,7 +69,8 @@ flowchart TD
     FinalOK -->|Yes| Report
     Review -->|No| Complete
     Complete -->|Yes| Report
-    Complete -->|No| Stop
+    Complete -->|No| Partial
+    Partial --> Report
 ```
 
 The diagram is a high-level view. Aro identifies bounded subtasks and their
@@ -166,7 +168,11 @@ with its own inspection or synthesis.
 Before each worker call, Aro briefly identifies the exposed worker and bounded
 task. Aro selects workers only from agents exposed by the runtime; a catalog
 entry is management metadata, not proof of runtime exposure. If no suitable
-worker is available, Aro stops.
+worker covers the whole request, Aro decomposes it into the smallest
+independently useful subtasks and routes each subset only to a worker with
+verified tools for that subset. It returns all verified partial findings before
+reporting an irreducible blocker. A bare refusal is not an acceptable outcome
+when any safe accessible route can produce useful progress.
 
 Workers must remain within the approved scope and report actual changes,
 observable side effects, validation, and remaining gaps. Aro reports only

@@ -164,6 +164,7 @@ async function openModelSettingsHarness({
   inputBox,
   warningConfirmation,
   warningUiAvailable = true,
+  installConfirmation = "Continue",
 } = {}) {
   const globalValues = new Map(globalEntries);
   const workspaceValues = new Map(workspaceEntries);
@@ -300,7 +301,10 @@ async function openModelSettingsHarness({
         return panel;
       },
       withProgress: (_options, task) => task(),
-      showInformationMessage(message) { messages.push(message); },
+      showInformationMessage(message) {
+        messages.push(message);
+        return installConfirmation;
+      },
       showErrorMessage(message) { errors.push(message); },
       showWarningMessage: warningUiAvailable
         ? async (...args) => {
@@ -604,15 +608,18 @@ test("Aro catalog visibility is opt-in, persistent, immediate, and does not affe
       },
     ],
   });
-  const getCatalog = () => harness.treeDataProvider.getChildren()[0];
+  const getCatalog = async () => (await harness.treeDataProvider.getChildren())[0];
   const getInventory = (agentsNode) =>
     agentsNode.children.find((child) => child.label === "Inventory");
-  const getAgentNodes = (agentsNode) => getInventory(agentsNode).children
-    .filter((child) => child.children)
-    .flatMap((child) => child.children);
+  const flattenAgentNodes = (node) => [
+    ...(node.agent ? [node] : []),
+    ...(node.children ?? []).flatMap(flattenAgentNodes),
+  ];
+  const getAgentNodes = (agentsNode) =>
+    flattenAgentNodes(getInventory(agentsNode));
 
   try {
-    let catalog = getCatalog();
+    let catalog = await getCatalog();
     assert.equal(catalog.label, "Agents");
     const classificationSettings = catalog.children.find(
       (item) => item.label === "Classification",
@@ -648,8 +655,8 @@ test("Aro catalog visibility is opt-in, persistent, immediate, and does not affe
       show: true,
     });
     assert.equal(harness.globalValues.get(AGENT_CATALOG_SHOW_ARO_KEY), true);
-    catalog = getCatalog();
-    let agents = getAgentNodes(catalog);
+    catalog = await getCatalog();
+    let agents = await getAgentNodes(catalog);
     const aro = agents.find((item) => item.agent.id === "Aro");
     const worker = agents.find((item) => item.agent.id === "Worker");
     const externalWorker = agents.find((item) => item.agent.id === "ExternalWorker");
@@ -676,7 +683,7 @@ test("Aro catalog visibility is opt-in, persistent, immediate, and does not affe
       show: false,
     });
     assert.equal(harness.globalValues.get(AGENT_CATALOG_SHOW_ARO_KEY), false);
-    agents = getAgentNodes(getCatalog());
+    agents = await getAgentNodes(await getCatalog());
     assert.deepEqual(
       agents.map((item) => item.agent.id).sort(),
       ["ExternalUser", "ExternalWorker", "Worker"],
@@ -714,16 +721,16 @@ test("provider group enablement is independent and preserves individual agent pr
       return Promise.resolve();
     },
   });
-  const getInventory = () => harness.treeDataProvider.getChildren()[0].children
+  const getInventory = async () => (await harness.treeDataProvider.getChildren())[0].children
     .find((item) => item.label === "Inventory");
-  const getProvider = () => getInventory().children.find(
-    (item) => item.label === "Example Provider",
-  );
-  const getAgents = () => getProvider().children;
+  const getProvider = async () => (await getInventory()).children
+    .find((item) => item.label === "Extension")
+    .children.find((item) => item.label === "Example Provider");
+  const getAgents = async () => (await getProvider()).children;
 
   try {
-    let provider = getProvider();
-    let agents = getAgents();
+    let provider = await getProvider();
+    let agents = await getAgents();
     assert.equal(provider.checkboxState, 1, "group starts enabled despite mixed agent preferences");
     assert.match(provider.description, /^Enable group/);
     assert.equal(agents.find((item) => item.agent.id === "Worker One").checkboxState, 1);
@@ -732,8 +739,8 @@ test("provider group enablement is independent and preserves individual agent pr
     await harness.setTreeCheckboxState(provider, 0);
     assert.deepEqual(harness.globalValues.get(DISABLED_AGENTS_KEY), ["Worker Two"]);
     assert.deepEqual(harness.globalValues.get(DISABLED_AGENT_GROUPS_KEY), ["Example Provider"]);
-    provider = getProvider();
-    agents = getAgents();
+    provider = await getProvider();
+    agents = await getAgents();
     assert.equal(provider.checkboxState, 0);
     assert.equal(agents.find((item) => item.agent.id === "Worker One").checkboxState, 0);
     assert.equal(agents.find((item) => item.agent.id === "Worker Two").checkboxState, 0);
@@ -755,13 +762,13 @@ test("provider group enablement is independent and preserves individual agent pr
       1,
     );
     assert.deepEqual(harness.globalValues.get(DISABLED_AGENTS_KEY), ["Worker Two"]);
-    assert.equal(getAgents().find((item) => item.agent.id === "Worker One").checkboxState, 0);
+    assert.equal((await getAgents()).find((item) => item.agent.id === "Worker One").checkboxState, 0);
 
     await harness.setTreeCheckboxState(provider, 1);
     assert.deepEqual(harness.globalValues.get(DISABLED_AGENTS_KEY), ["Worker Two"]);
     assert.deepEqual(harness.globalValues.get(DISABLED_AGENT_GROUPS_KEY), []);
-    provider = getProvider();
-    agents = getAgents();
+    provider = await getProvider();
+    agents = await getAgents();
     assert.equal(provider.checkboxState, 1);
     assert.equal(agents.find((item) => item.agent.id === "Worker One").checkboxState, 1);
     assert.equal(
@@ -788,14 +795,14 @@ test("agent discovery failure differs from successful empty discovery and retry 
   });
 
   try {
-    const unavailable = harness.treeDataProvider.getChildren();
+    const unavailable = await harness.treeDataProvider.getChildren();
     assert.equal(unavailable[0].label, "Agents unavailable");
     assert.match(unavailable[0].description, /temporary discovery failure/);
     assert.equal(unavailable[0].command.command, "aro-mgmt.retryAgentDiscovery");
 
     await harness.commands.get(unavailable[0].command.command)();
     shouldFail = false;
-    const successfulEmpty = harness.treeDataProvider.getChildren();
+    const successfulEmpty = await harness.treeDataProvider.getChildren();
     assert.equal(successfulEmpty[0].label, "Agents");
     const inventory = successfulEmpty[0].children
       .find((child) => child.label === "Inventory");
@@ -804,6 +811,30 @@ test("agent discovery failure differs from successful empty discovery and retry 
     ));
     assert.ok(!successfulEmpty.some((item) => item.label === "Agents unavailable"));
     assert.equal(discoveryCalls, 3, "retry should invoke discovery again");
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("Aro plugin installs target the Aro marketplace without extra prompts", async () => {
+  const harness = await openModelSettingsHarness({
+    openSettings: false,
+    isolateAgentDiscovery: true,
+  });
+
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const messagesBefore = harness.messages.length;
+    await harness.commands.get("aro-mgmt.installAroAgents")();
+    await harness.commands.get("aro-mgmt.installAroSkills")();
+    assert.deepEqual(
+      harness.externalUris.map((uri) => uri.value),
+      [
+        "vscode://chat-plugin/install?source=UtopikPrompt%2Faro-plugin-marketplace&plugin=aro-agents&harness=copilot",
+        "vscode://chat-plugin/install?source=UtopikPrompt%2Faro-plugin-marketplace&plugin=aro-skills&harness=copilot",
+      ],
+    );
+    assert.equal(messagesBefore, harness.messages.length);
   } finally {
     await harness.dispose();
   }
@@ -2153,20 +2184,21 @@ test("Model pages follow the requested tree and Health retains its Routing Insig
   });
 
   try {
-    const rootItems = harness.treeDataProvider.getChildren();
+    const rootItems = await harness.treeDataProvider.getChildren();
     assert.deepEqual(rootItems.map((item) => item.label), [
       "Agents",
+      "Marketplace",
       "Models",
       "Operations",
     ]);
-    const routingHealth = rootItems[2].children.find((item) => item.label === "Health");
+    const routingHealth = rootItems[3].children.find((item) => item.label === "Health");
     assert.equal(routingHealth.collapsibleState, 0);
     assert.equal(routingHealth.command.command, "aro-mgmt.openRoutingHealth");
-    assert.deepEqual(rootItems[1].children.map((item) => item.label), [
+    assert.deepEqual(rootItems[2].children.map((item) => item.label), [
       "Capabilities",
       "Routing Matrix",
     ]);
-    assert.deepEqual(rootItems[2].children.map((item) => item.label), [
+    assert.deepEqual(rootItems[3].children.map((item) => item.label), [
       "Health",
       "Routing Insights",
     ]);
@@ -6194,22 +6226,28 @@ test("agents are grouped by domain with Aro kept separate", () => {
 
 test("agents are grouped by provider with stable provider names", () => {
   const groups = groupAgentsByProvider([
-    { id: "Aro", name: "Aro", provider: "Aro Management for Copilot" },
-    { id: "GeneralCodingSpecialist", name: "General Coding Specialist", provider: "Aro Agents for Copilot" },
+    { id: "Aro", name: "Aro", provider: "Aro Management for Copilot", sourceType: "Copilot plugin", plugin: "aro-mgmt" },
+    { id: "GeneralCodingSpecialist", name: "General Coding Specialist", provider: "Aro Agents for Copilot", sourceType: "Copilot plugin", plugin: "aro-agents" },
     { id: "WorkspaceAgent", name: "Workspace Agent", provenance: "Workspace agent" },
     { id: "UserAgent", name: "User Agent", provenance: "User agent" },
   ]);
 
   assert.deepEqual(groups.map((group) => group.name), [
-    "Aro Agents for Copilot",
-    "Aro Management for Copilot",
-    "User",
+    "aro-agents",
+    "aro-mgmt",
     "Workspace",
+    "User",
   ]);
   assert.deepEqual(groups[0].members.map((item) => item.id), ["GeneralCodingSpecialist"]);
   assert.deepEqual(groups[1].members.map((item) => item.id), ["Aro"]);
-  assert.deepEqual(groups[2].members.map((item) => item.id), ["UserAgent"]);
-  assert.deepEqual(groups[3].members.map((item) => item.id), ["WorkspaceAgent"]);
+  assert.deepEqual(groups[2].members.map((item) => item.id), ["WorkspaceAgent"]);
+  assert.deepEqual(groups[3].members.map((item) => item.id), ["UserAgent"]);
+  assert.deepEqual(groups.map((group) => group.sourceType), [
+    "Plugin",
+    "Plugin",
+    "Workspace",
+    "User",
+  ]);
 });
 
 test("extension provider names come from the plugin manifest", () => {
@@ -6307,6 +6345,89 @@ test("getAgents combines Management agents with workers and keeps Aro enabled", 
     fs.rmSync(agentsDir, { recursive: true, force: true });
     fs.rmSync(managementDir, { recursive: true, force: true });
     fs.rmSync(thirdPartyDir, { recursive: true, force: true });
+  }
+});
+
+test("getAgents discovers Copilot Native plugin agents", () => {
+  const copilotHome = fs.mkdtempSync(path.join(os.tmpdir(), "aro-native-plugins-"));
+  const pluginRoot = path.join(
+    copilotHome,
+    "installed-plugins",
+    "aro-plugins",
+    "aro-agents",
+  );
+  const agentsRoot = path.join(pluginRoot, "com.github.copilot", "agents");
+  const userAgentsRoot = path.join(copilotHome, "agents");
+  try {
+    fs.mkdirSync(agentsRoot, { recursive: true });
+    fs.mkdirSync(userAgentsRoot, { recursive: true });
+    fs.writeFileSync(
+      path.join(pluginRoot, "plugin.json"),
+      JSON.stringify({ name: "aro-agents" }),
+    );
+    fs.writeFileSync(
+      path.join(agentsRoot, "GeneralCodingSpecialist.agent.md"),
+      "---\nname: Aro · General Coding Specialist\n---\n",
+    );
+    fs.writeFileSync(
+      path.join(userAgentsRoot, "GeneralCodingSpecialist.agent.md"),
+      "---\nname: Mirrored user agent\n---\n",
+    );
+
+    const agents = getAgents({
+      extensions: { all: [], getExtension: () => undefined },
+      workspace: { workspaceFolders: [] },
+    }, [], copilotHome);
+
+    const worker = agents.find(
+      (agent) => agent.id === "GeneralCodingSpecialist",
+    );
+    assert.ok(worker);
+    assert.equal(worker.provider, "aro-agents");
+    assert.equal(worker.provenance, "Copilot plugin (aro-plugins)");
+    assert.equal(worker.sourceType, "Copilot plugin");
+    assert.equal(worker.marketplace, "aro-plugins");
+    assert.equal(worker.plugin, "aro-agents");
+    assert.equal(worker.providerDisplay, "aro-plugins");
+    assert.equal(worker.runtimeStatus, "Installed");
+    assert.equal(worker.manageable, false);
+  } finally {
+    fs.rmSync(copilotHome, { recursive: true, force: true });
+  }
+});
+
+test("discoverCopilotPluginAgents handles _direct marketplace", () => {
+  const copilotHome = path.join(os.tmpdir(), "aro-direct-marketplace-" + Date.now());
+  const pluginRoot = path.join(copilotHome, "installed-plugins", "_direct", "my-custom-plugin");
+  const agentsRoot = path.join(pluginRoot, "com.github.copilot", "agents");
+
+  try {
+    fs.mkdirSync(agentsRoot, { recursive: true });
+    fs.writeFileSync(
+      path.join(pluginRoot, "plugin.json"),
+      JSON.stringify({ name: "my-custom-plugin" }),
+    );
+    fs.writeFileSync(
+      path.join(agentsRoot, "CustomAgent.agent.md"),
+      "---\nname: Custom Agent\n---\n",
+    );
+
+    const agentsById = new Map();
+    const { discoverCopilotPluginAgents } = require("../src/agentManager");
+    discoverCopilotPluginAgents(agentsById, [], copilotHome);
+
+    const agent = agentsById.get("CustomAgent");
+    assert.ok(agent);
+    assert.equal(agent.provider, "my-custom-plugin");
+    assert.equal(agent.provenance, "Copilot plugin (_direct)");
+    assert.equal(agent.sourceType, "Copilot plugin");
+    assert.equal(agent.marketplace, "_direct");
+    assert.equal(agent.plugin, "my-custom-plugin");
+    assert.equal(agent.providerDisplay, "_direct");
+    assert.equal(agent.runtimeStatus, "Installed");
+    assert.equal(agent.manageable, false);
+  } finally {
+    fs.rmSync(copilotHome, { recursive: true, force: true });
   }
 });
 
@@ -6716,4 +6837,162 @@ test("Routing Matrix Reset in Workspace scope preserves inherited Global enablem
     await harness.dispose();
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("normalizeMarketplaceRef handles string and object marketplace references", () => {
+  const { normalizeMarketplaceRef } = require("../src/marketplaceDetection");
+
+  assert.equal(normalizeMarketplaceRef(null), null);
+  assert.equal(normalizeMarketplaceRef(undefined), null);
+  assert.equal(normalizeMarketplaceRef(""), null);
+
+  assert.equal(normalizeMarketplaceRef("UtopikPrompt/aro-marketplace"), "UtopikPrompt/aro-marketplace");
+  assert.equal(normalizeMarketplaceRef("UtopikPrompt/aro-plugin-marketplace"), "UtopikPrompt/aro-marketplace");
+  assert.equal(normalizeMarketplaceRef("utopikprompt/aro-marketplace"), "UtopikPrompt/aro-marketplace");
+  assert.equal(normalizeMarketplaceRef("  UtopikPrompt/aro-marketplace  "), "UtopikPrompt/aro-marketplace");
+  assert.equal(normalizeMarketplaceRef({ source: "github", repo: "UtopikPrompt/aro-marketplace" }), "UtopikPrompt/aro-marketplace");
+  assert.equal(normalizeMarketplaceRef({ source: "github", repo: "utopikprompt/aro-marketplace" }), "UtopikPrompt/aro-marketplace");
+  assert.equal(normalizeMarketplaceRef({ owner: "UtopikPrompt", repo: "aro-marketplace" }), "UtopikPrompt/aro-marketplace");
+  assert.equal(normalizeMarketplaceRef({ owner: "utopikprompt", repo: "aro-marketplace" }), "UtopikPrompt/aro-marketplace");
+
+  assert.equal(normalizeMarketplaceRef("other/marketplace"), "other/marketplace");
+  assert.equal(normalizeMarketplaceRef({ source: "github", repo: "other/marketplace" }), "other/marketplace");
+  assert.equal(normalizeMarketplaceRef({ owner: "other", repo: "marketplace" }), "other/marketplace");
+
+  assert.equal(normalizeMarketplaceRef({}), null);
+  assert.equal(normalizeMarketplaceRef({ source: "other" }), null);
+  assert.equal(normalizeMarketplaceRef({ repo: "only-repo" }), null);
+});
+
+test("checkMarketplaceRegistered detects marketplace from various configuration sources", async () => {
+  const { MARKETPLACE_REGISTERED_KEY } = require("../src/agentManager");
+  const { checkMarketplaceRegistered } = require("../src/marketplaceDetection");
+
+  const mockVscode = {
+    workspace: {
+      getConfiguration: (section, scope) => {
+        if (section === "chat") {
+          return {
+            get: (key) => {
+              if (key === "plugins.marketplaces") {
+                return ["UtopikPrompt/aro-marketplace"];
+              }
+              return undefined;
+            },
+            inspect: () => ({ defaultValue: true }),
+          };
+        }
+        return {
+          get: () => undefined,
+          inspect: () => ({ defaultValue: true }),
+        };
+      },
+      workspaceFolders: [{ uri: { fsPath: "/test" } }],
+    },
+  };
+
+  const mockContext = {
+    globalState: {
+      get: (key, defaultValue) => {
+        if (key === MARKETPLACE_REGISTERED_KEY) return false;
+        return defaultValue;
+      },
+    },
+  };
+
+  const result = await checkMarketplaceRegistered(mockVscode, mockContext, MARKETPLACE_REGISTERED_KEY);
+  assert.equal(result, true);
+
+  const mockContextWithOverride = {
+    globalState: {
+      get: (key, defaultValue) => {
+        if (key === MARKETPLACE_REGISTERED_KEY) return true;
+        return defaultValue;
+      },
+    },
+  };
+
+  const resultWithOverride = await checkMarketplaceRegistered(mockVscode, mockContextWithOverride, MARKETPLACE_REGISTERED_KEY);
+  assert.equal(resultWithOverride, true);
+
+  const mockVscodeNoMarketplace = {
+    workspace: {
+      getConfiguration: (section, scope) => {
+        if (section === "chat") {
+          return {
+            get: (key) => {
+              if (key === "plugins.marketplaces") {
+                return [];
+              }
+              return undefined;
+            },
+            inspect: () => ({ defaultValue: true }),
+          };
+        }
+        return {
+          get: () => undefined,
+          inspect: () => ({ defaultValue: true }),
+        };
+      },
+      workspaceFolders: [{ uri: { fsPath: "/test" } }],
+    },
+  };
+
+  const resultNoMarketplace = await checkMarketplaceRegistered(mockVscodeNoMarketplace, mockContext, MARKETPLACE_REGISTERED_KEY);
+  assert.equal(resultNoMarketplace, false);
+
+  const resultWithoutAttestation = await checkMarketplaceRegistered(
+    mockVscodeNoMarketplace,
+    mockContextWithOverride,
+    MARKETPLACE_REGISTERED_KEY,
+    { includeAttestation: false },
+  );
+  assert.equal(
+    resultWithoutAttestation,
+    false,
+    "startup reminders must ignore stale manual marketplace attestations",
+  );
+});
+
+test("checkMarketplaceRegistered detects object-form marketplace references", async () => {
+  const { MARKETPLACE_REGISTERED_KEY } = require("../src/agentManager");
+  const { checkMarketplaceRegistered } = require("../src/marketplaceDetection");
+
+  const mockVscode = {
+    workspace: {
+      getConfiguration: (section, scope) => {
+        if (section === "chat") {
+          return {
+            get: (key) => {
+              if (key === "plugins.marketplaces") {
+                return [
+                  { source: "github", repo: "UtopikPrompt/aro-marketplace" },
+                  { owner: "UtopikPrompt", repo: "aro-marketplace" },
+                ];
+              }
+              return undefined;
+            },
+            inspect: () => ({ defaultValue: true }),
+          };
+        }
+        return {
+          get: () => undefined,
+          inspect: () => ({ defaultValue: true }),
+        };
+      },
+      workspaceFolders: [{ uri: { fsPath: "/test" } }],
+    },
+  };
+
+  const mockContext = {
+    globalState: {
+      get: (key, defaultValue) => {
+        if (key === MARKETPLACE_REGISTERED_KEY) return false;
+        return defaultValue;
+      },
+    },
+  };
+
+  const result = await checkMarketplaceRegistered(mockVscode, mockContext, MARKETPLACE_REGISTERED_KEY);
+  assert.equal(result, true);
 });

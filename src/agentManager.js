@@ -3,6 +3,7 @@ const path = require("node:path");
 const os = require("node:os");
 
 const MANAGEMENT_EXTENSION_ID = "UtopikPrompt.aro-mgmt-for-copilot";
+const MARKETPLACE_REGISTERED_KEY = "aro-mgmt.marketplaceRegistered";
 const RENAMED_AGENT_IDS = {
   ArchitectureRecordsExpert: "ArchitectureRecordsSpecialist",
   AzureDevOpsAgent: "AzureDevOpsSpecialist",
@@ -1549,22 +1550,75 @@ function groupAgentsByDomain(agents) {
 }
 
 function groupAgentsByProvider(agents) {
-  const getProviderName = (agent) => {
-    if (agent.provenance === "Workspace agent") return "Workspace";
-    if (agent.provenance === "User agent") return "User";
-    if (typeof agent.provider === "string" && agent.provider.trim()) {
-      return agent.provider.trim();
+  const pluginGroups = new Map();
+  const extensionGroups = new Map();
+  const workspaceAgents = [];
+  const userAgents = [];
+
+  for (const agent of agents) {
+    if (agent.provenance === "Workspace agent") {
+      workspaceAgents.push(agent);
+    } else if (agent.provenance === "User agent") {
+      userAgents.push(agent);
+    } else if (agent.sourceType === "Copilot plugin") {
+      const pluginName = typeof agent.plugin === "string" && agent.plugin.trim()
+        ? agent.plugin.trim()
+        : typeof agent.provider === "string" && agent.provider.trim()
+          ? agent.provider.trim()
+          : "Other";
+
+      if (!pluginGroups.has(pluginName)) {
+        pluginGroups.set(pluginName, []);
+      }
+      pluginGroups.get(pluginName).push(agent);
+    } else {
+      // Extension agents
+      const extensionName = typeof agent.provider === "string" && agent.provider.trim()
+        ? agent.provider.trim()
+        : "Other";
+
+      if (!extensionGroups.has(extensionName)) {
+        extensionGroups.set(extensionName, []);
+      }
+      extensionGroups.get(extensionName).push(agent);
     }
-    return "Other";
-  };
-  const providerNames = [...new Set(agents.map(getProviderName))]
-    .sort((left, right) => left.localeCompare(right));
-  return providerNames.map((providerName) => ({
-    name: providerName,
-    members: agents
-      .filter((agent) => getProviderName(agent) === providerName)
-      .sort((left, right) => left.name.localeCompare(right.name)),
-  }));
+  }
+
+  const result = [];
+
+  for (const [pluginName, members] of [...pluginGroups.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    result.push({
+      name: pluginName,
+      sourceType: "Plugin",
+      members: members.sort((left, right) => left.name.localeCompare(right.name)),
+    });
+  }
+
+  for (const [extensionName, members] of [...extensionGroups.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    result.push({
+      name: extensionName,
+      sourceType: "Extension",
+      members: members.sort((left, right) => left.name.localeCompare(right.name)),
+    });
+  }
+
+  if (workspaceAgents.length > 0) {
+    result.push({
+      name: "Workspace",
+      sourceType: "Workspace",
+      members: workspaceAgents.sort((left, right) => left.name.localeCompare(right.name)),
+    });
+  }
+
+  if (userAgents.length > 0) {
+    result.push({
+      name: "User",
+      sourceType: "User",
+      members: userAgents.sort((left, right) => left.name.localeCompare(right.name)),
+    });
+  }
+
+  return result;
 }
 
 function getExtensionProviderName(extension, extensionId) {
@@ -1582,7 +1636,94 @@ function getExtensionProviderName(extension, extensionId) {
   return extensionId;
 }
 
-function getAgents(vscode, disabledAgentIds = []) {
+function discoverCopilotPluginAgents(agentsById, disabledAgentIds, copilotHome) {
+  const disabled = new Set(disabledAgentIds);
+  const installedPluginsDirectory = path.join(copilotHome, "installed-plugins");
+  try {
+    for (const marketplaceEntry of fs.readdirSync(installedPluginsDirectory, {
+      withFileTypes: true,
+    })) {
+      if (!marketplaceEntry.isDirectory()) continue;
+      const marketplaceDirectory = path.join(
+        installedPluginsDirectory,
+        marketplaceEntry.name,
+      );
+      for (const pluginEntry of fs.readdirSync(marketplaceDirectory, {
+        withFileTypes: true,
+      })) {
+        if (!pluginEntry.isDirectory()) continue;
+        const pluginDirectory = path.join(marketplaceDirectory, pluginEntry.name);
+        const agentsDirectory = path.join(
+          pluginDirectory,
+          "com.github.copilot",
+          "agents",
+        );
+        let provider = pluginEntry.name;
+        let sourceType = "Copilot plugin";
+        try {
+          const manifest = JSON.parse(
+            fs.readFileSync(path.join(pluginDirectory, "plugin.json"), "utf8"),
+          );
+          if (typeof manifest?.name === "string" && manifest.name.trim()) {
+            provider = manifest.name.trim();
+          }
+        } catch (error) {
+          if (error?.code !== "ENOENT" && !(error instanceof SyntaxError)) {
+            throw error;
+          }
+        }
+        try {
+          for (const entry of fs.readdirSync(agentsDirectory, {
+            withFileTypes: true,
+          })) {
+            if (!entry.isFile() || !/\.(?:agent\.)?md$/i.test(entry.name)) continue;
+            const filePath = path.join(agentsDirectory, entry.name);
+            const source = fs.readFileSync(filePath, "utf8");
+            const id = getAgentId(entry.name);
+            if (!id || agentsById.has(id)) continue;
+            const name = getAgentDisplayName(parseAgentName(source, id), id);
+
+            // Set provider string based on marketplace
+            let providerString = marketplaceEntry.name;
+            if (marketplaceEntry.name === "_direct") {
+              providerString = "_direct";
+            }
+            // Store plugin name as description for display purposes
+            const pluginDescription = provider;
+
+            agentsById.set(id, {
+              id,
+              name,
+              domain: getAgentDomain(id, source, name),
+              enabled: isAlwaysEnabled(id) || !disabled.has(id),
+              filePath,
+              source,
+              provider,
+              manageable: false,
+              provenance: `${sourceType} (${marketplaceEntry.name})`,
+              marketplace: marketplaceEntry.name,
+              plugin: provider,
+              sourceType,
+              runtimeStatus: "Installed",
+              providerDisplay: providerString,
+              description: pluginDescription,
+            });
+          }
+        } catch (error) {
+          if (error?.code !== "ENOENT") throw error;
+        }
+      }
+    }
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
+}
+
+function getAgents(
+  vscode,
+  disabledAgentIds = [],
+  copilotHome = path.join(os.homedir(), ".copilot"),
+) {
   const knownSources = [
     {
       extensionId: MANAGEMENT_EXTENSION_ID,
@@ -1632,12 +1773,14 @@ function getAgents(vscode, disabledAgentIds = []) {
     }
   }
 
-  const userAgentsDirectory = path.join(os.homedir(), ".copilot", "agents");
+  const userAgentsDirectory = path.join(copilotHome, "agents");
   const externalDirectories = [];
   for (const folder of vscode.workspace?.workspaceFolders ?? []) {
     externalDirectories.push(path.join(folder.uri.fsPath, ".github", "agents"));
   }
   externalDirectories.push(userAgentsDirectory);
+
+  discoverCopilotPluginAgents(agentsById, disabledAgentIds, copilotHome);
 
   for (const directory of externalDirectories) {
     try {
@@ -1676,6 +1819,7 @@ function getAgents(vscode, disabledAgentIds = []) {
 
 module.exports = {
   MANAGEMENT_EXTENSION_ID,
+  MARKETPLACE_REGISTERED_KEY,
   RENAMED_AGENT_IDS,
   DISABLED_AGENTS_KEY,
   DISABLED_AGENT_GROUPS_KEY,
@@ -1761,4 +1905,5 @@ module.exports = {
   routingInsightsEvidence,
   summarizeRoutingHistory,
   parseAgentName,
+  discoverCopilotPluginAgents,
 };
