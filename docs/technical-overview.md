@@ -11,11 +11,21 @@ The extension contributes the Aro dispatcher, AroJudge, and the Model
 Capability Researcher. Aro Agents for Copilot and Aro Skills for Copilot are
 separate native Agent Plugins, not extension dependencies.
 
-**Complete Aro setup** is a consent-based, environment-scoped attestation flow.
-The extension cannot discover native plugin installation reliably, so it
-records Unknown or explicitly confirmed states and never installs plugins or
-changes settings. Local and remote environments are independent. See
-[Complete Aro setup](complete-setup.md).
+Aro Management provides read-only detection for plugin support and marketplace
+registration. A concise Marketplace button is available in the Agents view for
+adding the Aro Marketplace when needed. Marketplace registration detection checks
+multiple sources: VS Code workspace settings (`chat.plugins.marketplaces`), project
+settings (`.github/copilot/settings.json`), and extension global state after explicit
+user confirmation. The detection normalizes both string references (e.g.,
+`"UtopikPrompt/aro-marketplace"`) and object references (e.g.,
+`{source: "github", repo: "aro-marketplace"}` or `{owner: "UtopikPrompt", repo: "aro-marketplace"}`).
+If the marketplace is not detected via any source, the button prompts the user to add it;
+upon confirmation, the extension records this in global state to avoid repeated prompts.
+Aro Agents, Aro Skills, and the marketplace remain independently actionable and optional.
+The extension cannot reliably inventory native plugins, so each stays Unknown until
+explicitly confirmed. The marketplace uses the official VS Code deep link only after an
+explicit button click and leaves trust/confirmation to VS Code/Copilot. It never
+installs plugins or changes settings. Local and remote environments are independent.
 
 The Management view groups its features as:
 
@@ -39,6 +49,15 @@ domains must exactly match the canonical registry:
 
 `General`, `Code`, `Infrastructure`, `Data`, `Security`, `Business`,
 `Architecture`, `Research`, `Content`, `AI`, or `Orchestrator`.
+
+Native Copilot plugin agents are discovered from `~/.copilot/installed-plugins/<marketplace>/<plugin>/com.github.copilot/agents/` and are labeled with:
+- `sourceType`: "Copilot plugin"
+- `marketplace`: The marketplace name (e.g., "aro-plugins")
+- `plugin`: The plugin name from plugin.json manifest
+- `providerDisplay`: Formatted as "<marketplace> · <plugin>" (e.g., "aro-plugins · aro-agents")
+- `provenance`: "Copilot plugin (<marketplace>)" (e.g., "Copilot plugin (aro-plugins)")
+
+For plugins from the `_direct` marketplace, the format is "_direct · <plugin>".
 
 Workspace and user agents are read-only in the inventory. Provider-group
 disablement is stored separately from individual agent preferences; restoring

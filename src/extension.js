@@ -3,7 +3,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { collectDiagnostics } = require("./diagnostics");
-const { registerSetup } = require("./setup");
+const { normalizeMarketplaceRef, checkMarketplaceRegistered: checkMarketplaceRegisteredImpl } = require("./marketplaceDetection");
 const {
   createCapabilityTransferHandlers,
   handleCapabilityTransferMessage,
@@ -15,6 +15,7 @@ const {
 } = require("./providerDisplayNames");
 const {
   MANAGEMENT_EXTENSION_ID,
+  MARKETPLACE_REGISTERED_KEY,
   migrateAgentIds,
   migrateAgentCatalog,
   DISABLED_AGENTS_KEY,
@@ -143,6 +144,7 @@ function validatePublicResearchSources(sources) {
 
 async function activate(context) {
   const output = vscode.window.createOutputChannel("Aro Management");
+  void showMarketplaceNotification(vscode, context);
   async function selectModelsForDisplay() {
     return vscode.lm.selectChatModels();
   }
@@ -4868,10 +4870,24 @@ async function activate(context) {
   }
 
   let initialTreeFillStarted = false;
+  let pluginSupportCache = null;
+  let marketplaceRegisteredCache = null;
+
+  async function refreshPluginDetection() {
+    const detectionStartedAt = startTiming("Plugin support and marketplace detection");
+    try {
+      pluginSupportCache = await detectPluginSupport(vscode);
+      marketplaceRegisteredCache = await checkMarketplaceRegistered(vscode, context);
+    } finally {
+      endTiming("Plugin support and marketplace detection", detectionStartedAt);
+    }
+    treeChanges.fire();
+  }
+
   const agentManagerTree = {
     onDidChangeTreeData: treeChanges.event,
     getTreeItem: (element) => element,
-    getChildren(element) {
+    async getChildren(element) {
       const isInitialRootFill = !element && !initialTreeFillStarted;
       if (isInitialRootFill) initialTreeFillStarted = true;
       const initialTreeFillStartedAt = isInitialRootFill
@@ -4954,18 +4970,42 @@ async function activate(context) {
         "Inventory",
         "list-tree",
         [
-          ...groupAgentsByProvider(effectiveCatalogAgents).map((provider) => {
-            const providerIcon = provider.name === "Workspace"
-              ? "folder"
-              : provider.name === "User"
-                ? "account"
-                : "extensions";
+          ...["Plugin", "Extension"].flatMap((sourceType) => {
+            const providers = groupAgentsByProvider(effectiveCatalogAgents)
+              .filter((provider) => provider.sourceType === sourceType);
+            if (providers.length === 0) return [];
+            return [sectionNode(
+              sourceType,
+              "extensions",
+              providers.map((provider) => buildProviderNode(provider)),
+            )];
+          }),
+          ...groupAgentsByProvider(effectiveCatalogAgents)
+            .filter((provider) => provider.sourceType === "Workspace" || provider.sourceType === "User")
+            .map((provider) => sectionNode(
+              provider.sourceType,
+              provider.sourceType === "Workspace" ? "folder" : "account",
+              provider.members.map((agent) => toAgentNode(agent, {
+                checkable: false,
+                description: [
+                  "External · discovered",
+                  agent.domain && agent.domain !== "Miscellaneous" ? agent.domain : "",
+                ].filter(Boolean).join(" · "),
+              })),
+            )),
+          ...(catalogAgents.length === 0
+            ? [statusNode("No agents discovered", "Agent discovery completed successfully.", "search")]
+            : []),
+        ],
+      );
+
+      function buildProviderNode(provider) {
             const groupCanBeDisabled = provider.members.some(
               (agent) => agent.manageable !== false && !isAlwaysEnabled(agent.id),
             );
             const providerNode = sectionNode(
               provider.name,
-              providerIcon,
+              "extensions",
               provider.members.map((agent) => toAgentNode(agent, {
                 checkable: agent.manageable !== false && !isAlwaysEnabled(agent.id),
                 description: [
@@ -4987,29 +5027,42 @@ async function activate(context) {
               providerNode.tooltip = "Enable group. Disabling this provider temporarily disables its agents without changing their individual preferences.";
             }
             return providerNode;
-          }),
-          ...(catalogAgents.length === 0
-            ? [statusNode("No agents discovered", "Agent discovery completed successfully.", "search")]
-            : []),
-        ],
-      );
+      }
       inventoryNode.command = {
         command: "aro-mgmt.openAgentInventory",
         title: "Open Agent Inventory",
       };
+      let agentsChildren = [
+        commandNode(
+          "Classification",
+          "gear",
+          "aro-mgmt.openAgentCatalog",
+          "Open Agent Classification",
+        ),
+        inventoryNode,
+      ];
+
       const agentInventory = sectionNode(
         "Agents",
         "organization",
-        [
-          commandNode(
-            "Classification",
-            "gear",
-            "aro-mgmt.openAgentCatalog",
-            "Open Agent Classification",
-          ),
-          inventoryNode,
-        ],
+        agentsChildren,
       );
+
+      const marketplace = sectionNode("Marketplace", "plug", [
+        commandNode(
+          "Agents",
+          "extensions",
+          "aro-mgmt.installAroAgents",
+          "Install Aro Agents plugin",
+        ),
+        commandNode(
+          "Skills",
+          "extensions",
+          "aro-mgmt.installAroSkills",
+          "Install Aro Skills plugin",
+        ),
+      ]);
+
       const modelPolicy = sectionNode("Models", "settings-gear", [
         commandNode(
           "Capabilities",
@@ -5031,7 +5084,7 @@ async function activate(context) {
       if (initialTreeFillStartedAt !== null) {
         endTiming("Initial agent tree getChildren fill", initialTreeFillStartedAt);
       }
-      return [agentInventory, modelPolicy, operations];
+      return [agentInventory, marketplace, modelPolicy, operations];
     },
   };
 
@@ -5080,7 +5133,6 @@ async function activate(context) {
     output,
     treeChanges,
     agentTreeView,
-    ...registerSetup(context, vscode),
     registerModelPolicyTool(),
     registerModelPreferenceTool(),
     registerModelAvailabilityObservationTool(),
@@ -5242,6 +5294,8 @@ async function activate(context) {
     vscode.commands.registerCommand("aro-mgmt.openRoutingHealth", openRoutingHealth),
     vscode.commands.registerCommand("aro-mgmt.openRoutingInsights", openRoutingInsights),
     vscode.commands.registerCommand("aro-mgmt.openModelLearning", openRoutingInsights),
+    vscode.commands.registerCommand("aro-mgmt.installAroAgents", () => installAroAgents(vscode)),
+    vscode.commands.registerCommand("aro-mgmt.installAroSkills", () => installAroSkills(vscode)),
     vscode.commands.registerCommand("aro-mgmt.openDiagnostics", () => {
       refreshDiagnostics(true);
     }),
@@ -5294,6 +5348,205 @@ async function activate(context) {
   void applyAgentContextKeys();
 }
 
-function deactivate() { }
+function compareVersions(a, b) {
+  if (a === b) return 0;
+  if (!a || !b) return null;
+
+  const aParts = a.split('.').map(p => parseInt(p, 10) || 0);
+  const bParts = b.split('.').map(p => parseInt(p, 10) || 0);
+
+  const maxLength = Math.max(aParts.length, bParts.length);
+  for (let i = 0; i < maxLength; i++) {
+    const aVal = i < aParts.length ? aParts[i] : 0;
+    const bVal = i < bParts.length ? bParts[i] : 0;
+
+    if (aVal < bVal) return -1;
+    if (aVal > bVal) return 1;
+  }
+
+  return 0;
+}
+
+async function detectPluginSupport(vscode) {
+  const PLUGIN_SUPPORT_MIN_VERSION = "1.116.0";
+  const COPILOT_CHAT_EXTENSION_ID = "GitHub.copilot-chat";
+  const PLUGIN_SUPPORT_COMMANDS = Object.freeze([
+    "workbench.action.chat.managePlugins",
+    "workbench.action.chat.installPluginFromSource",
+  ]);
+
+  const versionSupported = compareVersions(
+    vscode?.version,
+    PLUGIN_SUPPORT_MIN_VERSION,
+  );
+  if (versionSupported === null || versionSupported < 0) {
+    return {
+      status: "unknown",
+      reason: `This detection requires VS Code ${PLUGIN_SUPPORT_MIN_VERSION} or later.`,
+      settingRegistered: false,
+      settingEnabled: null,
+      copilotExtensionPresent: false,
+      supportCommands: [],
+    };
+  }
+
+  let settingEnabled = null;
+  let settingRegistered = false;
+  let copilotExtensionPresent = false;
+  let commands = [];
+  try {
+    const configuration = vscode.workspace.getConfiguration("chat");
+    settingRegistered = typeof configuration.inspect("plugins.enabled")?.defaultValue
+      === "boolean";
+    settingEnabled = configuration.get("plugins.enabled");
+    if (typeof settingEnabled !== "boolean") settingEnabled = null;
+    copilotExtensionPresent = Boolean(
+      vscode.extensions.getExtension(COPILOT_CHAT_EXTENSION_ID),
+    );
+    commands = typeof vscode.commands.getCommands === "function"
+      ? await vscode.commands.getCommands(true)
+      : [];
+  } catch {
+    return {
+      status: "unknown",
+      reason: "VS Code did not expose all of the supported detection APIs.",
+      settingRegistered: false,
+      settingEnabled: null,
+      copilotExtensionPresent: false,
+      supportCommands: [],
+    };
+  }
+
+  const supportCommands = Array.isArray(commands)
+    ? PLUGIN_SUPPORT_COMMANDS.filter((command) => commands.includes(command))
+    : [];
+
+  if (!settingRegistered || !copilotExtensionPresent || supportCommands.length === 0) {
+    return {
+      status: "unknown",
+      reason: "Plugin support detection incomplete.",
+      settingRegistered,
+      settingEnabled,
+      copilotExtensionPresent,
+      supportCommands,
+    };
+  }
+
+  return {
+    status: settingEnabled ? "enabled" : "disabled",
+    reason: settingEnabled
+      ? "Copilot Chat is present, plugin support is enabled."
+      : "Copilot Chat is present but chat.plugins.enabled is false.",
+    settingRegistered,
+    settingEnabled,
+    copilotExtensionPresent,
+    supportCommands,
+  };
+}
+
+async function checkMarketplaceRegistered(vscode, context, options) {
+  return checkMarketplaceRegisteredImpl(vscode, context, MARKETPLACE_REGISTERED_KEY, options);
+}
+
+async function hasAroAgentsPresent(vscode) {
+  try {
+    const agents = await import("./agentManager.js");
+    const allAgents = agents.getAgents(vscode);
+
+    // Check for canonical Aro agent IDs
+    const canonicalAroAgentIds = new Set([
+      "GeneralCodingSpecialist",
+      "ArchitectureRecordsSpecialist",
+      "AzureDevOpsSpecialist",
+      "BrainstormingPartner",
+      "CIDiagnosticsSpecialist",
+      "CloudDeploymentSpecialist",
+      "ContextAndSchemaAuditor",
+      "DatabaseAndORMSpecialist",
+      "DevelopmentContainerSpecialist",
+      "DocumentationSpecialist",
+      "FastAPISpecialist",
+      "FrameworkDiagnosticsSpecialist",
+      "GitAndPullRequestSpecialist",
+      "GitHubIssuesAndProjectsSpecialist",
+      "GraphQLAndTRPCSpecialist",
+      "InfrastructureAsCodeSpecialist",
+      "KubernetesSpecialist",
+      "LocalLLMInferenceSpecialist",
+      "UIMockupAndWireframeSpecialist",
+      "PolyglotBuildSpecialist",
+      "SpecificationAndCodeReviewer",
+      "ReactAndViteSpecialist",
+      "SystemRebuildAssessmentLead",
+      "SecurityAndIdentitySpecialist",
+      "TestInfrastructureSpecialist",
+      "WebResearcher",
+      "ArchitectureExpert",
+      "ComfyUICustomNodeSpecialist",
+      "DesignSystemSpecialist",
+      "ExpressSpecialist",
+      "NextJsSpecialist",
+      "ProductModernizationExpert",
+      "SpringBootSpecialist",
+      "OfficeDocumentGenerator",
+    ]);
+
+    return allAgents.some(agent => canonicalAroAgentIds.has(agent.id));
+  } catch {
+    // Best-effort check: if we can't determine, assume no agents present
+    return false;
+  }
+}
+
+async function showMarketplaceNotification(vscode, context) {
+  const marketplaceRegistered = await checkMarketplaceRegistered(vscode, context, {
+    includeAttestation: false,
+  });
+  const dismissed = context.globalState.get("marketplaceNotificationDismissed", false);
+
+  if (marketplaceRegistered || dismissed) {
+    return;
+  }
+
+  const choice = await vscode.window.showInformationMessage(
+    "Aro works better with Aro agents.",
+    "Install plugins",
+    "Don't Show Again",
+  );
+
+  if (choice === "Install plugins") {
+    await installAroPlugins(vscode);
+  } else if (choice === "Don't Show Again") {
+    await context.globalState.update("marketplaceNotificationDismissed", true);
+  }
+}
+
+async function installAroPlugins(vscode) {
+  // Install aro-agents first, then aro-skills
+  await installAroAgents(vscode);
+  await installAroSkills(vscode);
+}
+
+async function installAroAgents(vscode) {
+  const INSTALL_DEEP_LINK = "vscode://chat-plugin/install?source=UtopikPrompt%2Faro-plugin-marketplace&plugin=aro-agents&harness=copilot";
+
+  try {
+    await vscode.env.openExternal(vscode.Uri.parse(INSTALL_DEEP_LINK));
+  } catch (error) {
+    vscode.window.showErrorMessage(`Failed to open plugin install: ${error.message}`);
+  }
+}
+
+async function installAroSkills(vscode) {
+  const INSTALL_DEEP_LINK = "vscode://chat-plugin/install?source=UtopikPrompt%2Faro-plugin-marketplace&plugin=aro-skills&harness=copilot";
+
+  try {
+    await vscode.env.openExternal(vscode.Uri.parse(INSTALL_DEEP_LINK));
+  } catch (error) {
+    vscode.window.showErrorMessage(`Failed to open plugin install: ${error.message}`);
+  }
+}
+
+function deactivate() {}
 
 module.exports = { activate, deactivate };

@@ -41,12 +41,7 @@
     "onCommand:aro-mgmt.openAgentInventory",
     "onCommand:aro-mgmt.openRoutingHealth",
     "onCommand:aro-mgmt.openRoutingInsights",
-    "onCommand:aro-mgmt.openModelLearning",
-    "onCommand:aro-mgmt.completeAroSetup",
-    "onCommand:aro-mgmt.retryAroSetup",
-    "onCommand:aro-mgmt.resetAroSetup",
-    "onCommand:aro-mgmt.openAroSetup",
-    "onCommand:aro-mgmt.openAroSetupDocumentation"
+    "onCommand:aro-mgmt.openModelLearning"
   ],
   "repository": {
     "type": "git",
@@ -86,30 +81,19 @@
         "title": "Aro Management: Copy Diagnostics"
       },
       {
-        "command": "aro-mgmt.completeAroSetup",
-        "title": "Aro Management: Complete Aro Setup",
-        "icon": "$(checklist)"
-      },
-      {
-        "command": "aro-mgmt.retryAroSetup",
-        "title": "Aro Management: Retry Aro Setup"
-      },
-      {
-        "command": "aro-mgmt.resetAroSetup",
-        "title": "Aro Management: Reset Aro Setup Attestation"
-      },
-      {
-        "command": "aro-mgmt.openAroSetup",
-        "title": "Aro Management: Open Aro Setup"
-      },
-      {
-        "command": "aro-mgmt.openAroSetupDocumentation",
-        "title": "Aro Management: Open Aro Setup Documentation"
-      },
-      {
         "command": "aro-mgmt.showAgentContent",
         "title": "Aro Management: Show Agent Content",
         "icon": "$(open-preview)"
+      },
+      {
+        "command": "aro-mgmt.installAroAgents",
+        "title": "Aro Management: Install Aro Agents Plugin",
+        "icon": "$(extensions)"
+      },
+      {
+        "command": "aro-mgmt.installAroSkills",
+        "title": "Aro Management: Install Aro Skills Plugin",
+        "icon": "$(extensions)"
       },
       {
         "command": "aro-mgmt.openModelSettings",
@@ -1005,47 +989,11 @@
         }
       ]
     },
-    "walkthroughs": [
+    "viewsWelcome": [
       {
-        "id": "aro-mgmt.completeSetup",
-        "title": "Complete Aro setup",
-        "description": "Attest the native Aro plugin prerequisites for this local or remote environment without automatic installation or settings changes.",
-        "steps": [
-          {
-            "id": "aro-mgmt.setup.consent",
-            "title": "Start with consent",
-            "description": "Open the guided setup, review the environment-specific boundary, and begin only if you consent to storing attestations.",
-            "media": {
-              "markdown": "docs/walkthrough-setup.md"
-            },
-            "completionEvents": [
-              "onCommand:aro-mgmt.completeAroSetup"
-            ]
-          },
-          {
-            "id": "aro-mgmt.setup.plugins",
-            "title": "Enable and install native plugins",
-            "description": "Use the linked sources and copyable commands to enable plugin support and install Aro Agents and Aro Skills yourself.",
-            "media": {
-              "markdown": "docs/walkthrough-plugins.md"
-            },
-            "completionEvents": [
-              "onCommand:aro-mgmt.completeAroSetup"
-            ]
-          },
-          {
-            "id": "aro-mgmt.setup.retry",
-            "title": "Retry or reset honestly",
-            "description": "Refresh without changing saved confirmations, or reset this environment after explicit confirmation.",
-            "media": {
-              "markdown": "docs/walkthrough-retry.md"
-            },
-            "completionEvents": [
-              "onCommand:aro-mgmt.retryAroSetup",
-              "onCommand:aro-mgmt.resetAroSetup"
-            ]
-          }
-        ]
+        "view": "aro-mgmt.agentManagement",
+        "contents": "Aro plugins and the marketplace are optional, independently configurable integrations.",
+        "when": "true"
       }
     ]
   },

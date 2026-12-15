@@ -180,7 +180,18 @@ test("Aro handles worker reroute requests for missing tools", () => {
   assert.match(normalizedAroAgent, /If a worker discovers during execution that a required tool is not available to it, it must not simulate completion or ask the user to expose a tool/);
   assert.match(normalizedAroAgent, /return a concise structured reroute request to Aro in the format: `REROUTE: missing tool=\[tool-name\], partial evidence=\[evidence-summary\]`/);
   assert.match(normalizedAroAgent, /Aro must then attempt to reroute the subtask to another currently exposed agent with verified coverage for the missing tool/);
-  assert.match(normalizedAroAgent, /Only after no exposed agent can be found may Aro report a genuine missing\/unverifiable tool blocker to the user/);
+  assert.match(normalizedAroAgent, /Only after those safe partial routes are exhausted may Aro report a genuine missing\/unverifiable tool blocker to the user/);
+});
+
+test("Aro exhausts safe partial routes before reporting a blocker", () => {
+  const normalizedAroAgent = aroAgent.replace(/\s+/g, " ");
+  assert.match(normalizedAroAgent, /exhaust safe, bounded partial routes/);
+  assert.match(normalizedAroAgent, /split the request into independently useful subtasks/);
+  assert.match(normalizedAroAgent, /Prefer inspecting any accessible repository, file, or verified record over making assumptions/);
+  assert.match(normalizedAroAgent, /Return the useful partial findings even when the original request cannot be completed/);
+  assert.match(normalizedAroAgent, /Stop only when no safe accessible source can produce any useful progress/);
+  assert.match(normalizedAroAgent, /smallest independently useful subtasks whose tools can be verified/);
+  assert.match(normalizedAroAgent, /Never end with only "could not" or "no files were changed"/);
 });
 
 test("Aro gates project assessments on evidence specialists and AroJudge", () => {
@@ -202,8 +213,8 @@ test("Aro selects one policy model and gates fallback on verified pre-start fail
     /Select workers only from the agents\s+currently exposed by the runtime, using their runtime descriptions/,
   );
   assert.match(aroAgent, /The catalog is metadata, not proof of runtime exposure/);
-  assert.match(aroAgent, /Continue routing only to the already-selected suitable agent\s+exposed by the\s+runtime/);
-  assert.match(aroAgent, /If no exposed subagent fits,\s+say so and stop/);
+  assert.match(aroAgent, /Continue routing only to exposed agents whose verified\s+tools cover their assigned subset/);
+  assert.match(aroAgent, /If no exposed subagent fits,\s+decompose the request/);
   assert.match(aroAgent, /classify its canonical task domain and difficulty/);
   assert.match(aroAgent, /policy resolution is about the task, not the selected\s+agent's name, catalog alias, or exact catalog match/);
   assert.match(aroAgent, /one highest-ranked eligible candidate/);

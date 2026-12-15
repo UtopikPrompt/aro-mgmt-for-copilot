@@ -20,7 +20,7 @@ function collectDiagnostics(vscode) {
 
     lines.push(
       "Aro Agents native plugin: Unknown (native plugins are not discoverable as VS Code extensions)",
-      "Aro Skills native plugin: Unknown (use Complete Aro setup for an environment-scoped attestation)",
+      "Aro Skills native plugin: Unknown (native plugins are not discoverable as VS Code extensions)",
     );
 
     const packageJson = extension.packageJSON ?? {};
