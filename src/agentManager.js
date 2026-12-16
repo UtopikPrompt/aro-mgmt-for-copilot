@@ -92,6 +92,33 @@ const AVAILABILITY_QUARANTINE_MS = 60 * 60 * 1000;
 const AVAILABILITY_FAILURE_THRESHOLD = 3;
 const AVAILABILITY_FAILURE_TYPES = ["model_unavailable", "provider_unavailable"];
 const inProcessAvailabilityProbeClaims = new Set();
+const JUDGE_VERDICTS_KEY = "aro-mgmt.judgeVerdicts.v1";
+const JUDGE_VERDICTS_GLOBAL_KEY = "aro-mgmt.judgeVerdicts.global.v1";
+const DEFECT_CATEGORIES = [
+  "evidence_gap",
+  "quality_issue",
+  "scope_violation",
+  "contract_violation",
+  "process_violation",
+  "process_error",
+  "security_issue",
+  "performance_issue",
+  "correctness_issue",
+  "completeness_issue",
+];
+const SCOPE_VIOLATION_TYPES = [
+  "read_only_violation",
+  "write_without_permission",
+  "unauthorized_tool_use",
+  "out_of_scope_operation",
+  "scope_expansion",
+  "data_access_violation",
+  "resource_modification",
+];
+const DEFECT_SEVERITIES = ["low", "medium", "high", "critical"];
+const JUDGE_VERDICTS = ["approved", "needs_revision", "rejected", "needs_input"];
+const JUDGE_PHASES = ["preflight", "implementation", "review", "final"];
+const JUDGE_CONFIDENCE_LEVELS = ["low", "medium", "high"];
 const USER_FEEDBACK_CATEGORIES = [
   "model_answer",
   "agent_prompt",
@@ -1114,6 +1141,7 @@ function resolveModelCostProfile(model) {
 
 function adaptiveModelRecommendation({
   history = [],
+  judgeHistory = [],
   eligibleModels = [],
   capabilities = [],
   capabilityRankings = [],
@@ -1137,6 +1165,19 @@ function adaptiveModelRecommendation({
     && (record.domain === domain || record.difficulty === difficulty)
     && !exact.includes(record),
   );
+  const verifiedJudgeHistory = normalizeJudgeVerdictHistory(judgeHistory).filter((record) =>
+    record.resolvedModelVerified === true
+    && record.resolvedModelId
+    && record.resolvedModelVendor
+  );
+  const exactJudge = verifiedJudgeHistory.filter((record) =>
+    record.domain === domain
+    && record.difficulty === difficulty,
+  );
+  const pooledJudge = verifiedJudgeHistory.filter((record) =>
+    (record.domain === domain || record.difficulty === difficulty)
+    && !exactJudge.includes(record),
+  );
 
   const candidateStats = eligibleModels.map((model) => {
     const exactRecords = exact.filter((record) =>
@@ -1147,12 +1188,42 @@ function adaptiveModelRecommendation({
       record.requestedModelId === model.id
       || record.requestedModelVerifiedId === model.id,
     );
+    const exactJudgeRecords = exactJudge.filter((record) =>
+      record.resolvedModelId === model.id
+      && record.resolvedModelVendor === model.vendor,
+    );
+    const pooledJudgeRecords = pooledJudge.filter((record) =>
+      record.resolvedModelId === model.id
+      && record.resolvedModelVendor === model.vendor,
+    );
     const successes = exactRecords.filter((record) => record.outcome === "approved").length
       + pooledRecords.filter((record) => record.outcome === "approved").length * 0.25;
     const failures = exactRecords.filter((record) => record.outcome === "rejected").length
       + pooledRecords.filter((record) => record.outcome === "rejected").length * 0.25;
-    const effectiveSamples = exactRecords.length + pooledRecords.length * 0.25;
-    const score = (successes + 1) / (effectiveSamples + 2);
+    const judgeWeights = {
+      approved: 1,
+      needs_revision: 0.65,
+      needs_input: 0.4,
+      rejected: 0,
+    };
+    const judgeSuccesses = exactJudgeRecords.reduce((total, record) =>
+      total + judgeWeights[record.verdict], 0)
+      + pooledJudgeRecords.reduce((total, record) =>
+        total + judgeWeights[record.verdict] * 0.25, 0);
+    const judgeEffectiveSamples = exactJudgeRecords.length
+      + pooledJudgeRecords.length * 0.25;
+    const routingEffectiveSamples = exactRecords.length + pooledRecords.length * 0.25;
+    const effectiveSamples = routingEffectiveSamples + judgeEffectiveSamples;
+    const routingScore = (successes + 1) / (routingEffectiveSamples + 2);
+    const judgeScore = judgeEffectiveSamples
+      ? (judgeSuccesses + 0.5) / (judgeEffectiveSamples + 1)
+      : null;
+    const score = judgeScore === null
+      ? routingScore
+      : routingEffectiveSamples
+        ? (routingScore * routingEffectiveSamples + judgeScore * judgeEffectiveSamples)
+          / effectiveSamples
+        : judgeScore;
     return {
       ...model,
       inputCost: getModelInputCost(model),
@@ -1161,6 +1232,10 @@ function adaptiveModelRecommendation({
       effectiveSamples,
       successes,
       failures,
+      judgeExactSamples: exactJudgeRecords.length,
+      judgePooledSamples: pooledJudgeRecords.length,
+      judgeEffectiveSamples,
+      judgeScore,
       score,
       evidenceSource: exactRecords.length
         ? "exact"
@@ -1191,7 +1266,9 @@ function adaptiveModelRecommendation({
     ) ?? candidate)
     .filter((candidate) =>
       candidate.exactSamples >= 2
-      || (difficulty !== "complex" && candidate.exactSamples >= 1),
+      || (difficulty !== "complex" && candidate.exactSamples >= 1)
+      || candidate.judgeExactSamples >= 2
+      || (difficulty !== "complex" && candidate.judgeExactSamples >= 1),
     )
     .sort((left, right) => {
       const scoreGap = right.score - left.score;
@@ -1243,12 +1320,16 @@ function adaptiveModelRecommendation({
     exactSamples: recommended?.exactSamples ?? 0,
     pooledSamples: recommended?.pooledSamples ?? 0,
     score: rankBasis === "learned" ? recommended.score : null,
+    judgeExactSamples: recommended?.judgeExactSamples ?? 0,
+    judgePooledSamples: recommended?.judgePooledSamples ?? 0,
+    judgeScore: rankBasis === "learned" ? recommended.judgeScore ?? null : null,
     candidates,
   };
 }
 
 function resolveAutoModelAssignment({
   history = [],
+  judgeHistory = [],
   eligibleModels = [],
   capabilities = [],
   capabilityRankings = [],
@@ -1264,6 +1345,7 @@ function resolveAutoModelAssignment({
     .filter(Boolean);
   const adaptive = adaptiveModelRecommendation({
     history,
+    judgeHistory,
     eligibleModels: candidates,
     capabilities,
     capabilityRankings,
@@ -1288,6 +1370,9 @@ function resolveAutoModelAssignment({
         exactSamples: adaptive.exactSamples,
         pooledSamples: adaptive.pooledSamples,
         score: adaptive.score,
+        judgeExactSamples: adaptive.judgeExactSamples,
+        judgePooledSamples: adaptive.judgePooledSamples,
+        judgeScore: adaptive.judgeScore,
       } : {}),
     };
   }
@@ -1298,6 +1383,7 @@ function resolveEffectiveModelAssignment({
   policy,
   target,
   history = [],
+  judgeHistory = [],
   capabilities = [],
   capabilityRankings = [],
   preferences = [],
@@ -1354,6 +1440,7 @@ function resolveEffectiveModelAssignment({
     }
     const adaptive = resolveAutoModelAssignment({
       history,
+      judgeHistory,
       eligibleModels: candidatePool,
       capabilities,
       capabilityRankings,
@@ -1384,6 +1471,9 @@ function resolveEffectiveModelAssignment({
       exactSamples: adaptive.exactSamples ?? 0,
       pooledSamples: adaptive.pooledSamples ?? 0,
       learningScore: adaptive.score ?? null,
+      judgeExactSamples: adaptive.judgeExactSamples ?? 0,
+      judgePooledSamples: adaptive.judgePooledSamples ?? 0,
+      judgeLearningScore: adaptive.judgeScore ?? null,
     };
   }
   return {
@@ -1416,6 +1506,7 @@ function normalizeRoutingRecord(record) {
     workerName: typeof record.workerName === "string" ? record.workerName : "",
     judgeVerdict: typeof record.judgeVerdict === "string" ? record.judgeVerdict : "",
     outcome,
+    requestId: typeof record.requestId === "string" ? record.requestId : "",
     requestedModelId: typeof record.requestedModelId === "string" ? record.requestedModelId : "",
     requestedModelVerifiedId: typeof record.requestedModelVerifiedId === "string"
       ? record.requestedModelVerifiedId
@@ -1478,6 +1569,326 @@ function normalizeUserFeedbackHistory(value) {
     .map(normalizeUserFeedbackRecord)
     .filter((record) => record?.id && record.timestamp)
     .slice(-100);
+}
+
+function normalizeJudgeVerdictRecord(record) {
+  if (!record || typeof record !== "object") return null;
+  
+  // Validate required fields
+  if (!JUDGE_VERDICTS.includes(record.verdict)) return null;
+  
+  // Normalize and validate optional fields
+  const phase = JUDGE_PHASES.includes(record.reviewPhase) ? record.reviewPhase : 
+                JUDGE_PHASES.includes(record.phase) ? record.phase : "unknown";
+  
+  const agentId = typeof record.agentId === "string" && record.agentId.trim() ? record.agentId.trim() : "";
+  const workerName = typeof record.workerName === "string" && record.workerName.trim() ? record.workerName.trim() : "";
+  const domain = typeof record.domain === "string" && record.domain.trim() ? record.domain.trim() : "Unknown";
+  const difficulty = ["easy", "standard", "complex"].includes(record.difficulty) ? record.difficulty : "standard";
+  const confidence = JUDGE_CONFIDENCE_LEVELS.includes(record.confidence) ? record.confidence : undefined;
+  
+  // Validate numeric fields
+  const timestamp = typeof record.timestamp === "string" ? record.timestamp : new Date().toISOString();
+  const requestId = typeof record.requestId === "string" && record.requestId.trim() ? record.requestId.trim() : undefined;
+  const resolvedModelId = typeof record.resolvedModelId === "string" && record.resolvedModelId.trim()
+    ? record.resolvedModelId.trim()
+    : undefined;
+  const resolvedModelVendor = typeof record.resolvedModelVendor === "string" && record.resolvedModelVendor.trim()
+    ? record.resolvedModelVendor.trim()
+    : undefined;
+  const resolvedModelVerified = record.resolvedModelVerified === true;
+  
+  // Validate model request fields
+  const requestedModelId = typeof record.requestedModelId === "string" && record.requestedModelId.trim()
+    ? record.requestedModelId.trim()
+    : undefined;
+  const requestedModelVerifiedId = typeof record.requestedModelVerifiedId === "string" && record.requestedModelVerifiedId.trim()
+    ? record.requestedModelVerifiedId.trim()
+    : undefined;
+  
+  // Validate judged worker fields
+  const judgedAgentId = typeof record.judgedAgentId === "string" && record.judgedAgentId.trim()
+    ? record.judgedAgentId.trim()
+    : typeof record.agentId === "string" && record.agentId.trim()
+      ? record.agentId.trim()
+      : undefined;
+  const judgedAgentName = typeof record.judgedAgentName === "string" && record.judgedAgentName.trim()
+    ? record.judgedAgentName.trim()
+    : typeof record.workerName === "string" && record.workerName.trim()
+      ? record.workerName.trim()
+      : undefined;
+  
+  // Validate latencyMs (must be positive integer)
+  const latencyMs = typeof record.latencyMs === "number" && record.latencyMs >= 0 && Number.isFinite(record.latencyMs) 
+    ? Math.round(record.latencyMs) 
+    : undefined;
+  
+  // Validate revisionCount (must be non-negative integer)
+  const revisionCount = typeof record.revisionCount === "number" && record.revisionCount >= 0 && Number.isInteger(record.revisionCount)
+    ? record.revisionCount
+    : undefined;
+  
+  // Validate isConverged (must be boolean)
+  const isConverged = typeof record.isConverged === "boolean" ? record.isConverged : undefined;
+  
+  // Validate evidenceCompleteness (must be 0-100)
+  const evidenceCompleteness = typeof record.evidenceCompleteness === "number" && record.evidenceCompleteness >= 0 && record.evidenceCompleteness <= 100
+    ? record.evidenceCompleteness
+    : undefined;
+  
+  // Validate defectCategories (must be array of valid categories)
+  let defectCategories = Array.isArray(record.defectCategories) 
+    ? record.defectCategories.filter(cat => DEFECT_CATEGORIES.includes(cat))
+    : undefined;
+  if (defectCategories && defectCategories.length === 0) {
+    defectCategories = undefined;
+  }
+  
+  // Validate scopeViolations (must be array of valid violation types)
+  let scopeViolations = Array.isArray(record.scopeViolations)
+    ? record.scopeViolations.filter(violation => SCOPE_VIOLATION_TYPES.includes(violation))
+    : undefined;
+  if (scopeViolations && scopeViolations.length === 0) {
+    scopeViolations = undefined;
+  }
+  
+  // Validate consistencyScore (must be 0-100)
+  const consistencyScore = typeof record.consistencyScore === "number" && record.consistencyScore >= 0 && record.consistencyScore <= 100
+    ? record.consistencyScore
+    : undefined;
+  
+  // Validate acceptanceCriteriaMet (must be boolean)
+  const acceptanceCriteriaMet = typeof record.acceptanceCriteriaMet === "boolean" ? record.acceptanceCriteriaMet : undefined;
+  
+  return {
+    timestamp,
+    requestId,
+    agentId,
+    workerName,
+    resolvedModelId,
+    resolvedModelVendor,
+    resolvedModelVerified,
+    requestedModelId,
+    requestedModelVerifiedId,
+    judgedAgentId,
+    judgedAgentName,
+    domain,
+    difficulty,
+    reviewPhase: phase,
+    verdict: record.verdict,
+    confidence,
+    latencyMs,
+    revisionCount,
+    isConverged,
+    evidenceCompleteness,
+    defectCategories,
+    scopeViolations,
+    consistencyScore,
+    acceptanceCriteriaMet,
+  };
+}
+
+function normalizeJudgeVerdictHistory(value) {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map(normalizeJudgeVerdictRecord)
+    .filter(Boolean)
+    .slice(-100);
+}
+
+function migrateJudgeVerdictsFromRoutingHistory(routingHistory) {
+  const records = normalizeRoutingHistory(routingHistory);
+  const judgeRecords = [];
+  
+  for (const record of records) {
+    if (typeof record.judgeVerdict === "string" && record.judgeVerdict.trim()) {
+      const judgeVerdict = record.judgeVerdict.trim().toLowerCase();
+      const normalizedVerdict = JUDGE_VERDICTS.includes(judgeVerdict) ? judgeVerdict : null;
+      
+      if (normalizedVerdict) {
+        const judgeRecord = normalizeJudgeVerdictRecord({
+          timestamp: record.timestamp,
+          agentId: record.agentId,
+          workerName: record.workerName,
+          domain: record.domain,
+          difficulty: record.difficulty,
+          reviewPhase: "final",
+          verdict: normalizedVerdict,
+          resolvedModelId: record.requestedModelVerifiedId,
+          resolvedModelVendor: undefined,
+          resolvedModelVerified: record.resolvedModelVerified === true,
+          requestedModelId: record.requestedModelId,
+          requestedModelVerifiedId: record.requestedModelVerifiedId,
+          judgedAgentId: record.agentId,
+          judgedAgentName: record.workerName,
+          requestId: record.requestId,
+        });
+        if (judgeRecord) {
+          judgeRecords.push(judgeRecord);
+        }
+      }
+    }
+  }
+  
+  return judgeRecords;
+}
+
+function summarizeJudgeVerdicts(verdicts) {
+  const records = normalizeJudgeVerdictHistory(verdicts);
+  const counts = {};
+  for (const verdict of JUDGE_VERDICTS) {
+    counts[verdict] = records.filter(r => r.verdict === verdict).length;
+  }
+  return {
+    total: records.length,
+    ...counts,
+    records: records,
+  };
+}
+
+function summarizeJudgeMetrics(verdicts) {
+  const records = normalizeJudgeVerdictHistory(verdicts);
+  if (records.length === 0) {
+    return {
+      total: 0,
+      byVerdict: { approved: 0, needs_revision: 0, rejected: 0, needs_input: 0 },
+      revisionMetrics: { totalTasks: 0, tasksWithRevisions: 0, averageRevisions: 0, convergedTasks: 0 },
+      latencyMetrics: { p50: undefined, p90: undefined, p99: undefined, min: undefined, max: undefined, average: undefined, count: 0 },
+      evidenceMetrics: { average: undefined, min: undefined, max: undefined, completeCount: 0, count: 0 },
+      defectMetrics: { categories: [], totalDefects: 0, topCategory: undefined },
+      scopeMetrics: { violationTypes: [], totalViolations: 0, topViolation: undefined },
+      consistencyMetrics: { average: undefined, min: undefined, max: undefined, count: 0 },
+    };
+  }
+  
+  // Calculate basic metrics
+  const latencies = records.filter(r => r.latencyMs !== undefined).map(r => r.latencyMs);
+  const avgLatencyMs = latencies.length > 0 
+    ? latencies.reduce((a, b) => a + b, 0) / latencies.length 
+    : undefined;
+  
+  const completenessValues = records.filter(r => r.evidenceCompleteness !== undefined).map(r => r.evidenceCompleteness);
+  const avgEvidenceCompleteness = completenessValues.length > 0 
+    ? completenessValues.reduce((a, b) => a + b, 0) / completenessValues.length 
+    : undefined;
+  
+  const consistencyValues = records.filter(r => r.consistencyScore !== undefined).map(r => r.consistencyScore);
+  const avgConsistencyScore = consistencyValues.length > 0 
+    ? consistencyValues.reduce((a, b) => a + b, 0) / consistencyValues.length 
+    : undefined;
+  
+  // Count defect categories - count total occurrences across all records
+  const defectCategoryCounts = {};
+  for (const category of DEFECT_CATEGORIES) {
+    defectCategoryCounts[category] = records.reduce((count, r) => 
+      count + (r.defectCategories ? r.defectCategories.filter(c => c === category).length : 0), 0);
+  }
+  
+  // Calculate total defect instances (not just unique categories per record)
+  const totalDefectInstances = records.reduce((sum, r) => 
+    sum + (r.defectCategories ? r.defectCategories.length : 0), 0);
+  
+  // Count scope violations - count total occurrences across all records
+  const scopeViolationCounts = {};
+  for (const violation of SCOPE_VIOLATION_TYPES) {
+    scopeViolationCounts[violation] = records.reduce((count, r) => 
+      count + (r.scopeViolations ? r.scopeViolations.filter(v => v === violation).length : 0), 0);
+  }
+  
+  // Calculate total violation instances
+  const totalViolationInstances = records.reduce((sum, r) => 
+    sum + (r.scopeViolations ? r.scopeViolations.length : 0), 0);
+  
+  return {
+    total: records.length,
+    byVerdict: summarizeJudgeVerdicts(verdicts),
+    avgLatencyMs,
+    avgEvidenceCompleteness,
+    avgConsistencyScore,
+    byDefectCategory: defectCategoryCounts,
+    byScopeViolation: scopeViolationCounts,
+    // Slice 2 metrics (stub implementations for compatibility)
+    revisionMetrics: {
+      totalTasks: records.length,
+      tasksWithRevisions: records.filter(r => r.revisionCount && r.revisionCount > 0).length,
+      averageRevisions: records.filter(r => r.revisionCount !== undefined).length > 0
+        ? records.reduce((sum, r) => sum + (r.revisionCount || 0), 0) / records.filter(r => r.revisionCount !== undefined).length
+        : 0,
+      convergedTasks: records.filter(r => r.isConverged === true).length,
+      convergenceRate: records.filter(r => r.isConverged !== undefined).length > 0
+        ? records.filter(r => r.isConverged === true).length / records.filter(r => r.isConverged !== undefined).length
+        : undefined,
+      averageConvergenceIterations: records.filter(r => r.isConverged === true && r.revisionCount !== undefined).length > 0
+        ? records.filter(r => r.isConverged === true).reduce((sum, r) => sum + (r.revisionCount || 0), 0) / records.filter(r => r.isConverged === true && r.revisionCount !== undefined).length
+        : undefined,
+    },
+    latencyMetrics: {
+      ...calculateLatencyPercentiles(records),
+    },
+    evidenceMetrics: {
+      average: avgEvidenceCompleteness,
+      min: completenessValues.length > 0 ? Math.min(...completenessValues) : undefined,
+      max: completenessValues.length > 0 ? Math.max(...completenessValues) : undefined,
+      completeCount: completenessValues.filter(v => v === 100).length,
+      count: completenessValues.length,
+    },
+    defectMetrics: {
+      categories: Object.entries(defectCategoryCounts).filter(([_, count]) => count > 0),
+      totalDefects: totalDefectInstances,
+      topCategory: Object.entries(defectCategoryCounts)
+        .filter(([_, count]) => count > 0)
+        .sort((a, b) => b[1] - a[1])[0] || undefined,
+    },
+    scopeMetrics: {
+      violationTypes: Object.entries(scopeViolationCounts).filter(([_, count]) => count > 0),
+      totalViolations: totalViolationInstances,
+      tasksWithViolations: records.filter(r => r.scopeViolations && r.scopeViolations.length > 0).length,
+      averageAdherenceScore: records.filter(r => r.scopeAdherenceScore !== undefined).length > 0
+        ? records.reduce((sum, r) => sum + (r.scopeAdherenceScore || 0), 0) / records.filter(r => r.scopeAdherenceScore !== undefined).length
+        : undefined,
+      adherenceScoreCount: records.filter(r => r.scopeAdherenceScore !== undefined).length,
+      topViolation: Object.entries(scopeViolationCounts)
+        .filter(([_, count]) => count > 0)
+        .sort((a, b) => b[1] - a[1])[0] || undefined,
+    },
+    consistencyMetrics: {
+      average: avgConsistencyScore,
+      min: consistencyValues.length > 0 ? Math.min(...consistencyValues) : undefined,
+      max: consistencyValues.length > 0 ? Math.max(...consistencyValues) : undefined,
+      count: consistencyValues.length,
+    },
+  };
+}
+
+function summarizeModelJudgeEvidence(verdicts, { vendor, id, domain, difficulty } = {}) {
+  const records = normalizeJudgeVerdictHistory(verdicts).filter((record) =>
+    record.resolvedModelVerified === true
+    && (!vendor || record.resolvedModelVendor === vendor)
+    && (!id || record.resolvedModelId === id)
+    && (!domain || record.domain === domain)
+    && (!difficulty || record.difficulty === difficulty),
+  );
+  if (!records.length) {
+    return { sampleCount: 0, approvalRate: null, evidenceAverage: null, consistencyAverage: null, scopeViolationCount: 0 };
+  }
+  const evidenceValues = records
+    .filter((record) => Number.isFinite(record.evidenceCompleteness))
+    .map((record) => record.evidenceCompleteness);
+  const consistencyValues = records
+    .filter((record) => Number.isFinite(record.consistencyScore))
+    .map((record) => record.consistencyScore);
+  return {
+    sampleCount: records.length,
+    approvalRate: records.filter((record) => record.verdict === "approved").length / records.length,
+    evidenceAverage: evidenceValues.length
+      ? evidenceValues.reduce((total, value) => total + value, 0) / evidenceValues.length
+      : null,
+    consistencyAverage: consistencyValues.length
+      ? consistencyValues.reduce((total, value) => total + value, 0) / consistencyValues.length
+      : null,
+    scopeViolationCount: records.reduce((total, record) =>
+      total + (Array.isArray(record.scopeViolations) ? record.scopeViolations.length : 0), 0),
+  };
 }
 
 function verifiedRoutingHistory(value) {
@@ -1619,6 +2030,151 @@ function groupAgentsByProvider(agents) {
   }
 
   return result;
+}
+
+// Helper function to calculate percentile
+function calculatePercentile(sortedValues, percentile) {
+  if (sortedValues.length === 0) return null;
+  const pos = (sortedValues.length - 1) * percentile / 100;
+  const base = Math.floor(pos);
+  const rest = pos - base;
+  if (sortedValues[base + 1] !== undefined) {
+    return sortedValues[base] + rest * (sortedValues[base + 1] - sortedValues[base]);
+  } else {
+    return sortedValues[base];
+  }
+}
+
+// Helper function to calculate revision metrics
+function calculateRevisionMetrics(records) {
+  const revisionCounts = records.filter(r => r.revisionCount !== undefined).map(r => r.revisionCount);
+  const convergedRecords = records.filter(r => r.isConverged === true);
+  const convergedWithRevisions = convergedRecords.filter(r => r.revisionCount !== undefined);
+  
+  if (revisionCounts.length === 0) {
+    return {
+      totalTasks: records.length,
+      tasksWithRevisions: 0,
+      averageRevisions: 0,
+      convergedTasks: 0,
+      convergenceRate: undefined,
+      averageConvergenceIterations: undefined,
+    };
+  }
+  
+  return {
+    totalTasks: records.length,
+    tasksWithRevisions: revisionCounts.filter(c => c > 0).length,
+    averageRevisions: revisionCounts.reduce((a, b) => a + b, 0) / records.length,
+    convergedTasks: convergedRecords.length,
+    convergenceRate: records.filter(r => r.isConverged !== undefined).length > 0
+      ? (convergedRecords.length / records.filter(r => r.isConverged !== undefined).length) * 100
+      : undefined,
+    averageConvergenceIterations: convergedWithRevisions.length > 0
+      ? convergedWithRevisions.reduce((sum, r) => sum + (r.convergenceIterations || 0), 0) / convergedWithRevisions.length
+      : undefined,
+  };
+}
+
+// Helper function to calculate latency percentiles
+function calculateLatencyPercentiles(records) {
+  const latencies = records.filter(r => r.latencyMs !== undefined).map(r => r.latencyMs).sort((a, b) => a - b);
+  if (latencies.length === 0) {
+    return {
+      p50: undefined, p90: undefined, p99: undefined,
+      min: undefined, max: undefined, average: undefined, count: 0
+    };
+  }
+  return {
+    p50: calculatePercentile(latencies, 50),
+    p90: calculatePercentile(latencies, 90),
+    p99: calculatePercentile(latencies, 99),
+    min: latencies[0],
+    max: latencies[latencies.length - 1],
+    average: latencies.reduce((a, b) => a + b, 0) / latencies.length,
+    count: latencies.length,
+  };
+}
+
+// Helper function to calculate consistency metrics
+function calculateConsistencyMetrics(records) {
+  const values = records.filter(r => r.consistencyScore !== undefined).map(r => r.consistencyScore);
+  if (values.length === 0) {
+    return { average: undefined, min: undefined, max: undefined, highConsistencyCount: 0, count: 0 };
+  }
+  return {
+    average: values.reduce((a, b) => a + b, 0) / values.length,
+    min: Math.min(...values),
+    max: Math.max(...values),
+    highConsistencyCount: values.filter(v => v >= 80).length,
+    count: values.length,
+  };
+}
+
+// Helper function to calculate evidence completeness metrics
+function calculateEvidenceCompletenessMetrics(records) {
+  const values = records.filter(r => r.evidenceCompleteness !== undefined).map(r => r.evidenceCompleteness);
+  if (values.length === 0) {
+    return { average: undefined, min: undefined, max: undefined, completeCount: 0, count: 0 };
+  }
+  return {
+    average: values.reduce((a, b) => a + b, 0) / values.length,
+    min: Math.min(...values),
+    max: Math.max(...values),
+    completeCount: values.filter(v => v === 100).length,
+    count: values.length,
+  };
+}
+
+// Helper function to calculate defect category metrics
+function calculateDefectCategoryMetrics(records) {
+  const categoryCounts = {};
+  const totalDefects = records.reduce((sum, r) => 
+    sum + (r.defectCategories ? r.defectCategories.length : 0), 0);
+  
+  for (const category of DEFECT_CATEGORIES) {
+    categoryCounts[category] = records.reduce((count, r) => 
+      count + (r.defectCategories ? r.defectCategories.filter(c => c === category).length : 0), 0);
+  }
+  
+  const categories = Object.entries(categoryCounts).filter(([_, count]) => count > 0);
+  const topCategory = categories.length > 0 
+    ? categories.sort((a, b) => b[1] - a[1])[0]
+    : undefined;
+  
+  return { categories, totalDefects, topCategory };
+}
+
+// Helper function to calculate scope violation metrics
+function calculateScopeViolationMetrics(records) {
+  const violationCounts = {};
+  const totalViolations = records.reduce((sum, r) => 
+    sum + (r.scopeViolations ? r.scopeViolations.length : 0), 0);
+  
+  for (const violation of SCOPE_VIOLATION_TYPES) {
+    violationCounts[violation] = records.reduce((count, r) => 
+      count + (r.scopeViolations ? r.scopeViolations.filter(v => v === violation).length : 0), 0);
+  }
+  
+  const violationTypes = Object.entries(violationCounts).filter(([_, count]) => count > 0);
+  const topViolation = violationTypes.length > 0 
+    ? violationTypes.sort((a, b) => b[1] - a[1])[0]
+    : undefined;
+  
+  const adherenceScores = records.filter(r => r.scopeAdherenceScore !== undefined).map(r => r.scopeAdherenceScore);
+  const tasksWithViolations = records.filter(r => r.scopeViolations && r.scopeViolations.length > 0).length;
+  const averageAdherenceScore = adherenceScores.length > 0 
+    ? adherenceScores.reduce((a, b) => a + b, 0) / adherenceScores.length
+    : undefined;
+  
+  return { 
+    violationTypes, 
+    totalViolations, 
+    topViolation,
+    tasksWithViolations,
+    averageAdherenceScore,
+    adherenceScoreCount: adherenceScores.length
+  };
 }
 
 function getExtensionProviderName(extension, extensionId) {
@@ -1840,6 +2396,11 @@ module.exports = {
   AVAILABILITY_FAILURE_THRESHOLD,
   ROUTING_HISTORY_KEY,
   USER_FEEDBACK_KEY,
+  JUDGE_VERDICTS_KEY,
+  JUDGE_VERDICTS_GLOBAL_KEY,
+  DEFECT_CATEGORIES,
+  SCOPE_VIOLATION_TYPES,
+  DEFECT_SEVERITIES,
   USER_FEEDBACK_CATEGORIES,
   FEEDBACK_ATTRIBUTION_STATES,
   DIFFICULTIES,
@@ -1897,6 +2458,19 @@ module.exports = {
   normalizeRoutingHistory,
   normalizeUserFeedbackRecord,
   normalizeUserFeedbackHistory,
+  normalizeJudgeVerdictRecord,
+  normalizeJudgeVerdictHistory,
+  migrateJudgeVerdictsFromRoutingHistory,
+  summarizeJudgeVerdicts,
+  summarizeJudgeMetrics,
+  summarizeModelJudgeEvidence,
+  calculatePercentile,
+  calculateRevisionMetrics,
+  calculateLatencyPercentiles,
+  calculateEvidenceCompletenessMetrics,
+  calculateDefectCategoryMetrics,
+  calculateScopeViolationMetrics,
+  calculateConsistencyMetrics,
   normalizeModelPreferences,
   updateModelPreference,
   isModelDownranked,

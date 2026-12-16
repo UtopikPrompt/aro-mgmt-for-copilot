@@ -30,6 +30,7 @@
     "onLanguageModelTool:aroUpdateAgentCatalog",
     "onLanguageModelTool:aroRecordRoutingOutcome",
     "onLanguageModelTool:aroRecordUserFeedback",
+    "onLanguageModelTool:aroRecordJudgeVerdict",
     "onCommand:aro-mgmt.openDiagnostics",
     "onCommand:aro-mgmt.runHealthCheck",
     "onCommand:aro-mgmt.copyDiagnostics",
@@ -41,6 +42,7 @@
     "onCommand:aro-mgmt.openAgentInventory",
     "onCommand:aro-mgmt.openRoutingHealth",
     "onCommand:aro-mgmt.openRoutingInsights",
+  "onCommand:aro-mgmt.openJudgeMetrics",
     "onCommand:aro-mgmt.openModelLearning"
   ],
   "repository": {
@@ -144,6 +146,11 @@
         "command": "aro-mgmt.openRoutingInsights",
         "title": "Aro Management: Open Routing Insights",
         "icon": "$(graph)"
+      },
+      {
+        "command": "aro-mgmt.openJudgeMetrics",
+        "title": "Aro Management: Open Judge Metrics",
+        "icon": "$(law)"
       },
       {
         "command": "aro-mgmt.openModelLearning",
@@ -282,6 +289,122 @@
             "difficulty",
             "difficultyAttribution"
           ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "aroRecordJudgeVerdict",
+        "displayName": "Record Aro Judge verdict",
+        "toolReferenceName": "aroRecordJudgeVerdict",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Record a bounded Aro Judge verdict for workspace-level metrics.",
+        "modelDescription": "Store a bounded judge verdict with metadata for workspace-level Judge Metrics panel. Do not store prompt, response, source code, or secrets. Only the specified bounded fields are recorded.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "timestamp": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "requestId": {
+              "type": "string",
+              "maxLength": 300
+            },
+            "agentId": {
+              "type": "string",
+              "maxLength": 300
+            },
+            "workerName": {
+              "type": "string",
+              "maxLength": 300
+            },
+            "domain": {
+              "type": "string",
+              "maxLength": 300
+            },
+            "difficulty": {
+              "type": "string",
+              "enum": ["easy", "standard", "complex"]
+            },
+            "reviewPhase": {
+              "type": "string",
+              "enum": ["preflight", "implementation", "review", "final"]
+            },
+            "verdict": {
+              "type": "string",
+              "enum": ["approved", "needs_revision", "rejected", "needs_input"]
+            },
+            "confidence": {
+              "type": "string",
+              "enum": ["low", "medium", "high"]
+            },
+            "latencyMs": {
+              "type": "number",
+              "minimum": 0
+            },
+            "revisionCount": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "isConverged": {
+              "type": "boolean"
+            },
+            "evidenceCompleteness": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "defectCategories": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": ["evidence_gap", "quality_issue", "scope_violation", "contract_violation", "process_violation", "security_issue", "performance_issue", "correctness_issue", "completeness_issue"]
+              }
+            },
+            "scopeViolations": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": ["read_only_violation", "write_without_permission", "unauthorized_tool_use", "out_of_scope_operation", "data_access_violation", "resource_modification"]
+              }
+            },
+            "consistencyScore": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "acceptanceCriteriaMet": {
+              "type": "boolean"
+            },
+            "resolvedModelId": {
+              "type": "string",
+              "maxLength": 300
+            },
+            "resolvedModelVendor": {
+              "type": "string",
+              "maxLength": 300
+            },
+            "resolvedModelVerified": {
+              "type": "boolean"
+            },
+            "requestedModelId": {
+              "type": "string",
+              "maxLength": 300
+            },
+            "requestedModelVerifiedId": {
+              "type": "string",
+              "maxLength": 300
+            },
+            "judgedAgentId": {
+              "type": "string",
+              "maxLength": 300
+            },
+            "judgedAgentName": {
+              "type": "string",
+              "maxLength": 300
+            }
+          },
+          "required": ["verdict"],
           "additionalProperties": false
         }
       },
@@ -985,7 +1108,8 @@
       "aro-mgmt": [
         {
           "id": "aro-mgmt.agentManagement",
-          "name": "Management"
+          "name": "Management",
+          "type": "tree"
         }
       ]
     },

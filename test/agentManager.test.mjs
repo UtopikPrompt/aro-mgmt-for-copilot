@@ -110,6 +110,8 @@ const {
   cleanModelPolicyDomainState,
   ROUTING_HISTORY_KEY,
   USER_FEEDBACK_KEY,
+  JUDGE_VERDICTS_KEY,
+  JUDGE_VERDICTS_GLOBAL_KEY,
   normalizeModelPolicy,
   normalizeModelCandidateList,
   normalizeModelAvailabilityState,
@@ -145,6 +147,22 @@ const {
   normalizeUserFeedbackHistory,
   normalizeModelPreferences,
   isModelDownranked,
+  normalizeJudgeVerdictRecord,
+  normalizeJudgeVerdictHistory,
+  migrateJudgeVerdictsFromRoutingHistory,
+  summarizeJudgeVerdicts,
+  DEFECT_CATEGORIES,
+  SCOPE_VIOLATION_TYPES,
+  DEFECT_SEVERITIES,
+  calculatePercentile,
+  calculateRevisionMetrics,
+  calculateLatencyPercentiles,
+  calculateEvidenceCompletenessMetrics,
+  calculateDefectCategoryMetrics,
+  calculateScopeViolationMetrics,
+  calculateConsistencyMetrics,
+  summarizeJudgeMetrics,
+  summarizeModelJudgeEvidence,
 } = require("../src/agentManager.js");
 
 async function openModelSettingsHarness({
@@ -2201,6 +2219,7 @@ test("Model pages follow the requested tree and Health retains its Routing Insig
     assert.deepEqual(rootItems[3].children.map((item) => item.label), [
       "Health",
       "Routing Insights",
+      "Judge Metrics",
     ]);
     assert.equal(
       harness.commands.has("aro-mgmt.openRoutingHealth"),
@@ -2830,7 +2849,7 @@ test("fresh Global Model Capabilities enables detected models by default and gro
     assert.match(harness.settingsPanel.webview.html, /<h1>Capabilities<\/h1>/);
     assert.match(harness.settingsPanel.webview.html, /<summary class="provider-disclosure"[^>]*>[\s\S]*?provider-a[\s\S]*?<\/summary>/);
     assert.match(harness.settingsPanel.webview.html, /class="capability-model-list" id="capability-models-0"/);
-    assert.match(harness.settingsPanel.webview.html, /<th>Model<\/th><th>Enabled<\/th><th>Declared capabilities<\/th><th><span>Credits \/ 1M<\/span><br><small>Input<\/small><\/th><th><span>Credits \/ 1M<\/span><br><small>Output<\/small><\/th><th>Runtime<\/th>/);
+    assert.match(harness.settingsPanel.webview.html, /<th>Model<\/th><th>Enabled<\/th><th>Declared capabilities<\/th><th><span>Credits \/ 1M<\/span><br><small>Input<\/small><\/th><th><span>Credits \/ 1M<\/span><br><small>Output<\/small><\/th>.*?<th>Judge evidence<\/th><th>Runtime<\/th>/);
     assert.match(harness.settingsPanel.webview.html, /<span class="model-name">Model A<\/span>/);
     assert.match(harness.settingsPanel.webview.html, /aria-label="Enable Model A in Chat policy" checked/);
     assert.match(harness.settingsPanel.webview.html, /<span class="badge">Not verified<\/span>/);
@@ -3768,6 +3787,7 @@ test("candidate pool edits save and reset restores inherited Global policy", asy
   ]);
   const workspaceValues = new Map();
   const commands = new Map();
+  const panels = [];
   let settingsPanel;
   const disposable = { dispose() {} };
   const vscode = {
@@ -3799,8 +3819,12 @@ test("candidate pool edits save and reset restores inherited Global policy", asy
     window: {
       createOutputChannel: () => ({ clear() {}, append() {}, show() {} }),
       createTreeView: () => ({ onDidChangeCheckboxState: () => disposable }),
-      createWebviewPanel() {
-        settingsPanel = {
+      createWebviewPanel(viewType, title) {
+        const panel = {
+          viewType,
+          title,
+          visible: true,
+          viewStateChangeHandlers: [],
           webview: {
             html: "",
             receiveMessageHandlers: [],
@@ -3812,8 +3836,22 @@ test("candidate pool edits save and reset restores inherited Global policy", asy
             },
           },
           onDidDispose() {},
+          onDidChangeViewState(callback) {
+            this.viewStateChangeHandlers.push(callback);
+          },
+          reveal() {
+            const wasVisible = this.visible;
+            this.visible = true;
+            if (!wasVisible) {
+              for (const handler of this.viewStateChangeHandlers) {
+                handler({ webviewPanel: this });
+              }
+            }
+          },
         };
-        return settingsPanel;
+        if (viewType === "aro-mgmt.modelSettings") settingsPanel = panel;
+        panels.push(panel);
+        return panel;
       },
       showInformationMessage() {},
     },
@@ -6839,6 +6877,732 @@ test("Routing Matrix Reset in Workspace scope preserves inherited Global enablem
   }
 });
 
+test("Judge verdict normalization and summarization", () => {
+  // Test normalizeJudgeVerdictRecord
+  assert.deepEqual(normalizeJudgeVerdictRecord(null), null);
+  assert.deepEqual(normalizeJudgeVerdictRecord(undefined), null);
+  assert.deepEqual(normalizeJudgeVerdictRecord({}), null);
+  assert.deepEqual(normalizeJudgeVerdictRecord({ verdict: "invalid" }), null);
+  
+  const validRecord = {
+    verdict: "approved",
+    reviewPhase: "preflight",
+    agentId: "AroJudge",
+    workerName: "TestWorker",
+    domain: "Code",
+    difficulty: "standard",
+    confidence: "high",
+    timestamp: "2026-12-15T10:00:00.000Z"
+  };
+  
+  const normalized = normalizeJudgeVerdictRecord(validRecord);
+  assert.ok(normalized);
+  assert.equal(normalized.verdict, "approved");
+  assert.equal(normalized.reviewPhase, "preflight");
+  assert.equal(normalized.agentId, "AroJudge");
+  assert.equal(normalized.workerName, "TestWorker");
+  assert.equal(normalized.domain, "Code");
+  assert.equal(normalized.difficulty, "standard");
+  
+  // Test with invalid values
+  const invalidRecord = {
+    verdict: "approved",
+    reviewPhase: "invalid_phase",
+    agentId: 123,
+    workerName: 456,
+    domain: 789,
+    difficulty: "invalid_difficulty",
+    timestamp: 12345
+  };
+  
+  const normalizedInvalid = normalizeJudgeVerdictRecord(invalidRecord);
+  assert.ok(normalizedInvalid);
+  assert.equal(normalizedInvalid.verdict, "approved");
+  assert.equal(normalizedInvalid.reviewPhase, "unknown");
+  assert.equal(normalizedInvalid.agentId, "");
+  assert.equal(normalizedInvalid.workerName, "");
+  assert.equal(normalizedInvalid.domain, "Unknown");
+  assert.equal(normalizedInvalid.difficulty, "standard");
+  assert.ok(typeof normalizedInvalid.timestamp === "string");
+  
+  // Test normalizeJudgeVerdictHistory
+  assert.deepEqual(normalizeJudgeVerdictHistory(null), []);
+  assert.deepEqual(normalizeJudgeVerdictHistory(undefined), []);
+  assert.deepEqual(normalizeJudgeVerdictHistory([]), []);
+  assert.deepEqual(normalizeJudgeVerdictHistory([null, undefined, {}]), []);
+  
+  const history = [validRecord, { verdict: "rejected", reviewPhase: "final" }, null, {}];
+  const normalizedHistory = normalizeJudgeVerdictHistory(history);
+  assert.equal(normalizedHistory.length, 2);
+  assert.equal(normalizedHistory[0].verdict, "approved");
+  assert.equal(normalizedHistory[1].verdict, "rejected");
+  
+  // Test summarizeJudgeVerdicts
+  const summary = summarizeJudgeVerdicts(history);
+  assert.equal(summary.total, 2);
+  assert.equal(summary.approved, 1);
+  assert.equal(summary.rejected, 1);
+  assert.equal(summary.needs_revision, 0);
+  assert.equal(summary.needs_input, 0);
+  assert.equal(summary.records.length, 2);
+});
+
+test("Judge Metrics panel displays verdict distribution and recent verdicts", async () => {
+  const verdicts = [
+    { verdict: "approved", reviewPhase: "preflight", agentId: "AroJudge", workerName: "Worker1", domain: "Code", difficulty: "standard", timestamp: "2026-12-15T10:00:00.000Z" },
+    { verdict: "rejected", reviewPhase: "final", agentId: "AroJudge", workerName: "Worker2", domain: "Code", difficulty: "complex", timestamp: "2026-12-15T11:00:00.000Z" },
+    { verdict: "needs_revision", reviewPhase: "preflight", agentId: "AroJudge", workerName: "Worker3", domain: "Research", difficulty: "standard", timestamp: "2026-12-15T12:00:00.000Z" },
+    { verdict: "needs_input", reviewPhase: "final", agentId: "AroJudge", workerName: "Worker4", domain: "Data", difficulty: "easy", timestamp: "2026-12-15T13:00:00.000Z" },
+    { verdict: "approved", reviewPhase: "final", agentId: "AroJudge", workerName: "Worker5", domain: "Code", difficulty: "complex", timestamp: "2026-12-15T14:00:00.000Z" },
+  ];
+  
+  const harness = await openModelSettingsHarness({
+    workspaceEntries: [[JUDGE_VERDICTS_KEY, verdicts]],
+  });
+  
+  try {
+    await harness.commands.get("aro-mgmt.openJudgeMetrics")();
+    const panel = harness.panels.find((item) => item.viewType === "aro-mgmt.judgeMetrics");
+    assert.ok(panel);
+    assert.equal(panel.title, "Judge Metrics");
+    
+    const html = panel.webview.html;
+    assert.match(html, /<h1>Judge Metrics<\/h1>/);
+    assert.match(html, /Verdict Distribution/);
+    assert.match(html, /Recent Verdicts/);
+    
+    // Check Recent Verdicts table columns
+    assert.match(html, /<th>Timestamp<\/th><th>Verdict<\/th><th>Worker\/Agent<\/th><th>Model<\/th><th>Domain<\/th><th>Difficulty<\/th><th>Request<\/th>/);
+    
+    // Check distribution counts
+    assert.match(html, /Total[\s\S]*?<strong>5<\/strong>/);
+    assert.match(html, /Approved[\s\S]*?<strong>2<\/strong>/);
+    assert.match(html, /Needs revision[\s\S]*?<strong>1<\/strong>/);
+    assert.match(html, /Rejected[\s\S]*?<strong>1<\/strong>/);
+    assert.match(html, /Needs input[\s\S]*?<strong>1<\/strong>/);
+    
+    // Check recent verdicts
+    assert.match(html, /Worker5/);
+    assert.match(html, /Worker4/);
+    assert.match(html, /Worker3/);
+    assert.match(html, /approved/);
+    assert.match(html, /rejected/);
+    assert.match(html, /needs_revision/);
+    assert.match(html, /needs_input/);
+    
+    // Check reset button
+    assert.match(html, /id="reset"/);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("Judge Metrics reset clears all verdicts", async () => {
+  const verdicts = [
+    { verdict: "approved", reviewPhase: "preflight", agentId: "AroJudge", workerName: "Worker1", domain: "Code", difficulty: "standard", timestamp: "2026-12-15T10:00:00.000Z" },
+    { verdict: "rejected", reviewPhase: "final", agentId: "AroJudge", workerName: "Worker2", domain: "Code", difficulty: "complex", timestamp: "2026-12-15T11:00:00.000Z" },
+  ];
+  
+  const harness = await openModelSettingsHarness({
+    workspaceEntries: [[JUDGE_VERDICTS_KEY, verdicts]],
+    warningConfirmation: "Reset",
+  });
+  
+  try {
+    await harness.commands.get("aro-mgmt.openJudgeMetrics")();
+    const panel = harness.panels.find((item) => item.viewType === "aro-mgmt.judgeMetrics");
+    assert.ok(panel);
+    
+    // Verify initial state
+    assert.equal(harness.workspaceValues.get(JUDGE_VERDICTS_KEY).length, 2);
+    
+    // Reset
+    await panel.webview.receiveMessage({ type: "resetJudgeMetrics" });
+    
+    // Verify cleared
+    assert.deepEqual(harness.workspaceValues.get(JUDGE_VERDICTS_KEY), []);
+    
+    // Verify UI shows empty state
+    const html = panel.webview.html;
+    assert.match(html, /No Judge verdicts recorded/);
+    assert.match(html, /Recent Verdicts/);
+    assert.match(html, /<th>Timestamp<\/th><th>Verdict<\/th><th>Worker\/Agent<\/th><th>Model<\/th><th>Domain<\/th><th>Difficulty<\/th><th>Request<\/th>/);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("Judge Metrics panel displays empty state with Recent Verdicts section", async () => {
+  const harness = await openModelSettingsHarness({
+    workspaceEntries: [[JUDGE_VERDICTS_KEY, []]],
+  });
+  
+  try {
+    await harness.commands.get("aro-mgmt.openJudgeMetrics")();
+    const panel = harness.panels.find((item) => item.viewType === "aro-mgmt.judgeMetrics");
+    assert.ok(panel);
+    assert.equal(panel.title, "Judge Metrics");
+    
+    const html = panel.webview.html;
+    assert.match(html, /<h1>Judge Metrics<\/h1>/);
+    assert.match(html, /Recent Verdicts/);
+    assert.match(html, /<th>Timestamp<\/th><th>Verdict<\/th><th>Worker\/Agent<\/th><th>Model<\/th><th>Domain<\/th><th>Difficulty<\/th><th>Request<\/th>/);
+    assert.match(html, /No Judge verdicts recorded/);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("Judge verdicts are recorded and retained", async () => {
+  const harness = await openModelSettingsHarness({ openSettings: false });
+  try {
+    await invokeTool(harness, "aroRecordJudgeVerdict", {
+      input: {
+        verdict: "approved",
+        agentId: "AroJudge",
+        workerName: "AroJudge",
+      },
+    });
+    await invokeTool(harness, "aroRecordJudgeVerdict", {
+      input: {
+        verdict: "rejected",
+        agentId: "AroJudge",
+        workerName: "AroJudge",
+      },
+    });
+    const verdicts = harness.workspaceValues.get(JUDGE_VERDICTS_KEY) || [];
+    assert.equal(verdicts.length, 2);
+    assert.deepEqual(verdicts.map((record) => record.verdict), ["approved", "rejected"]);
+  } finally {
+    harness.dispose();
+  }
+});
+
+test("Judge verdict tool creates a Judge Metrics record", async () => {
+  const harness = await openModelSettingsHarness({ openSettings: false });
+  try {
+    await invokeTool(harness, "aroRecordJudgeVerdict", {
+      input: {
+        verdict: "approved",
+        agentId: "AroJudge",
+        workerName: "AroJudge",
+        reviewPhase: "final",
+        domain: "Code",
+        difficulty: "complex",
+      },
+    });
+    const verdicts = harness.workspaceValues.get(JUDGE_VERDICTS_KEY) || [];
+    assert.equal(verdicts.length, 1);
+    assert.equal(verdicts[0].verdict, "approved");
+    assert.equal(verdicts[0].reviewPhase, "final");
+    assert.equal(verdicts[0].domain, "Code");
+    assert.equal(verdicts[0].difficulty, "complex");
+  } finally {
+    harness.dispose();
+  }
+});
+
+test("aroRecordJudgeVerdict tool records verdicts correctly", async () => {
+  const harness = await openModelSettingsHarness({});
+  
+  try {
+    const initialVerdicts = harness.workspaceValues.get(JUDGE_VERDICTS_KEY) || [];
+    
+    const result = await invokeTool(harness, "aroRecordJudgeVerdict", {
+      input: {
+        verdict: "approved",
+        reviewPhase: "preflight",
+        agentId: "AroJudge",
+        workerName: "TestWorker",
+        domain: "Code",
+        difficulty: "standard",
+        confidence: "high",
+        timestamp: "2026-12-15T10:00:00.000Z",
+        requestId: "req-123",
+        latencyMs: 1500,
+        revisionCount: 3,
+        isConverged: true,
+        evidenceCompleteness: 95,
+        defectCategories: ["evidence_gap"],
+        scopeViolations: ["read_only_violation"],
+        consistencyScore: 90,
+        acceptanceCriteriaMet: true
+      }
+    });
+    
+    assert.deepEqual(result, { recorded: true, total: initialVerdicts.length + 1 });
+    
+    const verdicts = harness.workspaceValues.get(JUDGE_VERDICTS_KEY);
+    assert.equal(verdicts.length, initialVerdicts.length + 1);
+    const lastVerdict = verdicts[verdicts.length - 1];
+    assert.equal(lastVerdict.verdict, "approved");
+    assert.equal(lastVerdict.reviewPhase, "preflight");
+    assert.equal(lastVerdict.agentId, "AroJudge");
+    assert.equal(lastVerdict.workerName, "TestWorker");
+    assert.equal(lastVerdict.domain, "Code");
+    assert.equal(lastVerdict.difficulty, "standard");
+    assert.equal(lastVerdict.confidence, "high");
+    assert.ok(lastVerdict.timestamp);
+    assert.equal(lastVerdict.requestId, "req-123");
+    assert.equal(lastVerdict.latencyMs, 1500);
+    assert.equal(lastVerdict.revisionCount, 3);
+    assert.equal(lastVerdict.isConverged, true);
+    assert.equal(lastVerdict.evidenceCompleteness, 95);
+    assert.deepEqual(lastVerdict.defectCategories, ["evidence_gap"]);
+    assert.deepEqual(lastVerdict.scopeViolations, ["read_only_violation"]);
+    assert.equal(lastVerdict.consistencyScore, 90);
+    assert.equal(lastVerdict.acceptanceCriteriaMet, true);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("aroRecordJudgeVerdict tool rejects invalid verdicts", async () => {
+  const harness = await openModelSettingsHarness({});
+  
+  try {
+    // Test invalid verdict
+    await assert.rejects(
+      invokeTool(harness, "aroRecordJudgeVerdict", {
+        input: {
+          verdict: "invalid",
+          reviewPhase: "preflight"
+        }
+      }),
+      /Invalid judge verdict/,
+      "Invalid verdict should be rejected"
+    );
+    
+    // Test missing required fields (verdict is required)
+    await assert.rejects(
+      invokeTool(harness, "aroRecordJudgeVerdict", {
+        input: {
+          reviewPhase: "preflight"
+        }
+      }),
+      /Invalid judge verdict/,
+      "Missing verdict should be rejected"
+    );
+    
+    // Verify no verdicts were recorded
+    const verdicts = harness.workspaceValues.get(JUDGE_VERDICTS_KEY) || [];
+    assert.equal(verdicts.length, 0);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("Judge Metrics panel displays Slice 2 metrics sections", async () => {
+  const verdicts = [
+    { 
+      verdict: "approved", 
+      reviewPhase: "preflight", 
+      agentId: "AroJudge", 
+      workerName: "Worker1", 
+      domain: "Code", 
+      difficulty: "standard", 
+      timestamp: "2026-12-15T10:00:00.000Z",
+      revisionCount: 2,
+      isConverged: true,
+      latencyMs: 1500,
+      evidenceCompleteness: 95,
+      defectCategories: ["evidence_gap"],
+      scopeViolations: ["read_only_violation"],
+      scopeAdherenceScore: 85,
+      consistencyScore: 90
+    },
+    { 
+      verdict: "rejected", 
+      reviewPhase: "final", 
+      agentId: "AroJudge", 
+      workerName: "Worker2", 
+      domain: "Code", 
+      difficulty: "complex", 
+      timestamp: "2026-12-15T11:00:00.000Z",
+      revisionCount: 5,
+      isConverged: false,
+      latencyMs: 3000,
+      evidenceCompleteness: 70,
+      defectCategories: ["quality_issue", "process_error"],
+      scopeViolations: ["scope_expansion"],
+      scopeAdherenceScore: 60,
+      consistencyScore: 70
+    },
+  ];
+  
+  const harness = await openModelSettingsHarness({
+    workspaceEntries: [[JUDGE_VERDICTS_KEY, verdicts]],
+  });
+  
+  try {
+    await harness.commands.get("aro-mgmt.openJudgeMetrics")();
+    const panel = harness.panels.find((item) => item.viewType === "aro-mgmt.judgeMetrics");
+    assert.ok(panel);
+    assert.equal(panel.title, "Judge Metrics");
+    
+    const html = panel.webview.html;
+    assert.match(html, /<h1>Judge Metrics<\/h1>/);
+    
+    // Check all new metric sections are present
+    assert.match(html, /Revision Convergence/);
+    assert.match(html, /Latency Percentiles/);
+    assert.match(html, /Evidence Completeness/);
+    assert.match(html, /Defect Categories/);
+    assert.match(html, /Scope Violations/);
+    assert.match(html, /Consistency/);
+    
+    // Check specific metric values
+    assert.match(html, /Total Tasks[\s\S]*?<strong>2<\/strong>/);
+    assert.match(html, /Tasks with Revisions[\s\S]*?<strong>2<\/strong>/);
+    assert.match(html, /Converged Tasks[\s\S]*?<strong>1<\/strong>/);
+    assert.match(html, /P50 Latency[\s\S]*?<strong>2\.3s<\/strong>/);
+    assert.match(html, /P90 Latency[\s\S]*?<strong>3s<\/strong>/);
+    assert.match(html, /P99 Latency[\s\S]*?<strong>3s<\/strong>/);
+    assert.match(html, /Avg Completeness[\s\S]*?<strong>82\.50%<\/strong>/);
+    assert.match(html, /Total Defects[\s\S]*?<strong>3<\/strong>/);
+    assert.match(html, /Total Violations[\s\S]*?<strong>2<\/strong>/);
+    assert.match(html, /Avg Consistency Score[\s\S]*?<strong>80\.00%<\/strong>/);
+    
+    // Check tables are present for defect categories and scope violations
+    assert.match(html, /<thead><tr><th>Category<\/th>/);
+    assert.match(html, /<thead><tr><th>Violation Type<\/th>/);
+    
+  } finally {
+    await harness.dispose();
+  }
+});
+
+// AroJudge Metrics Slice 2 Tests
+test("normalizeJudgeVerdictRecord handles Slice 2 fields correctly", () => {
+  const record = {
+    verdict: "approved",
+    reviewPhase: "preflight",
+    agentId: "AroJudge",
+    workerName: "TestWorker",
+    domain: "Code",
+    difficulty: "standard",
+    timestamp: "2026-12-15T10:00:00.000Z",
+    requestId: "req-123",
+    revisionCount: 3,
+    isConverged: true,
+    latencyMs: 1500,
+    evidenceCompleteness: 95,
+    defectCategories: ["evidence_gap", "quality_issue"],
+    scopeViolations: ["read_only_violation"],
+    consistencyScore: 90,
+    acceptanceCriteriaMet: true
+  };
+
+  const normalized = normalizeJudgeVerdictRecord(record);
+  assert.ok(normalized);
+  assert.equal(normalized.revisionCount, 3);
+  assert.equal(normalized.isConverged, true);
+  assert.equal(normalized.latencyMs, 1500);
+  assert.equal(normalized.evidenceCompleteness, 95);
+  assert.deepEqual(normalized.defectCategories, ["evidence_gap", "quality_issue"]);
+  assert.deepEqual(normalized.scopeViolations, ["read_only_violation"]);
+  assert.equal(normalized.consistencyScore, 90);
+  assert.equal(normalized.acceptanceCriteriaMet, true);
+  assert.equal(normalized.requestId, "req-123");
+});
+
+test("normalizeJudgeVerdictRecord validates Slice 2 fields correctly", () => {
+  // Test invalid values are filtered out
+  const record = {
+    verdict: "approved",
+    reviewPhase: "preflight",
+    revisionCount: -1, // invalid
+    isConverged: "yes", // invalid type
+    latencyMs: -100, // invalid
+    evidenceCompleteness: 150, // invalid
+    defectCategories: ["invalid_category"], // invalid
+    scopeViolations: ["invalid_violation"], // invalid
+    consistencyScore: 150, // invalid
+    acceptanceCriteriaMet: "yes" // invalid type
+  };
+
+  const normalized = normalizeJudgeVerdictRecord(record);
+  assert.ok(normalized);
+  assert.equal(normalized.revisionCount, undefined);
+  assert.equal(normalized.isConverged, undefined);
+  assert.equal(normalized.latencyMs, undefined);
+  assert.equal(normalized.evidenceCompleteness, undefined);
+  assert.equal(normalized.defectCategories, undefined);
+  assert.equal(normalized.scopeViolations, undefined);
+  assert.equal(normalized.consistencyScore, undefined);
+  assert.equal(normalized.acceptanceCriteriaMet, undefined);
+});
+
+test("normalizeJudgeVerdictRecord handles new model and worker fields correctly", () => {
+  const record = {
+    verdict: "approved",
+    reviewPhase: "preflight",
+    agentId: "AroJudge",
+    workerName: "TestWorker",
+    domain: "Code",
+    difficulty: "standard",
+    timestamp: "2026-12-15T10:00:00.000Z",
+    requestId: "req-123",
+    requestedModelId: "gpt-4",
+    requestedModelVerifiedId: "gpt-4-verified",
+    resolvedModelId: "gpt-4-resolved",
+    resolvedModelVendor: "OpenAI",
+    resolvedModelVerified: true,
+    judgedAgentId: "TestWorker",
+    judgedAgentName: "Test Worker Name"
+  };
+
+  const normalized = normalizeJudgeVerdictRecord(record);
+  assert.ok(normalized);
+  assert.equal(normalized.requestedModelId, "gpt-4");
+  assert.equal(normalized.requestedModelVerifiedId, "gpt-4-verified");
+  assert.equal(normalized.resolvedModelId, "gpt-4-resolved");
+  assert.equal(normalized.resolvedModelVendor, "OpenAI");
+  assert.equal(normalized.resolvedModelVerified, true);
+  assert.equal(normalized.judgedAgentId, "TestWorker");
+  assert.equal(normalized.judgedAgentName, "Test Worker Name");
+  assert.equal(normalized.requestId, "req-123");
+});
+
+test("normalizeJudgeVerdictRecord falls back to agentId and workerName for judged fields", () => {
+  const record = {
+    verdict: "approved",
+    agentId: "WorkerAgent",
+    workerName: "Worker Display Name",
+    domain: "Code",
+    difficulty: "standard"
+  };
+
+  const normalized = normalizeJudgeVerdictRecord(record);
+  assert.ok(normalized);
+  assert.equal(normalized.judgedAgentId, "WorkerAgent");
+  assert.equal(normalized.judgedAgentName, "Worker Display Name");
+});
+
+test("migrateJudgeVerdictsFromRoutingHistory copies model and worker fields", () => {
+  const routingHistory = [
+    {
+      timestamp: "2026-12-15T10:00:00.000Z",
+      agentId: "TestWorker",
+      workerName: "Test Worker",
+      domain: "Code",
+      difficulty: "standard",
+      judgeVerdict: "approved",
+      requestedModelId: "gpt-4",
+      requestedModelVerifiedId: "gpt-4-verified",
+      resolvedModelVerified: true,
+      requestId: "req-456"
+    }
+  ];
+
+  const judgeRecords = migrateJudgeVerdictsFromRoutingHistory(routingHistory);
+  assert.equal(judgeRecords.length, 1);
+  const record = judgeRecords[0];
+  assert.equal(record.verdict, "approved");
+  assert.equal(record.requestedModelId, "gpt-4");
+  assert.equal(record.requestedModelVerifiedId, "gpt-4-verified");
+  assert.equal(record.resolvedModelVerified, true);
+  assert.equal(record.judgedAgentId, "TestWorker");
+  assert.equal(record.judgedAgentName, "Test Worker");
+  assert.equal(record.requestId, "req-456");
+});
+
+test("calculatePercentile computes percentiles correctly", () => {
+  const sortedArray = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
+  
+  assert.equal(calculatePercentile(sortedArray, 50), 55); // Median of even-length array
+  assert.equal(calculatePercentile(sortedArray, 0), 10); // Minimum
+  assert.equal(calculatePercentile(sortedArray, 100), 100); // Maximum
+  assert.equal(calculatePercentile(sortedArray, 25), 32.5); // Q1
+  assert.equal(calculatePercentile(sortedArray, 75), 77.5); // Q3
+  assert.equal(calculatePercentile([], 50), null); // Empty array
+});
+
+test("calculateRevisionMetrics computes revision statistics correctly", () => {
+  const records = [
+    { revisionCount: 0, isConverged: true, convergenceIterations: 1 },
+    { revisionCount: 2, isConverged: true, convergenceIterations: 3 },
+    { revisionCount: 5, isConverged: false },
+    { revisionCount: 1, isConverged: true, convergenceIterations: 2 },
+  ];
+
+  const metrics = calculateRevisionMetrics(records);
+  assert.equal(metrics.totalTasks, 4);
+  assert.equal(metrics.tasksWithRevisions, 3);
+  assert.equal(metrics.averageRevisions, 2); // (0+2+5+1)/4 = 2
+  assert.equal(metrics.convergedTasks, 3);
+  assert.equal(metrics.convergenceRate, 75); // 3/4 * 100 = 75
+  assert.equal(metrics.averageConvergenceIterations, 2); // (1+3+2)/3 = 2
+});
+
+test("calculateLatencyPercentiles computes latency percentiles correctly", () => {
+  const records = [
+    { latencyMs: 100 },
+    { latencyMs: 200 },
+    { latencyMs: 300 },
+    { latencyMs: 400 },
+    { latencyMs: 500 },
+  ];
+
+  const metrics = calculateLatencyPercentiles(records);
+  assert.equal(metrics.p50, 300);
+  assert.equal(metrics.p90, 460);
+  assert.equal(metrics.p99, 496);
+  assert.equal(metrics.min, 100);
+  assert.equal(metrics.max, 500);
+  assert.equal(metrics.average, 300);
+  assert.equal(metrics.count, 5);
+});
+
+test("calculateEvidenceCompletenessMetrics computes evidence metrics correctly", () => {
+  const records = [
+    { evidenceCompleteness: 80 },
+    { evidenceCompleteness: 90 },
+    { evidenceCompleteness: 100 },
+    { evidenceCompleteness: 70 },
+  ];
+
+  const metrics = calculateEvidenceCompletenessMetrics(records);
+  assert.equal(metrics.average, 85);
+  assert.equal(metrics.min, 70);
+  assert.equal(metrics.max, 100);
+  assert.equal(metrics.completeCount, 1);
+  assert.equal(metrics.count, 4);
+});
+
+test("calculateDefectCategoryMetrics computes defect metrics correctly", () => {
+  const records = [
+    { defectCategories: ["evidence_gap", "quality_issue"] },
+    { defectCategories: ["evidence_gap", "process_error"] },
+    { defectCategories: ["quality_issue"] },
+  ];
+
+  const metrics = calculateDefectCategoryMetrics(records);
+  assert.equal(metrics.totalDefects, 5);
+  assert.equal(metrics.categories.length, 3);
+  assert.equal(metrics.topCategory[0], "evidence_gap");
+  assert.equal(metrics.topCategory[1], 2);
+});
+
+test("calculateScopeViolationMetrics computes scope violation metrics correctly", () => {
+  const records = [
+    { scopeViolations: ["read_only_violation", "scope_expansion"], scopeAdherenceScore: 80 },
+    { scopeViolations: ["read_only_violation"], scopeAdherenceScore: 90 },
+    { scopeAdherenceScore: 100 },
+  ];
+
+  const metrics = calculateScopeViolationMetrics(records);
+  assert.equal(metrics.totalViolations, 3);
+  assert.equal(metrics.tasksWithViolations, 2);
+  assert.equal(metrics.averageAdherenceScore, 90);
+  assert.equal(metrics.adherenceScoreCount, 3);
+  assert.equal(metrics.violationTypes.length, 2);
+});
+
+test("calculateConsistencyMetrics computes consistency metrics correctly", () => {
+  const records = [
+    { consistencyScore: 85 },
+    { consistencyScore: 90 },
+    { consistencyScore: 75 },
+    { consistencyScore: 95 },
+  ];
+
+  const metrics = calculateConsistencyMetrics(records);
+  assert.equal(metrics.average, 86.25);
+  assert.equal(metrics.min, 75);
+  assert.equal(metrics.max, 95);
+  assert.equal(metrics.highConsistencyCount, 3); // 85, 90, 95 >= 80
+  assert.equal(metrics.count, 4);
+});
+
+test("verified Judge evidence can rank and summarize a model", () => {
+  const judgeHistory = [
+    {
+      verdict: "approved",
+      domain: "Code",
+      difficulty: "standard",
+      resolvedModelId: "model-a",
+      resolvedModelVendor: "vendor",
+      resolvedModelVerified: true,
+      evidenceCompleteness: 90,
+      consistencyScore: 95,
+    },
+    {
+      verdict: "rejected",
+      domain: "Code",
+      difficulty: "standard",
+      resolvedModelId: "model-b",
+      resolvedModelVendor: "vendor",
+      resolvedModelVerified: true,
+      evidenceCompleteness: 40,
+      consistencyScore: 50,
+    },
+  ];
+  const evidence = summarizeModelJudgeEvidence(judgeHistory, {
+    vendor: "vendor",
+    id: "model-a",
+    domain: "Code",
+    difficulty: "standard",
+  });
+  assert.equal(evidence.sampleCount, 1);
+  assert.equal(evidence.approvalRate, 1);
+  assert.equal(evidence.evidenceAverage, 90);
+  assert.equal(evidence.consistencyAverage, 95);
+
+  const result = adaptiveModelRecommendation({
+    judgeHistory,
+    history: [],
+    eligibleModels: [
+      { id: "model-a", vendor: "vendor", name: "Model A" },
+      { id: "model-b", vendor: "vendor", name: "Model B" },
+    ],
+    capabilities: [
+      { id: "model-a", vendor: "vendor", domain: "Code", difficulty: "standard" },
+      { id: "model-b", vendor: "vendor", domain: "Code", difficulty: "standard" },
+    ],
+    domain: "Code",
+    difficulty: "standard",
+  });
+  assert.equal(result.mode, "learned");
+  assert.equal(result.recommended.id, "model-a");
+});
+
+test("summarizeJudgeMetrics integrates all metric calculations", () => {
+  const records = [
+    { verdict: "approved", phase: "preflight", revisionCount: 1, isConverged: true, convergenceIterations: 2, latencyMs: 1000, evidenceCompleteness: 90, defectCategories: ["evidence_gap"], scopeViolations: [], scopeAdherenceScore: 95, consistencyScore: 85 },
+    { verdict: "rejected", phase: "final", revisionCount: 3, isConverged: false, latencyMs: 2000, evidenceCompleteness: 70, defectCategories: ["quality_issue"], scopeViolations: ["read_only_violation"], scopeAdherenceScore: 70, consistencyScore: 60 },
+  ];
+
+  const metrics = summarizeJudgeMetrics(records);
+  assert.ok(metrics.revisionMetrics);
+  assert.ok(metrics.latencyMetrics);
+  assert.ok(metrics.evidenceMetrics);
+  assert.ok(metrics.defectMetrics);
+  assert.ok(metrics.scopeMetrics);
+  assert.ok(metrics.consistencyMetrics);
+  
+  assert.equal(metrics.revisionMetrics.totalTasks, 2);
+  assert.equal(metrics.latencyMetrics.count, 2);
+  assert.equal(metrics.evidenceMetrics.count, 2);
+  assert.equal(metrics.defectMetrics.totalDefects, 2);
+  assert.equal(metrics.scopeMetrics.totalViolations, 1);
+  assert.equal(metrics.consistencyMetrics.count, 2);
+});
+
+test("DEFECT_CATEGORIES, SCOPE_VIOLATION_TYPES, DEFECT_SEVERITIES constants are defined", () => {
+  assert.ok(Array.isArray(DEFECT_CATEGORIES));
+  assert.ok(DEFECT_CATEGORIES.includes("scope_violation"));
+  assert.ok(DEFECT_CATEGORIES.includes("evidence_gap"));
+  
+  assert.ok(Array.isArray(SCOPE_VIOLATION_TYPES));
+  assert.ok(SCOPE_VIOLATION_TYPES.includes("read_only_violation"));
+  assert.ok(SCOPE_VIOLATION_TYPES.includes("scope_expansion"));
+  
+  assert.ok(Array.isArray(DEFECT_SEVERITIES));
+  assert.ok(DEFECT_SEVERITIES.includes("low"));
+  assert.ok(DEFECT_SEVERITIES.includes("critical"));
+});
+
 test("normalizeMarketplaceRef handles string and object marketplace references", () => {
   const { normalizeMarketplaceRef } = require("../src/marketplaceDetection");
 
@@ -6995,4 +7759,132 @@ test("checkMarketplaceRegistered detects object-form marketplace references", as
 
   const result = await checkMarketplaceRegistered(mockVscode, mockContext, MARKETPLACE_REGISTERED_KEY);
   assert.equal(result, true);
+});
+
+test("migrateJudgeVerdictsFromRoutingHistory extracts judge verdicts from routing history", () => {
+  const routingHistory = [
+    {
+      timestamp: "2026-12-15T10:00:00.000Z",
+      domain: "Code",
+      difficulty: "standard",
+      agentId: "AroJudge",
+      workerName: "AroJudge",
+      judgeVerdict: "APPROVED",
+      outcome: "approved",
+      requestedModelVerifiedId: "model-a",
+      resolvedModelVerified: true,
+    },
+    {
+      timestamp: "2026-12-15T11:00:00.000Z",
+      domain: "Code",
+      difficulty: "complex",
+      agentId: "AroJudge",
+      workerName: "AroJudge",
+      judgeVerdict: "REJECTED",
+      outcome: "rejected",
+      requestedModelVerifiedId: "model-b",
+      resolvedModelVerified: false,
+    },
+    {
+      timestamp: "2026-12-15T12:00:00.000Z",
+      domain: "Code",
+      difficulty: "standard",
+      agentId: "AroJudge",
+      workerName: "AroJudge",
+      outcome: "approved",
+    },
+  ];
+
+  const judgeVerdicts = migrateJudgeVerdictsFromRoutingHistory(routingHistory);
+  assert.equal(judgeVerdicts.length, 2);
+  assert.equal(judgeVerdicts[0].verdict, "approved");
+  assert.equal(judgeVerdicts[0].domain, "Code");
+  assert.equal(judgeVerdicts[0].difficulty, "standard");
+  assert.equal(judgeVerdicts[0].reviewPhase, "final");
+  assert.equal(judgeVerdicts[0].resolvedModelId, "model-a");
+  assert.equal(judgeVerdicts[0].resolvedModelVerified, true);
+  assert.equal(judgeVerdicts[1].verdict, "rejected");
+  assert.equal(judgeVerdicts[1].resolvedModelVerified, false);
+});
+
+test("migrateJudgeVerdictsFromRoutingHistory handles invalid judge verdicts", () => {
+  const routingHistory = [
+    {
+      timestamp: "2026-12-15T10:00:00.000Z",
+      domain: "Code",
+      difficulty: "standard",
+      agentId: "AroJudge",
+      workerName: "AroJudge",
+      judgeVerdict: "INVALID",
+      outcome: "approved",
+    },
+    {
+      timestamp: "2026-12-15T11:00:00.000Z",
+      domain: "Code",
+      difficulty: "standard",
+      agentId: "AroJudge",
+      workerName: "AroJudge",
+      judgeVerdict: "",
+      outcome: "approved",
+    },
+    {
+      timestamp: "2026-12-15T12:00:00.000Z",
+      domain: "Code",
+      difficulty: "standard",
+      agentId: "AroJudge",
+      workerName: "AroJudge",
+      outcome: "approved",
+    },
+  ];
+
+  const judgeVerdicts = migrateJudgeVerdictsFromRoutingHistory(routingHistory);
+  assert.equal(judgeVerdicts.length, 0);
+});
+
+test("migrateJudgeVerdictsFromRoutingHistory handles case-insensitive verdicts", () => {
+  const routingHistory = [
+    {
+      timestamp: "2026-12-15T10:00:00.000Z",
+      domain: "Code",
+      difficulty: "standard",
+      agentId: "AroJudge",
+      workerName: "AroJudge",
+      judgeVerdict: "approved",
+      outcome: "approved",
+    },
+    {
+      timestamp: "2026-12-15T11:00:00.000Z",
+      domain: "Code",
+      difficulty: "standard",
+      agentId: "AroJudge",
+      workerName: "AroJudge",
+      judgeVerdict: "NEEDS_REVISION",
+      outcome: "needs_revision",
+    },
+    {
+      timestamp: "2026-12-15T12:00:00.000Z",
+      domain: "Code",
+      difficulty: "standard",
+      agentId: "AroJudge",
+      workerName: "AroJudge",
+      judgeVerdict: "Rejected",
+      outcome: "rejected",
+    },
+    {
+      timestamp: "2026-12-15T13:00:00.000Z",
+      domain: "Code",
+      difficulty: "standard",
+      agentId: "AroJudge",
+      workerName: "AroJudge",
+      judgeVerdict: "NEEDS_INPUT",
+      outcome: "needs_input",
+    },
+  ];
+
+  const judgeVerdicts = migrateJudgeVerdictsFromRoutingHistory(routingHistory);
+  assert.equal(judgeVerdicts.length, 4);
+  assert.equal(judgeVerdicts[0].verdict, "approved");
+  assert.equal(judgeVerdicts[1].verdict, "needs_revision");
+  assert.equal(judgeVerdicts[2].verdict, "rejected");
+  assert.equal(judgeVerdicts[3].verdict, "needs_input");
 });

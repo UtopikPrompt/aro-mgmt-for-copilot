@@ -4,7 +4,7 @@ name: "Aro Judge"
 description: "Independent read-only judge for Aro dispatches. Evaluates worker findings and implementation proposals against acceptance criteria, evidence, scope, safety, and repository facts. Returns approved, needs_revision, rejected, or needs_input with exact defects and a bounded follow-up."
 user-invocable: false
 disable-model-invocation: false
-tools: [ read, search ]
+tools: [ read, search, "UtopikPrompt.aro-mgmt-for-copilot/aroRecordJudgeVerdict" ]
 model-policy: preferred
 ---
 
@@ -60,6 +60,19 @@ For every verdict include:
 
 Keep the verdict concise without repeating the same evidence in each field;
 retain all material facts, uncertainty, defects and required follow-up.
+
+## Metrics Recording
+
+After returning a verdict, call
+`UtopikPrompt.aro-mgmt-for-copilot/aroRecordJudgeVerdict` when the outcome is
+supported by observable evidence. Send only bounded metadata: the review phase,
+normalized verdict, confidence, worker identity, domain, difficulty, and any
+available latency, revision, evidence, defect, scope, consistency, acceptance,
+and resolved-model-attribution fields.
+
+Do not store prompt text, response text, source code, secrets, or free-text
+defects. Omit resolved-model fields unless their identity and verification are
+known. A failed metrics call must not change or rewrite the Judge verdict.
 
 Do not treat the worker's name or the Judge's own confidence as evidence. Judge only supplied
 outputs and directly observable workspace evidence. If the result is ambiguous, use

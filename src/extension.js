@@ -45,8 +45,19 @@ const {
   defaultModelCapabilities,
   ROUTING_HISTORY_KEY,
   USER_FEEDBACK_KEY,
+  JUDGE_VERDICTS_KEY,
+  JUDGE_VERDICTS_GLOBAL_KEY,
+  DEFECT_CATEGORIES,
+  SCOPE_VIOLATION_TYPES,
+  DEFECT_SEVERITIES,
   normalizeUserFeedbackHistory,
   normalizeUserFeedbackRecord,
+  normalizeJudgeVerdictHistory,
+  normalizeJudgeVerdictRecord,
+  migrateJudgeVerdictsFromRoutingHistory,
+  summarizeJudgeVerdicts,
+  summarizeJudgeMetrics,
+  summarizeModelJudgeEvidence,
   normalizeModelPreferences,
   updateModelPreference,
   isModelDownranked,
@@ -205,6 +216,7 @@ async function activate(context) {
   let modelCapabilityResearcherSettingsState = null;
   let routingHealthState = null;
   let routingInsightsState = null;
+  let judgeMetricsState = null;
   const managementExtension = vscode.extensions.getExtension(MANAGEMENT_EXTENSION_ID);
 
   const stateMigrationStartedAt = startTiming("Extension state migration");
@@ -1106,7 +1118,18 @@ async function activate(context) {
         return createLanguageModelToolResult({ recorded: true, total: next.length });
       },
     });
-    return vscode.Disposable ? vscode.Disposable.from(routingTool, feedbackTool) : {
+    const judgeVerdictTool = vscode.lm.registerTool("aroRecordJudgeVerdict", {
+      async invoke({ input }) {
+        const record = normalizeJudgeVerdictRecord({ ...input });
+        if (!record) throw new Error("Invalid judge verdict");
+        const current = context.workspaceState.get(JUDGE_VERDICTS_KEY, []);
+        const next = [...current, record].slice(-100);
+        await context.workspaceState.update(JUDGE_VERDICTS_KEY, next);
+        judgeMetricsState?.refresh?.();
+        return createLanguageModelToolResult({ recorded: true, total: next.length });
+      },
+    });
+    return vscode.Disposable ? vscode.Disposable.from(routingTool, feedbackTool, judgeVerdictTool) : {
       dispose() {
         routingTool.dispose?.();
         feedbackTool.dispose?.();
@@ -3106,6 +3129,173 @@ async function activate(context) {
     render();
   }
 
+  async function openJudgeMetrics() {
+    if (judgeMetricsState?.panel) {
+      judgeMetricsState.panel.reveal(vscode.ViewColumn.Active);
+      judgeMetricsState.refresh?.();
+      return;
+    }
+    const panel = vscode.window.createWebviewPanel(
+      "aro-mgmt.judgeMetrics",
+      "Judge Metrics",
+      vscode.ViewColumn.Active,
+      { enableScripts: true, retainContextWhenHidden: true },
+    );
+    judgeMetricsState = { panel, refresh: render };
+    panel.onDidDispose(() => {
+      if (judgeMetricsState?.panel === panel) judgeMetricsState = null;
+    });
+
+    function render() {
+      const verdicts = getCombinedJudgeVerdicts();
+      const summary = summarizeJudgeVerdicts(verdicts);
+      const metrics = summarizeJudgeMetrics(verdicts);
+      const allVerdicts = [...verdicts].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+
+      function escapeHtml(text) {
+        if (text == null) return "";
+        return String(text)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#039;");
+      }
+
+      function getModelDisplay(record) {
+        if (record.requestedModelVerifiedId) {
+          return escapeHtml(record.requestedModelVerifiedId);
+        } else if (record.resolvedModelId) {
+          return escapeHtml(record.resolvedModelId) + (record.resolvedModelVerified ? "" : " (Unverified)");
+        } else if (record.requestedModelId) {
+          return escapeHtml(record.requestedModelId) + " (Unknown)";
+        }
+        return "Unknown/Unverified";
+      }
+
+      function getWorkerDisplay(record) {
+        const judgedAgentName = record.judgedAgentName || record.workerName;
+        const judgedAgentId = record.judgedAgentId || record.agentId;
+        if (judgedAgentName && judgedAgentId && judgedAgentName !== "AroJudge") {
+          return escapeHtml(judgedAgentName) + `<br><small>` + escapeHtml(judgedAgentId) + `</small>`;
+        } else if (judgedAgentName) {
+          return escapeHtml(judgedAgentName);
+        } else if (judgedAgentId) {
+          return escapeHtml(judgedAgentId);
+        }
+        return "Unknown";
+      }
+
+      const verdictRows = allVerdicts.length === 0
+        ? `<tr><td colspan="7" class="muted">No Judge verdicts recorded yet. Run a worker review through AroJudge to populate this view.</td></tr>`
+        : allVerdicts.map((record) => {
+          const worker = getWorkerDisplay(record);
+          const model = getModelDisplay(record);
+          const domain = escapeHtml(record.domain || "Unknown");
+          const difficulty = escapeHtml(record.difficulty || "standard");
+          const request = escapeHtml(record.requestId || "—");
+          const verdict = escapeHtml(record.verdict);
+          const timestamp = record.timestamp ? new Date(record.timestamp).toLocaleString() : "—";
+          return `<tr><td>${timestamp}</td><td>${verdict}</td><td>${worker}</td><td>${model}</td><td>${domain}</td><td>${difficulty}</td><td>${request}</td></tr>`;
+        }).join("");
+
+      panel.webview.html = `<!doctype html>
+        <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+        <style>
+          body { margin: 0; padding: 18px; color: var(--vscode-foreground); background: var(--vscode-editor-background); font: 13px/1.55 var(--vscode-font-family); }
+          h1 { margin: 0 0 14px; font-size: 18px; }
+          h2 { margin: 18px 0 8px; font-size: 14px; border-bottom: 1px solid var(--vscode-panel-border); padding-bottom: 4px; }
+          .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+          .metric { border: 1px solid var(--vscode-panel-border); border-radius: 6px; padding: 10px; background: var(--vscode-editorWidget-background); }
+          .metric span { display: block; font-size: 11px; color: var(--vscode-descriptionForeground); margin-bottom: 4px; }
+          .metric strong { display: block; font-size: 22px; }
+          .notice { border: 1px solid var(--vscode-panel-border); border-radius: 6px; padding: 10px; background: var(--vscode-editorWidget-background); color: var(--vscode-descriptionForeground); }
+          table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+          th, td { padding: 8px 6px; border-bottom: 1px solid var(--vscode-panel-border); text-align: left; vertical-align: top; }
+          th { background: var(--vscode-tab-activeBackground); font-weight: 600; }
+          tr:hover { background: var(--vscode-list-hoverBackground); }
+          .muted { color: var(--vscode-descriptionForeground); }
+          .defects { font-family: monospace; font-size: 11px; }
+          .actions { display: flex; gap: 8px; margin-top: 16px; }
+          button { border: 0; border-radius: 4px; padding: 8px 14px; cursor: pointer; background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
+          button:hover { background: var(--vscode-button-hoverBackground); }
+        </style></head><body>
+          <h1>Judge Metrics</h1>
+          <div class="notice">${allVerdicts.length} verdict record${allVerdicts.length === 1 ? "" : "s"} stored.</div>
+          <h2>Verdict Distribution</h2>
+          <div class="grid">
+            <div class="metric"><span>Total</span><strong>${allVerdicts.length}</strong></div>
+            <div class="metric"><span>Approved</span><strong>${summary.approved}</strong></div>
+            <div class="metric"><span>Needs revision</span><strong>${summary.needs_revision}</strong></div>
+            <div class="metric"><span>Rejected</span><strong>${summary.rejected}</strong></div>
+            <div class="metric"><span>Needs input</span><strong>${summary.needs_input}</strong></div>
+          </div>
+          <h2>Revision Convergence</h2>
+          <div class="grid">
+            <div class="metric"><span>Total Tasks</span><strong>${allVerdicts.length}</strong></div>
+            <div class="metric"><span>Tasks with Revisions</span><strong>${metrics.revisionMetrics.tasksWithRevisions == null ? "—" : `${metrics.revisionMetrics.tasksWithRevisions}`}</strong></div>
+            <div class="metric"><span>Converged Tasks</span><strong>${metrics.revisionMetrics.convergedTasks == null ? "—" : `${metrics.revisionMetrics.convergedTasks}`}</strong></div>
+          </div>
+          <h2>Latency Percentiles</h2>
+          <div class="grid">
+            <div class="metric"><span>P50 Latency</span><strong>${metrics.latencyMetrics.p50 == null ? "—" : `${(metrics.latencyMetrics.p50 / 1000).toFixed(1)}s`}</strong></div>
+            <div class="metric"><span>P90 Latency</span><strong>${metrics.latencyMetrics.p90 == null ? "—" : `${Math.round(metrics.latencyMetrics.p90 / 1000)}s`}</strong></div>
+            <div class="metric"><span>P99 Latency</span><strong>${metrics.latencyMetrics.p99 == null ? "—" : `${Math.round(metrics.latencyMetrics.p99 / 1000)}s`}</strong></div>
+          </div>
+          <h2>Evidence Completeness</h2>
+          <div class="grid">
+            <div class="metric"><span>Avg Completeness</span><strong>${metrics.evidenceMetrics.average == null ? "—" : `${metrics.evidenceMetrics.average.toFixed(2)}%`}</strong></div>
+          </div>
+          <h2>Defect Categories</h2>
+          <div class="grid">
+            <div class="metric"><span>Total Defects</span><strong>${metrics.defectMetrics.totalDefects == null ? "—" : `${metrics.defectMetrics.totalDefects}`}</strong></div>
+          </div>
+          ${metrics.defectMetrics.categories && metrics.defectMetrics.categories.length > 0
+            ? `<table><thead><tr><th>Category</th><th>Count</th></tr></thead><tbody>${metrics.defectMetrics.categories.map(([category, count]) => `<tr><td>${escapeHtml(category)}</td><td>${count}</td></tr>`).join("")}</tbody></table>`
+            : ""}
+          <h2>Scope Violations</h2>
+          <div class="grid">
+            <div class="metric"><span>Total Violations</span><strong>${metrics.scopeMetrics.totalViolations == null ? "—" : `${metrics.scopeMetrics.totalViolations}`}</strong></div>
+          </div>
+          ${metrics.scopeMetrics.violationTypes && metrics.scopeMetrics.violationTypes.length > 0
+            ? `<table><thead><tr><th>Violation Type</th><th>Count</th></tr></thead><tbody>${metrics.scopeMetrics.violationTypes.map(([violation, count]) => `<tr><td>${escapeHtml(violation)}</td><td>${count}</td></tr>`).join("")}</tbody></table>`
+            : ""}
+          <h2>Consistency</h2>
+          <div class="grid">
+            <div class="metric"><span>Avg Consistency Score</span><strong>${metrics.consistencyMetrics.average == null ? "—" : `${metrics.consistencyMetrics.average.toFixed(2)}%`}</strong></div>
+          </div>
+          <h2>Recent Verdicts</h2>
+          <table>
+            <thead><tr><th>Timestamp</th><th>Verdict</th><th>Worker/Agent</th><th>Model</th><th>Domain</th><th>Difficulty</th><th>Request</th></tr></thead>
+            <tbody>${verdictRows}</tbody>
+          </table>
+          <div class="actions">
+            <button type="button" onclick="refresh()">Refresh</button>
+            <button type="button" id="reset" onclick="clearAll()">Reset</button>
+          </div>
+          <script>
+            const vscode = acquireVsCodeApi();
+            function refresh() { vscode.postMessage({ command: "refresh" }); }
+            function clearAll() { vscode.postMessage({ command: "clearAll" }); }
+          </script>
+        </body></html>`;
+    }
+
+    panel.webview.onDidReceiveMessage((message) => {
+      if (message.command === "refresh" || message.type === "refresh") {
+        render();
+      } else if (message.command === "clearAll" || message.type === "resetJudgeMetrics") {
+        void vscode.window.showInformationMessage("Clearing all Judge verdicts...");
+        void context.workspaceState.update(JUDGE_VERDICTS_KEY, []);
+        void context.globalState.update(JUDGE_VERDICTS_GLOBAL_KEY, []);
+        judgeMetricsState = null;
+        render();
+      }
+    });
+
+    render();
+  }
+
   async function openModelSettings(selection) {
     const requestedSection = ["matrix", "capabilities"].includes(selection?.section)
       ? selection.section
@@ -5080,6 +5270,7 @@ async function activate(context) {
       const operations = sectionNode("Operations", "tools", [
         commandNode("Health", "pulse", "aro-mgmt.openRoutingHealth", "Open Health"),
         commandNode("Routing Insights", "graph", "aro-mgmt.openRoutingInsights", "Open Routing Insights"),
+        commandNode("Judge Metrics", "graph", "aro-mgmt.openJudgeMetrics", "Open Judge Metrics"),
       ]);
       if (initialTreeFillStartedAt !== null) {
         endTiming("Initial agent tree getChildren fill", initialTreeFillStartedAt);
@@ -5087,6 +5278,32 @@ async function activate(context) {
       return [agentInventory, marketplace, modelPolicy, operations];
     },
   };
+
+  function getCombinedJudgeVerdicts() {
+    const workspaceVerdicts = normalizeJudgeVerdictHistory(
+      context.workspaceState.get(JUDGE_VERDICTS_KEY, []),
+    );
+    const globalVerdicts = normalizeJudgeVerdictHistory(
+      context.globalState.get(JUDGE_VERDICTS_GLOBAL_KEY, []),
+    );
+    const seen = new Set();
+    return [...workspaceVerdicts, ...globalVerdicts]
+      .filter((record) => {
+        const identity = record.requestId
+          ? `request:${record.requestId}`
+          : `${record.agentId || record.workerName}:${record.timestamp}`;
+        return seen.has(identity) ? false : (seen.add(identity), true);
+      })
+      .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+  }
+
+  function escapeHtml(value) {
+    return String(value)
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;");
+  }
 
   const registrationStartedAt = startTiming("Tree provider and command registration");
   const agentTreeView = vscode.window.createTreeView("aro-mgmt.agentManagement", {
@@ -5293,6 +5510,7 @@ async function activate(context) {
     }),
     vscode.commands.registerCommand("aro-mgmt.openRoutingHealth", openRoutingHealth),
     vscode.commands.registerCommand("aro-mgmt.openRoutingInsights", openRoutingInsights),
+    vscode.commands.registerCommand("aro-mgmt.openJudgeMetrics", openJudgeMetrics),
     vscode.commands.registerCommand("aro-mgmt.openModelLearning", openRoutingInsights),
     vscode.commands.registerCommand("aro-mgmt.installAroAgents", () => installAroAgents(vscode)),
     vscode.commands.registerCommand("aro-mgmt.installAroSkills", () => installAroSkills(vscode)),

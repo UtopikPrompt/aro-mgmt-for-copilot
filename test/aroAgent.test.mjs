@@ -21,6 +21,28 @@ test("Aro leaves its Chat model to the current VS Code selection", () => {
   assert.doesNotMatch(frontmatter, /^model(?:-policy)?:/m);
 });
 
+test("Aro and AroJudge can record bounded Judge metrics", () => {
+  assert.match(frontmatter, /aroRecordJudgeVerdict/);
+  assert.match(judgeAgent, /tools:\s*\[[^\]]*aroRecordJudgeVerdict/);
+  assert.match(judgeAgent, /Do not store prompt text, response text, source code, secrets, or free-text\s+defects/);
+});
+
+test("Aro requires dispatched workers to verify and follow project precedent", () => {
+  const aro = aroAgent.replace(/\s+/g, " ");
+  assert.match(
+    aro,
+    /Before implementation or mutation, require the assigned worker to check whether the project already implements a similar capability or pattern/,
+  );
+  assert.match(
+    aro,
+    /reuse or extend the repository-native implementation where appropriate/,
+  );
+  assert.match(
+    aro,
+    /Aro must state the required prior-art scope and ask the worker to report the matching files/,
+  );
+});
+
 test("AroJudge grounds rejections in evidence and Aro explains them to the user", () => {
   assert.match(
     judgeAgent,
@@ -171,6 +193,10 @@ test("Aro enforces tool-agent alignment before dispatching", () => {
   assert.match(aroAgent, /No exposed agent has verified coverage for the required tool/);
   assert.match(normalizedAroAgent, /do not dispatch to an agent missing a required tool/i);
   assert.match(normalizedAroAgent, /When a required tool or family is runtime-deferred, verify it against the candidate's exact declaration or the runtime's explicit exposure information/);
+  assert.match(normalizedAroAgent, /A catalog lookup that returns no matching entry is a metadata gap, not proof that the runtime-exposed agent or its tools do not exist/);
+  assert.match(normalizedAroAgent, /stop that tool-dependent dispatch and report that coverage cannot be verified/);
+  assert.match(normalizedAroAgent, /Continue with tool-free subtasks and a disclosed direct reply from already verified context/);
+  assert.match(normalizedAroAgent, /Do not reinterpret an empty exact catalog result for an otherwise exposed candidate as verified tool coverage or as proof of a tool-free agent/);
   assert.match(normalizedAroAgent, /split only when every subtask can be assigned to an exposed agent with complete verified tool coverage/);
 });
 
@@ -181,6 +207,8 @@ test("Aro handles worker reroute requests for missing tools", () => {
   assert.match(normalizedAroAgent, /return a concise structured reroute request to Aro in the format: `REROUTE: missing tool=\[tool-name\], partial evidence=\[evidence-summary\]`/);
   assert.match(normalizedAroAgent, /Aro must then attempt to reroute the subtask to another currently exposed agent with verified coverage for the missing tool/);
   assert.match(normalizedAroAgent, /Only after those safe partial routes are exhausted may Aro report a genuine missing\/unverifiable tool blocker to the user/);
+  assert.match(normalizedAroAgent, /When a catalog entry is empty or tool metadata is `null`, the reroute request must still include the concrete partial evidence/);
+  assert.match(normalizedAroAgent, /A response containing only a catalog or tool-coverage disclaimer is incomplete/);
 });
 
 test("Aro exhausts safe partial routes before reporting a blocker", () => {
@@ -192,6 +220,8 @@ test("Aro exhausts safe partial routes before reporting a blocker", () => {
   assert.match(normalizedAroAgent, /Stop only when no safe accessible source can produce any useful progress/);
   assert.match(normalizedAroAgent, /smallest independently useful subtasks whose tools can be verified/);
   assert.match(normalizedAroAgent, /Never end with only "could not" or "no files were changed"/);
+  assert.match(normalizedAroAgent, /Never terminate at the catalog miss alone/);
+  assert.match(normalizedAroAgent, /Ask for the smallest missing source or action only after that partial work is complete/);
 });
 
 test("Aro gates project assessments on evidence specialists and AroJudge", () => {
