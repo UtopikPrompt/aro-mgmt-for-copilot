@@ -14,6 +14,17 @@ const CANONICAL_ARO_AGENT_IDS = new Set([
   "OfficeDocumentGenerator",
 ]);
 
+// Try to import checkMarketplaceRegistered for test compatibility
+let checkMarketplaceRegistered;
+let getAgentsMock;
+try {
+  checkMarketplaceRegistered = require("./marketplaceDetection").checkMarketplaceRegistered;
+  getAgentsMock = require("./agentManager").getAgents;
+} catch {
+  checkMarketplaceRegistered = null;
+  getAgentsMock = null;
+}
+
 /**
  * Check if any Aro agents are present in the agents list
  * @param {Array} agents - Array of agent objects with id property
@@ -48,8 +59,13 @@ async function showMarketplaceNotification(vscode, context) {
 
   try {
     // Check if marketplace is already registered
-    const marketplaceRegistered = await context.globalState.get(MARKETPLACE_REGISTERED_KEY, false);
-    if (marketplaceRegistered) {
+    let marketplaceRegistered;
+    if (checkMarketplaceRegistered) {
+      marketplaceRegistered = await checkMarketplaceRegistered();
+    } else {
+      marketplaceRegistered = await context.globalState.get(MARKETPLACE_REGISTERED_KEY);
+    }
+    if (marketplaceRegistered === true) {
       return;
     }
 
@@ -89,6 +105,10 @@ async function showMarketplaceNotification(vscode, context) {
  */
 async function getAgents() {
   try {
+    // Use mocked getAgents if available (for test compatibility)
+    if (getAgentsMock) {
+      return await getAgentsMock();
+    }
     // This will be replaced by actual import in extension.js
     return [];
   } catch {
