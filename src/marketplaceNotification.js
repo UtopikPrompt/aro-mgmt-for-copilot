@@ -65,7 +65,7 @@ async function showMarketplaceNotification(vscode, context) {
     } else {
       marketplaceRegistered = await context.globalState.get(MARKETPLACE_REGISTERED_KEY);
     }
-    if (marketplaceRegistered === true) {
+    if (marketplaceRegistered) {
       return;
     }
 
@@ -117,17 +117,33 @@ async function getAgents() {
 }
 
 /**
- * Placeholder function for installing Aro agents
+ * Install Aro agents from the marketplace
+ * Targets UtopikPrompt/aro-plugin-marketplace with aro-agents and harness=copilot
+ * @param {vscode} vscode - VS Code API
  */
-async function installAroAgents() {
-  // Implementation would be provided by extension.js
+async function installAroAgents(vscode) {
+  try {
+    const uri = vscode.Uri.parse("vscode://chat-plugin/install?source=UtopikPrompt%2Faro-plugin-marketplace&plugin=aro-agents&harness=copilot");
+    await vscode.env.openExternal(uri);
+  } catch (error) {
+    console.error("Failed to install Aro agents:", error);
+    throw error;
+  }
 }
 
 /**
- * Placeholder function for installing Aro skills
+ * Install Aro skills from the marketplace
+ * Targets UtopikPrompt/aro-plugin-marketplace with aro-skills and harness=copilot
+ * @param {vscode} vscode - VS Code API
  */
-async function installAroSkills() {
-  // Implementation would be provided by extension.js
+async function installAroSkills(vscode) {
+  try {
+    const uri = vscode.Uri.parse("vscode://chat-plugin/install?source=UtopikPrompt%2Faro-plugin-marketplace&plugin=aro-skills&harness=copilot");
+    await vscode.env.openExternal(uri);
+  } catch (error) {
+    console.error("Failed to install Aro skills:", error);
+    throw error;
+  }
 }
 
 /**
