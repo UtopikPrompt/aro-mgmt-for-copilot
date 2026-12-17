@@ -4,16 +4,15 @@ on:
   release:
     types: [published]
 
-permissions:
-  contents: read
-  id-token: write
-
 concurrency:
   group: publish-management-extension
   cancel-in-progress: false
 
 jobs:
   publish:
+    permissions:
+      contents: read
+      id-token: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -36,7 +35,7 @@ jobs:
       - name: Publish to VS Code Marketplace
         run: |
           if [[ "${{ github.event.release.prerelease }}" == "true" ]]; then
-            npx --yes @vscode/vsce publish --pre-release --oidc
+            npx @vscode/vsce publish --pre-release --oidc
           else
-            npx --yes @vscode/vsce publish --oidc
+            npx @vscode/vsce publish --oidc
           fi
