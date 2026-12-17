@@ -94,6 +94,7 @@ const AVAILABILITY_FAILURE_TYPES = ["model_unavailable", "provider_unavailable"]
 const inProcessAvailabilityProbeClaims = new Set();
 const JUDGE_VERDICTS_KEY = "aro-mgmt.judgeVerdicts.v1";
 const JUDGE_VERDICTS_GLOBAL_KEY = "aro-mgmt.judgeVerdicts.global.v1";
+const JUDGE_CONTEXT_KEY = "aro-mgmt.judgeContext.v1";
 const DEFECT_CATEGORIES = [
   "evidence_gap",
   "quality_issue",
@@ -1571,7 +1572,7 @@ function normalizeUserFeedbackHistory(value) {
     .slice(-100);
 }
 
-function normalizeJudgeVerdictRecord(record) {
+function normalizeJudgeVerdictRecord(record, contextRecord) {
   if (!record || typeof record !== "object") return null;
   
   // Validate required fields
@@ -1583,40 +1584,77 @@ function normalizeJudgeVerdictRecord(record) {
   
   const agentId = typeof record.agentId === "string" && record.agentId.trim() ? record.agentId.trim() : "";
   const workerName = typeof record.workerName === "string" && record.workerName.trim() ? record.workerName.trim() : "";
-  const domain = typeof record.domain === "string" && record.domain.trim() ? record.domain.trim() : "Unknown";
-  const difficulty = ["easy", "standard", "complex"].includes(record.difficulty) ? record.difficulty : "standard";
+  const domain = contextRecord?.domain || (typeof record.domain === "string" && record.domain.trim() ? record.domain.trim() : "Unknown");
+  const difficulty = contextRecord?.difficulty || (["easy", "standard", "complex"].includes(record.difficulty) ? record.difficulty : "standard");
   const confidence = JUDGE_CONFIDENCE_LEVELS.includes(record.confidence) ? record.confidence : undefined;
   
   // Validate numeric fields
   const timestamp = typeof record.timestamp === "string" ? record.timestamp : new Date().toISOString();
   const requestId = typeof record.requestId === "string" && record.requestId.trim() ? record.requestId.trim() : undefined;
-  const resolvedModelId = typeof record.resolvedModelId === "string" && record.resolvedModelId.trim()
+  
+  // Validate resolved model fields - AroJudge is a judge/agent creator, never a resolved model
+  // Reject resolvedModelId if it equals any agent ID including AroJudge
+  // Use context if available and record doesn't have explicit values
+  let resolvedModelId = typeof record.resolvedModelId === "string" && record.resolvedModelId.trim()
     ? record.resolvedModelId.trim()
-    : undefined;
+    : contextRecord?.resolvedModelId;
+  
+  // Reject resolvedModelId if it equals AroJudge, any other agent ID, or "unknown"
+  // Agent IDs and "unknown" should never appear in model fields
+  if (resolvedModelId === "AroJudge" || resolvedModelId === "unknown" || resolvedModelId === record.agentId || resolvedModelId === record.judgeId) {
+    resolvedModelId = undefined;
+  }
+  
   const resolvedModelVendor = typeof record.resolvedModelVendor === "string" && record.resolvedModelVendor.trim()
     ? record.resolvedModelVendor.trim()
-    : undefined;
-  const resolvedModelVerified = record.resolvedModelVerified === true;
+    : contextRecord?.resolvedModelVendor;
+  const resolvedModelVerified = record.resolvedModelVerified === true || contextRecord?.resolvedModelVerified === true;
   
   // Validate model request fields
-  const requestedModelId = typeof record.requestedModelId === "string" && record.requestedModelId.trim()
+  // Never place judge in model fields - reject if any model field equals AroJudge or judge/agent IDs
+  // Use context if available and record doesn't have explicit values
+  let requestedModelId = typeof record.requestedModelId === "string" && record.requestedModelId.trim()
     ? record.requestedModelId.trim()
-    : undefined;
-  const requestedModelVerifiedId = typeof record.requestedModelVerifiedId === "string" && record.requestedModelVerifiedId.trim()
+    : contextRecord?.requestedModelId;
+  let requestedModelVerifiedId = typeof record.requestedModelVerifiedId === "string" && record.requestedModelVerifiedId.trim()
     ? record.requestedModelVerifiedId.trim()
-    : undefined;
+    : contextRecord?.requestedModelVerifiedId;
   
-  // Validate judged worker fields
-  const judgedAgentId = typeof record.judgedAgentId === "string" && record.judgedAgentId.trim()
+  // Reject model fields if they equal AroJudge, any judge/agent ID, or "unknown"
+  if (requestedModelId === "AroJudge" || requestedModelId === "unknown" || requestedModelId === record.judgeId || requestedModelId === record.agentId) {
+    requestedModelId = undefined;
+  }
+  if (requestedModelVerifiedId === "AroJudge" || requestedModelVerifiedId === "unknown" || requestedModelVerifiedId === record.judgeId || requestedModelVerifiedId === record.agentId) {
+    requestedModelVerifiedId = undefined;
+  }
+  
+  // Validate judge fields (who performed the judging)
+  // Default to AroJudge if not specified, use context if available
+  const judgeId = typeof record.judgeId === "string" && record.judgeId.trim()
+    ? record.judgeId.trim()
+    : contextRecord?.judgeId || "AroJudge";
+  const judgeName = typeof record.judgeName === "string" && record.judgeName.trim()
+    ? record.judgeName.trim()
+    : contextRecord?.judgeName || "AroJudge";
+
+  // Validate judged worker fields (who was being judged)
+  // Never use record.agentId/workerName as fallback unless explicitly identified as judgedAgent
+  // Only use context enrichment when requestId matches
+  // Reject AroJudge, "unknown", or any judge ID/name in judged fields
+  let judgedAgentId = typeof record.judgedAgentId === "string" && record.judgedAgentId.trim()
     ? record.judgedAgentId.trim()
-    : typeof record.agentId === "string" && record.agentId.trim()
-      ? record.agentId.trim()
-      : undefined;
-  const judgedAgentName = typeof record.judgedAgentName === "string" && record.judgedAgentName.trim()
+    : (contextRecord?.requestId === record.requestId ? contextRecord?.judgedAgentId : undefined);
+  let judgedAgentName = typeof record.judgedAgentName === "string" && record.judgedAgentName.trim()
     ? record.judgedAgentName.trim()
-    : typeof record.workerName === "string" && record.workerName.trim()
-      ? record.workerName.trim()
-      : undefined;
+    : (contextRecord?.requestId === record.requestId ? contextRecord?.judgedAgentName : undefined);
+  
+  // Reject AroJudge, "unknown", or any judge ID/name in judged fields
+  if (judgedAgentId === "AroJudge" || judgedAgentId === "unknown" || judgedAgentId === judgeId || judgedAgentId === judgeName) {
+    judgedAgentId = undefined;
+  }
+  if (judgedAgentName === "AroJudge" || judgedAgentName === "unknown" || judgedAgentName === judgeId || judgedAgentName === judgeName) {
+    judgedAgentName = undefined;
+  }
   
   // Validate latencyMs (must be positive integer)
   const latencyMs = typeof record.latencyMs === "number" && record.latencyMs >= 0 && Number.isFinite(record.latencyMs) 
@@ -1665,6 +1703,8 @@ function normalizeJudgeVerdictRecord(record) {
     requestId,
     agentId,
     workerName,
+    judgeId,
+    judgeName,
     resolvedModelId,
     resolvedModelVendor,
     resolvedModelVerified,
@@ -1696,6 +1736,85 @@ function normalizeJudgeVerdictHistory(value) {
     .slice(-100);
 }
 
+function normalizeJudgeContextRecord(record) {
+  if (!record || typeof record !== "object") return null;
+  
+  const requestId = typeof record.requestId === "string" && record.requestId.trim() 
+    ? record.requestId.trim() 
+    : undefined;
+  
+  if (!requestId) return null;
+  
+  const timestamp = typeof record.timestamp === "string" 
+    ? record.timestamp 
+    : new Date().toISOString();
+  
+  let resolvedModelId = typeof record.resolvedModelId === "string" && record.resolvedModelId.trim()
+    ? record.resolvedModelId.trim()
+    : undefined;
+  
+  let resolvedModelVendor = typeof record.resolvedModelVendor === "string" && record.resolvedModelVendor.trim()
+    ? record.resolvedModelVendor.trim()
+    : undefined;
+  
+  let resolvedModelVerified = record.resolvedModelVerified === true;
+  
+  let requestedModelId = typeof record.requestedModelId === "string" && record.requestedModelId.trim()
+    ? record.requestedModelId.trim()
+    : undefined;
+    
+  let requestedModelVerifiedId = typeof record.requestedModelVerifiedId === "string" && record.requestedModelVerifiedId.trim()
+    ? record.requestedModelVerifiedId.trim()
+    : undefined;
+  
+  const judgedAgentId = typeof record.judgedAgentId === "string" && record.judgedAgentId.trim()
+    ? record.judgedAgentId.trim()
+    : undefined;
+    
+  const judgedAgentName = typeof record.judgedAgentName === "string" && record.judgedAgentName.trim()
+    ? record.judgedAgentName.trim()
+    : undefined;
+  
+  const judgeId = typeof record.judgeId === "string" && record.judgeId.trim()
+    ? record.judgeId.trim()
+    : undefined;
+    
+  const judgeName = typeof record.judgeName === "string" && record.judgeName.trim()
+    ? record.judgeName.trim()
+    : undefined;
+  
+  const domain = typeof record.domain === "string" && record.domain.trim()
+    ? record.domain.trim()
+    : undefined;
+    
+  const difficulty = ["easy", "standard", "complex"].includes(record.difficulty) 
+    ? record.difficulty 
+    : undefined;
+  
+  return {
+    requestId,
+    timestamp,
+    resolvedModelId,
+    resolvedModelVendor,
+    resolvedModelVerified,
+    requestedModelId,
+    requestedModelVerifiedId,
+    judgedAgentId,
+    judgedAgentName,
+    judgeId,
+    judgeName,
+    domain,
+    difficulty,
+  };
+}
+
+function getJudgeContextByRequestId(contextRecords, requestId) {
+  if (!Array.isArray(contextRecords) || !requestId) return null;
+  
+  const record = contextRecords.find(r => r.requestId === requestId);
+  return record ? normalizeJudgeContextRecord(record) : null;
+}
+
 function migrateJudgeVerdictsFromRoutingHistory(routingHistory) {
   const records = normalizeRoutingHistory(routingHistory);
   const judgeRecords = [];
@@ -1706,6 +1825,33 @@ function migrateJudgeVerdictsFromRoutingHistory(routingHistory) {
       const normalizedVerdict = JUDGE_VERDICTS.includes(judgeVerdict) ? judgeVerdict : null;
       
       if (normalizedVerdict) {
+        // Ensure judgedAgentId is not AroJudge unless that exact worker was actually judged
+        // Migration/routing fallback must only set judgedAgent fields from workerName/agentId
+        // when explicitly distinct from AroJudge and not "unknown"
+        const judgedAgentId = record.agentId === "AroJudge" || record.agentId === "unknown" ? undefined : record.agentId;
+        const judgedAgentName = record.workerName === "AroJudge" || record.workerName === "unknown" ? undefined : record.workerName;
+        
+        // Use requestedModelVerifiedId as resolvedModelId only if it's not AroJudge, any agent ID, or "unknown"
+        // Otherwise use requestedModelId, or leave undefined
+        // Never place judge in model fields
+        let resolvedModelId = record.requestedModelVerifiedId;
+        if (resolvedModelId === "AroJudge" || resolvedModelId === "unknown" || resolvedModelId === record.agentId) {
+          resolvedModelId = record.requestedModelId;
+        }
+        if (resolvedModelId === "AroJudge" || resolvedModelId === "unknown" || resolvedModelId === record.agentId) {
+          resolvedModelId = undefined;
+        }
+        
+        // Also clean up requestedModelVerifiedId and requestedModelId if they're invalid
+        let requestedModelVerifiedId = record.requestedModelVerifiedId;
+        let requestedModelId = record.requestedModelId;
+        if (requestedModelVerifiedId === "AroJudge" || requestedModelVerifiedId === "unknown" || requestedModelVerifiedId === record.agentId) {
+          requestedModelVerifiedId = undefined;
+        }
+        if (requestedModelId === "AroJudge" || requestedModelId === "unknown" || requestedModelId === record.agentId) {
+          requestedModelId = undefined;
+        }
+        
         const judgeRecord = normalizeJudgeVerdictRecord({
           timestamp: record.timestamp,
           agentId: record.agentId,
@@ -1714,13 +1860,13 @@ function migrateJudgeVerdictsFromRoutingHistory(routingHistory) {
           difficulty: record.difficulty,
           reviewPhase: "final",
           verdict: normalizedVerdict,
-          resolvedModelId: record.requestedModelVerifiedId,
+          resolvedModelId: resolvedModelId,
           resolvedModelVendor: undefined,
           resolvedModelVerified: record.resolvedModelVerified === true,
-          requestedModelId: record.requestedModelId,
-          requestedModelVerifiedId: record.requestedModelVerifiedId,
-          judgedAgentId: record.agentId,
-          judgedAgentName: record.workerName,
+          requestedModelId: requestedModelId,
+          requestedModelVerifiedId: requestedModelVerifiedId,
+          judgedAgentId: judgedAgentId,
+          judgedAgentName: judgedAgentName,
           requestId: record.requestId,
         });
         if (judgeRecord) {
@@ -1748,6 +1894,8 @@ function summarizeJudgeVerdicts(verdicts) {
 
 function summarizeJudgeMetrics(verdicts) {
   const records = normalizeJudgeVerdictHistory(verdicts);
+  const verifiedRecords = records.filter(r => r.resolvedModelVerified === true);
+  
   if (records.length === 0) {
     return {
       total: 0,
@@ -1758,6 +1906,7 @@ function summarizeJudgeMetrics(verdicts) {
       defectMetrics: { categories: [], totalDefects: 0, topCategory: undefined },
       scopeMetrics: { violationTypes: [], totalViolations: 0, topViolation: undefined },
       consistencyMetrics: { average: undefined, min: undefined, max: undefined, count: 0 },
+      verifiedModelMetrics: { total: 0, byVerdict: { approved: 0, needs_revision: 0, rejected: 0, needs_input: 0 } },
     };
   }
   
@@ -1856,6 +2005,10 @@ function summarizeJudgeMetrics(verdicts) {
       min: consistencyValues.length > 0 ? Math.min(...consistencyValues) : undefined,
       max: consistencyValues.length > 0 ? Math.max(...consistencyValues) : undefined,
       count: consistencyValues.length,
+    },
+    verifiedModelMetrics: {
+      total: verifiedRecords.length,
+      byVerdict: summarizeJudgeVerdicts(verifiedRecords),
     },
   };
 }
@@ -2398,6 +2551,7 @@ module.exports = {
   USER_FEEDBACK_KEY,
   JUDGE_VERDICTS_KEY,
   JUDGE_VERDICTS_GLOBAL_KEY,
+  JUDGE_CONTEXT_KEY,
   DEFECT_CATEGORIES,
   SCOPE_VIOLATION_TYPES,
   DEFECT_SEVERITIES,
@@ -2460,6 +2614,8 @@ module.exports = {
   normalizeUserFeedbackHistory,
   normalizeJudgeVerdictRecord,
   normalizeJudgeVerdictHistory,
+  normalizeJudgeContextRecord,
+  getJudgeContextByRequestId,
   migrateJudgeVerdictsFromRoutingHistory,
   summarizeJudgeVerdicts,
   summarizeJudgeMetrics,

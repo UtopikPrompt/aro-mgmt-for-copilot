@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { collectDiagnostics } = require("./diagnostics");
 const { normalizeMarketplaceRef, checkMarketplaceRegistered: checkMarketplaceRegisteredImpl } = require("./marketplaceDetection");
+const { showMarketplaceNotification, installAroAgents, installAroSkills, installAroPlugins } = require("./marketplaceNotification");
 const {
   createCapabilityTransferHandlers,
   handleCapabilityTransferMessage,
@@ -47,6 +48,7 @@ const {
   USER_FEEDBACK_KEY,
   JUDGE_VERDICTS_KEY,
   JUDGE_VERDICTS_GLOBAL_KEY,
+  JUDGE_CONTEXT_KEY,
   DEFECT_CATEGORIES,
   SCOPE_VIOLATION_TYPES,
   DEFECT_SEVERITIES,
@@ -54,6 +56,8 @@ const {
   normalizeUserFeedbackRecord,
   normalizeJudgeVerdictHistory,
   normalizeJudgeVerdictRecord,
+  normalizeJudgeContextRecord,
+  getJudgeContextByRequestId,
   migrateJudgeVerdictsFromRoutingHistory,
   summarizeJudgeVerdicts,
   summarizeJudgeMetrics,
@@ -1118,9 +1122,23 @@ async function activate(context) {
         return createLanguageModelToolResult({ recorded: true, total: next.length });
       },
     });
+    const judgeContextTool = vscode.lm.registerTool("aroBeginJudgeContext", {
+      async invoke({ input }) {
+        const contextRecord = normalizeJudgeContextRecord({ ...input });
+        if (!contextRecord) throw new Error("Invalid judge context");
+        const current = context.workspaceState.get(JUDGE_CONTEXT_KEY, []);
+        const next = [...current, contextRecord].slice(-100);
+        await context.workspaceState.update(JUDGE_CONTEXT_KEY, next);
+        return createLanguageModelToolResult({ recorded: true, total: next.length });
+      },
+    });
+    
     const judgeVerdictTool = vscode.lm.registerTool("aroRecordJudgeVerdict", {
       async invoke({ input }) {
-        const record = normalizeJudgeVerdictRecord({ ...input });
+        const contextRecords = context.workspaceState.get(JUDGE_CONTEXT_KEY, []);
+        const requestId = input?.requestId;
+        const contextRecord = requestId ? getJudgeContextByRequestId(contextRecords, requestId) : null;
+        const record = normalizeJudgeVerdictRecord({ ...input }, contextRecord);
         if (!record) throw new Error("Invalid judge verdict");
         const current = context.workspaceState.get(JUDGE_VERDICTS_KEY, []);
         const next = [...current, record].slice(-100);
@@ -3173,10 +3191,21 @@ async function activate(context) {
         return "Unknown/Unverified";
       }
 
-      function getWorkerDisplay(record) {
-        const judgedAgentName = record.judgedAgentName || record.workerName;
-        const judgedAgentId = record.judgedAgentId || record.agentId;
-        if (judgedAgentName && judgedAgentId && judgedAgentName !== "AroJudge") {
+      function getJudgeDisplay(record) {
+        const judgeName = record.judgeName || "AroJudge";
+        const judgeId = record.judgeId || "AroJudge";
+        if (judgeName && judgeId && judgeName !== judgeId) {
+          return escapeHtml(judgeName) + `<br><small>` + escapeHtml(judgeId) + `</small>`;
+        } else if (judgeName) {
+          return escapeHtml(judgeName);
+        }
+        return "AroJudge";
+      }
+
+      function getAgentJudgedDisplay(record) {
+        const judgedAgentName = record.judgedAgentName;
+        const judgedAgentId = record.judgedAgentId;
+        if (judgedAgentName && judgedAgentId) {
           return escapeHtml(judgedAgentName) + `<br><small>` + escapeHtml(judgedAgentId) + `</small>`;
         } else if (judgedAgentName) {
           return escapeHtml(judgedAgentName);
@@ -3187,16 +3216,17 @@ async function activate(context) {
       }
 
       const verdictRows = allVerdicts.length === 0
-        ? `<tr><td colspan="7" class="muted">No Judge verdicts recorded yet. Run a worker review through AroJudge to populate this view.</td></tr>`
+        ? `<tr><td colspan="8" class="muted">No Judge verdicts recorded yet. Run a worker review through AroJudge to populate this view.</td></tr>`
         : allVerdicts.map((record) => {
-          const worker = getWorkerDisplay(record);
+          const judge = getJudgeDisplay(record);
+          const agentJudged = getAgentJudgedDisplay(record);
           const model = getModelDisplay(record);
           const domain = escapeHtml(record.domain || "Unknown");
           const difficulty = escapeHtml(record.difficulty || "standard");
           const request = escapeHtml(record.requestId || "—");
           const verdict = escapeHtml(record.verdict);
           const timestamp = record.timestamp ? new Date(record.timestamp).toLocaleString() : "—";
-          return `<tr><td>${timestamp}</td><td>${verdict}</td><td>${worker}</td><td>${model}</td><td>${domain}</td><td>${difficulty}</td><td>${request}</td></tr>`;
+          return `<tr><td>${timestamp}</td><td>${verdict}</td><td>${judge}</td><td>${agentJudged}</td><td>${model}</td><td>${domain}</td><td>${difficulty}</td><td>${request}</td></tr>`;
         }).join("");
 
       panel.webview.html = `<!doctype html>
@@ -3264,9 +3294,17 @@ async function activate(context) {
           <div class="grid">
             <div class="metric"><span>Avg Consistency Score</span><strong>${metrics.consistencyMetrics.average == null ? "—" : `${metrics.consistencyMetrics.average.toFixed(2)}%`}</strong></div>
           </div>
+          <h2>Verified Model Metrics</h2>
+          <div class="grid">
+            <div class="metric"><span>Total Verified</span><strong>${metrics.verifiedModelMetrics?.total || 0}</strong></div>
+            <div class="metric"><span>Verified Approved</span><strong>${metrics.verifiedModelMetrics?.byVerdict?.approved || 0}</strong></div>
+            <div class="metric"><span>Verified Needs Revision</span><strong>${metrics.verifiedModelMetrics?.byVerdict?.needs_revision || 0}</strong></div>
+            <div class="metric"><span>Verified Rejected</span><strong>${metrics.verifiedModelMetrics?.byVerdict?.rejected || 0}</strong></div>
+            <div class="metric"><span>Verified Needs Input</span><strong>${metrics.verifiedModelMetrics?.byVerdict?.needs_input || 0}</strong></div>
+          </div>
           <h2>Recent Verdicts</h2>
           <table>
-            <thead><tr><th>Timestamp</th><th>Verdict</th><th>Worker/Agent</th><th>Model</th><th>Domain</th><th>Difficulty</th><th>Request</th></tr></thead>
+            <thead><tr><th>Timestamp</th><th>Verdict</th><th>Judge</th><th>Agent judged</th><th>Model</th><th>Domain</th><th>Difficulty</th><th>Request</th></tr></thead>
             <tbody>${verdictRows}</tbody>
           </table>
           <div class="actions">
@@ -5660,109 +5698,6 @@ async function detectPluginSupport(vscode) {
     copilotExtensionPresent,
     supportCommands,
   };
-}
-
-async function checkMarketplaceRegistered(vscode, context, options) {
-  return checkMarketplaceRegisteredImpl(vscode, context, MARKETPLACE_REGISTERED_KEY, options);
-}
-
-async function hasAroAgentsPresent(vscode) {
-  try {
-    const agents = await import("./agentManager.js");
-    const allAgents = agents.getAgents(vscode);
-
-    // Check for canonical Aro agent IDs
-    const canonicalAroAgentIds = new Set([
-      "GeneralCodingSpecialist",
-      "ArchitectureRecordsSpecialist",
-      "AzureDevOpsSpecialist",
-      "BrainstormingPartner",
-      "CIDiagnosticsSpecialist",
-      "CloudDeploymentSpecialist",
-      "ContextAndSchemaAuditor",
-      "DatabaseAndORMSpecialist",
-      "DevelopmentContainerSpecialist",
-      "DocumentationSpecialist",
-      "FastAPISpecialist",
-      "FrameworkDiagnosticsSpecialist",
-      "GitAndPullRequestSpecialist",
-      "GitHubIssuesAndProjectsSpecialist",
-      "GraphQLAndTRPCSpecialist",
-      "InfrastructureAsCodeSpecialist",
-      "KubernetesSpecialist",
-      "LocalLLMInferenceSpecialist",
-      "UIMockupAndWireframeSpecialist",
-      "PolyglotBuildSpecialist",
-      "SpecificationAndCodeReviewer",
-      "ReactAndViteSpecialist",
-      "SystemRebuildAssessmentLead",
-      "SecurityAndIdentitySpecialist",
-      "TestInfrastructureSpecialist",
-      "WebResearcher",
-      "ArchitectureExpert",
-      "ComfyUICustomNodeSpecialist",
-      "DesignSystemSpecialist",
-      "ExpressSpecialist",
-      "NextJsSpecialist",
-      "ProductModernizationExpert",
-      "SpringBootSpecialist",
-      "OfficeDocumentGenerator",
-    ]);
-
-    return allAgents.some(agent => canonicalAroAgentIds.has(agent.id));
-  } catch {
-    // Best-effort check: if we can't determine, assume no agents present
-    return false;
-  }
-}
-
-async function showMarketplaceNotification(vscode, context) {
-  const marketplaceRegistered = await checkMarketplaceRegistered(vscode, context, {
-    includeAttestation: false,
-  });
-  const dismissed = context.globalState.get("marketplaceNotificationDismissed", false);
-
-  if (marketplaceRegistered || dismissed) {
-    return;
-  }
-
-  const choice = await vscode.window.showInformationMessage(
-    "Aro works better with Aro agents.",
-    "Install plugins",
-    "Don't Show Again",
-  );
-
-  if (choice === "Install plugins") {
-    await installAroPlugins(vscode);
-  } else if (choice === "Don't Show Again") {
-    await context.globalState.update("marketplaceNotificationDismissed", true);
-  }
-}
-
-async function installAroPlugins(vscode) {
-  // Install aro-agents first, then aro-skills
-  await installAroAgents(vscode);
-  await installAroSkills(vscode);
-}
-
-async function installAroAgents(vscode) {
-  const INSTALL_DEEP_LINK = "vscode://chat-plugin/install?source=UtopikPrompt%2Faro-plugin-marketplace&plugin=aro-agents&harness=copilot";
-
-  try {
-    await vscode.env.openExternal(vscode.Uri.parse(INSTALL_DEEP_LINK));
-  } catch (error) {
-    vscode.window.showErrorMessage(`Failed to open plugin install: ${error.message}`);
-  }
-}
-
-async function installAroSkills(vscode) {
-  const INSTALL_DEEP_LINK = "vscode://chat-plugin/install?source=UtopikPrompt%2Faro-plugin-marketplace&plugin=aro-skills&harness=copilot";
-
-  try {
-    await vscode.env.openExternal(vscode.Uri.parse(INSTALL_DEEP_LINK));
-  } catch (error) {
-    vscode.window.showErrorMessage(`Failed to open plugin install: ${error.message}`);
-  }
 }
 
 function deactivate() {}

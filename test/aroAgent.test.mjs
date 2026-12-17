@@ -382,3 +382,71 @@ test("Model Capability Researcher uses public research and the scoped automatic 
   assert.equal(contextTool.inputSchema.properties.limit.maximum, 100);
   assert.equal(contextTool.inputSchema.properties.vendor.maxLength, 300);
 });
+
+test("Aro and AroJudge implement attribution handoff with requestId routing", () => {
+  const aro = aroAgent.replace(/\s+/g, " ");
+  const judge = judgeAgent.replace(/\s+/g, " ");
+  
+  // Check Aro has attribution handoff requirement
+  assert.match(aro, /Attribution Handoff \(MANDATORY\)/);
+  assert.match(aro, /aroBeginJudgeContext/);
+  assert.match(aro, /requestId/);
+  assert.match(aro, /judgedAgentId/);
+  assert.match(aro, /judgedAgentName/);
+  assert.match(aro, /resolvedModelId/);
+  assert.match(aro, /resolvedModelVerified/);
+  assert.match(aro, /requestedModelVerifiedId/);
+  assert.match(aro, /requestedModelId/);
+  assert.match(aro, /Never infer or guess/i);
+  assert.match(aro, /Unknown remains Unknown/);
+  
+  // Check AroJudge has attribution handoff requirement
+  assert.match(judge, /Attribution Handoff \(MANDATORY\)/);
+  assert.match(judge, /judgeId/);
+  assert.match(judge, /judgeName/);
+  assert.match(judge, /judgedAgentId/);
+  assert.match(judge, /judgedAgentName/);
+  assert.match(judge, /via `requestId` routing context/);
+  assert.match(judge, /aroBeginJudgeContext/);
+  assert.match(judge, /aroRecordJudgeVerdict/);
+  assert.match(judge, /Unknown remains Unknown/);
+  assert.match(judge, /never infer or guess/i);
+  
+  // Check schema has aroBeginJudgeContext
+  const beginJudgeContextTool = manifest.contributes.languageModelTools.find(
+    (tool) => tool.name === "aroBeginJudgeContext",
+  );
+  assert.ok(beginJudgeContextTool, "aroBeginJudgeContext tool must be defined in package.json");
+  assert.equal(beginJudgeContextTool.inputSchema.additionalProperties, false);
+  assert.deepEqual(beginJudgeContextTool.inputSchema.required, ["requestId"]);
+  assert.ok(beginJudgeContextTool.inputSchema.properties.judgedAgentId);
+  assert.ok(beginJudgeContextTool.inputSchema.properties.judgedAgentName);
+  assert.ok(beginJudgeContextTool.inputSchema.properties.judgeId);
+  assert.ok(beginJudgeContextTool.inputSchema.properties.judgeName);
+  assert.ok(beginJudgeContextTool.inputSchema.properties.resolvedModelId);
+  assert.ok(beginJudgeContextTool.inputSchema.properties.resolvedModelVerified);
+  assert.ok(beginJudgeContextTool.inputSchema.properties.requestedModelId);
+  assert.ok(beginJudgeContextTool.inputSchema.properties.requestedModelVerifiedId);
+});
+
+test("Aro implements attribution chain before every worker dispatch", () => {
+  const aro = aroAgent.replace(/\s+/g, " ");
+  
+  // Check that Aro creates requestId and calls aroBeginJudgeContext before every worker dispatch
+  assert.match(aroAgent, /Attribution Chain \(MANDATORY\)/);
+  assert.match(aroAgent, /Before every worker dispatch, create a unique `requestId`/);
+  assert.match(aroAgent, /call `UtopikPrompt\.aro-mgmt-for-copilot\/aroBeginJudgeContext`/);
+  assert.match(aroAgent, /Pass the `requestId` in the worker's context/);
+  assert.match(aroAgent, /include the same `requestId` so the Judge can retrieve the enriched context/);
+  
+  // Check that all required fields are mentioned
+  assert.match(aroAgent, /judgedAgentId.*judgedAgentName/);
+  assert.match(aroAgent, /resolvedModelId.*resolvedModelVendor.*resolvedModelVerified/);
+  assert.match(aroAgent, /requestedModelId.*requestedModelVerifiedId/);
+  assert.match(aroAgent, /domain.*difficulty/);
+  
+  // Check that the attribution handoff references the attribution chain
+  assert.match(aroAgent, /use the `requestId` created during the worker dispatch/);
+  assert.match(aroAgent, /via `getJudgeContextByRequestId`/);
+  assert.match(aroAgent, /The `requestId` enables automatic context enrichment/);
+});

@@ -112,6 +112,7 @@ const {
   USER_FEEDBACK_KEY,
   JUDGE_VERDICTS_KEY,
   JUDGE_VERDICTS_GLOBAL_KEY,
+  JUDGE_CONTEXT_KEY,
   normalizeModelPolicy,
   normalizeModelCandidateList,
   normalizeModelAvailabilityState,
@@ -149,6 +150,8 @@ const {
   isModelDownranked,
   normalizeJudgeVerdictRecord,
   normalizeJudgeVerdictHistory,
+  normalizeJudgeContextRecord,
+  getJudgeContextByRequestId,
   migrateJudgeVerdictsFromRoutingHistory,
   summarizeJudgeVerdicts,
   DEFECT_CATEGORIES,
@@ -2849,7 +2852,7 @@ test("fresh Global Model Capabilities enables detected models by default and gro
     assert.match(harness.settingsPanel.webview.html, /<h1>Capabilities<\/h1>/);
     assert.match(harness.settingsPanel.webview.html, /<summary class="provider-disclosure"[^>]*>[\s\S]*?provider-a[\s\S]*?<\/summary>/);
     assert.match(harness.settingsPanel.webview.html, /class="capability-model-list" id="capability-models-0"/);
-    assert.match(harness.settingsPanel.webview.html, /<th>Model<\/th><th>Enabled<\/th><th>Declared capabilities<\/th><th><span>Credits \/ 1M<\/span><br><small>Input<\/small><\/th><th><span>Credits \/ 1M<\/span><br><small>Output<\/small><\/th>.*?<th>Judge evidence<\/th><th>Runtime<\/th>/);
+    assert.match(harness.settingsPanel.webview.html, /<th>Model<\/th><th>Enabled<\/th><th>Declared capabilities<\/th><th><span>Credits \/ 1M<\/span><br><small>Input<\/small><\/th><th><span>Credits \/ 1M<\/span><br><small>Output<\/small><\/th>.*?<th>Runtime<\/th>/);
     assert.match(harness.settingsPanel.webview.html, /<span class="model-name">Model A<\/span>/);
     assert.match(harness.settingsPanel.webview.html, /aria-label="Enable Model A in Chat policy" checked/);
     assert.match(harness.settingsPanel.webview.html, /<span class="badge">Not verified<\/span>/);
@@ -6949,11 +6952,11 @@ test("Judge verdict normalization and summarization", () => {
 
 test("Judge Metrics panel displays verdict distribution and recent verdicts", async () => {
   const verdicts = [
-    { verdict: "approved", reviewPhase: "preflight", agentId: "AroJudge", workerName: "Worker1", domain: "Code", difficulty: "standard", timestamp: "2026-12-15T10:00:00.000Z" },
-    { verdict: "rejected", reviewPhase: "final", agentId: "AroJudge", workerName: "Worker2", domain: "Code", difficulty: "complex", timestamp: "2026-12-15T11:00:00.000Z" },
-    { verdict: "needs_revision", reviewPhase: "preflight", agentId: "AroJudge", workerName: "Worker3", domain: "Research", difficulty: "standard", timestamp: "2026-12-15T12:00:00.000Z" },
-    { verdict: "needs_input", reviewPhase: "final", agentId: "AroJudge", workerName: "Worker4", domain: "Data", difficulty: "easy", timestamp: "2026-12-15T13:00:00.000Z" },
-    { verdict: "approved", reviewPhase: "final", agentId: "AroJudge", workerName: "Worker5", domain: "Code", difficulty: "complex", timestamp: "2026-12-15T14:00:00.000Z" },
+    { verdict: "approved", reviewPhase: "preflight", judgeId: "AroJudge", judgeName: "AroJudge", judgedAgentId: "worker-001", judgedAgentName: "Worker1", domain: "Code", difficulty: "standard", timestamp: "2026-12-15T10:00:00.000Z" },
+    { verdict: "rejected", reviewPhase: "final", judgeId: "AroJudge", judgeName: "AroJudge", judgedAgentId: "worker-002", judgedAgentName: "Worker2", domain: "Code", difficulty: "complex", timestamp: "2026-12-15T11:00:00.000Z" },
+    { verdict: "needs_revision", reviewPhase: "preflight", judgeId: "AroJudge", judgeName: "AroJudge", judgedAgentId: "worker-003", judgedAgentName: "Worker3", domain: "Research", difficulty: "standard", timestamp: "2026-12-15T12:00:00.000Z" },
+    { verdict: "needs_input", reviewPhase: "final", judgeId: "AroJudge", judgeName: "AroJudge", judgedAgentId: "worker-004", judgedAgentName: "Worker4", domain: "Data", difficulty: "easy", timestamp: "2026-12-15T13:00:00.000Z" },
+    { verdict: "approved", reviewPhase: "final", judgeId: "AroJudge", judgeName: "AroJudge", judgedAgentId: "worker-005", judgedAgentName: "Worker5", domain: "Code", difficulty: "complex", timestamp: "2026-12-15T14:00:00.000Z" },
   ];
   
   const harness = await openModelSettingsHarness({
@@ -6972,7 +6975,7 @@ test("Judge Metrics panel displays verdict distribution and recent verdicts", as
     assert.match(html, /Recent Verdicts/);
     
     // Check Recent Verdicts table columns
-    assert.match(html, /<th>Timestamp<\/th><th>Verdict<\/th><th>Worker\/Agent<\/th><th>Model<\/th><th>Domain<\/th><th>Difficulty<\/th><th>Request<\/th>/);
+    assert.match(html, /<th>Timestamp<\/th><th>Verdict<\/th><th>Judge<\/th><th>Agent judged<\/th><th>Model<\/th><th>Domain<\/th><th>Difficulty<\/th><th>Request<\/th>/);
     
     // Check distribution counts
     assert.match(html, /Total[\s\S]*?<strong>5<\/strong>/);
@@ -7026,7 +7029,7 @@ test("Judge Metrics reset clears all verdicts", async () => {
     const html = panel.webview.html;
     assert.match(html, /No Judge verdicts recorded/);
     assert.match(html, /Recent Verdicts/);
-    assert.match(html, /<th>Timestamp<\/th><th>Verdict<\/th><th>Worker\/Agent<\/th><th>Model<\/th><th>Domain<\/th><th>Difficulty<\/th><th>Request<\/th>/);
+    assert.match(html, /<th>Timestamp<\/th><th>Verdict<\/th><th>Judge<\/th><th>Agent judged<\/th><th>Model<\/th><th>Domain<\/th><th>Difficulty<\/th><th>Request<\/th>/);
   } finally {
     await harness.dispose();
   }
@@ -7046,7 +7049,7 @@ test("Judge Metrics panel displays empty state with Recent Verdicts section", as
     const html = panel.webview.html;
     assert.match(html, /<h1>Judge Metrics<\/h1>/);
     assert.match(html, /Recent Verdicts/);
-    assert.match(html, /<th>Timestamp<\/th><th>Verdict<\/th><th>Worker\/Agent<\/th><th>Model<\/th><th>Domain<\/th><th>Difficulty<\/th><th>Request<\/th>/);
+    assert.match(html, /<th>Timestamp<\/th><th>Verdict<\/th><th>Judge<\/th><th>Agent judged<\/th><th>Model<\/th><th>Domain<\/th><th>Difficulty<\/th><th>Request<\/th>/);
     assert.match(html, /No Judge verdicts recorded/);
   } finally {
     await harness.dispose();
@@ -7189,6 +7192,106 @@ test("aroRecordJudgeVerdict tool rejects invalid verdicts", async () => {
     assert.equal(verdicts.length, 0);
   } finally {
     await harness.dispose();
+  }
+});
+
+test("aroBeginJudgeContext tool records context correctly", async () => {
+  const harness = await openModelSettingsHarness({ openSettings: false });
+  try {
+    const result = await invokeTool(harness, "aroBeginJudgeContext", {
+      input: {
+        requestId: "test-request-123",
+        resolvedModelId: "gpt-4",
+        resolvedModelVerified: true,
+        requestedModelId: "gpt-4",
+        requestedModelVerifiedId: "gpt-4",
+        judgedAgentId: "TestWorker",
+        judgedAgentName: "Test Worker",
+        judgeId: "AroJudge",
+        judgeName: "Aro Judge",
+        domain: "Code",
+        difficulty: "complex",
+      },
+    });
+    
+    assert.deepEqual(result, { recorded: true, total: 1 });
+    
+    const contexts = harness.workspaceValues.get(JUDGE_CONTEXT_KEY) || [];
+    assert.equal(contexts.length, 1);
+    assert.equal(contexts[0].requestId, "test-request-123");
+    assert.equal(contexts[0].resolvedModelId, "gpt-4");
+    assert.equal(contexts[0].resolvedModelVerified, true);
+    assert.equal(contexts[0].judgedAgentId, "TestWorker");
+    assert.equal(contexts[0].domain, "Code");
+  } finally {
+    harness.dispose();
+  }
+});
+
+test("aroBeginJudgeContext tool rejects invalid context", async () => {
+  const harness = await openModelSettingsHarness({ openSettings: false });
+  try {
+    await assert.rejects(
+      invokeTool(harness, "aroBeginJudgeContext", {
+        input: {
+          resolvedModelId: "gpt-4",
+        },
+      }),
+      /Invalid judge context/,
+      "Missing requestId should be rejected"
+    );
+    
+    const contexts = harness.workspaceValues.get(JUDGE_CONTEXT_KEY) || [];
+    assert.equal(contexts.length, 0);
+  } finally {
+    harness.dispose();
+  }
+});
+
+test("aroRecordJudgeVerdict enriches record with context from requestId", async () => {
+  const harness = await openModelSettingsHarness({ openSettings: false });
+  try {
+    // First, record a context
+    await invokeTool(harness, "aroBeginJudgeContext", {
+      input: {
+        requestId: "test-request-456",
+        resolvedModelId: "gpt-4",
+        resolvedModelVerified: true,
+        requestedModelId: "gpt-4",
+        requestedModelVerifiedId: "gpt-4",
+        judgedAgentId: "TestWorker",
+        judgedAgentName: "Test Worker",
+        judgeId: "AroJudge",
+        judgeName: "Aro Judge",
+        domain: "Code",
+        difficulty: "complex",
+      },
+    });
+    
+    // Then record a verdict with the same requestId
+    await invokeTool(harness, "aroRecordJudgeVerdict", {
+      input: {
+        verdict: "approved",
+        reviewPhase: "final",
+        requestId: "test-request-456",
+        agentId: "AroJudge",
+        workerName: "AroJudge",
+      },
+    });
+    
+    const verdicts = harness.workspaceValues.get(JUDGE_VERDICTS_KEY) || [];
+    assert.equal(verdicts.length, 1);
+    
+    const verdict = verdicts[0];
+    assert.equal(verdict.verdict, "approved");
+    assert.equal(verdict.requestId, "test-request-456");
+    assert.equal(verdict.resolvedModelId, "gpt-4");
+    assert.equal(verdict.resolvedModelVerified, true);
+    assert.equal(verdict.judgedAgentId, "TestWorker");
+    assert.equal(verdict.domain, "Code");
+    assert.equal(verdict.difficulty, "complex");
+  } finally {
+    harness.dispose();
   }
 });
 
@@ -7364,7 +7467,7 @@ test("normalizeJudgeVerdictRecord handles new model and worker fields correctly"
   assert.equal(normalized.requestId, "req-123");
 });
 
-test("normalizeJudgeVerdictRecord falls back to agentId and workerName for judged fields", () => {
+test("normalizeJudgeVerdictRecord never falls back to agentId and workerName for judged fields", () => {
   const record = {
     verdict: "approved",
     agentId: "WorkerAgent",
@@ -7375,8 +7478,178 @@ test("normalizeJudgeVerdictRecord falls back to agentId and workerName for judge
 
   const normalized = normalizeJudgeVerdictRecord(record);
   assert.ok(normalized);
-  assert.equal(normalized.judgedAgentId, "WorkerAgent");
-  assert.equal(normalized.judgedAgentName, "Worker Display Name");
+  assert.equal(normalized.judgedAgentId, undefined);
+  assert.equal(normalized.judgedAgentName, undefined);
+});
+
+test("normalizeJudgeVerdictRecord defaults judgeId and judgeName to AroJudge", () => {
+  const record = {
+    verdict: "approved",
+    domain: "Code",
+    difficulty: "standard"
+  };
+
+  const normalized = normalizeJudgeVerdictRecord(record);
+  assert.ok(normalized);
+  assert.equal(normalized.judgeId, "AroJudge");
+  assert.equal(normalized.judgeName, "AroJudge");
+});
+
+test("normalizeJudgeVerdictRecord uses explicit judgeId and judgeName when provided", () => {
+  const record = {
+    verdict: "approved",
+    judgeId: "CustomJudge",
+    judgeName: "Custom Judge Name",
+    domain: "Code",
+    difficulty: "standard"
+  };
+
+  const normalized = normalizeJudgeVerdictRecord(record);
+  assert.ok(normalized);
+  assert.equal(normalized.judgeId, "CustomJudge");
+  assert.equal(normalized.judgeName, "Custom Judge Name");
+});
+
+test("normalizeJudgeVerdictRecord migration: legacy record with agentId=AroJudge has no judged fields", () => {
+  const record = {
+    verdict: "approved",
+    agentId: "AroJudge",
+    workerName: "AroJudge",
+    domain: "Code",
+    difficulty: "standard"
+  };
+
+  const normalized = normalizeJudgeVerdictRecord(record);
+  assert.ok(normalized);
+  assert.equal(normalized.judgeId, "AroJudge");
+  assert.equal(normalized.judgeName, "AroJudge");
+  assert.equal(normalized.judgedAgentId, undefined);
+  assert.equal(normalized.judgedAgentName, undefined);
+});
+
+test("normalizeJudgeVerdictRecord never uses agentId as judgedAgentId fallback", () => {
+  const record = {
+    verdict: "approved",
+    agentId: "WorkerAgent",
+    workerName: "Worker Display Name",
+    domain: "Code",
+    difficulty: "standard"
+  };
+
+  const normalized = normalizeJudgeVerdictRecord(record);
+  assert.ok(normalized);
+  assert.equal(normalized.judgeId, "AroJudge");
+  assert.equal(normalized.judgeName, "AroJudge");
+  assert.equal(normalized.judgedAgentId, undefined);
+  assert.equal(normalized.judgedAgentName, undefined);
+});
+
+test("normalizeJudgeVerdictRecord model display fallback: requestedModelVerifiedId -> resolvedModelId -> requestedModelId -> Unknown/Unverified", () => {
+  const record1 = {
+    verdict: "approved",
+    requestedModelVerifiedId: "model-verified",
+    domain: "Code",
+    difficulty: "standard"
+  };
+  const normalized1 = normalizeJudgeVerdictRecord(record1);
+  assert.equal(normalized1.requestedModelVerifiedId, "model-verified");
+  
+  const record2 = {
+    verdict: "approved",
+    resolvedModelId: "model-resolved",
+    resolvedModelVerified: false,
+    domain: "Code",
+    difficulty: "standard"
+  };
+  const normalized2 = normalizeJudgeVerdictRecord(record2);
+  assert.equal(normalized2.resolvedModelId, "model-resolved");
+  assert.equal(normalized2.resolvedModelVerified, false);
+  
+  const record3 = {
+    verdict: "approved",
+    requestedModelId: "model-requested",
+    domain: "Code",
+    difficulty: "standard"
+  };
+  const normalized3 = normalizeJudgeVerdictRecord(record3);
+  assert.equal(normalized3.requestedModelId, "model-requested");
+  
+  const record4 = {
+    verdict: "approved",
+    domain: "Code",
+    difficulty: "standard"
+  };
+  const normalized4 = normalizeJudgeVerdictRecord(record4);
+  assert.equal(normalized4.requestedModelVerifiedId, undefined);
+  assert.equal(normalized4.resolvedModelId, undefined);
+  assert.equal(normalized4.requestedModelId, undefined);
+});
+
+test("normalizeJudgeVerdictRecord rejects resolvedModelId='AroJudge'", () => {
+  const record = {
+    verdict: "approved",
+    resolvedModelId: "AroJudge",
+    domain: "Code",
+    difficulty: "standard"
+  };
+  const normalized = normalizeJudgeVerdictRecord(record);
+  assert.ok(normalized);
+  assert.equal(normalized.resolvedModelId, undefined);
+});
+
+test("normalizeJudgeVerdictRecord fallback when resolvedModelId='AroJudge' with requestedModelVerifiedId", () => {
+  const record = {
+    verdict: "approved",
+    resolvedModelId: "AroJudge",
+    requestedModelVerifiedId: "model-verified",
+    domain: "Code",
+    difficulty: "standard"
+  };
+  const normalized = normalizeJudgeVerdictRecord(record);
+  assert.ok(normalized);
+  assert.equal(normalized.resolvedModelId, undefined);
+  assert.equal(normalized.requestedModelVerifiedId, "model-verified");
+});
+
+test("migrateJudgeVerdictsFromRoutingHistory does not set judged worker to AroJudge", () => {
+  const routingHistory = [
+    {
+      timestamp: "2026-12-15T10:00:00.000Z",
+      agentId: "AroJudge",
+      workerName: "AroJudge",
+      judgeVerdict: "approved",
+      domain: "Code",
+      difficulty: "standard",
+      requestedModelVerifiedId: "model-verified",
+      resolvedModelVerified: true
+    }
+  ];
+  const judgeRecords = migrateJudgeVerdictsFromRoutingHistory(routingHistory);
+  assert.equal(judgeRecords.length, 1);
+  assert.equal(judgeRecords[0].judgedAgentId, undefined);
+  assert.equal(judgeRecords[0].judgedAgentName, undefined);
+  assert.equal(judgeRecords[0].resolvedModelId, "model-verified");
+});
+
+test("migrateJudgeVerdictsFromRoutingHistory uses requestedModelId when requestedModelVerifiedId='AroJudge'", () => {
+  const routingHistory = [
+    {
+      timestamp: "2026-12-15T10:00:00.000Z",
+      agentId: "WorkerAgent",
+      workerName: "Worker Name",
+      judgeVerdict: "approved",
+      domain: "Code",
+      difficulty: "standard",
+      requestedModelVerifiedId: "AroJudge",
+      requestedModelId: "model-requested",
+      resolvedModelVerified: true
+    }
+  ];
+  const judgeRecords = migrateJudgeVerdictsFromRoutingHistory(routingHistory);
+  assert.equal(judgeRecords.length, 1);
+  assert.equal(judgeRecords[0].resolvedModelId, "model-requested");
+  assert.equal(judgeRecords[0].judgedAgentId, "WorkerAgent");
+  assert.equal(judgeRecords[0].judgedAgentName, "Worker Name");
 });
 
 test("migrateJudgeVerdictsFromRoutingHistory copies model and worker fields", () => {
@@ -7405,6 +7678,419 @@ test("migrateJudgeVerdictsFromRoutingHistory copies model and worker fields", ()
   assert.equal(record.judgedAgentId, "TestWorker");
   assert.equal(record.judgedAgentName, "Test Worker");
   assert.equal(record.requestId, "req-456");
+});
+
+test("normalizeJudgeVerdictRecord rejects resolvedModelId equal to agentId", () => {
+  const record = {
+    verdict: "approved",
+    resolvedModelId: "WorkerAgent",
+    agentId: "WorkerAgent",
+    domain: "Code",
+    difficulty: "standard"
+  };
+  const normalized = normalizeJudgeVerdictRecord(record);
+  assert.ok(normalized);
+  assert.equal(normalized.resolvedModelId, undefined);
+});
+
+test("normalizeJudgeVerdictRecord rejects resolvedModelId equal to judgeId", () => {
+  const record = {
+    verdict: "approved",
+    resolvedModelId: "CustomJudge",
+    judgeId: "CustomJudge",
+    domain: "Code",
+    difficulty: "standard"
+  };
+  const normalized = normalizeJudgeVerdictRecord(record);
+  assert.ok(normalized);
+  assert.equal(normalized.resolvedModelId, undefined);
+});
+
+test("normalizeJudgeVerdictRecord never places judge in model fields", () => {
+  const record = {
+    verdict: "approved",
+    resolvedModelId: "AroJudge",
+    requestedModelVerifiedId: "AroJudge",
+    requestedModelId: "AroJudge",
+    judgeId: "AroJudge",
+    judgeName: "AroJudge",
+    domain: "Code",
+    difficulty: "standard"
+  };
+  const normalized = normalizeJudgeVerdictRecord(record);
+  assert.ok(normalized);
+  assert.equal(normalized.resolvedModelId, undefined);
+  assert.equal(normalized.requestedModelVerifiedId, undefined);
+  assert.equal(normalized.requestedModelId, undefined);
+  assert.equal(normalized.judgeId, "AroJudge");
+  assert.equal(normalized.judgeName, "AroJudge");
+});
+
+test("normalizeJudgeVerdictRecord never defaults Agent judged to AroJudge", () => {
+  const record = {
+    verdict: "approved",
+    judgeId: "AroJudge",
+    judgeName: "AroJudge",
+    domain: "Code",
+    difficulty: "standard"
+  };
+  const normalized = normalizeJudgeVerdictRecord(record);
+  assert.ok(normalized);
+  assert.equal(normalized.judgeId, "AroJudge");
+  assert.equal(normalized.judgeName, "AroJudge");
+  assert.equal(normalized.judgedAgentId, undefined);
+  assert.equal(normalized.judgedAgentName, undefined);
+});
+
+test("migrateJudgeVerdictsFromRoutingHistory only sets judgedAgent from workerName when distinct from AroJudge", () => {
+  const routingHistory = [
+    {
+      timestamp: "2026-12-15T10:00:00.000Z",
+      agentId: "SpecialistAgent",
+      workerName: "Specialist Worker",
+      judgeVerdict: "approved",
+      domain: "Code",
+      difficulty: "standard",
+      requestedModelVerifiedId: "model-verified",
+      resolvedModelVerified: true
+    }
+  ];
+  const judgeRecords = migrateJudgeVerdictsFromRoutingHistory(routingHistory);
+  assert.equal(judgeRecords.length, 1);
+  assert.equal(judgeRecords[0].judgedAgentId, "SpecialistAgent");
+  assert.equal(judgeRecords[0].judgedAgentName, "Specialist Worker");
+  assert.equal(judgeRecords[0].resolvedModelId, "model-verified");
+});
+
+test("migrateJudgeVerdictsFromRoutingHistory rejects resolvedModelId=AroJudge in migration", () => {
+  const routingHistory = [
+    {
+      timestamp: "2026-12-15T10:00:00.000Z",
+      agentId: "WorkerAgent",
+      workerName: "Worker Name",
+      judgeVerdict: "approved",
+      domain: "Code",
+      difficulty: "standard",
+      requestedModelVerifiedId: "AroJudge",
+      requestedModelId: "AroJudge",
+      resolvedModelVerified: true
+    }
+  ];
+  const judgeRecords = migrateJudgeVerdictsFromRoutingHistory(routingHistory);
+  assert.equal(judgeRecords.length, 1);
+  assert.equal(judgeRecords[0].resolvedModelId, undefined);
+  assert.equal(judgeRecords[0].judgedAgentId, "WorkerAgent");
+  assert.equal(judgeRecords[0].judgedAgentName, "Worker Name");
+});
+
+test("migrateJudgeVerdictsFromRoutingHistory handles workerName=unknown conservatively", () => {
+  const routingHistory = [
+    {
+      timestamp: "2026-12-15T10:00:00.000Z",
+      agentId: "unknown",
+      workerName: "unknown",
+      judgeVerdict: "approved",
+      domain: "Code",
+      difficulty: "standard",
+      resolvedModelVerified: true
+    }
+  ];
+  const judgeRecords = migrateJudgeVerdictsFromRoutingHistory(routingHistory);
+  assert.equal(judgeRecords.length, 1);
+  assert.equal(judgeRecords[0].judgedAgentId, undefined);
+  assert.equal(judgeRecords[0].judgedAgentName, undefined);
+  assert.equal(judgeRecords[0].judgeId, "AroJudge");
+  assert.equal(judgeRecords[0].judgeName, "AroJudge");
+});
+
+test("normalizeJudgeVerdictRecord handles workerName=unknown conservatively", () => {
+  const record = {
+    verdict: "approved",
+    workerName: "unknown",
+    agentId: "unknown",
+    domain: "Code",
+    difficulty: "standard"
+  };
+  const normalized = normalizeJudgeVerdictRecord(record);
+  assert.ok(normalized);
+  assert.equal(normalized.judgedAgentId, undefined);
+  assert.equal(normalized.judgedAgentName, undefined);
+  assert.equal(normalized.judgeId, "AroJudge");
+  assert.equal(normalized.judgeName, "AroJudge");
+});
+
+test("normalizeJudgeVerdictRecord rejects unknown in model fields", () => {
+  const record = {
+    verdict: "approved",
+    resolvedModelId: "unknown",
+    requestedModelId: "unknown",
+    requestedModelVerifiedId: "unknown",
+    domain: "Code",
+    difficulty: "standard"
+  };
+  const normalized = normalizeJudgeVerdictRecord(record);
+  assert.ok(normalized);
+  assert.equal(normalized.resolvedModelId, undefined);
+  assert.equal(normalized.requestedModelId, undefined);
+  assert.equal(normalized.requestedModelVerifiedId, undefined);
+});
+
+// Attribution Handoff Tests
+test("normalizeJudgeVerdictRecord handles complete attribution handoff correctly", () => {
+  const record = {
+    verdict: "approved",
+    reviewPhase: "final",
+    judgeId: "AroJudge",
+    judgeName: "Aro Judge",
+    judgedAgentId: "aro-agents:BackendApiSpecialist",
+    judgedAgentName: "Backend API Specialist",
+    resolvedModelId: "gpt-4",
+    resolvedModelVendor: "OpenAI",
+    resolvedModelVerified: true,
+    requestedModelId: "gpt-4",
+    requestedModelVerifiedId: "gpt-4-verified",
+    domain: "Code",
+    difficulty: "standard"
+  };
+  
+  const normalized = normalizeJudgeVerdictRecord(record);
+  assert.ok(normalized);
+  assert.equal(normalized.judgeId, "AroJudge");
+  assert.equal(normalized.judgeName, "Aro Judge");
+  assert.equal(normalized.judgedAgentId, "aro-agents:BackendApiSpecialist");
+  assert.equal(normalized.judgedAgentName, "Backend API Specialist");
+  assert.equal(normalized.resolvedModelId, "gpt-4");
+  assert.equal(normalized.resolvedModelVendor, "OpenAI");
+  assert.equal(normalized.resolvedModelVerified, true);
+  assert.equal(normalized.requestedModelId, "gpt-4");
+  assert.equal(normalized.requestedModelVerifiedId, "gpt-4-verified");
+});
+
+test("normalizeJudgeVerdictRecord rejects AroJudge in judgedAgent fields", () => {
+  const record = {
+    verdict: "approved",
+    judgedAgentId: "AroJudge",
+    judgedAgentName: "AroJudge",
+    judgeId: "CustomJudge",
+    judgeName: "Custom Judge",
+    domain: "Code",
+    difficulty: "standard"
+  };
+  
+  const normalized = normalizeJudgeVerdictRecord(record);
+  assert.ok(normalized);
+  assert.equal(normalized.judgedAgentId, undefined);
+  assert.equal(normalized.judgedAgentName, undefined);
+  assert.equal(normalized.judgeId, "CustomJudge");
+  assert.equal(normalized.judgeName, "Custom Judge");
+});
+
+test("normalizeJudgeVerdictRecord rejects AroJudge in all model fields", () => {
+  const record = {
+    verdict: "approved",
+    resolvedModelId: "AroJudge",
+    requestedModelId: "AroJudge",
+    requestedModelVerifiedId: "AroJudge",
+    judgeId: "AroJudge",
+    judgeName: "Aro Judge",
+    judgedAgentId: "TestWorker",
+    judgedAgentName: "Test Worker",
+    domain: "Code",
+    difficulty: "standard"
+  };
+  
+  const normalized = normalizeJudgeVerdictRecord(record);
+  assert.ok(normalized);
+  assert.equal(normalized.resolvedModelId, undefined);
+  assert.equal(normalized.requestedModelId, undefined);
+  assert.equal(normalized.requestedModelVerifiedId, undefined);
+  assert.equal(normalized.judgeId, "AroJudge");
+  assert.equal(normalized.judgeName, "Aro Judge");
+  assert.equal(normalized.judgedAgentId, "TestWorker");
+  assert.equal(normalized.judgedAgentName, "Test Worker");
+});
+
+test("normalizeJudgeVerdictRecord rejects agentId in model fields", () => {
+  const record = {
+    verdict: "approved",
+    agentId: "TestWorker",
+    resolvedModelId: "TestWorker",
+    requestedModelId: "TestWorker",
+    requestedModelVerifiedId: "TestWorker",
+    judgeId: "AroJudge",
+    judgeName: "Aro Judge",
+    judgedAgentId: "TestWorker",
+    judgedAgentName: "Test Worker",
+    domain: "Code",
+    difficulty: "standard"
+  };
+  
+  const normalized = normalizeJudgeVerdictRecord(record);
+  assert.ok(normalized);
+  assert.equal(normalized.resolvedModelId, undefined);
+  assert.equal(normalized.requestedModelId, undefined);
+  assert.equal(normalized.requestedModelVerifiedId, undefined);
+  assert.equal(normalized.judgedAgentId, "TestWorker");
+  assert.equal(normalized.judgedAgentName, "Test Worker");
+});
+
+test("normalizeJudgeVerdictRecord rejects judgeId in model fields", () => {
+  const record = {
+    verdict: "approved",
+    judgeId: "CustomJudge",
+    judgeName: "Custom Judge",
+    resolvedModelId: "CustomJudge",
+    requestedModelId: "CustomJudge",
+    requestedModelVerifiedId: "CustomJudge",
+    judgedAgentId: "TestWorker",
+    judgedAgentName: "Test Worker",
+    domain: "Code",
+    difficulty: "standard"
+  };
+  
+  const normalized = normalizeJudgeVerdictRecord(record);
+  assert.ok(normalized);
+  assert.equal(normalized.resolvedModelId, undefined);
+  assert.equal(normalized.requestedModelId, undefined);
+  assert.equal(normalized.requestedModelVerifiedId, undefined);
+  assert.equal(normalized.judgeId, "CustomJudge");
+  assert.equal(normalized.judgeName, "Custom Judge");
+  assert.equal(normalized.judgedAgentId, "TestWorker");
+});
+
+// Context enrichment tests for attribution handoff
+test("normalizeJudgeVerdictRecord enriches from context with requestId", () => {
+  const contextRecord = {
+    requestId: "req-123",
+    judgedAgentId: "aro-agents:BackendApiSpecialist",
+    judgedAgentName: "Backend API Specialist",
+    resolvedModelId: "gpt-4",
+    resolvedModelVendor: "OpenAI",
+    resolvedModelVerified: true,
+    requestedModelId: "gpt-4",
+    requestedModelVerifiedId: "gpt-4-verified",
+    judgeId: "AroJudge",
+    judgeName: "Aro Judge",
+    domain: "Code",
+    difficulty: "standard"
+  };
+  
+  const verdictRecord = {
+    verdict: "approved",
+    reviewPhase: "final",
+    requestId: "req-123"
+  };
+  
+  const normalized = normalizeJudgeVerdictRecord(verdictRecord, contextRecord);
+  assert.ok(normalized);
+  assert.equal(normalized.judgedAgentId, "aro-agents:BackendApiSpecialist");
+  assert.equal(normalized.judgedAgentName, "Backend API Specialist");
+  assert.equal(normalized.resolvedModelId, "gpt-4");
+  assert.equal(normalized.resolvedModelVendor, "OpenAI");
+  assert.equal(normalized.resolvedModelVerified, true);
+  assert.equal(normalized.requestedModelId, "gpt-4");
+  assert.equal(normalized.requestedModelVerifiedId, "gpt-4-verified");
+  assert.equal(normalized.judgeId, "AroJudge");
+  assert.equal(normalized.judgeName, "Aro Judge");
+  assert.equal(normalized.domain, "Code");
+  assert.equal(normalized.difficulty, "standard");
+});
+
+test("normalizeJudgeVerdictRecord with context rejects unknown in judged fields", () => {
+  const contextRecord = {
+    requestId: "req-123",
+    judgedAgentId: "unknown",
+    judgedAgentName: "unknown",
+    domain: "Code",
+    difficulty: "standard"
+  };
+  
+  const verdictRecord = {
+    verdict: "approved",
+    requestId: "req-123"
+  };
+  
+  const normalized = normalizeJudgeVerdictRecord(verdictRecord, contextRecord);
+  assert.ok(normalized);
+  assert.equal(normalized.judgedAgentId, undefined);
+  assert.equal(normalized.judgedAgentName, undefined);
+});
+
+test("normalizeJudgeVerdictRecord with context rejects unknown in model fields", () => {
+  const contextRecord = {
+    requestId: "req-123",
+    resolvedModelId: "unknown",
+    requestedModelId: "unknown",
+    domain: "Code",
+    difficulty: "standard"
+  };
+  
+  const verdictRecord = {
+    verdict: "approved",
+    requestId: "req-123"
+  };
+  
+  const normalized = normalizeJudgeVerdictRecord(verdictRecord, contextRecord);
+  assert.ok(normalized);
+  assert.equal(normalized.resolvedModelId, undefined);
+  assert.equal(normalized.requestedModelId, undefined);
+});
+
+test("normalizeJudgeContextRecord stores all attribution fields", () => {
+  const context = {
+    requestId: "req-456",
+    judgedAgentId: "aro-agents:BackendApiSpecialist",
+    judgedAgentName: "Backend API Specialist",
+    judgeId: "AroJudge",
+    judgeName: "Aro Judge",
+    domain: "Code",
+    difficulty: "standard",
+    resolvedModelId: "gpt-4",
+    resolvedModelVendor: "OpenAI",
+    resolvedModelVerified: true,
+    requestedModelId: "gpt-4",
+    requestedModelVerifiedId: "gpt-4-verified"
+  };
+  
+  const normalized = normalizeJudgeContextRecord(context);
+  assert.ok(normalized);
+  assert.equal(normalized.requestId, "req-456");
+  assert.equal(normalized.judgedAgentId, "aro-agents:BackendApiSpecialist");
+  assert.equal(normalized.judgedAgentName, "Backend API Specialist");
+  assert.equal(normalized.judgeId, "AroJudge");
+  assert.equal(normalized.judgeName, "Aro Judge");
+  assert.equal(normalized.domain, "Code");
+  assert.equal(normalized.difficulty, "standard");
+  assert.equal(normalized.resolvedModelId, "gpt-4");
+  assert.equal(normalized.resolvedModelVendor, "OpenAI");
+  assert.equal(normalized.resolvedModelVerified, true);
+  assert.equal(normalized.requestedModelId, "gpt-4");
+  assert.equal(normalized.requestedModelVerifiedId, "gpt-4-verified");
+});
+
+test("getJudgeContextByRequestId retrieves context for enrichment", () => {
+  const contextRecords = [
+    {
+      requestId: "req-123",
+      judgedAgentId: "aro-agents:BackendApiSpecialist",
+      judgedAgentName: "Backend API Specialist",
+      domain: "Code",
+      difficulty: "standard"
+    },
+    {
+      requestId: "req-456",
+      judgedAgentId: "aro-agents:FrontendSpecialist",
+      judgedAgentName: "Frontend Specialist",
+      domain: "Content",
+      difficulty: "easy"
+    }
+  ];
+  
+  const context = getJudgeContextByRequestId(contextRecords, "req-123");
+  assert.ok(context);
+  assert.equal(context.requestId, "req-123");
+  assert.equal(context.judgedAgentId, "aro-agents:BackendApiSpecialist");
+  assert.equal(context.judgedAgentName, "Backend API Specialist");
 });
 
 test("calculatePercentile computes percentiles correctly", () => {

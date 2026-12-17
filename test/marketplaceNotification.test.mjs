@@ -1,123 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createRequire } from "node:module";
 
-// Test the logic for detecting Aro agents without calling getAgents
-// This tests the suppression logic that would be used in showMarketplaceNotification
-
-test("hasAroAgentsPresent logic - no agents", async () => {
-  // Simulate no Aro agents present
-  const agents = [];
-  const canonicalAroAgentIds = new Set([
-    "GeneralCodingSpecialist",
-    "ArchitectureRecordsSpecialist",
-    "AzureDevOpsSpecialist",
-    "BrainstormingPartner",
-    "CIDiagnosticsSpecialist",
-    "CloudDeploymentSpecialist",
-    "ContextAndSchemaAuditor",
-    "DatabaseAndORMSpecialist",
-    "DevelopmentContainerSpecialist",
-    "DocumentationSpecialist",
-    "FastAPISpecialist",
-    "FrameworkDiagnosticsSpecialist",
-    "GitAndPullRequestSpecialist",
-    "GitHubIssuesAndProjectsSpecialist",
-    "GraphQLAndTRPCSpecialist",
-    "InfrastructureAsCodeSpecialist",
-    "KubernetesSpecialist",
-    "LocalLLMInferenceSpecialist",
-    "UIMockupAndWireframeSpecialist",
-    "PolyglotBuildSpecialist",
-    "SpecificationAndCodeReviewer",
-    "ReactAndViteSpecialist",
-    "SystemRebuildAssessmentLead",
-    "SecurityAndIdentitySpecialist",
-    "TestInfrastructureSpecialist",
-    "WebResearcher",
-    "ArchitectureExpert",
-    "ComfyUICustomNodeSpecialist",
-    "DesignSystemSpecialist",
-    "ExpressSpecialist",
-    "NextJsSpecialist",
-    "ProductModernizationExpert",
-    "SpringBootSpecialist",
-    "OfficeDocumentGenerator",
-  ]);
-  
-  const result = agents.some(agent => canonicalAroAgentIds.has(agent.id));
-  assert.strictEqual(result, false, "Should return false when no agents are present");
-});
-
-test("hasAroAgentsPresent logic - non-Aro agent", async () => {
-  const agents = [{ id: "SomeOtherAgent" }];
-  const canonicalAroAgentIds = new Set([
-    "GeneralCodingSpecialist",
-    "ArchitectureRecordsSpecialist",
-  ]);
-  
-  const result = agents.some(agent => canonicalAroAgentIds.has(agent.id));
-  assert.strictEqual(result, false, "Should return false for non-Aro agents");
-});
-
-test("hasAroAgentsPresent logic - GeneralCodingSpecialist detected", async () => {
-  const agents = [{ id: "GeneralCodingSpecialist" }];
-  const canonicalAroAgentIds = new Set([
-    "GeneralCodingSpecialist",
-    "ArchitectureRecordsSpecialist",
-  ]);
-  
-  const result = agents.some(agent => canonicalAroAgentIds.has(agent.id));
-  assert.strictEqual(result, true, "Should return true when GeneralCodingSpecialist is present");
-});
-
-test("hasAroAgentsPresent logic - multiple agents including Aro", async () => {
-  const agents = [
-    { id: "SomeOtherAgent" },
-    { id: "GeneralCodingSpecialist" },
-    { id: "ArchitectureRecordsSpecialist" }
-  ];
-  const canonicalAroAgentIds = new Set([
-    "GeneralCodingSpecialist",
-    "ArchitectureRecordsSpecialist",
-  ]);
-  
-  const result = agents.some(agent => canonicalAroAgentIds.has(agent.id));
-  assert.strictEqual(result, true, "Should return true when any Aro agent is present");
-});
-
-test("hasAroAgentsPresent logic - empty agents list", async () => {
-  const agents = [];
-  const canonicalAroAgentIds = new Set(["GeneralCodingSpecialist"]);
-  
-  const result = agents.some(agent => canonicalAroAgentIds.has(agent.id));
-  assert.strictEqual(result, false, "Should return false when agents list is empty");
-});
-
-// Test the updated showMarketplaceNotification suppression logic
-// This tests the logic directly without importing the full extension module
-test("hasAroAgentsPresent should detect Aro agents correctly", async () => {
-  // Test the logic that would be used in showMarketplaceNotification
-  const canonicalAroAgentIds = new Set([
-    "GeneralCodingSpecialist",
-    "ArchitectureRecordsSpecialist",
-    "AzureDevOpsSpecialist",
-  ]);
-  
-  // Test with no agents
-  let agents = [];
-  let result = agents.some(agent => canonicalAroAgentIds.has(agent.id));
-  assert.strictEqual(result, false, "Should return false when no agents are present");
-  
-  // Test with Aro agent present
-  agents = [{ id: "GeneralCodingSpecialist" }];
-  result = agents.some(agent => canonicalAroAgentIds.has(agent.id));
-  assert.strictEqual(result, true, "Should return true when Aro agent is present");
-  
-  // Test with non-Aro agent
-  agents = [{ id: "SomeOtherAgent" }];
-  result = agents.some(agent => canonicalAroAgentIds.has(agent.id));
-  assert.strictEqual(result, false, "Should return false for non-Aro agents");
-});
+const require = createRequire(import.meta.url);
 
 // Mock vscode module for showMarketplaceNotification tests
 const mockVscodeBase = {
@@ -144,6 +29,102 @@ const mockVscode = {
   }
 };
 
+// Import the testable functions from the marketplaceNotification module
+const { hasAroAgentsPresentSync, CANONICAL_ARO_AGENT_IDS } = require("../src/marketplaceNotification.js");
+
+// Test the logic for detecting Aro agents without calling getAgents
+// This tests the suppression logic that would be used in showMarketplaceNotification
+
+test("hasAroAgentsPresent logic - no agents", async () => {
+  // Simulate no Aro agents present
+  const agents = [];
+  const result = hasAroAgentsPresentSync(agents);
+  assert.strictEqual(result, false, "Should return false when no agents are present");
+});
+
+test("hasAroAgentsPresent logic - non-Aro agent", async () => {
+  const agents = [{ id: "SomeOtherAgent" }];
+  const result = hasAroAgentsPresentSync(agents);
+  assert.strictEqual(result, false, "Should return false for non-Aro agents");
+});
+
+test("hasAroAgentsPresent logic - GeneralCodingSpecialist detected", async () => {
+  const agents = [{ id: "GeneralCodingSpecialist" }];
+  const result = hasAroAgentsPresentSync(agents);
+  assert.strictEqual(result, true, "Should return true when GeneralCodingSpecialist is present");
+});
+
+test("hasAroAgentsPresent logic - multiple agents including Aro", async () => {
+  const agents = [
+    { id: "SomeOtherAgent" },
+    { id: "GeneralCodingSpecialist" },
+    { id: "ArchitectureRecordsSpecialist" }
+  ];
+  const result = hasAroAgentsPresentSync(agents);
+  assert.strictEqual(result, true, "Should return true when any Aro agent is present");
+});
+
+test("hasAroAgentsPresent logic - empty agents list", async () => {
+  const agents = [];
+  const result = hasAroAgentsPresentSync(agents);
+  assert.strictEqual(result, false, "Should return false when agents list is empty");
+});
+
+// Test the updated showMarketplaceNotification suppression logic
+// This tests the logic directly without importing the full extension module
+test("hasAroAgentsPresent should detect Aro agents correctly", async () => {
+  // Test with no agents
+  let agents = [];
+  let result = hasAroAgentsPresentSync(agents);
+  assert.strictEqual(result, false, "Should return false when no agents are present");
+  
+  // Test with Aro agent present
+  agents = [{ id: "GeneralCodingSpecialist" }];
+  result = hasAroAgentsPresentSync(agents);
+  assert.strictEqual(result, true, "Should return true when Aro agent is present");
+  
+  // Test with non-Aro agent
+  agents = [{ id: "SomeOtherAgent" }];
+  result = hasAroAgentsPresentSync(agents);
+  assert.strictEqual(result, false, "Should return false for non-Aro agents");
+});
+
+test("CANONICAL_ARO_AGENT_IDS contains expected agent IDs", async () => {
+  assert.ok(CANONICAL_ARO_AGENT_IDS.has("GeneralCodingSpecialist"));
+  assert.ok(CANONICAL_ARO_AGENT_IDS.has("ArchitectureRecordsSpecialist"));
+  assert.ok(CANONICAL_ARO_AGENT_IDS.has("AzureDevOpsSpecialist"));
+  assert.ok(CANONICAL_ARO_AGENT_IDS.has("OfficeDocumentGenerator"));
+});
+
+// Helper to import with mocked dependencies
+async function importWithMocks(mockVscode, mockMarketplaceRegistered, mockAgents) {
+  const Module = require("module");
+  const originalRequire = Module.prototype.require;
+  
+  Module.prototype.require = function(id) {
+    if (id === "vscode") {
+      return mockVscode;
+    }
+    if (id.includes("marketplaceDetection")) {
+      return { checkMarketplaceRegistered: mockMarketplaceRegistered };
+    }
+    if (id.includes("agentManager")) {
+      return { getAgents: () => mockAgents };
+    }
+    return originalRequire.apply(this, arguments);
+  };
+  
+  // Clear the require cache for marketplaceNotification
+  delete require.cache[require.resolve("../src/marketplaceNotification.js")];
+  
+  const { showMarketplaceNotification } = require("../src/marketplaceNotification.js");
+  
+  // Restore
+  Module.prototype.require = originalRequire;
+  
+  return { showMarketplaceNotification };
+}
+
 test("showMarketplaceNotification - suppresses when marketplaceRegistered is true", async () => {
   const mockContext = {
     globalState: {
@@ -152,17 +133,23 @@ test("showMarketplaceNotification - suppresses when marketplaceRegistered is tru
     }
   };
   
-  // Mock checkMarketplaceRegistered to return true
-  const originalCheck = global.checkMarketplaceRegistered;
-  global.checkMarketplaceRegistered = async () => true;
+  const mockVscodeLocal = {
+    ...mockVscode,
+    window: {
+      ...mockVscode.window,
+      showInformationMessage: async () => {
+        throw new Error("Should not show message when marketplaceRegistered is true");
+      }
+    }
+  };
   
-  try {
-    const { showMarketplaceNotification } = await import("../src/extension.js");
-    await showMarketplaceNotification(mockVscode, mockContext);
-    // Should not throw and should return early
-  } finally {
-    global.checkMarketplaceRegistered = originalCheck;
-  }
+  const { showMarketplaceNotification: showFn } = await importWithMocks(
+    mockVscodeLocal,
+    async () => true,
+    []
+  );
+  
+  await showFn(mockVscodeLocal, mockContext);
 });
 
 test("showMarketplaceNotification - suppresses when dismissed is true", async () => {
@@ -173,17 +160,23 @@ test("showMarketplaceNotification - suppresses when dismissed is true", async ()
     }
   };
   
-  // Mock checkMarketplaceRegistered to return false
-  const originalCheck = global.checkMarketplaceRegistered;
-  global.checkMarketplaceRegistered = async () => false;
+  const mockVscodeLocal = {
+    ...mockVscode,
+    window: {
+      ...mockVscode.window,
+      showInformationMessage: async () => {
+        throw new Error("Should not show message when dismissed is true");
+      }
+    }
+  };
   
-  try {
-    const { showMarketplaceNotification } = await import("../src/extension.js");
-    await showMarketplaceNotification(mockVscode, mockContext);
-    // Should not throw and should return early
-  } finally {
-    global.checkMarketplaceRegistered = originalCheck;
-  }
+  const { showMarketplaceNotification: showFn } = await importWithMocks(
+    mockVscodeLocal,
+    async () => false,
+    []
+  );
+  
+  await showFn(mockVscodeLocal, mockContext);
 });
 
 test("showMarketplaceNotification - suppresses when Aro agents are present", async () => {
@@ -194,22 +187,28 @@ test("showMarketplaceNotification - suppresses when Aro agents are present", asy
     }
   };
   
-  // Mock checkMarketplaceRegistered to return false
-  const originalCheck = global.checkMarketplaceRegistered;
-  global.checkMarketplaceRegistered = async () => false;
+  const mockVscodeLocal = {
+    ...mockVscode,
+    window: {
+      ...mockVscode.window,
+      showInformationMessage: async () => {
+        throw new Error("Should not show message when Aro agents are present");
+      }
+    }
+  };
   
-  // Mock hasAroAgentsPresent to return true
-  const originalHasAro = global.hasAroAgentsPresent;
-  global.hasAroAgentsPresent = async () => true;
+  const mockAgents = [
+    { id: "GeneralCodingSpecialist" },
+    { id: "ArchitectureRecordsSpecialist" }
+  ];
   
-  try {
-    const { showMarketplaceNotification } = await import("../src/extension.js");
-    await showMarketplaceNotification(mockVscode, mockContext);
-    // Should not throw and should return early
-  } finally {
-    global.checkMarketplaceRegistered = originalCheck;
-    global.hasAroAgentsPresent = originalHasAro;
-  }
+  const { showMarketplaceNotification: showFn } = await importWithMocks(
+    mockVscodeLocal,
+    async () => false,
+    mockAgents
+  );
+  
+  await showFn(mockVscodeLocal, mockContext);
 });
 
 test("showMarketplaceNotification - shows notification when all conditions are false", async () => {
@@ -227,27 +226,19 @@ test("showMarketplaceNotification - shows notification when all conditions are f
       ...mockVscode.window,
       showInformationMessage: async (message, ...buttons) => {
         messageShown = true;
-        return null; // User dismissed without choosing
+        return null;
       }
     }
   };
   
-  // Mock checkMarketplaceRegistered to return false
-  const originalCheck = global.checkMarketplaceRegistered;
-  global.checkMarketplaceRegistered = async () => false;
+  const { showMarketplaceNotification: showFn } = await importWithMocks(
+    mockVscodeWithMessage,
+    async () => false,
+    []
+  );
   
-  // Mock hasAroAgentsPresent to return false
-  const originalHasAro = global.hasAroAgentsPresent;
-  global.hasAroAgentsPresent = async () => false;
-  
-  try {
-    const { showMarketplaceNotification } = await import("../src/extension.js");
-    await showMarketplaceNotification(mockVscodeWithMessage, mockContext);
-    assert.strictEqual(messageShown, true, "Should show notification when all conditions are false");
-  } finally {
-    global.checkMarketplaceRegistered = originalCheck;
-    global.hasAroAgentsPresent = originalHasAro;
-  }
+  await showFn(mockVscodeWithMessage, mockContext);
+  assert.strictEqual(messageShown, true, "Should show notification when all conditions are false");
 });
 
 test("showMarketplaceNotification - respects dismissed state even when agents absent", async () => {
@@ -270,22 +261,14 @@ test("showMarketplaceNotification - respects dismissed state even when agents ab
     }
   };
   
-  // Mock checkMarketplaceRegistered to return false
-  const originalCheck = global.checkMarketplaceRegistered;
-  global.checkMarketplaceRegistered = async () => false;
+  const { showMarketplaceNotification: showFn } = await importWithMocks(
+    mockVscodeWithMessage,
+    async () => false,
+    []
+  );
   
-  // Mock hasAroAgentsPresent to return false
-  const originalHasAro = global.hasAroAgentsPresent;
-  global.hasAroAgentsPresent = async () => false;
-  
-  try {
-    const { showMarketplaceNotification } = await import("../src/extension.js");
-    await showMarketplaceNotification(mockVscodeWithMessage, mockContext);
-    assert.strictEqual(messageShown, false, "Should not show notification when dismissed is true, even without agents");
-  } finally {
-    global.checkMarketplaceRegistered = originalCheck;
-    global.hasAroAgentsPresent = originalHasAro;
-  }
+  await showFn(mockVscodeWithMessage, mockContext);
+  assert.strictEqual(messageShown, false, "Should not show notification when dismissed is true, even without agents");
 });
 
 test("showMarketplaceNotification - shows notification when dismissed is false and no agents", async () => {
@@ -308,20 +291,12 @@ test("showMarketplaceNotification - shows notification when dismissed is false a
     }
   };
   
-  // Mock checkMarketplaceRegistered to return false
-  const originalCheck = global.checkMarketplaceRegistered;
-  global.checkMarketplaceRegistered = async () => false;
+  const { showMarketplaceNotification: showFn } = await importWithMocks(
+    mockVscodeWithMessage,
+    async () => false,
+    []
+  );
   
-  // Mock hasAroAgentsPresent to return false
-  const originalHasAro = global.hasAroAgentsPresent;
-  global.hasAroAgentsPresent = async () => false;
-  
-  try {
-    const { showMarketplaceNotification } = await import("../src/extension.js");
-    await showMarketplaceNotification(mockVscodeWithMessage, mockContext);
-    assert.strictEqual(messageShown, true, "Should show notification when dismissed is false and no agents present");
-  } finally {
-    global.checkMarketplaceRegistered = originalCheck;
-    global.hasAroAgentsPresent = originalHasAro;
-  }
+  await showFn(mockVscodeWithMessage, mockContext);
+  assert.strictEqual(messageShown, true, "Should show notification when dismissed is false and no agents present");
 });
