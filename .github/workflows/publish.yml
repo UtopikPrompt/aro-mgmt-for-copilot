@@ -35,7 +35,7 @@ jobs:
       - name: Publish to VS Code Marketplace
         run: |
           if [[ "${{ github.event.release.prerelease }}" == "true" ]]; then
-            npx @vscode/vsce publish --pre-release --oidc
+            npx @vscode/vsce@^4 publish --pre-release --oidc
           else
-            npx @vscode/vsce publish --oidc
+            npx @vscode/vsce@^4 publish --oidc
           fi
