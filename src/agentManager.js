@@ -551,6 +551,23 @@ function resolveModelCandidatePool(policy, target, capabilities = []) {
   const candidates = normalizeModelCapabilities(capabilities)
     .filter((entry) => entry.domain === domain && entry.difficulty === configured.difficulty)
     .map(({ id, vendor }) => ({ id, vendor }));
+  
+  // General fallback: if no candidates found for the specific domain, try the "General" domain
+  if (candidates.length === 0 && domain !== "General") {
+    const generalCandidates = normalizeModelCapabilities(capabilities)
+      .filter((entry) => entry.domain === "General" && entry.difficulty === configured.difficulty)
+      .map(({ id, vendor }) => ({ id, vendor }));
+    
+    if (generalCandidates.length > 0) {
+      return {
+        source: "capability",
+        difficulty: configured.difficulty,
+        candidates: generalCandidates,
+        configured: false,
+      };
+    }
+  }
+  
   return {
     source: candidates.length ? "capability" : "none",
     difficulty: configured.difficulty,
