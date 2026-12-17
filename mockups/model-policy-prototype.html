@@ -230,6 +230,7 @@
       <div class="tree-children" id="operations-children">
         <button class="tree-row page" data-page="health">Health</button>
         <button class="tree-row page" data-page="insights">Routing Insights</button>
+        <button class="tree-row page" data-page="judge">Judge Metrics</button>
       </div>
     </aside>
 
@@ -391,6 +392,38 @@
           </section>
         </section>
 
+        <section class="view-page" id="page-judge" hidden>
+          <div class="page-head">
+            <div>
+              <h1>Judge Metrics</h1>
+              <p class="subtle">Review Judge verdict distribution and recent verdicts.</p>
+            </div>
+            <button class="action" id="reset-judge">Reset</button>
+          </div>
+          <div class="notice warning"><strong>Runtime verification incomplete.</strong> Verdicts are stored for metrics tracking only.</div>
+          <section class="section">
+            <div class="section-head"><h2>Verdict Distribution</h2></div>
+            <div class="health-grid">
+              <div class="health-item"><span class="muted">Total</span><strong>0</strong></div>
+              <div class="health-item"><span class="muted">Approved</span><strong>0</strong></div>
+              <div class="health-item"><span class="muted">Needs revision</span><strong>0</strong></div>
+              <div class="health-item"><span class="muted">Rejected</span><strong>0</strong></div>
+              <div class="health-item"><span class="muted">Needs input</span><strong>0</strong></div>
+            </div>
+          </section>
+          <section class="section">
+            <div class="section-head"><h2>Recent Verdicts</h2></div>
+            <table>
+              <thead><tr><th>Timestamp</th><th>Verdict</th><th>Judge</th><th>Agent judged</th><th>Model</th><th>Domain</th><th>Difficulty</th><th>Request</th></tr></thead>
+              <tbody>
+                <tr><td>2026-12-15T10:00:00.000Z</td><td>Approved</td><td>AroJudge</td><td>Worker1<br><small>worker-001</small></td><td>GPT-4.1</td><td>Code</td><td>Standard</td><td>Test request</td></tr>
+                <tr><td>2026-12-15T11:00:00.000Z</td><td>Rejected</td><td>AroJudge</td><td>Worker2<br><small>worker-002</small></td><td>Claude Sonnet</td><td>Code</td><td>Complex</td><td>Another request</td></tr>
+                <tr><td>2026-12-15T12:00:00.000Z</td><td>Needs revision</td><td>AroJudge</td><td>Worker3<br><small>worker-003</small></td><td>Codestral</td><td>Research</td><td>Standard</td><td>Research task</td></tr>
+              </tbody>
+            </table>
+          </section>
+        </section>
+
         <section class="view-page" id="page-unchanged" hidden>
           <h1>Not redesigned</h1>
           <p class="subtle">Inventory and Classification remain outside this Model Policy prototype.</p>
@@ -405,6 +438,7 @@
       routing: "Routing Matrix",
       insights: "Routing Insights",
       health: "Health",
+      judge: "Judge Metrics",
       unchanged: "Existing view",
     };
     const toast = document.getElementById("toast");
