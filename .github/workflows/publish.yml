@@ -35,9 +35,7 @@ jobs:
       - name: Publish to VS Code Marketplace
         run: |
           if [[ "${{ github.event.release.prerelease }}" == "true" ]]; then
-            npx --yes @vscode/vsce publish --pre-release
+            npx --yes @vscode/vsce publish --pre-release --oidc
           else
-            npx --yes @vscode/vsce publish
+            npx --yes @vscode/vsce publish --oidc
           fi
-        env:
-          VSCE_PAT: ${{ secrets.VSCE_PAT }}
