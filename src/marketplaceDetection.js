@@ -4,7 +4,7 @@ const path = require("node:path");
 const MARKETPLACE_TARGET = "UtopikPrompt/aro-marketplace"; // Canonical source
 const MARKETPLACE_ALIASES = new Set([
   MARKETPLACE_TARGET.toLowerCase(), // Canonical source
-  "utopikprompt/aro-plugin-marketplace", // Legacy alias for backward compatibility
+  "utopikprompt/aro-marketplace", // Legacy alias for backward compatibility
 ]);
 
 function normalizeMarketplaceRef(ref) {

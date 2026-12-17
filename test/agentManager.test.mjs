@@ -64,7 +64,7 @@ function executeModelSettingsScript(html, initialState, capabilityEditors = []) 
     setState: (nextState) => {
       state = nextState;
     },
-    postMessage() {},
+    postMessage() { },
   };
   vm.runInNewContext(scriptMatch[1], {
     acquireVsCodeApi: () => vscode,
@@ -202,7 +202,7 @@ async function openModelSettingsHarness({
   let settingsPanel;
   let treeDataProvider;
   let treeCheckboxHandler;
-  const disposable = { dispose() {} };
+  const disposable = { dispose() { } };
   const vscode = {
     ExtensionMode: { Development: "development" },
     LanguageModelTextPart,
@@ -210,12 +210,12 @@ async function openModelSettingsHarness({
     LanguageModelChatMessage: { User: (text) => ({ text }) },
     CancellationTokenSource: class {
       token = {};
-      dispose() {}
+      dispose() { }
     },
     ProgressLocation: { Notification: 1 },
     EventEmitter: class {
-      event() {}
-      fire() {}
+      event() { }
+      fire() { }
     },
     ViewColumn: { One: 1, Active: 1 },
     StatusBarAlignment: { Left: 1 },
@@ -231,7 +231,7 @@ async function openModelSettingsHarness({
       file: (fsPath) => ({ fsPath }),
       parse: (value) => ({ value }),
     },
-    ThemeIcon: class {},
+    ThemeIcon: class { },
     extensions: {
       getExtension() {
         return undefined;
@@ -265,13 +265,13 @@ async function openModelSettingsHarness({
     },
     window: {
       createStatusBarItem() {
-        return { command: undefined, text: "", tooltip: "", show() {}, dispose() {} };
+        return { command: undefined, text: "", tooltip: "", show() { }, dispose() { } };
       },
       createOutputChannel: () => ({
-        clear() {},
-        append() {},
+        clear() { },
+        append() { },
         appendLine(line) { timingLogs.push(line); },
-        show() {},
+        show() { },
       }),
       createTreeView(_id, options) {
         treeDataProvider = options.treeDataProvider;
@@ -303,7 +303,7 @@ async function openModelSettingsHarness({
               };
             },
           },
-          onDidDispose() {},
+          onDidDispose() { },
           onDidChangeViewState(callback) {
             this.viewStateChangeHandlers.push(callback);
           },
@@ -562,7 +562,7 @@ test("activation registers tree and commands without awaiting setContext", async
       if (command === "setContext") {
         setContextCalls.push({ key, value });
         // Never settles: activation must not depend on setContext completion.
-        return new Promise(() => {});
+        return new Promise(() => { });
       }
       return Promise.resolve();
     },
@@ -851,8 +851,8 @@ test("Aro plugin installs target the Aro marketplace without extra prompts", asy
     assert.deepEqual(
       harness.externalUris.map((uri) => uri.value),
       [
-        "vscode://chat-plugin/install?source=UtopikPrompt%2Faro-plugin-marketplace&plugin=aro-agents&harness=copilot",
-        "vscode://chat-plugin/install?source=UtopikPrompt%2Faro-plugin-marketplace&plugin=aro-skills&harness=copilot",
+        "vscode://chat-plugin/install?source=UtopikPrompt%2Faro-marketplace&plugin=aro-agents&harness=copilot",
+        "vscode://chat-plugin/install?source=UtopikPrompt%2Faro-marketplace&plugin=aro-skills&harness=copilot",
       ],
     );
     assert.equal(messagesBefore, harness.messages.length);
@@ -1651,7 +1651,7 @@ test("Model Capability Researcher scopes a complete run to the provider button c
     });
     assert.ok(commandCalls.some(([command, options]) =>
       command === "aro-mgmt.researchModelCapabilities"
-        && options.vendor === "customendpoint",
+      && options.vendor === "customendpoint",
     ));
     await harness.commands.get("aro-mgmt.researchModelCapabilities")({
       vendor: "customendpoint",
@@ -2056,31 +2056,35 @@ test("optional feedback is workspace-scoped, reviewable, auditable, and separate
     const tool = harness.tools.get("aroRecordUserFeedback");
     assert.ok(tool, "feedback tool is registered");
     await assert.rejects(
-      tool.invoke({ input: {
-        category: "rejected",
-        modelId: "model-1",
-        modelAttribution: "confirmed",
-        domain: "Code",
-        domainAttribution: "confirmed",
-        difficulty: "standard",
-        difficultyAttribution: "confirmed",
-      } }),
+      tool.invoke({
+        input: {
+          category: "rejected",
+          modelId: "model-1",
+          modelAttribution: "confirmed",
+          domain: "Code",
+          domainAttribution: "confirmed",
+          difficulty: "standard",
+          difficultyAttribution: "confirmed",
+        }
+      }),
       /Invalid user-reported feedback/,
     );
     assert.equal(harness.workspaceValues.has(USER_FEEDBACK_KEY), false);
 
-    parseLanguageModelToolResult(await tool.invoke({ input: {
-      category: "model_answer",
-      modelId: "vendor/model-2",
-      modelAttribution: "corrected",
-      domain: "Database",
-      domainAttribution: "corrected",
-      difficulty: "unknown",
-      difficultyAttribution: "unknown",
-      prompt: "do not store",
-      response: "do not store",
-      note: "do not store",
-    } }));
+    parseLanguageModelToolResult(await tool.invoke({
+      input: {
+        category: "model_answer",
+        modelId: "vendor/model-2",
+        modelAttribution: "corrected",
+        domain: "Database",
+        domainAttribution: "corrected",
+        difficulty: "unknown",
+        difficultyAttribution: "unknown",
+        prompt: "do not store",
+        response: "do not store",
+        note: "do not store",
+      }
+    }));
     assert.equal(harness.warningMessages.length, 1);
     const records = harness.workspaceValues.get(USER_FEEDBACK_KEY);
     assert.equal(records.length, 1);
@@ -2257,12 +2261,14 @@ test("Model pages follow the requested tree and Health retains its Routing Insig
     assert.ok(routingPanel.webview.html.includes("copilot/gpt-test"));
     assert.ok(routingPanel.webview.html.includes("Recent verified events"));
 
-    await invokeTool(harness, "aroRecordRoutingOutcome", { input: {
-      domain: "Code",
-      difficulty: "standard",
-      outcome: "approved",
-      workerName: "Recorded while open",
-    } });
+    await invokeTool(harness, "aroRecordRoutingOutcome", {
+      input: {
+        domain: "Code",
+        difficulty: "standard",
+        outcome: "approved",
+        workerName: "Recorded while open",
+      }
+    });
     assert.match(routingPanel.webview.html, /Verified outcomes<\/span>\s*<strong>3<\/strong>/);
     assert.ok(!routingPanel.webview.html.includes("Recorded while open"));
 
@@ -3196,7 +3202,7 @@ test("Model Capabilities keeps the Edit section expanded after deleting a capabi
     const rerenderedEditor = {
       dataset: { capabilityEditor: editorKey },
       open: false,
-      addEventListener() {},
+      addEventListener() { },
     };
     executeModelSettingsScript(
       harness.settingsPanel.webview.html,
@@ -3792,17 +3798,17 @@ test("candidate pool edits save and reset restores inherited Global policy", asy
   const commands = new Map();
   const panels = [];
   let settingsPanel;
-  const disposable = { dispose() {} };
+  const disposable = { dispose() { } };
   const vscode = {
     EventEmitter: class {
-      event() {}
-      fire() {}
+      event() { }
+      fire() { }
     },
     ViewColumn: { Active: 1 },
     TreeItemCheckboxState: { Checked: 1, Unchecked: 0 },
     TreeItemCollapsibleState: { None: 0, Collapsed: 1 },
-    TreeItem: class {},
-    ThemeIcon: class {},
+    TreeItem: class { },
+    ThemeIcon: class { },
     extensions: { getExtension: () => undefined },
     commands: {
       executeCommand: async () => undefined,
@@ -3820,7 +3826,7 @@ test("candidate pool edits save and reset restores inherited Global policy", asy
       workspaceFolders: [{ uri: { fsPath: workspaceId } }],
     },
     window: {
-      createOutputChannel: () => ({ clear() {}, append() {}, show() {} }),
+      createOutputChannel: () => ({ clear() { }, append() { }, show() { } }),
       createTreeView: () => ({ onDidChangeCheckboxState: () => disposable }),
       createWebviewPanel(viewType, title) {
         const panel = {
@@ -3838,7 +3844,7 @@ test("candidate pool edits save and reset restores inherited Global policy", asy
               };
             },
           },
-          onDidDispose() {},
+          onDidDispose() { },
           onDidChangeViewState(callback) {
             this.viewStateChangeHandlers.push(callback);
           },
@@ -3856,7 +3862,7 @@ test("candidate pool edits save and reset restores inherited Global policy", asy
         panels.push(panel);
         return panel;
       },
-      showInformationMessage() {},
+      showInformationMessage() { },
     },
   };
   const context = {
@@ -5728,13 +5734,15 @@ test("Routing Matrix ranks configured candidates in manual pool order", async ()
 
     const record = harness.tools.get("aroRecordRoutingOutcome");
     for (let index = 0; index < 6; index++) {
-      parseLanguageModelToolResult(await record.invoke({ input: {
-        domain: "Code",
-        difficulty: "easy",
-        requestedModelId: modelB.id,
-        resolvedModelVerified: true,
-        outcome: "approved",
-      } }));
+      parseLanguageModelToolResult(await record.invoke({
+        input: {
+          domain: "Code",
+          difficulty: "easy",
+          requestedModelId: modelB.id,
+          resolvedModelVerified: true,
+          outcome: "approved",
+        }
+      }));
     }
     assert.match(cellFor(panel.webview.html, "easy"), /<span class="priority-number">1<\/span>[\s\S]*?<strong>Learned B<\/strong>/);
     assert.doesNotMatch(panel.webview.html, /data-mode="(?:auto|manual)"|apply-recommendation|candidate-order/);
@@ -6886,7 +6894,7 @@ test("Judge verdict normalization and summarization", () => {
   assert.deepEqual(normalizeJudgeVerdictRecord(undefined), null);
   assert.deepEqual(normalizeJudgeVerdictRecord({}), null);
   assert.deepEqual(normalizeJudgeVerdictRecord({ verdict: "invalid" }), null);
-  
+
   const validRecord = {
     verdict: "approved",
     reviewPhase: "preflight",
@@ -6897,7 +6905,7 @@ test("Judge verdict normalization and summarization", () => {
     confidence: "high",
     timestamp: "2026-12-15T10:00:00.000Z"
   };
-  
+
   const normalized = normalizeJudgeVerdictRecord(validRecord);
   assert.ok(normalized);
   assert.equal(normalized.verdict, "approved");
@@ -6906,7 +6914,7 @@ test("Judge verdict normalization and summarization", () => {
   assert.equal(normalized.workerName, "TestWorker");
   assert.equal(normalized.domain, "Code");
   assert.equal(normalized.difficulty, "standard");
-  
+
   // Test with invalid values
   const invalidRecord = {
     verdict: "approved",
@@ -6917,7 +6925,7 @@ test("Judge verdict normalization and summarization", () => {
     difficulty: "invalid_difficulty",
     timestamp: 12345
   };
-  
+
   const normalizedInvalid = normalizeJudgeVerdictRecord(invalidRecord);
   assert.ok(normalizedInvalid);
   assert.equal(normalizedInvalid.verdict, "approved");
@@ -6927,19 +6935,19 @@ test("Judge verdict normalization and summarization", () => {
   assert.equal(normalizedInvalid.domain, "Unknown");
   assert.equal(normalizedInvalid.difficulty, "standard");
   assert.ok(typeof normalizedInvalid.timestamp === "string");
-  
+
   // Test normalizeJudgeVerdictHistory
   assert.deepEqual(normalizeJudgeVerdictHistory(null), []);
   assert.deepEqual(normalizeJudgeVerdictHistory(undefined), []);
   assert.deepEqual(normalizeJudgeVerdictHistory([]), []);
   assert.deepEqual(normalizeJudgeVerdictHistory([null, undefined, {}]), []);
-  
+
   const history = [validRecord, { verdict: "rejected", reviewPhase: "final" }, null, {}];
   const normalizedHistory = normalizeJudgeVerdictHistory(history);
   assert.equal(normalizedHistory.length, 2);
   assert.equal(normalizedHistory[0].verdict, "approved");
   assert.equal(normalizedHistory[1].verdict, "rejected");
-  
+
   // Test summarizeJudgeVerdicts
   const summary = summarizeJudgeVerdicts(history);
   assert.equal(summary.total, 2);
@@ -6958,32 +6966,32 @@ test("Judge Metrics panel displays verdict distribution and recent verdicts", as
     { verdict: "needs_input", reviewPhase: "final", judgeId: "AroJudge", judgeName: "AroJudge", judgedAgentId: "worker-004", judgedAgentName: "Worker4", domain: "Data", difficulty: "easy", timestamp: "2026-12-15T13:00:00.000Z" },
     { verdict: "approved", reviewPhase: "final", judgeId: "AroJudge", judgeName: "AroJudge", judgedAgentId: "worker-005", judgedAgentName: "Worker5", domain: "Code", difficulty: "complex", timestamp: "2026-12-15T14:00:00.000Z" },
   ];
-  
+
   const harness = await openModelSettingsHarness({
     workspaceEntries: [[JUDGE_VERDICTS_KEY, verdicts]],
   });
-  
+
   try {
     await harness.commands.get("aro-mgmt.openJudgeMetrics")();
     const panel = harness.panels.find((item) => item.viewType === "aro-mgmt.judgeMetrics");
     assert.ok(panel);
     assert.equal(panel.title, "Judge Metrics");
-    
+
     const html = panel.webview.html;
     assert.match(html, /<h1>Judge Metrics<\/h1>/);
     assert.match(html, /Verdict Distribution/);
     assert.match(html, /Recent Verdicts/);
-    
+
     // Check Recent Verdicts table columns
     assert.match(html, /<th>Timestamp<\/th><th>Verdict<\/th><th>Judge<\/th><th>Agent judged<\/th><th>Model<\/th><th>Domain<\/th><th>Difficulty<\/th><th>Request<\/th>/);
-    
+
     // Check distribution counts
     assert.match(html, /Total[\s\S]*?<strong>5<\/strong>/);
     assert.match(html, /Approved[\s\S]*?<strong>2<\/strong>/);
     assert.match(html, /Needs revision[\s\S]*?<strong>1<\/strong>/);
     assert.match(html, /Rejected[\s\S]*?<strong>1<\/strong>/);
     assert.match(html, /Needs input[\s\S]*?<strong>1<\/strong>/);
-    
+
     // Check recent verdicts
     assert.match(html, /Worker5/);
     assert.match(html, /Worker4/);
@@ -6992,7 +7000,7 @@ test("Judge Metrics panel displays verdict distribution and recent verdicts", as
     assert.match(html, /rejected/);
     assert.match(html, /needs_revision/);
     assert.match(html, /needs_input/);
-    
+
     // Check reset button
     assert.match(html, /id="reset"/);
   } finally {
@@ -7005,26 +7013,26 @@ test("Judge Metrics reset clears all verdicts", async () => {
     { verdict: "approved", reviewPhase: "preflight", agentId: "AroJudge", workerName: "Worker1", domain: "Code", difficulty: "standard", timestamp: "2026-12-15T10:00:00.000Z" },
     { verdict: "rejected", reviewPhase: "final", agentId: "AroJudge", workerName: "Worker2", domain: "Code", difficulty: "complex", timestamp: "2026-12-15T11:00:00.000Z" },
   ];
-  
+
   const harness = await openModelSettingsHarness({
     workspaceEntries: [[JUDGE_VERDICTS_KEY, verdicts]],
     warningConfirmation: "Reset",
   });
-  
+
   try {
     await harness.commands.get("aro-mgmt.openJudgeMetrics")();
     const panel = harness.panels.find((item) => item.viewType === "aro-mgmt.judgeMetrics");
     assert.ok(panel);
-    
+
     // Verify initial state
     assert.equal(harness.workspaceValues.get(JUDGE_VERDICTS_KEY).length, 2);
-    
+
     // Reset
     await panel.webview.receiveMessage({ type: "resetJudgeMetrics" });
-    
+
     // Verify cleared
     assert.deepEqual(harness.workspaceValues.get(JUDGE_VERDICTS_KEY), []);
-    
+
     // Verify UI shows empty state
     const html = panel.webview.html;
     assert.match(html, /No Judge verdicts recorded/);
@@ -7039,13 +7047,13 @@ test("Judge Metrics panel displays empty state with Recent Verdicts section", as
   const harness = await openModelSettingsHarness({
     workspaceEntries: [[JUDGE_VERDICTS_KEY, []]],
   });
-  
+
   try {
     await harness.commands.get("aro-mgmt.openJudgeMetrics")();
     const panel = harness.panels.find((item) => item.viewType === "aro-mgmt.judgeMetrics");
     assert.ok(panel);
     assert.equal(panel.title, "Judge Metrics");
-    
+
     const html = panel.webview.html;
     assert.match(html, /<h1>Judge Metrics<\/h1>/);
     assert.match(html, /Recent Verdicts/);
@@ -7107,10 +7115,10 @@ test("Judge verdict tool creates a Judge Metrics record", async () => {
 
 test("aroRecordJudgeVerdict tool records verdicts correctly", async () => {
   const harness = await openModelSettingsHarness({});
-  
+
   try {
     const initialVerdicts = harness.workspaceValues.get(JUDGE_VERDICTS_KEY) || [];
-    
+
     const result = await invokeTool(harness, "aroRecordJudgeVerdict", {
       input: {
         verdict: "approved",
@@ -7132,9 +7140,9 @@ test("aroRecordJudgeVerdict tool records verdicts correctly", async () => {
         acceptanceCriteriaMet: true
       }
     });
-    
+
     assert.deepEqual(result, { recorded: true, total: initialVerdicts.length + 1 });
-    
+
     const verdicts = harness.workspaceValues.get(JUDGE_VERDICTS_KEY);
     assert.equal(verdicts.length, initialVerdicts.length + 1);
     const lastVerdict = verdicts[verdicts.length - 1];
@@ -7162,7 +7170,7 @@ test("aroRecordJudgeVerdict tool records verdicts correctly", async () => {
 
 test("aroRecordJudgeVerdict tool rejects invalid verdicts", async () => {
   const harness = await openModelSettingsHarness({});
-  
+
   try {
     // Test invalid verdict
     await assert.rejects(
@@ -7175,7 +7183,7 @@ test("aroRecordJudgeVerdict tool rejects invalid verdicts", async () => {
       /Invalid judge verdict/,
       "Invalid verdict should be rejected"
     );
-    
+
     // Test missing required fields (verdict is required)
     await assert.rejects(
       invokeTool(harness, "aroRecordJudgeVerdict", {
@@ -7186,7 +7194,7 @@ test("aroRecordJudgeVerdict tool rejects invalid verdicts", async () => {
       /Invalid judge verdict/,
       "Missing verdict should be rejected"
     );
-    
+
     // Verify no verdicts were recorded
     const verdicts = harness.workspaceValues.get(JUDGE_VERDICTS_KEY) || [];
     assert.equal(verdicts.length, 0);
@@ -7213,9 +7221,9 @@ test("aroBeginJudgeContext tool records context correctly", async () => {
         difficulty: "complex",
       },
     });
-    
+
     assert.deepEqual(result, { recorded: true, total: 1 });
-    
+
     const contexts = harness.workspaceValues.get(JUDGE_CONTEXT_KEY) || [];
     assert.equal(contexts.length, 1);
     assert.equal(contexts[0].requestId, "test-request-123");
@@ -7240,7 +7248,7 @@ test("aroBeginJudgeContext tool rejects invalid context", async () => {
       /Invalid judge context/,
       "Missing requestId should be rejected"
     );
-    
+
     const contexts = harness.workspaceValues.get(JUDGE_CONTEXT_KEY) || [];
     assert.equal(contexts.length, 0);
   } finally {
@@ -7267,7 +7275,7 @@ test("aroRecordJudgeVerdict enriches record with context from requestId", async 
         difficulty: "complex",
       },
     });
-    
+
     // Then record a verdict with the same requestId
     await invokeTool(harness, "aroRecordJudgeVerdict", {
       input: {
@@ -7278,10 +7286,10 @@ test("aroRecordJudgeVerdict enriches record with context from requestId", async 
         workerName: "AroJudge",
       },
     });
-    
+
     const verdicts = harness.workspaceValues.get(JUDGE_VERDICTS_KEY) || [];
     assert.equal(verdicts.length, 1);
-    
+
     const verdict = verdicts[0];
     assert.equal(verdict.verdict, "approved");
     assert.equal(verdict.requestId, "test-request-456");
@@ -7297,13 +7305,13 @@ test("aroRecordJudgeVerdict enriches record with context from requestId", async 
 
 test("Judge Metrics panel displays Slice 2 metrics sections", async () => {
   const verdicts = [
-    { 
-      verdict: "approved", 
-      reviewPhase: "preflight", 
-      agentId: "AroJudge", 
-      workerName: "Worker1", 
-      domain: "Code", 
-      difficulty: "standard", 
+    {
+      verdict: "approved",
+      reviewPhase: "preflight",
+      agentId: "AroJudge",
+      workerName: "Worker1",
+      domain: "Code",
+      difficulty: "standard",
       timestamp: "2026-12-15T10:00:00.000Z",
       revisionCount: 2,
       isConverged: true,
@@ -7314,13 +7322,13 @@ test("Judge Metrics panel displays Slice 2 metrics sections", async () => {
       scopeAdherenceScore: 85,
       consistencyScore: 90
     },
-    { 
-      verdict: "rejected", 
-      reviewPhase: "final", 
-      agentId: "AroJudge", 
-      workerName: "Worker2", 
-      domain: "Code", 
-      difficulty: "complex", 
+    {
+      verdict: "rejected",
+      reviewPhase: "final",
+      agentId: "AroJudge",
+      workerName: "Worker2",
+      domain: "Code",
+      difficulty: "complex",
       timestamp: "2026-12-15T11:00:00.000Z",
       revisionCount: 5,
       isConverged: false,
@@ -7332,20 +7340,20 @@ test("Judge Metrics panel displays Slice 2 metrics sections", async () => {
       consistencyScore: 70
     },
   ];
-  
+
   const harness = await openModelSettingsHarness({
     workspaceEntries: [[JUDGE_VERDICTS_KEY, verdicts]],
   });
-  
+
   try {
     await harness.commands.get("aro-mgmt.openJudgeMetrics")();
     const panel = harness.panels.find((item) => item.viewType === "aro-mgmt.judgeMetrics");
     assert.ok(panel);
     assert.equal(panel.title, "Judge Metrics");
-    
+
     const html = panel.webview.html;
     assert.match(html, /<h1>Judge Metrics<\/h1>/);
-    
+
     // Check all new metric sections are present
     assert.match(html, /Revision Convergence/);
     assert.match(html, /Latency Percentiles/);
@@ -7353,7 +7361,7 @@ test("Judge Metrics panel displays Slice 2 metrics sections", async () => {
     assert.match(html, /Defect Categories/);
     assert.match(html, /Scope Violations/);
     assert.match(html, /Consistency/);
-    
+
     // Check specific metric values
     assert.match(html, /Total Tasks[\s\S]*?<strong>2<\/strong>/);
     assert.match(html, /Tasks with Revisions[\s\S]*?<strong>2<\/strong>/);
@@ -7365,11 +7373,11 @@ test("Judge Metrics panel displays Slice 2 metrics sections", async () => {
     assert.match(html, /Total Defects[\s\S]*?<strong>3<\/strong>/);
     assert.match(html, /Total Violations[\s\S]*?<strong>2<\/strong>/);
     assert.match(html, /Avg Consistency Score[\s\S]*?<strong>80\.00%<\/strong>/);
-    
+
     // Check tables are present for defect categories and scope violations
     assert.match(html, /<thead><tr><th>Category<\/th>/);
     assert.match(html, /<thead><tr><th>Violation Type<\/th>/);
-    
+
   } finally {
     await harness.dispose();
   }
@@ -7553,7 +7561,7 @@ test("normalizeJudgeVerdictRecord model display fallback: requestedModelVerified
   };
   const normalized1 = normalizeJudgeVerdictRecord(record1);
   assert.equal(normalized1.requestedModelVerifiedId, "model-verified");
-  
+
   const record2 = {
     verdict: "approved",
     resolvedModelId: "model-resolved",
@@ -7564,7 +7572,7 @@ test("normalizeJudgeVerdictRecord model display fallback: requestedModelVerified
   const normalized2 = normalizeJudgeVerdictRecord(record2);
   assert.equal(normalized2.resolvedModelId, "model-resolved");
   assert.equal(normalized2.resolvedModelVerified, false);
-  
+
   const record3 = {
     verdict: "approved",
     requestedModelId: "model-requested",
@@ -7573,7 +7581,7 @@ test("normalizeJudgeVerdictRecord model display fallback: requestedModelVerified
   };
   const normalized3 = normalizeJudgeVerdictRecord(record3);
   assert.equal(normalized3.requestedModelId, "model-requested");
-  
+
   const record4 = {
     verdict: "approved",
     domain: "Code",
@@ -7852,7 +7860,7 @@ test("normalizeJudgeVerdictRecord handles complete attribution handoff correctly
     domain: "Code",
     difficulty: "standard"
   };
-  
+
   const normalized = normalizeJudgeVerdictRecord(record);
   assert.ok(normalized);
   assert.equal(normalized.judgeId, "AroJudge");
@@ -7876,7 +7884,7 @@ test("normalizeJudgeVerdictRecord rejects AroJudge in judgedAgent fields", () =>
     domain: "Code",
     difficulty: "standard"
   };
-  
+
   const normalized = normalizeJudgeVerdictRecord(record);
   assert.ok(normalized);
   assert.equal(normalized.judgedAgentId, undefined);
@@ -7898,7 +7906,7 @@ test("normalizeJudgeVerdictRecord rejects AroJudge in all model fields", () => {
     domain: "Code",
     difficulty: "standard"
   };
-  
+
   const normalized = normalizeJudgeVerdictRecord(record);
   assert.ok(normalized);
   assert.equal(normalized.resolvedModelId, undefined);
@@ -7924,7 +7932,7 @@ test("normalizeJudgeVerdictRecord rejects agentId in model fields", () => {
     domain: "Code",
     difficulty: "standard"
   };
-  
+
   const normalized = normalizeJudgeVerdictRecord(record);
   assert.ok(normalized);
   assert.equal(normalized.resolvedModelId, undefined);
@@ -7947,7 +7955,7 @@ test("normalizeJudgeVerdictRecord rejects judgeId in model fields", () => {
     domain: "Code",
     difficulty: "standard"
   };
-  
+
   const normalized = normalizeJudgeVerdictRecord(record);
   assert.ok(normalized);
   assert.equal(normalized.resolvedModelId, undefined);
@@ -7974,13 +7982,13 @@ test("normalizeJudgeVerdictRecord enriches from context with requestId", () => {
     domain: "Code",
     difficulty: "standard"
   };
-  
+
   const verdictRecord = {
     verdict: "approved",
     reviewPhase: "final",
     requestId: "req-123"
   };
-  
+
   const normalized = normalizeJudgeVerdictRecord(verdictRecord, contextRecord);
   assert.ok(normalized);
   assert.equal(normalized.judgedAgentId, "aro-agents:BackendApiSpecialist");
@@ -8004,12 +8012,12 @@ test("normalizeJudgeVerdictRecord with context rejects unknown in judged fields"
     domain: "Code",
     difficulty: "standard"
   };
-  
+
   const verdictRecord = {
     verdict: "approved",
     requestId: "req-123"
   };
-  
+
   const normalized = normalizeJudgeVerdictRecord(verdictRecord, contextRecord);
   assert.ok(normalized);
   assert.equal(normalized.judgedAgentId, undefined);
@@ -8024,12 +8032,12 @@ test("normalizeJudgeVerdictRecord with context rejects unknown in model fields",
     domain: "Code",
     difficulty: "standard"
   };
-  
+
   const verdictRecord = {
     verdict: "approved",
     requestId: "req-123"
   };
-  
+
   const normalized = normalizeJudgeVerdictRecord(verdictRecord, contextRecord);
   assert.ok(normalized);
   assert.equal(normalized.resolvedModelId, undefined);
@@ -8051,7 +8059,7 @@ test("normalizeJudgeContextRecord stores all attribution fields", () => {
     requestedModelId: "gpt-4",
     requestedModelVerifiedId: "gpt-4-verified"
   };
-  
+
   const normalized = normalizeJudgeContextRecord(context);
   assert.ok(normalized);
   assert.equal(normalized.requestId, "req-456");
@@ -8085,7 +8093,7 @@ test("getJudgeContextByRequestId retrieves context for enrichment", () => {
       difficulty: "easy"
     }
   ];
-  
+
   const context = getJudgeContextByRequestId(contextRecords, "req-123");
   assert.ok(context);
   assert.equal(context.requestId, "req-123");
@@ -8095,7 +8103,7 @@ test("getJudgeContextByRequestId retrieves context for enrichment", () => {
 
 test("calculatePercentile computes percentiles correctly", () => {
   const sortedArray = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
-  
+
   assert.equal(calculatePercentile(sortedArray, 50), 55); // Median of even-length array
   assert.equal(calculatePercentile(sortedArray, 0), 10); // Minimum
   assert.equal(calculatePercentile(sortedArray, 100), 100); // Maximum
@@ -8266,7 +8274,7 @@ test("summarizeJudgeMetrics integrates all metric calculations", () => {
   assert.ok(metrics.defectMetrics);
   assert.ok(metrics.scopeMetrics);
   assert.ok(metrics.consistencyMetrics);
-  
+
   assert.equal(metrics.revisionMetrics.totalTasks, 2);
   assert.equal(metrics.latencyMetrics.count, 2);
   assert.equal(metrics.evidenceMetrics.count, 2);
@@ -8279,11 +8287,11 @@ test("DEFECT_CATEGORIES, SCOPE_VIOLATION_TYPES, DEFECT_SEVERITIES constants are 
   assert.ok(Array.isArray(DEFECT_CATEGORIES));
   assert.ok(DEFECT_CATEGORIES.includes("scope_violation"));
   assert.ok(DEFECT_CATEGORIES.includes("evidence_gap"));
-  
+
   assert.ok(Array.isArray(SCOPE_VIOLATION_TYPES));
   assert.ok(SCOPE_VIOLATION_TYPES.includes("read_only_violation"));
   assert.ok(SCOPE_VIOLATION_TYPES.includes("scope_expansion"));
-  
+
   assert.ok(Array.isArray(DEFECT_SEVERITIES));
   assert.ok(DEFECT_SEVERITIES.includes("low"));
   assert.ok(DEFECT_SEVERITIES.includes("critical"));
@@ -8297,7 +8305,7 @@ test("normalizeMarketplaceRef handles string and object marketplace references",
   assert.equal(normalizeMarketplaceRef(""), null);
 
   assert.equal(normalizeMarketplaceRef("UtopikPrompt/aro-marketplace"), "UtopikPrompt/aro-marketplace");
-  assert.equal(normalizeMarketplaceRef("UtopikPrompt/aro-plugin-marketplace"), "UtopikPrompt/aro-marketplace");
+  assert.equal(normalizeMarketplaceRef("UtopikPrompt/aro-marketplace"), "UtopikPrompt/aro-marketplace");
   assert.equal(normalizeMarketplaceRef("utopikprompt/aro-marketplace"), "UtopikPrompt/aro-marketplace");
   assert.equal(normalizeMarketplaceRef("  UtopikPrompt/aro-marketplace  "), "UtopikPrompt/aro-marketplace");
   assert.equal(normalizeMarketplaceRef({ source: "github", repo: "UtopikPrompt/aro-marketplace" }), "UtopikPrompt/aro-marketplace");

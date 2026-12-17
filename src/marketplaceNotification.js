@@ -34,7 +34,7 @@ function hasAroAgentsPresentSync(agents) {
   if (!Array.isArray(agents)) {
     return false;
   }
-  
+
   return agents.some(agent => {
     if (!agent || typeof agent !== 'object') {
       return false;
@@ -118,12 +118,12 @@ async function getAgents() {
 
 /**
  * Install Aro agents from the marketplace
- * Targets UtopikPrompt/aro-plugin-marketplace with aro-agents and harness=copilot
+ * Targets UtopikPrompt/aro-marketplace with aro-agents and harness=copilot
  * @param {vscode} vscode - VS Code API
  */
 async function installAroAgents(vscode) {
   try {
-    const uri = vscode.Uri.parse("vscode://chat-plugin/install?source=UtopikPrompt%2Faro-plugin-marketplace&plugin=aro-agents&harness=copilot");
+    const uri = vscode.Uri.parse("vscode://chat-plugin/install?source=UtopikPrompt%2Faro-marketplace&plugin=aro-agents&harness=copilot");
     await vscode.env.openExternal(uri);
   } catch (error) {
     console.error("Failed to install Aro agents:", error);
@@ -133,12 +133,12 @@ async function installAroAgents(vscode) {
 
 /**
  * Install Aro skills from the marketplace
- * Targets UtopikPrompt/aro-plugin-marketplace with aro-skills and harness=copilot
+ * Targets UtopikPrompt/aro-marketplace with aro-skills and harness=copilot
  * @param {vscode} vscode - VS Code API
  */
 async function installAroSkills(vscode) {
   try {
-    const uri = vscode.Uri.parse("vscode://chat-plugin/install?source=UtopikPrompt%2Faro-plugin-marketplace&plugin=aro-skills&harness=copilot");
+    const uri = vscode.Uri.parse("vscode://chat-plugin/install?source=UtopikPrompt%2Faro-marketplace&plugin=aro-skills&harness=copilot");
     await vscode.env.openExternal(uri);
   } catch (error) {
     console.error("Failed to install Aro skills:", error);
