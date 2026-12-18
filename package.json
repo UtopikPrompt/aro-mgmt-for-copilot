@@ -51,7 +51,7 @@
     "url": "https://github.com/UtopikPrompt/aro-mgmt-for-copilot.git"
   },
   "scripts": {
-    "test": "node --test",
+    "test": "node --test test/*.test.mjs",
     "lint": "node scripts/validate.mjs",
     "vscode:prepublish": "npm test && npm run lint",
     "package": "vsce package"
