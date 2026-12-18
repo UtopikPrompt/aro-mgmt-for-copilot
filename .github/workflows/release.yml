@@ -12,9 +12,15 @@ on:
         required: true
         type: string
         default: main
+      prerelease:
+        description: Mark as prerelease
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: release-${{ inputs.version }}
@@ -128,9 +134,25 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_VERSION: ${{ inputs.version }}
           RELEASE_BRANCH: ${{ inputs.branch }}
+          IS_PRERELEASE: ${{ inputs.prerelease }}
         run: |
+          prerelease_flag=""
+          if [[ "$IS_PRERELEASE" == "true" ]]; then
+            prerelease_flag="--prerelease"
+          fi
           gh release create "v$RELEASE_VERSION" \
             --target "$RELEASE_BRANCH" \
             --title "v$RELEASE_VERSION" \
             --generate-notes \
-            --latest
+            $prerelease_flag
+
+      - name: Trigger Publish Workflow
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_VERSION: ${{ inputs.version }}
+          IS_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          gh workflow run publish.yml \
+            --ref ${{ inputs.branch }} \
+            -f tag_name="v$RELEASE_VERSION" \
+            -f prerelease="$IS_PRERELEASE"

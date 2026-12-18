@@ -3,6 +3,17 @@ name: Publish VS Code extension
 on:
   release:
     types: [published]
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: Tag name for the release (e.g., v1.0.0)
+        required: true
+        type: string
+      prerelease:
+        description: Mark as prerelease
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   group: publish-management-extension
@@ -16,6 +27,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag_name || github.event.release.tag_name }}
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -23,7 +37,7 @@ jobs:
       - run: npm ci
       - name: Set version from release tag
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ github.event.inputs.tag_name || github.event.release.tag_name }}
         run: |
           version="${RELEASE_TAG#v}"
           if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
@@ -34,7 +48,8 @@ jobs:
       - run: npm run vscode:prepublish
       - name: Publish to VS Code Marketplace
         run: |
-          if [[ "${{ github.event.release.prerelease }}" == "true" ]]; then
+          prerelease="${{ github.event.inputs.prerelease || github.event.release.prerelease }}"
+          if [[ "$prerelease" == "true" ]]; then
             npx --yes @vscode/vsce@^4 publish --pre-release --oidc
           else
             npx --yes @vscode/vsce@^4 publish --oidc
