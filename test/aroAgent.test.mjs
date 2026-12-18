@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
 const aroAgent = fs.readFileSync(path.join(root, "agents", "Aro.agent.md"), "utf8");
 const judgeAgent = fs.readFileSync(path.join(root, "agents", "AroJudge.agent.md"), "utf8");
 const executionFlow = fs.readFileSync(path.join(root, "docs", "approved-execution-flow.md"), "utf8");
@@ -19,6 +20,7 @@ const manifest = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "ut
 test("Aro leaves its Chat model to the current VS Code selection", () => {
   assert.ok(frontmatter, "Aro agent frontmatter must be present");
   assert.doesNotMatch(frontmatter, /^model(?:-policy)?:/m);
+  assert.match(aroAgent, /Aro must never delegate work to itself/);
 });
 
 test("Aro and AroJudge can record bounded Judge metrics", () => {
@@ -86,6 +88,7 @@ test("Aro separates authorized execution from the read-only preflight plan", () 
   assert.match(aro, /Communicate that the user has authorized the exact scoped execution, when applicable, but that authorization does not permit acting before preflight approval/);
   assert.match(aro, /Keep preflight plan revisions read-only and plan-only as well/);
   assert.match(aro, /After an `APPROVED` preflight, dispatch execution of the exact authorized scope without asking the user again; preserve mandatory external permissions and resolve any needed scope decisions/);
+  assert.match(aro, /Aro may apply an internal consistency check only for low-risk, easy information\. It must not substitute consistency checks for specialist or Judge gates on complex, correctness-sensitive, or consequential work/);
 });
 
 test("Aro uses both Judge gates for complex work and consequential mutations", () => {
@@ -93,6 +96,7 @@ test("Aro uses both Judge gates for complex work and consequential mutations", (
   assert.match(aro, /Complex requests: use AroJudge for both plan preflight and final review\. For non-mutating complex requests only, the user may explicitly authorize bypassing a gate unless a task-specific gate is mandatory/);
   assert.match(aro, /Consequential mutations, including destructive, security-sensitive, or externally impactful operations, require AroJudge plan preflight, user authorization, specialist execution, and AroJudge final review\. Neither direct authorization nor an explicit request to bypass a gate waives either Judge gate/);
   assert.match(aro, /For work requiring preflight, execute only after an `APPROVED` preflight and all applicable gates/);
+  assert.match(aro, /Aro must invoke AroJudge for complex, correctness-sensitive, or consequential plan\/final gates when exposed/);
   assert.doesNotMatch(aro, /Mutating requests: always require AroJudge plan preflight/);
   assert.doesNotMatch(aro, /when any work is mutating/);
 });
@@ -118,6 +122,7 @@ test("Aro escalates risky changes and stops for missing authority or changed evi
   assert.match(aro, /Reassess the flow when new evidence changes these factors, and stop before proceeding if a newly required gate or authorization is missing/);
   assert.match(aro, /worker to stop and report evidence that changes the risk, scope, or required authorization/);
   assert.match(flow, /A small consequential code change still requires the higher gates/);
+  assert.match(aro, /When neither specialist nor AroJudge is available, report the blocker and uncertainty; do not fabricate an approved result/);
   assert.match(flow, /A proposal-only request does not authorize execution/);
 });
 
@@ -126,7 +131,12 @@ test("Aro decomposes composite work and coordinates suitable exposed specialists
   assert.match(aroAgent, /Every domain question is delegated/);
   assert.match(normalizedAroAgent, /choose the most specific suitable exposed specialist/i);
   assert.match(normalizedAroAgent, /For a composite request, decompose it into bounded subtasks and route each subtask to the best-fit exposed specialist/);
-  assert.match(normalizedAroAgent, /Dispatch independent subtasks in parallel/);
+  assert.match(normalizedAroAgent, /Dispatch independent read-only subtasks in parallel/);
+  assert.match(normalizedAroAgent, /For independent mutation subtasks, dispatch in parallel only if explicitly authorized, low-risk, reversible, and with no shared files\/resources\/dependencies/);
+  assert.match(normalizedAroAgent, /Serialize subtasks with shared files\/resources\/dependencies/);
+  assert.match(normalizedAroAgent, /Retain existing preflight and final Judge gates for consequential, destructive, security-sensitive, or externally impactful mutations/);
+  assert.match(normalizedAroAgent, /Resolve Routing Matrix and tool coverage per subtask before dispatch/);
+  assert.match(normalizedAroAgent, /Reuse a specialist for coherent parallel work to avoid duplicate rediscovery/);
   assert.match(normalizedAroAgent, /Run dependent subtasks in order/);
   assert.match(normalizedAroAgent, /check each result against its subtask's acceptance criteria/);
   assert.match(normalizedAroAgent, /Resolve Routing Matrix policy separately for every worker invocation/);

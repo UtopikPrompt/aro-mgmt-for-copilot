@@ -1140,11 +1140,19 @@ async function activate(context) {
         const contextRecord = requestId ? getJudgeContextByRequestId(contextRecords, requestId) : null;
         const record = normalizeJudgeVerdictRecord({ ...input }, contextRecord);
         if (!record) throw new Error("Invalid judge verdict");
-        const current = context.workspaceState.get(JUDGE_VERDICTS_KEY, []);
-        const next = [...current, record].slice(-100);
-        await context.workspaceState.update(JUDGE_VERDICTS_KEY, next);
+        
+        // Save to workspace state
+        const currentWorkspace = context.workspaceState.get(JUDGE_VERDICTS_KEY, []);
+        const nextWorkspace = [...currentWorkspace, record].slice(-100);
+        await context.workspaceState.update(JUDGE_VERDICTS_KEY, nextWorkspace);
+        
+        // Save to global state for judge metrics
+        const currentGlobal = context.globalState.get(JUDGE_VERDICTS_GLOBAL_KEY, []);
+        const nextGlobal = [...currentGlobal, record].slice(-100);
+        await context.globalState.update(JUDGE_VERDICTS_GLOBAL_KEY, nextGlobal);
+        
         judgeMetricsState?.refresh?.();
-        return createLanguageModelToolResult({ recorded: true, total: next.length });
+        return createLanguageModelToolResult({ recorded: true, total: nextWorkspace.length });
       },
     });
     return vscode.Disposable ? vscode.Disposable.from(routingTool, feedbackTool, judgeVerdictTool) : {
