@@ -1,6 +1,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
+const crypto = require("node:crypto");
 
 const MANAGEMENT_EXTENSION_ID = "UtopikPrompt.aro-mgmt-for-copilot";
 const MARKETPLACE_REGISTERED_KEY = "aro-mgmt.marketplaceRegistered";
@@ -128,6 +129,26 @@ const USER_FEEDBACK_CATEGORIES = [
   "not_sure",
 ];
 const FEEDBACK_ATTRIBUTION_STATES = ["confirmed", "corrected", "unknown"];
+const MISSING_AGENT_REQUESTS_KEY = "aro-mgmt.missingAgentRequests.v1";
+const MISSING_AGENT_REQUEST_KEY = MISSING_AGENT_REQUESTS_KEY;
+const NO_RIGHT_FIT_TARGET_REPOSITORY = "UtopikPrompt/aro-agents-for-copilot";
+const NO_RIGHT_FIT_REPOSITORY = NO_RIGHT_FIT_TARGET_REPOSITORY;
+const NO_RIGHT_FIT_ISSUE_TYPE = "Feature";
+const NO_RIGHT_FIT_LABEL = "agent-request";
+const MISSING_AGENT_REQUEST_STATES = [
+  "review",
+  "edit",
+  "edited",
+  "defer",
+  "deferred",
+  "suppress",
+  "suppressed",
+  "reviewed",
+  "approved",
+  "routed",
+  "duplicate",
+  "dismissed",
+];
 
 function getAgentId(agentPath) {
   return path.basename(agentPath.replace(/\\/g, "/"))
@@ -1508,6 +1529,366 @@ function resolveEffectiveModelAssignment({
   };
 }
 
+function sanitizeMissingAgentTextDetailed(value, maxLength = 1000) {
+  let text = typeof value === "string" ? value : "";
+  text = text
+    .replace(/\0/g, " ")
+    .replace(/\r?\n/g, " ")
+    .replace(/[\t ]+/g, " ")
+    .trim();
+  const redactions = new Set();
+
+  if (/-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/i.test(text)) {
+    redactions.add("[REDACTED:SECRET]");
+  }
+  text = text.replace(
+    /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/gi,
+    "[REDACTED:SECRET]",
+  );
+
+  if (/```[\s\S]*```|^diff --git\b|\b(?:source diff|full prompt|raw prompt)\b/i.test(text)) {
+    redactions.add("[REDACTED:CONTENT]");
+  }
+  text = text
+    .replace(/```[\s\S]*```/g, "[REDACTED:CONTENT]")
+    .replace(/^diff --git\b[\s\S]*$/gi, "[REDACTED:CONTENT]")
+    .replace(/\b(?:full prompt|raw prompt)\s*[:=].*$/gi, "[REDACTED:CONTENT]");
+
+  if (/\b(?:gh[pousr]_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]{10,})\b/i.test(text)
+    || /\bbearer\s+[A-Za-z0-9._~+/=-]+\b/i.test(text)
+    || /\b(?:authorization|cookie|password|passwd|pwd|secret|token|api[-_ ]?key)\s*[:=]\s*[^\s,;]+/i.test(text)) {
+    redactions.add("[REDACTED:SECRET]");
+  }
+  text = text
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]{10,})\b/gi,
+      "[REDACTED:SECRET]")
+    .replace(/\bbearer\s+[A-Za-z0-9._~+/=-]+\b/gi, "Bearer [REDACTED:SECRET]")
+    .replace(/\b(?:authorization|cookie|password|passwd|pwd|secret|token|api[-_ ]?key)\s*[:=]\s*[^\s,;]+/gi,
+      (match) => {
+        const separator = match.match(/\b(?:authorization|cookie|password|passwd|pwd|secret|token|api[-_ ]?key)\b/i)?.[0]
+          ?? "secret";
+        return `${separator}=[REDACTED:SECRET]`;
+      });
+
+  if (/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i.test(text)) {
+    redactions.add("[REDACTED:PERSON]");
+  }
+  text = text.replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi,
+    "[REDACTED:PERSON]");
+
+  if (/\b(?:[A-Z]:[\\/]|\/(?:Users|home|workspace|workspaces|tmp|var|mnt)\/)[^\s,;)\]}]+/i.test(text)
+    || /(?:^|[\s])(?:[.]{0,2}\/)?(?:src|test|tests|scripts|docs|\.github|resources|agents)\/[^\s,;)\]}]+/i.test(text)) {
+    redactions.add("[REDACTED:PATH]");
+  }
+  text = text
+    .replace(/\b[A-Z]:[\\/][^\s,;)\]}]+/gi, "[REDACTED:PATH]")
+    .replace(/\b\/(?:Users|home|workspace|workspaces|tmp|var|mnt)\/[^\s,;)\]}]+/gi,
+      "[REDACTED:PATH]")
+    .replace(/\b(?:[.]{0,2}\/)?(?:src|test|tests|scripts|docs|\.github|resources|agents)\/[^\s,;)\]}]+/gi,
+      "[REDACTED:PATH]");
+
+  if (/\b(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}\b/.test(text)) {
+    redactions.add("[REDACTED:PERSON]");
+  }
+  text = text.replace(/\b(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}\b/g,
+    "[REDACTED:PERSON]");
+
+  text = text.replace(/https?:\/\/[^@\s]+:[^@\s]+@[^\s]+/gi,
+    "https://[REDACTED:SECRET]");
+  text = text.replace(/\s+/g, " ").trim();
+  if (Number.isInteger(maxLength) && maxLength > 0 && text.length > maxLength) {
+    text = `${text.slice(0, Math.max(0, maxLength - 1)).trim()}…`;
+  }
+  return { text, redactions: [...redactions] };
+}
+
+function sanitizeMissingAgentText(value, maxLength = 1000) {
+  return sanitizeMissingAgentTextDetailed(value, maxLength).text;
+}
+
+function detectMissingAgentRedactions(value) {
+  return sanitizeMissingAgentTextDetailed(value, 100000).redactions;
+}
+
+function normalizeMissingAgentTaskCategory(value) {
+  const text = sanitizeMissingAgentText(value, 500).toLowerCase();
+  if (!text) return "general";
+  if (/react|vite|vs code|webview|ui|front[- ]?end|popup|widget/.test(text)) return "ui";
+  if (/routing|model policy|candidate pool|routing matrix/.test(text)) return "routing";
+  if (/github|issue|pull request|project/.test(text)) return "github";
+  if (/test|lint|coverage|validation/.test(text)) return "testing";
+  if (/security|identity|auth/.test(text)) return "security";
+  if (/database|sql|orm|migration/.test(text)) return "database";
+  if (/api|backend|graphql|trpc|express|fastapi|spring/.test(text)) return "backend";
+  if (/agent|specialist|worker|delegat|capability/.test(text)) return "agent-routing";
+  return "general";
+}
+
+function normalizeMissingAgentCapabilityGap(value) {
+  const text = sanitizeMissingAgentText(value, 300).toLowerCase();
+  if (!text) return "unverified-capability-gap";
+  if (/tool|runtime|coverage/.test(text)) return "missing-tool-coverage";
+  if (/authorization|permission|approval/.test(text)) return "missing-authorization";
+  if (/agent|specialist|worker|role/.test(text)) return "missing-agent-role";
+  if (/route|routing|policy/.test(text)) return "routing-gap";
+  return "capability-gap";
+}
+
+function normalizeMissingAgentRole(value) {
+  const role = sanitizeMissingAgentText(value, 300)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return role || "missing-specialist";
+}
+
+function createMissingAgentDedupKey(input, reason, suggestedRole) {
+  const payload = typeof input === "object" && input
+    ? input
+    : {
+      requestedTask: input,
+      reason,
+      suggestedRole,
+    };
+  const category = normalizeMissingAgentTaskCategory(
+    payload.requestedTask ?? payload.requested_task ?? "",
+  );
+  const gap = normalizeMissingAgentCapabilityGap(
+    payload.reason ?? payload.capabilityGap ?? "",
+  );
+  const role = normalizeMissingAgentRole(
+    payload.suggestedRole ?? payload.suggested_role ?? "",
+  );
+  const digest = crypto.createHash("sha256")
+    .update(JSON.stringify([category, gap, role]))
+    .digest("hex")
+    .slice(0, 16);
+  return `nmr-${digest}`;
+}
+
+function normalizePrivacySafeMissingAgentDedupKey(value, fallbackParts) {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed
+      && trimmed.length <= 300
+      && !/[\/\\@]/.test(trimmed)
+      && !/\b(?:gh[pousr]_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]{10,})\b/i.test(trimmed)
+      && !detectMissingAgentRedactions(trimmed).length) {
+      return trimmed;
+    }
+  }
+  return createMissingAgentDedupKey(fallbackParts);
+}
+
+function normalizeMissingAgentNameList(value) {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set();
+  return value
+    .filter((entry) => typeof entry === "string")
+    .map((entry) => sanitizeMissingAgentText(entry, 100))
+    .filter((entry) => {
+      if (!entry || seen.has(entry)) return false;
+      seen.add(entry);
+      return true;
+    })
+    .slice(0, 30);
+}
+
+function normalizeMissingAgentStatus(value) {
+  const status = typeof value === "string" ? value.trim().toLowerCase() : "";
+  if (["review", "for_review", "needs_review", "pending"].includes(status)) return "review";
+  if (["edit", "editing", "edited"].includes(status)) return "edited";
+  if (["defer", "deferred"].includes(status)) return "deferred";
+  if (["suppress", "suppressed", "ignored"].includes(status)) return "suppressed";
+  if (["reviewed", "approved", "ready", "ready_to_file"].includes(status)) return "reviewed";
+  if (["routed", "filing", "file_routing_opened", "routed_for_filing"].includes(status)) return "routed";
+  if (["duplicate", "existing", "existing_issue"].includes(status)) return "duplicate";
+  if (["dismissed", "no_action"].includes(status)) return "dismissed";
+  return "review";
+}
+
+function normalizeMissingAgentTimestamp(value, fallback) {
+  if (typeof value === "string" && !Number.isNaN(Date.parse(value))) return value;
+  return fallback;
+}
+
+function normalizeExistingMissingAgentIssue(value) {
+  let issue = value;
+  if (typeof value === "string") issue = { url: value };
+  if (!issue || typeof issue !== "object" || Array.isArray(issue)) return null;
+  const rawUrl = typeof issue.url === "string"
+    ? issue.url
+    : typeof issue.html_url === "string"
+      ? issue.html_url
+      : "";
+  let url = "";
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol === "https:"
+      && parsed.hostname === "github.com"
+      && /^\/UtopikPrompt\/aro-mgmt-for-copilot\/issues\/\d+\/?$/.test(parsed.pathname)) {
+      url = parsed.toString();
+    }
+  } catch {
+    url = "";
+  }
+  const number = Number.isInteger(issue.number) && issue.number > 0
+    ? issue.number
+    : null;
+  const title = typeof issue.title === "string"
+    ? sanitizeMissingAgentText(issue.title, 300)
+    : "";
+  if (!url && number === null && !title) return null;
+  return { url, number, title };
+}
+
+function normalizeMissingAgentRequest(record) {
+  if (!record || typeof record !== "object" || Array.isArray(record)) return null;
+  const event = record.event === "NO_RIGHT_FIT"
+    ? "NO_RIGHT_FIT"
+    : null;
+  if (!event) return null;
+  const targetRepository = record.targetRepository
+    ?? record.target_repository
+    ?? NO_RIGHT_FIT_TARGET_REPOSITORY;
+  if (typeof targetRepository !== "string"
+    || targetRepository !== NO_RIGHT_FIT_TARGET_REPOSITORY) return null;
+
+  const requestedTask = sanitizeMissingAgentText(
+    record.requestedTask ?? record.requested_task ?? "",
+    500,
+  );
+  if (!requestedTask) return null;
+  const reason = sanitizeMissingAgentText(record.reason ?? "", 1000);
+  const suggestedRole = sanitizeMissingAgentText(
+    record.suggestedRole ?? record.suggested_role ?? "",
+    300,
+  );
+  if (!suggestedRole) return null;
+  const evidence = sanitizeMissingAgentText(record.evidence ?? "", 1500);
+  const now = new Date().toISOString();
+  const createdAt = normalizeMissingAgentTimestamp(record.createdAt, now);
+  const updatedAt = normalizeMissingAgentTimestamp(record.updatedAt, createdAt);
+  const fallbackParts = { requestedTask, reason, suggestedRole };
+  const dedupKey = normalizePrivacySafeMissingAgentDedupKey(
+    record.dedupKey ?? record.dedup_key,
+    fallbackParts,
+  );
+  const attemptedSpecialists = normalizeMissingAgentNameList(
+    record.attemptedSpecialists ?? record.attempted_specialists,
+  );
+  const searchedSpecialists = normalizeMissingAgentNameList(
+    record.searchedSpecialists ?? record.searched_specialists,
+  );
+  const requiredTools = normalizeMissingAgentNameList(
+    record.requiredTools ?? record.required_tools,
+  );
+
+  const redactions = new Set(detectMissingAgentRedactions(
+    `${requestedTask}\n${reason}\n${evidence}\n${suggestedRole}`,
+  ));
+  const privacyInput = record.privacy && typeof record.privacy === "object"
+    ? record.privacy
+    : null;
+  for (const redaction of Array.isArray(privacyInput?.redactions)
+    ? privacyInput.redactions
+    : []) {
+    if (typeof redaction !== "string") continue;
+    if (/secret/i.test(redaction)) redactions.add("[REDACTED:SECRET]");
+    if (/person/i.test(redaction)) redactions.add("[REDACTED:PERSON]");
+    if (/path/i.test(redaction)) redactions.add("[REDACTED:PATH]");
+    if (/content|source|prompt|diff|log/i.test(redaction)) redactions.add("[REDACTED:CONTENT]");
+  }
+
+  const status = normalizeMissingAgentStatus(record.status);
+  const existingIssue = normalizeExistingMissingAgentIssue(
+    record.existingIssue
+      ?? record.existing_issue
+      ?? record.existingIssueUrl
+      ?? record.existing_issue_url,
+  );
+  const duplicateStatus = typeof record.duplicateStatus === "string"
+    ? record.duplicateStatus
+    : typeof record.duplicate_status === "string"
+      ? record.duplicate_status
+      : existingIssue
+        ? "existing"
+        : "unknown";
+  return {
+    id: typeof record.id === "string" && record.id.trim()
+      ? sanitizeMissingAgentText(record.id, 120)
+      : `nmr-${crypto.randomUUID()}`,
+    event,
+    requestedTask,
+    attemptedSpecialists,
+    searchedSpecialists,
+    requiredTools,
+    reason,
+    suggestedRole,
+    evidence,
+    dedupKey,
+    targetRepository,
+    privacy: {
+      redactions: [...redactions],
+      rawSensitiveValuesIncluded: false,
+    },
+    status,
+    createdAt,
+    updatedAt,
+    reviewedAt: normalizeMissingAgentTimestamp(record.reviewedAt, null),
+    suppressedAt: normalizeMissingAgentTimestamp(record.suppressedAt, null),
+    deferredAt: normalizeMissingAgentTimestamp(record.deferredAt, null),
+    routedAt: normalizeMissingAgentTimestamp(record.routedAt, null),
+    existingIssue,
+    duplicateStatus,
+  };
+}
+
+function normalizeMissingAgentRequestHistory(value) {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set();
+  return value
+    .map(normalizeMissingAgentRequest)
+    .filter((record) => record?.id && record.dedupKey)
+    .filter((record) => {
+      if (seen.has(record.dedupKey)) return false;
+      seen.add(record.dedupKey);
+      return true;
+    })
+    .slice(-200);
+}
+
+function deduplicateMissingAgentRequests(history, record) {
+  const current = normalizeMissingAgentRequestHistory(history);
+  const normalized = normalizeMissingAgentRequest(record);
+  if (!normalized) return { duplicate: false, record: null, existing: null };
+  const existing = current.find((entry) => entry.dedupKey === normalized.dedupKey) ?? null;
+  if (!existing) return { duplicate: false, record: normalized, existing: null };
+  return {
+    duplicate: true,
+    record: existing,
+    existing,
+  };
+}
+
+function summarizeMissingAgentRequests(value) {
+  const history = normalizeMissingAgentRequestHistory(value);
+  const counts = {};
+  for (const record of history) {
+    counts[record.status] = (counts[record.status] ?? 0) + 1;
+  }
+  return {
+    total: history.length,
+    counts,
+    review: counts.review ?? 0,
+    deferred: counts.deferred ?? 0,
+    suppressed: counts.suppressed ?? 0,
+    reviewed: counts.reviewed ?? 0,
+    routed: counts.routed ?? 0,
+    duplicate: counts.duplicate ?? 0,
+  };
+}
+
 function normalizeRoutingRecord(record) {
   if (!record || typeof record !== "object") return null;
   const difficulty = ["easy", "standard", "complex"].includes(record.difficulty)
@@ -2574,6 +2955,13 @@ module.exports = {
   DEFECT_SEVERITIES,
   USER_FEEDBACK_CATEGORIES,
   FEEDBACK_ATTRIBUTION_STATES,
+  MISSING_AGENT_REQUESTS_KEY,
+  MISSING_AGENT_REQUEST_KEY,
+  NO_RIGHT_FIT_TARGET_REPOSITORY,
+  NO_RIGHT_FIT_REPOSITORY,
+  NO_RIGHT_FIT_ISSUE_TYPE,
+  NO_RIGHT_FIT_LABEL,
+  MISSING_AGENT_REQUEST_STATES,
   DIFFICULTIES,
   getAgentId,
   migrateAgentIds,
@@ -2629,6 +3017,20 @@ module.exports = {
   normalizeRoutingHistory,
   normalizeUserFeedbackRecord,
   normalizeUserFeedbackHistory,
+  sanitizeMissingAgentText,
+  sanitizeMissingAgentTextDetailed,
+  detectMissingAgentRedactions,
+  normalizeMissingAgentTaskCategory,
+  normalizeMissingAgentCapabilityGap,
+  normalizeMissingAgentRole,
+  createMissingAgentDedupKey,
+  normalizePrivacySafeMissingAgentDedupKey,
+  normalizeMissingAgentNameList,
+  normalizeMissingAgentStatus,
+  normalizeMissingAgentRequest,
+  normalizeMissingAgentRequestHistory,
+  deduplicateMissingAgentRequests,
+  summarizeMissingAgentRequests,
   normalizeJudgeVerdictRecord,
   normalizeJudgeVerdictHistory,
   normalizeJudgeContextRecord,

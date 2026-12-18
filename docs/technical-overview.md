@@ -249,4 +249,23 @@ or free-text reason is retained. Workspace feedback history is limited to a
 rolling 100 records. The extension does not infer a runtime-resolved model from
 the requested model.
 
+## Missing-agent requests
+
+When Aro returns a confirmed `NO_RIGHT_FIT`, the management extension can store
+a bounded, privacy-safe request for post-work review. The Requests page and the
+Routing Insights page show the sanitized task, attempted and searched workers,
+reason, evidence, deduplication key, target repository, and privacy redactions.
+Supported states are review, edited, reviewed, deferred, suppressed, routed,
+existing-issue duplicate, and dismissed/no-action.
+
+Recording a request does not create or comment on an issue. Review, edit,
+suppress, and defer are local actions. An issue-filing route is opened only
+after an explicit review action: if no existing issue URL is known, the UI
+opens a sanitized GitHub issue form in the target repository; if an existing
+issue URL is known, it opens that issue instead of creating a duplicate.
+The issue is still not submitted by the extension.
+The approved payload is meant to be routed to `Aro · GitHub Issues and Projects
+Specialist`, which must target exactly
+`UtopikPrompt/aro-agents-for-copilot` and deduplicate before filing.
+
 ![Routing Health view](images/health.png)

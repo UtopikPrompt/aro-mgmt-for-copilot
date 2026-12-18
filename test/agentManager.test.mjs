@@ -2225,6 +2225,7 @@ test("Model pages follow the requested tree and Health retains its Routing Insig
     ]);
     assert.deepEqual(rootItems[3].children.map((item) => item.label), [
       "Health",
+      "Requests",
       "Routing Insights",
       "Judge Metrics",
     ]);

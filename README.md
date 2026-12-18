@@ -19,6 +19,7 @@ Aro coordinates specialist agents to execute tasks efficiently. It selects the r
 - **Model routing** — Organize model candidates for different kinds of work.
 - **Model capabilities** — Declare model strengths or research all providers or one selected provider with the Model Capability Researcher.
 - **Routing Insights** — Review routing outcomes and optional user feedback under Operations.
+- **Requests** — Review privacy-safe `NO_RIGHT_FIT` and missing-agent requests, with review, edit, suppress, defer, deduplication, and explicit issue-draft routing states.
 - **Built-in diagnostics** — Check extension setup and quickly share diagnostic information.
 - **Marketplace** — Install Aro plugins directly from the Agents view. The "Install Aro plugins" action installs both Aro agents and Aro skills sequentially from the repository `UtopikPrompt/aro-marketplace`. For backward compatibility, the legacy alias `UtopikPrompt/aro-marketplace` is also supported.
 
