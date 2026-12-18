@@ -460,3 +460,24 @@ test("Aro implements attribution chain before every worker dispatch", () => {
   assert.match(aroAgent, /via `getJudgeContextByRequestId`/);
   assert.match(aroAgent, /The `requestId` enables automatic context enrichment/);
 });
+
+test("Aro enforces loop limits and instruction-level safeguards", () => {
+  assert.match(aroAgent, /Bound reroute attempts and stop an unresolved reroute chain after at most two bounded reroutes/);
+  assert.match(aroAgent, /Stop before another dispatch when the same route or unchanged-state evidence repeats/);
+  assert.match(aroAgent, /Return a terminal `LOOP_DETECTED` result with partial evidence, or `BLOCKED` if authorization\/tool coverage is missing/);
+});
+
+test("Aro implements structured tool-denial handling", () => {
+  const text = aroAgent.replace(/\s+/g, " ");
+  assert.match(text, /If the reroute fails or the tool remains unavailable, the worker must return a structured denial block with the following mandatory fields/);
+  assert.match(text, /Denied tool.*Partial evidence.*Attempted reroute\/narrowing.*Remaining blocker.*Next action/);
+  assert.match(text, /The denied operation must not be bypassed, repackaged, or broadened/);
+  assert.match(text, /A solution, reroute, or narrowed scope must be suggested before reporting a genuine blocker/);
+});
+
+test("Aro enforces Assisted-permissions/Autopilot rules", () => {
+  assert.match(aroAgent, /## Assisted-permissions\/Autopilot Rules \(MANDATORY\)/);
+  assert.match(aroAgent, /Read-only\/discovery first/);
+  assert.match(aroAgent, /Never bypass, retry, repackage, or broaden a denied tool operation/);
+  assert.match(aroAgent, /Preserve partial evidence; reroute or narrow before reporting a blocker/);
+});
