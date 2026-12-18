@@ -2,7 +2,7 @@
   "name": "aro-mgmt-for-copilot",
   "displayName": "Aro Management for Copilot",
   "description": "Management workflows for the Aro Copilot agent ecosystem.",
-  "version": "0.0.0",
+  "version": "0.1.5",
   "publisher": "UtopikPrompt",
   "icon": "resources/extension-icon.png",
   "engines": {
@@ -43,7 +43,7 @@
     "onCommand:aro-mgmt.openAgentInventory",
     "onCommand:aro-mgmt.openRoutingHealth",
     "onCommand:aro-mgmt.openRoutingInsights",
-  "onCommand:aro-mgmt.openJudgeMetrics",
+    "onCommand:aro-mgmt.openJudgeMetrics",
     "onCommand:aro-mgmt.openModelLearning"
   ],
   "repository": {
@@ -330,7 +330,11 @@
             },
             "difficulty": {
               "type": "string",
-              "enum": ["easy", "standard", "complex"]
+              "enum": [
+                "easy",
+                "standard",
+                "complex"
+              ]
             },
             "resolvedModelId": {
               "type": "string",
@@ -352,7 +356,9 @@
               "maxLength": 300
             }
           },
-          "required": ["requestId"],
+          "required": [
+            "requestId"
+          ],
           "additionalProperties": false
         }
       },
@@ -388,19 +394,37 @@
             },
             "difficulty": {
               "type": "string",
-              "enum": ["easy", "standard", "complex"]
+              "enum": [
+                "easy",
+                "standard",
+                "complex"
+              ]
             },
             "reviewPhase": {
               "type": "string",
-              "enum": ["preflight", "implementation", "review", "final"]
+              "enum": [
+                "preflight",
+                "implementation",
+                "review",
+                "final"
+              ]
             },
             "verdict": {
               "type": "string",
-              "enum": ["approved", "needs_revision", "rejected", "needs_input"]
+              "enum": [
+                "approved",
+                "needs_revision",
+                "rejected",
+                "needs_input"
+              ]
             },
             "confidence": {
               "type": "string",
-              "enum": ["low", "medium", "high"]
+              "enum": [
+                "low",
+                "medium",
+                "high"
+              ]
             },
             "latencyMs": {
               "type": "number",
@@ -422,14 +446,31 @@
               "type": "array",
               "items": {
                 "type": "string",
-                "enum": ["evidence_gap", "quality_issue", "scope_violation", "contract_violation", "process_violation", "security_issue", "performance_issue", "correctness_issue", "completeness_issue"]
+                "enum": [
+                  "evidence_gap",
+                  "quality_issue",
+                  "scope_violation",
+                  "contract_violation",
+                  "process_violation",
+                  "security_issue",
+                  "performance_issue",
+                  "correctness_issue",
+                  "completeness_issue"
+                ]
               }
             },
             "scopeViolations": {
               "type": "array",
               "items": {
                 "type": "string",
-                "enum": ["read_only_violation", "write_without_permission", "unauthorized_tool_use", "out_of_scope_operation", "data_access_violation", "resource_modification"]
+                "enum": [
+                  "read_only_violation",
+                  "write_without_permission",
+                  "unauthorized_tool_use",
+                  "out_of_scope_operation",
+                  "data_access_violation",
+                  "resource_modification"
+                ]
               }
             },
             "consistencyScore": {
@@ -476,7 +517,9 @@
               "maxLength": 300
             }
           },
-          "required": ["verdict"],
+          "required": [
+            "verdict"
+          ],
           "additionalProperties": false
         }
       },
