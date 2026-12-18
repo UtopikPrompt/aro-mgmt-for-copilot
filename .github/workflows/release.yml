@@ -4,8 +4,8 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Exact SemVer version to release (no v prefix)
-        required: true
+        description: SemVer version (optional; patch-bumps when omitted)
+        required: false
         type: string
       branch:
         description: Branch to release from
@@ -45,10 +45,26 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Resolve release version
+        env:
+          VERSION_INPUT: ${{ inputs.version }}
+        run: |
+          if [ -n "$VERSION_INPUT" ]; then
+            echo "RELEASE_VERSION=$VERSION_INPUT" >> "$GITHUB_ENV"
+          else
+            node - <<'NODE'
+            const fs = require("fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const match = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.exec(pkg.version);
+            if (!match) throw new Error(`Cannot patch-bump invalid package version: ${pkg.version}`);
+            const next = `${match[1]}.${match[2]}.${Number(match[3]) + 1}`;
+            fs.appendFileSync(process.env.GITHUB_ENV, `RELEASE_VERSION=${next}\n`);
+            console.log(`Release patch-bump: ${pkg.version} -> ${next}`);
+            NODE
+          fi
+
       - name: Check for existing tag
         id: check-tag
-        env:
-          RELEASE_VERSION: ${{ inputs.version }}
         run: |
           if [[ ! "$RELEASE_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
             echo "Version $RELEASE_VERSION is not valid exact SemVer." >&2
@@ -62,8 +78,6 @@ jobs:
 
       - name: Check for version downgrade
         id: check-downgrade
-        env:
-          RELEASE_VERSION: ${{ inputs.version }}
         run: |
           current_version=$(node -p "require('./package.json').version")
           node -e "
@@ -104,16 +118,13 @@ jobs:
           "
 
       - name: Sync release version
-        env:
-          RELEASE_TAG: v${{ inputs.version }}
-        run: npm run sync-release
+        run: |
+          RELEASE_TAG="v$RELEASE_VERSION" npm run sync-release
 
       - name: Validate package and manifest consistency
         run: npm run lint
 
       - name: Commit version changes
-        env:
-          RELEASE_VERSION: ${{ inputs.version }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
@@ -122,20 +133,17 @@ jobs:
           git commit -m "chore: release v$RELEASE_VERSION"
 
       - name: Push changes and tag
-        env:
-          RELEASE_VERSION: ${{ inputs.version }}
-          RELEASE_BRANCH: ${{ inputs.branch }}
         run: |
+          RELEASE_BRANCH="${{ inputs.branch }}"
           git tag "v$RELEASE_VERSION"
           git push origin "HEAD:refs/heads/$RELEASE_BRANCH" "refs/tags/v$RELEASE_VERSION:refs/tags/v$RELEASE_VERSION"
 
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_VERSION: ${{ inputs.version }}
-          RELEASE_BRANCH: ${{ inputs.branch }}
           IS_PRERELEASE: ${{ inputs.prerelease }}
         run: |
+          RELEASE_BRANCH="${{ inputs.branch }}"
           prerelease_flag=""
           if [[ "$IS_PRERELEASE" == "true" ]]; then
             prerelease_flag="--prerelease"
@@ -149,7 +157,6 @@ jobs:
       - name: Trigger Publish Workflow
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_VERSION: ${{ inputs.version }}
           IS_PRERELEASE: ${{ inputs.prerelease }}
         run: |
           gh workflow run publish.yml \
