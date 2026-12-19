@@ -35,3 +35,24 @@ test("diagnostics report required extensions and workspace folders", () => {
   assert.match(report, /Aro Skills native plugin: Unknown/);
   assert.match(report, /Workspace folders: 1/);
 });
+
+test("diagnostics include bounded Phase 2 runtime counts", () => {
+  const vscode = {
+    version: "1.111.0",
+    env: { appName: "Visual Studio Code", remoteName: "local" },
+    extensions: { getExtension() { return undefined; } },
+    workspace: { workspaceFolders: [] },
+  };
+
+  const report = collectDiagnostics(vscode, {
+    judgeContexts: [{ requestId: "req-1" }],
+    judgeVerdicts: [{ requestId: "req-1", verdict: "approved" }],
+    routingOutcomes: [{ outcome: "approved" }],
+  });
+
+  assert.match(report, /Phase 2 runtime dispatch:/);
+  assert.match(report, /Judge contexts: 1/);
+  assert.match(report, /Judge verdict records: 1/);
+  assert.match(report, /Routing outcome records: 1/);
+  assert.doesNotMatch(report, /req-1|approved/);
+});

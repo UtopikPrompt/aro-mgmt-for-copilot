@@ -121,6 +121,8 @@ const DEFECT_SEVERITIES = ["low", "medium", "high", "critical"];
 const JUDGE_VERDICTS = ["approved", "needs_revision", "rejected", "needs_input"];
 const JUDGE_PHASES = ["preflight", "implementation", "review", "final"];
 const JUDGE_CONFIDENCE_LEVELS = ["low", "medium", "high"];
+const JUDGE_ATTRIBUTION_MAX_LENGTH = 300;
+const JUDGE_REQUEST_MAX_LENGTH = 300;
 const USER_FEEDBACK_CATEGORIES = [
   "model_answer",
   "agent_prompt",
@@ -2567,15 +2569,27 @@ function normalizeJudgeVerdictRecord(record, contextRecord) {
   const phase = JUDGE_PHASES.includes(rawPhase) ? rawPhase :
     contextRecord?.reviewPhase && JUDGE_PHASES.includes(contextRecord.reviewPhase) ? contextRecord.reviewPhase : "unknown";
 
-  const agentId = typeof record.agentId === "string" && record.agentId.trim() ? record.agentId.trim() : "";
-  const workerName = typeof record.workerName === "string" && record.workerName.trim() ? record.workerName.trim() : "";
-  const domain = contextRecord?.domain || (typeof record.domain === "string" && record.domain.trim() ? record.domain.trim() : "Unknown");
+  const agentId = typeof record.agentId === "string" && record.agentId.trim()
+    ? record.agentId.trim().slice(0, JUDGE_ATTRIBUTION_MAX_LENGTH)
+    : "";
+  const workerName = typeof record.workerName === "string" && record.workerName.trim()
+    ? record.workerName.trim().slice(0, JUDGE_ATTRIBUTION_MAX_LENGTH)
+    : "";
+  const domain = contextRecord?.domain || (
+    typeof record.domain === "string" && record.domain.trim()
+      ? record.domain.trim().slice(0, JUDGE_ATTRIBUTION_MAX_LENGTH)
+      : "Unknown"
+  );
   const difficulty = contextRecord?.difficulty || (["easy", "standard", "complex"].includes(record.difficulty) ? record.difficulty : "standard");
   const confidence = JUDGE_CONFIDENCE_LEVELS.includes(record.confidence) ? record.confidence : undefined;
 
   // Validate numeric fields
-  const timestamp = typeof record.timestamp === "string" ? record.timestamp : new Date().toISOString();
-  const requestId = typeof record.requestId === "string" && record.requestId.trim() ? record.requestId.trim() : undefined;
+  const timestamp = typeof record.timestamp === "string" && Number.isFinite(Date.parse(record.timestamp))
+    ? record.timestamp.slice(0, JUDGE_REQUEST_MAX_LENGTH)
+    : new Date().toISOString();
+  const requestId = typeof record.requestId === "string" && record.requestId.trim()
+    ? record.requestId.trim().slice(0, JUDGE_REQUEST_MAX_LENGTH)
+    : undefined;
   const judgeIdentityValues = new Set([
     "PreflightJudge",
     "QualityJudge",
@@ -2589,8 +2603,9 @@ function normalizeJudgeVerdictRecord(record, contextRecord) {
   // Reject resolvedModelId if it equals any agent ID including Judge
   // Use context if available and record doesn't have explicit values
   let resolvedModelId = typeof record.resolvedModelId === "string" && record.resolvedModelId.trim()
-    ? record.resolvedModelId.trim()
+    ? record.resolvedModelId.trim().slice(0, JUDGE_ATTRIBUTION_MAX_LENGTH)
     : contextRecord?.resolvedModelId;
+  if (typeof resolvedModelId === "string") resolvedModelId = resolvedModelId.slice(0, JUDGE_ATTRIBUTION_MAX_LENGTH);
 
   // Reject resolvedModelId if it equals Judge, any other agent ID, or "unknown"
   // Agent IDs and "unknown" should never appear in model fields
@@ -2599,7 +2614,7 @@ function normalizeJudgeVerdictRecord(record, contextRecord) {
   }
 
   const resolvedModelVendor = typeof record.resolvedModelVendor === "string" && record.resolvedModelVendor.trim()
-    ? record.resolvedModelVendor.trim()
+    ? record.resolvedModelVendor.trim().slice(0, JUDGE_ATTRIBUTION_MAX_LENGTH)
     : contextRecord?.resolvedModelVendor;
   const resolvedModelVerified = record.resolvedModelVerified === true || contextRecord?.resolvedModelVerified === true;
 
@@ -2607,11 +2622,13 @@ function normalizeJudgeVerdictRecord(record, contextRecord) {
   // Never place judge in model fields - reject if any model field equals Judge or judge/agent IDs
   // Use context if available and record doesn't have explicit values
   let requestedModelId = typeof record.requestedModelId === "string" && record.requestedModelId.trim()
-    ? record.requestedModelId.trim()
+    ? record.requestedModelId.trim().slice(0, JUDGE_ATTRIBUTION_MAX_LENGTH)
     : contextRecord?.requestedModelId;
+  if (typeof requestedModelId === "string") requestedModelId = requestedModelId.slice(0, JUDGE_ATTRIBUTION_MAX_LENGTH);
   let requestedModelVerifiedId = typeof record.requestedModelVerifiedId === "string" && record.requestedModelVerifiedId.trim()
-    ? record.requestedModelVerifiedId.trim()
+    ? record.requestedModelVerifiedId.trim().slice(0, JUDGE_ATTRIBUTION_MAX_LENGTH)
     : contextRecord?.requestedModelVerifiedId;
+  if (typeof requestedModelVerifiedId === "string") requestedModelVerifiedId = requestedModelVerifiedId.slice(0, JUDGE_ATTRIBUTION_MAX_LENGTH);
 
   // Reject model fields if they equal Judge, any judge/agent ID, or "unknown"
   if (judgeIdentityValues.has(requestedModelId) || requestedModelId === "unknown" || requestedModelId === record.agentId) {
@@ -2635,10 +2652,10 @@ function normalizeJudgeVerdictRecord(record, contextRecord) {
       ? { id: "QualityJudge", name: "Aro · Quality Judge" }
       : { id: "QualityJudge", name: "Aro · Quality Judge" };
   const judgeIdCandidate = typeof record.judgeId === "string" && record.judgeId.trim()
-    ? record.judgeId.trim()
+    ? record.judgeId.trim().slice(0, JUDGE_ATTRIBUTION_MAX_LENGTH)
     : contextRecord?.judgeId || defaultPhaseJudge.id;
   const judgeNameCandidate = typeof record.judgeName === "string" && record.judgeName.trim()
-    ? record.judgeName.trim()
+    ? record.judgeName.trim().slice(0, JUDGE_ATTRIBUTION_MAX_LENGTH)
     : contextRecord?.judgeName || defaultPhaseJudge.name;
   const judgeId = !judgeIdCandidate || judgeIdCandidate === "Judge" || judgeIdCandidate === "Unknown"
     ? defaultPhaseJudge.id
@@ -2657,11 +2674,13 @@ function normalizeJudgeVerdictRecord(record, contextRecord) {
   // Only use context enrichment when requestId matches
   // Reject Judge, "unknown", or any judge ID/name in judged fields
   let judgedAgentId = typeof record.judgedAgentId === "string" && record.judgedAgentId.trim()
-    ? record.judgedAgentId.trim()
+    ? record.judgedAgentId.trim().slice(0, JUDGE_ATTRIBUTION_MAX_LENGTH)
     : (contextRecord?.requestId === record.requestId ? contextRecord?.judgedAgentId : undefined);
+  if (typeof judgedAgentId === "string") judgedAgentId = judgedAgentId.slice(0, JUDGE_ATTRIBUTION_MAX_LENGTH);
   let judgedAgentName = typeof record.judgedAgentName === "string" && record.judgedAgentName.trim()
-    ? record.judgedAgentName.trim()
+    ? record.judgedAgentName.trim().slice(0, JUDGE_ATTRIBUTION_MAX_LENGTH)
     : (contextRecord?.requestId === record.requestId ? contextRecord?.judgedAgentName : undefined);
+  if (typeof judgedAgentName === "string") judgedAgentName = judgedAgentName.slice(0, JUDGE_ATTRIBUTION_MAX_LENGTH);
 
   // Reject Judge, "unknown", or any judge ID/name in judged fields
   if (judgeIdentityValues.has(judgedAgentId) || judgedAgentId === "unknown" || judgedAgentId === judgeId || judgedAgentId === judgeName) {
@@ -2692,6 +2711,7 @@ function normalizeJudgeVerdictRecord(record, contextRecord) {
   // Validate defectCategories (must be array of valid categories)
   let defectCategories = Array.isArray(record.defectCategories)
     ? record.defectCategories.filter(cat => DEFECT_CATEGORIES.includes(cat))
+      .slice(0, 20)
     : undefined;
   if (defectCategories && defectCategories.length === 0) {
     defectCategories = undefined;
@@ -2700,6 +2720,7 @@ function normalizeJudgeVerdictRecord(record, contextRecord) {
   // Validate scopeViolations (must be array of valid violation types)
   let scopeViolations = Array.isArray(record.scopeViolations)
     ? record.scopeViolations.filter(violation => SCOPE_VIOLATION_TYPES.includes(violation))
+      .slice(0, 20)
     : undefined;
   if (scopeViolations && scopeViolations.length === 0) {
     scopeViolations = undefined;
@@ -2755,56 +2776,51 @@ function normalizeJudgeContextRecord(record) {
   if (!record || typeof record !== "object") return null;
 
   const requestId = typeof record.requestId === "string" && record.requestId.trim()
-    ? record.requestId.trim()
+    ? record.requestId.trim().slice(0, JUDGE_REQUEST_MAX_LENGTH)
     : undefined;
 
   if (!requestId) return null;
 
   const timestamp = typeof record.timestamp === "string"
-    ? record.timestamp
+    && Number.isFinite(Date.parse(record.timestamp))
+    ? record.timestamp.slice(0, JUDGE_REQUEST_MAX_LENGTH)
     : new Date().toISOString();
 
-  let resolvedModelId = typeof record.resolvedModelId === "string" && record.resolvedModelId.trim()
-    ? record.resolvedModelId.trim()
+  const boundedIdentity = (value) => typeof value === "string" && value.trim()
+    ? value.trim().slice(0, JUDGE_ATTRIBUTION_MAX_LENGTH)
     : undefined;
 
-  let resolvedModelVendor = typeof record.resolvedModelVendor === "string" && record.resolvedModelVendor.trim()
-    ? record.resolvedModelVendor.trim()
-    : undefined;
+  let resolvedModelId = boundedIdentity(record.resolvedModelId);
+
+  let resolvedModelVendor = boundedIdentity(record.resolvedModelVendor);
 
   let resolvedModelVerified = record.resolvedModelVerified === true;
 
-  let requestedModelId = typeof record.requestedModelId === "string" && record.requestedModelId.trim()
-    ? record.requestedModelId.trim()
-    : undefined;
+  let requestedModelId = boundedIdentity(record.requestedModelId);
 
-  let requestedModelVerifiedId = typeof record.requestedModelVerifiedId === "string" && record.requestedModelVerifiedId.trim()
-    ? record.requestedModelVerifiedId.trim()
-    : undefined;
+  let requestedModelVerifiedId = boundedIdentity(record.requestedModelVerifiedId);
 
-  const judgedAgentId = typeof record.judgedAgentId === "string" && record.judgedAgentId.trim()
-    ? record.judgedAgentId.trim()
-    : undefined;
+  let judgedAgentId = boundedIdentity(record.judgedAgentId);
 
-  const judgedAgentName = typeof record.judgedAgentName === "string" && record.judgedAgentName.trim()
-    ? record.judgedAgentName.trim()
-    : undefined;
+  let judgedAgentName = boundedIdentity(record.judgedAgentName);
 
-  const judgeId = typeof record.judgeId === "string" && record.judgeId.trim()
-    ? record.judgeId.trim()
-    : undefined;
+  const judgeId = boundedIdentity(record.judgeId);
 
-  const judgeName = typeof record.judgeName === "string" && record.judgeName.trim()
-    ? record.judgeName.trim()
-    : undefined;
+  const judgeName = boundedIdentity(record.judgeName);
 
   const domain = typeof record.domain === "string" && record.domain.trim()
-    ? record.domain.trim()
+    ? boundedIdentity(resolveModelPolicyDomain(record.domain))
     : undefined;
 
   const difficulty = ["easy", "standard", "complex"].includes(record.difficulty)
     ? record.difficulty
     : undefined;
+  const rawReviewPhase = typeof record.reviewPhase === "string"
+    ? record.reviewPhase.trim().toLowerCase()
+    : "";
+  const reviewPhase = JUDGE_PHASES.includes(rawReviewPhase)
+    ? rawReviewPhase
+    : "unknown";
 
   return {
     requestId,
@@ -2820,6 +2836,7 @@ function normalizeJudgeContextRecord(record) {
     judgeName,
     domain,
     difficulty,
+    reviewPhase,
   };
 }
 

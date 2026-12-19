@@ -1,9 +1,23 @@
 # Aro Evolution Implementation Plan
 
-**Source:** [Aro Evolution Roadmap](self-improvement-roadmap.md)  
-**Status:** Phase 1 contract implementation authorized  
-**Implementation authorization:** Authorized for Phase 1 contracts only. This authorization permits documentation and contract-invariant tests in `aro-mgmt-for-copilot` and `aro-evolution-for-copilot`; it does not authorize implementation of later phases, activation, publication, MCP, memory, fine-tuning, proposal-engine execution, or live mutation.
-**Repository state:** The `aro-evolution-for-copilot` repository shell exists. Phase 1 contract implementation is authorized, while implementation and activation of all later phases remain blocked.
+**Source:** [Aro Evolution Roadmap](self-improvement-roadmap.md)
+**Status:** Phase 1 authority and integration contracts are complete; human exit approval is not confirmed. Phase 2 runtime dispatch and Judge foundations are complete in `aro-mgmt-for-copilot` and approved by the final Quality Judge.
+**Implementation authorization:** Phase 1 contracts are authorized in `aro-mgmt-for-copilot` and `aro-evolution-for-copilot`. Phase 2 runtime dispatch and Judge foundations are authorized in `aro-mgmt-for-copilot` only. Neither approval authorizes activation, publication, MCP, memory, fine-tuning, proposal-engine execution, or live mutation.
+**Repository state:** `aro-mgmt-for-copilot` has local Phase 1 branch `feature/phase-1-authority-contracts` at HEAD `326e02f3d3648c9aff1b254ce528a4c13ea3be86`; `aro-evolution-for-copilot` has the same local branch name at HEAD `0883326aac39164cf4dd4cbf341181c59bae19a8`. Evolution remains disabled and out of scope. Push status is unverified and is not claimed.
+
+## Current state snapshot
+
+- Phase 1 contract implementation is complete in both repositories, and local
+  feature branches exist for `feature/phase-1-authority-contracts`.
+- Phase 1 human exit approval is not confirmed; Judge approval alone does not
+  satisfy the required human contract exit gate.
+- Phase 2 runtime dispatch and Judge foundations implementation is complete in
+  `aro-mgmt-for-copilot` and was approved by the final Quality Judge.
+- A Phase 2 verification report records 3 focused tests and lint passed, but an immutable execution transcript was not preserved in this plan evidence set.
+- Phase 2 commit/push status is unverified; no activation or publication is confirmed.
+- The Agent Monitor canvas is unavailable in this session: it has no matching
+  canvas registration or workspace implementation and therefore could not be
+  kept running.
 
 This plan turns the roadmap into an execution sequence. A separate, explicit
 implementation authorization for Phase 1 permits contract documentation and
@@ -47,6 +61,16 @@ parallel only after the dependencies and contracts named below are stable.
 
 ### Phase 1 — Authority and integration contracts
 
+**Actual state**
+
+- Completed evidence in `aro-mgmt-for-copilot`: authority, core, integration, and failure/compatibility contract documents; shared ownership and tenant-boundary invariants; and 6 declared contract-invariant tests in `test/aro-evolution-contract.test.mjs`.
+- Completed evidence in `aro-evolution-for-copilot`: authority, core, integration, and failure/compatibility contract documents; and 6 declared contract-invariant tests in `test/aro-evolution-contract.test.mjs`.
+- Quality Judge verdict: `APPROVED`.
+- Verified feature branch and HEAD: `feature/phase-1-authority-contracts`, with `326e02f3d3648c9aff1b254ce528a4c13ea3be86` in Management and `0883326aac39164cf4dd4cbf341181c59bae19a8` in Evolution.
+- The Phase 1 commits are verified in the local branch reflogs. No push is claimed because push/reflog/config evidence was not found.
+- Human exit approval is not confirmed.
+- Runtime implementation and activation are not started. This phase establishes contracts only.
+
 **Roadmap trace:** Implementation handoff, Repository ownership, Ownership
 matrix, Integration contract, WS-1, and Core data model.
 
@@ -85,6 +109,26 @@ matrix, Integration contract, WS-1, and Core data model.
   alone are not approval.
 
 ### Phase 2 — Runtime dispatch and Judge foundations
+
+**Preflight approval record:** `APPROVED` for the Phase 2 runtime dispatch and
+Judge foundations implementation in `aro-mgmt-for-copilot` only. Request ID:
+`phase2-implementation-20261219`. Evolution remains disabled and out of scope;
+this record authorizes no activation, publication, push, commit, branch, or
+evolution-repository mutation.
+
+**Final implementation state:** Complete in `aro-mgmt-for-copilot` and approved
+by the final Quality Judge. A Phase 2 verification report records 3 focused tests
+and lint passed, but an immutable execution transcript was not preserved in this
+plan evidence set.
+
+**Implementation scope**
+
+- Preserve the Routing Matrix, no-self-delegation, preflight/final Judge,
+  side-effect-free fallback, typed pre-start fallback, and required-gate rules.
+- Validate and bound Judge context and verdict metadata, including correlated
+  `requestId` values, and keep verdict recording idempotent.
+- Add privacy-safe routing/Judge diagnostics without storing prompt or response
+  content, source text, secrets, or free-text evidence.
 
 **Roadmap trace:** Aro Management extension responsibilities, WS-2, and Test
 strategy.

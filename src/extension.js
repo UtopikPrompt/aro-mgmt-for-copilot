@@ -583,7 +583,14 @@ async function activate(context, {
   }
 
   function refreshDiagnostics(showOutput = true) {
-    const text = collectDiagnostics(vscode);
+    const text = collectDiagnostics(vscode, {
+      judgeContexts: context.workspaceState.get(JUDGE_CONTEXT_KEY, []),
+      judgeVerdicts: [
+        ...context.workspaceState.get(JUDGE_VERDICTS_KEY, []),
+        ...context.globalState.get(JUDGE_VERDICTS_GLOBAL_KEY, []),
+      ],
+      routingOutcomes: context.workspaceState.get(ROUTING_HISTORY_KEY, []),
+    });
     output.clear();
     output.append(text);
     if (showOutput) {
@@ -1518,7 +1525,10 @@ async function activate(context, {
         const contextRecord = normalizeJudgeContextRecord({ ...input });
         if (!contextRecord) throw new Error("Invalid judge context");
         const current = context.workspaceState.get(JUDGE_CONTEXT_KEY, []);
-        const next = [...current, contextRecord].slice(-100);
+        const filtered = normalizeJudgeContextRecord({ ...input }) && Array.isArray(current)
+          ? current.filter((record) => record?.requestId !== contextRecord.requestId)
+          : [];
+        const next = [...filtered, contextRecord].slice(-100);
         await context.workspaceState.update(JUDGE_CONTEXT_KEY, next);
         return createLanguageModelToolResult({ recorded: true, total: next.length });
       },

@@ -2,7 +2,7 @@ const REQUIRED_EXTENSIONS = [
   "GitHub.copilot-chat",
 ];
 
-function collectDiagnostics(vscode) {
+function collectDiagnostics(vscode, runtime = {}) {
   const lines = [
     "Aro Management Diagnostics",
     `Generated: ${new Date().toISOString()}`,
@@ -10,6 +10,13 @@ function collectDiagnostics(vscode) {
     `App: ${vscode.env.appName}`,
     `Remote: ${vscode.env.remoteName ?? "local"}`,
   ];
+
+  lines.push(
+    "Phase 2 runtime dispatch:",
+    `  Judge contexts: ${Array.isArray(runtime.judgeContexts) ? runtime.judgeContexts.length : 0}`,
+    `  Judge verdict records: ${Array.isArray(runtime.judgeVerdicts) ? runtime.judgeVerdicts.length : 0}`,
+    `  Routing outcome records: ${Array.isArray(runtime.routingOutcomes) ? runtime.routingOutcomes.length : 0}`,
+  );
 
   for (const extensionId of REQUIRED_EXTENSIONS) {
     const extension = vscode.extensions.getExtension(extensionId);

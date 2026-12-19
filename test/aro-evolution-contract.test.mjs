@@ -121,3 +121,17 @@ test("failure compatibility contract is fail-safe and supports unavailable Evolu
   assert.match(markdown, /Evolution failure cannot dispatch workers or activate, promote, or roll back live state/);
   assert.match(markdown, /Unsupported major versions fail closed/);
 });
+
+test("Phase 2 foundations preserve Evolution-disabled routing and consequential Judge gates", async () => {
+  const plan = await readDoc("self-improvement-implementation-plan.md");
+  const aro = await readFile(new URL("../agents/Aro.agent.md", docs), "utf8");
+  const preflight = await readFile(new URL("../agents/PreflightJudge.agent.md", docs), "utf8");
+  const quality = await readFile(new URL("../agents/QualityJudge.agent.md", docs), "utf8");
+
+  assert.match(plan, /Evolution remains disabled and out of scope/);
+  assert.match(aro, /Aro must never delegate work to itself/);
+  assert.match(aro, /It must not substitute consistency checks for specialist or Judge gates/);
+  assert.match(preflight, /Do not edit files, execute[\s\S]*state[\s\S]*delegate work/);
+  assert.match(quality, /Do not edit files, execute[\s\S]*state[\s\S]*delegate work/);
+  assert.match(aro, /When neither specialist nor the required phase-specific judge is available/);
+});

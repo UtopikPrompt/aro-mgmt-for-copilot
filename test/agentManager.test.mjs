@@ -9750,6 +9750,7 @@ test("normalizeJudgeContextRecord stores all attribution fields", () => {
     judgeName: "Aro · Quality Judge",
     domain: "Code",
     difficulty: "standard",
+    reviewPhase: "REVIEW",
     resolvedModelId: "gpt-4",
     resolvedModelVendor: "OpenAI",
     resolvedModelVerified: true,
@@ -9766,11 +9767,36 @@ test("normalizeJudgeContextRecord stores all attribution fields", () => {
   assert.equal(normalized.judgeName, "Aro · Quality Judge");
   assert.equal(normalized.domain, "Code");
   assert.equal(normalized.difficulty, "standard");
+  assert.equal(normalized.reviewPhase, "review");
   assert.equal(normalized.resolvedModelId, "gpt-4");
   assert.equal(normalized.resolvedModelVendor, "OpenAI");
   assert.equal(normalized.resolvedModelVerified, true);
   assert.equal(normalized.requestedModelId, "gpt-4");
   assert.equal(normalized.requestedModelVerifiedId, "gpt-4-verified");
+});
+
+test("unsupported Judge context reviewPhase becomes unknown", () => {
+  const normalized = normalizeJudgeContextRecord({
+    requestId: "req-unsupported-phase",
+    reviewPhase: "deployment",
+  });
+
+  assert.ok(normalized);
+  assert.equal(normalized.reviewPhase, "unknown");
+});
+
+test("verdict without explicit phase inherits context reviewPhase", () => {
+  const context = normalizeJudgeContextRecord({
+    requestId: "req-context-phase",
+    reviewPhase: "final",
+  });
+  const verdict = normalizeJudgeVerdictRecord({
+    verdict: "approved",
+    requestId: "req-context-phase",
+  }, context);
+
+  assert.ok(verdict);
+  assert.equal(verdict.reviewPhase, "final");
 });
 
 test("getJudgeContextByRequestId retrieves context for enrichment", () => {
@@ -9796,6 +9822,42 @@ test("getJudgeContextByRequestId retrieves context for enrichment", () => {
   assert.equal(context.requestId, "req-123");
   assert.equal(context.judgedAgentId, "aro-agents:BackendApiSpecialist");
   assert.equal(context.judgedAgentName, "Backend API Specialist");
+});
+
+test("Judge context and verdict metadata are bounded and privacy-safe", () => {
+  const longRequestId = `req-${"x".repeat(400)}`;
+  const context = normalizeJudgeContextRecord({
+    requestId: longRequestId,
+    judgedAgentId: "Worker",
+    judgedAgentName: "Worker Name",
+    judgeId: "PreflightJudge",
+    judgeName: "Aro · Preflight Judge",
+    domain: "Code",
+    difficulty: "complex",
+    resolvedModelId: `model-${"m".repeat(400)}`,
+  });
+
+  assert.ok(context);
+  assert.equal(context.requestId.length, 300);
+  assert.equal(context.judgedAgentId, "Worker");
+  assert.equal(context.resolvedModelId.length, 300);
+
+  const verdict = normalizeJudgeVerdictRecord({
+    verdict: "approved",
+    reviewPhase: "preflight",
+    requestId: longRequestId,
+    judgedAgentId: `Worker-${"w".repeat(400)}`,
+    judgeId: `CustomJudge-${"j".repeat(400)}`,
+    defectCategories: ["evidence_gap", "security_issue", "invalid_category"],
+    scopeViolations: ["read_only_violation", "scope_expansion", "invalid_violation"],
+  }, context);
+
+  assert.ok(verdict);
+  assert.equal(verdict.requestId.length, 300);
+  assert.equal(verdict.judgedAgentId.length, 300);
+  assert.equal(verdict.judgeId.length, 300);
+  assert.deepEqual(verdict.defectCategories, ["evidence_gap", "security_issue"]);
+  assert.deepEqual(verdict.scopeViolations, ["read_only_violation", "scope_expansion"]);
 });
 
 test("calculatePercentile computes percentiles correctly", () => {
