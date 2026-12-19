@@ -678,6 +678,9 @@ test("Requests detail buttons drive host handlers and visible state transitions"
   });
   const aiDraft = createMissingAgentLocalIssueDraft(record);
   const model = {
+    id: "draft-model",
+    vendor: "copilot",
+    name: "Draft model",
     async sendRequest() {
       return {
         text: (async function* text() {
@@ -1812,9 +1815,11 @@ test("agent discovery failure differs from successful empty discovery and retry 
     assert.match(unavailable[0].description, /temporary discovery failure/);
     assert.equal(unavailable[0].command.command, "aro-mgmt.retryAgentDiscovery");
 
+    const callsBeforeRetry = discoveryCalls;
     await harness.commands.get(unavailable[0].command.command)();
     shouldFail = false;
     const successfulEmpty = await harness.treeDataProvider.getChildren();
+    assert.equal(discoveryCalls, callsBeforeRetry + 1, "retry should invoke discovery again");
     assert.equal(successfulEmpty[0].label, "Agents");
     const inventory = successfulEmpty[0].children
       .find((child) => child.label === "Inventory");
@@ -1825,7 +1830,6 @@ test("agent discovery failure differs from successful empty discovery and retry 
     );
     assert.match(inventoryPanel.webview.html, /No agents discovered\./);
     assert.ok(!successfulEmpty.some((item) => item.label === "Agents unavailable"));
-    assert.equal(discoveryCalls, 3, "retry should invoke discovery again");
   } finally {
     await harness.dispose();
   }
@@ -5806,7 +5810,10 @@ test("configured identities remain editable without a snapshot and yield to live
     await panel.webview.receiveMessage({ type: "refreshModels" });
     assert.equal(calls, 2);
     assert.match(panel.webview.html, /Live model/);
-    assert.doesNotMatch(panel.webview.html, /Configured by name/);
+    assert.doesNotMatch(
+      panel.webview.html,
+      new RegExp(`data-enabled-model[^>]*data-model-id="${named.id}"`),
+    );
     assert.doesNotMatch(
       panel.webview.html,
       /Live provider inventory unavailable/,
@@ -6764,7 +6771,10 @@ test("Routing Matrix enablement persists independent of inventory and preserves 
     assert.doesNotMatch(panel.html, /<option value="inherit"/);
     assert.match(panel.html, /Global default: On/);
     assert.match(panel.html, /id="refresh-routing-models"/);
-    assert.match(panel.html, /Could not load detected models: offline/);
+    assert.match(
+      panel.html,
+      /Live provider inventory unavailable — showing configured models for editing only\./,
+    );
     let result = await invokeTool(harness, "aroGetModelPolicy", { input });
     assert.equal(result.inventoryStatus, "unavailable", "default is enabled");
     const before = inventoryCalls;
@@ -7336,7 +7346,7 @@ test("explicitly disabled Global models reject explicit and learned choices", ()
     });
     assert.equal(result.source, "none");
     assert.equal(result.eligible, false);
-    assert.match(result.reason, /No eligible model|No models declare a capability/);
+    assert.match(result.reason, /No model candidates are configured|No models declare a capability/);
   }
 });
 

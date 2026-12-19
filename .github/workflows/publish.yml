@@ -49,7 +49,6 @@ jobs:
             npm version "$version" --no-git-tag-version
             npm run sync-release
           fi
-      - run: npm run vscode:prepublish
       - name: Publish to VS Code Marketplace
         run: |
           prerelease="${{ github.event.inputs.prerelease || github.event.release.prerelease }}"

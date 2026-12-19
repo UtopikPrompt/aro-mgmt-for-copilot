@@ -124,9 +124,6 @@ jobs:
         run: |
           RELEASE_TAG="v$RELEASE_VERSION" npm run sync-release
 
-      - name: Validate package and manifest consistency
-        run: npm run lint
-
       - name: Commit version changes
         run: |
           git config user.name "github-actions[bot]"

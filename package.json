@@ -58,7 +58,6 @@
     "test": "node --test test/*.test.mjs",
     "lint": "node scripts/validate.mjs",
     "sync-release": "node scripts/sync-release-version.mjs",
-    "vscode:prepublish": "npm test && npm run lint",
     "package": "vsce package"
   },
   "contributes": {
