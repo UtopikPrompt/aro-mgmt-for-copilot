@@ -42,6 +42,7 @@
     "onCommand:aro-mgmt.openModelCapabilityResearcherSettings",
     "onCommand:aro-mgmt.openAgentCatalog",
     "onCommand:aro-mgmt.openAgentInventory",
+    "onCommand:aro-mgmt.openMarketplace",
     "onCommand:aro-mgmt.openRoutingHealth",
     "onCommand:aro-mgmt.openRoutingInsights",
     "onCommand:aro-mgmt.openRequests",
@@ -105,6 +106,11 @@
         "command": "aro-mgmt.installAroSkills",
         "title": "Aro Management: Install Aro Skills Plugin",
         "icon": "$(extensions)"
+      },
+      {
+        "command": "aro-mgmt.openMarketplace",
+        "title": "Aro Management: Browse Marketplace",
+        "icon": "$(globe)"
       },
       {
         "command": "aro-mgmt.openModelSettings",
@@ -317,7 +323,7 @@
         "toolReferenceName": "aroRecordMissingAgentRequest",
         "canBeReferencedInPrompt": true,
         "userDescription": "Store a privacy-safe NO_RIGHT_FIT missing-agent request for user review.",
-        "modelDescription": "Record a bounded NO_RIGHT_FIT missing-agent request in the workspace after a post-work fallback. Store only sanitized requested_task, attempted/searched specialists, required_tools, reason, suggested_role, evidence, dedup_key, privacy redactions, and target_repository. Never infer the target repository or silently approve filing; do not create or comment on a GitHub issue. The only valid target_repository is UtopikPrompt/aro-agents-for-copilot. Deduplicate by dedup_key and show a review, edit, defer, suppress, or explicit issue-draft routing state.",
+        "modelDescription": "Record a bounded NO_RIGHT_FIT missing-agent request in the workspace after a post-work fallback. Store only sanitized requested_task, attempted/searched specialists, required_tools, reason, suggested_role, evidence, dedup_key, privacy redactions, and target_repository. privacy.redactions must contain only SECRET, PERSON, PATH, CONTENT, or the corresponding bracketed marker values. Never infer the target repository or silently approve filing; do not create or comment on a GitHub issue. The only valid target_repository is UtopikPrompt/aro-agents-for-copilot. Deduplicate by dedup_key and show a review, edit, defer, suppress, or explicit issue-draft routing state. Read outcome, duplicate, panelOpened, focusRequested, and message from the result; say the panel opened and refreshed and focus was requested, never that focus was acknowledged. Explicitly report duplicates or actionable validation errors.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -331,19 +337,7 @@
               "type": "string",
               "maxLength": 500
             },
-            "requestedTask": {
-              "type": "string",
-              "maxLength": 500
-            },
             "attempted_specialists": {
-              "type": "array",
-              "maxItems": 30,
-              "items": {
-                "type": "string",
-                "maxLength": 100
-              }
-            },
-            "attemptedSpecialists": {
               "type": "array",
               "maxItems": 30,
               "items": {
@@ -359,23 +353,7 @@
                 "maxLength": 100
               }
             },
-            "searchedSpecialists": {
-              "type": "array",
-              "maxItems": 30,
-              "items": {
-                "type": "string",
-                "maxLength": 100
-              }
-            },
             "required_tools": {
-              "type": "array",
-              "maxItems": 100,
-              "items": {
-                "type": "string",
-                "maxLength": 100
-              }
-            },
-            "requiredTools": {
               "type": "array",
               "maxItems": 100,
               "items": {
@@ -391,10 +369,6 @@
               "type": "string",
               "maxLength": 300
             },
-            "suggestedRole": {
-              "type": "string",
-              "maxLength": 300
-            },
             "evidence": {
               "type": "string",
               "maxLength": 1500
@@ -403,15 +377,7 @@
               "type": "string",
               "maxLength": 300
             },
-            "dedupKey": {
-              "type": "string",
-              "maxLength": 300
-            },
             "target_repository": {
-              "type": "string",
-              "const": "UtopikPrompt/aro-agents-for-copilot"
-            },
-            "targetRepository": {
               "type": "string",
               "const": "UtopikPrompt/aro-agents-for-copilot"
             },
@@ -439,42 +405,6 @@
                   "enum": [
                     false
                   ]
-                }
-              },
-              "additionalProperties": false
-            },
-            "existing_issue": {
-              "type": "object",
-              "properties": {
-                "url": {
-                  "type": "string",
-                  "maxLength": 2048
-                },
-                "number": {
-                  "type": "integer",
-                  "minimum": 1
-                },
-                "title": {
-                  "type": "string",
-                  "maxLength": 300
-                }
-              },
-              "additionalProperties": false
-            },
-            "existingIssue": {
-              "type": "object",
-              "properties": {
-                "url": {
-                  "type": "string",
-                  "maxLength": 2048
-                },
-                "number": {
-                  "type": "integer",
-                  "minimum": 1
-                },
-                "title": {
-                  "type": "string",
-                  "maxLength": 300
                 }
               },
               "additionalProperties": false

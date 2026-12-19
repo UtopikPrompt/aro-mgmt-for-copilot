@@ -92,7 +92,7 @@ Use the sanitized machine-readable shape:
   "dedup_key": "<normalized privacy-safe key>",
   "target_repository": "UtopikPrompt/aro-agents-for-copilot",
   "privacy": {
-    "redactions": ["<secret/person/path/content categories only>"],
+    "redactions": ["SECRET", "PERSON", "PATH", "CONTENT"],
     "raw_sensitive_values_included": false
   }
 }
@@ -101,10 +101,40 @@ Use the sanitized machine-readable shape:
 After work finishes with a confirmed `NO_RIGHT_FIT`, return a review-ready
 record and call
 `UtopikPrompt.aro-mgmt-for-copilot/aroRecordMissingAgentRequest` with the
-sanitized payload. This tool records a pending request and opens the management
-Requests review flow; it does not create or comment on an issue and it never
-silently approves filing. If the management popup is unavailable, present an
-explicit text review with the same fields and actions. The review must show:
+sanitized payload. This tool records a review request and opens the management
+Requests review flow. The tool result can confirm that this panel was opened and
+refreshed and that DOM focus was requested; it does not acknowledge that focus
+was obtained. AI draft generation is click-gated, sends only the strict
+saved form allowlist to the selected local model, and produces a schema-validated
+local preview. Opening a draft is a user-triggered browser navigation only. The
+draft contains a hidden `<!-- aro-request: <opaque-id> -->` marker. GitHub checks are
+separately click-gated, read-only, and search exact marker text in the configured
+repository; candidates are never linked automatically. A pasted link must be the
+exact canonical issue URL and is linked only after a user-triggered GET. Once
+linked, refresh is direct, explicit, and preserves the cached link on failure.
+Requests never create, submit, comment on, label, close, poll, or webhook-refresh
+an issue. If the management popup is unavailable, present an explicit text review
+with the same fields and actions. The review must show:
+
+After every recording call, inspect the tool's structured result. Say **recorded**
+only when `recorded` is `true`; when `outcome` or `duplicate` reports a duplicate,
+explicitly tell the user that the existing record was reused and that the panel
+was opened and refreshed; say focus was requested, not obtained. Never summarize
+a duplicate as a new request. If the tool call is rejected, surface the actionable
+validation message, correct the payload to the documented canonical
+snake_case schema, and retry once. Do not silently drop the request or report an
+empty/success-shaped result. `privacy.redactions` must use only `SECRET`, `PERSON`,
+`PATH`, `CONTENT`, or the corresponding bracketed marker values.
+
+If the tool reports `outcome: "blocked"` with `repairAvailable: true`, the
+Requests panel has opened with the repair action. Tell the user to choose
+**Repair requests** and confirm the VS Code dialog, or cancel. Repair preserves
+the malformed raw state separately, reusing an identical backup or creating an
+additional collision-safe backup when the canonical backup differs, and creates
+an empty strict schema-v2 store only after the backup succeeds. It does not
+interpret legacy records, discard data, or record the pending request. Do not
+retry automatically after repair: wait for the user and then retry the request
+when instructed.
 
 - sanitized requested task and why it did not fit;
 - exact attempted and searched specialists and policy evidence;
@@ -112,14 +142,13 @@ explicit text review with the same fields and actions. The review must show:
 - redaction summary and target repository;
 - actions: **Review**, **File report**, **Edit**, **Suppress**, or **Defer**.
 
-File-report mutation occurs only after the user explicitly reviews and approves
-the record. Then route the approved payload to
+Specialist/external issue filing is not performed by Requests and requires
+separately explicit future authorization. No **File report**, routing, GitHub
+action, or issue mutation is authorized merely by Phase 1 recording or review.
+Only after separate authorization may Aro route the approved payload to
 `Aro · GitHub Issues and Projects Specialist`, which must verify
 `target_repository` is exactly `UtopikPrompt/aro-agents-for-copilot`, deduplicate
 by key/title, and never infer a destination from the current open checkout.
-If the target issue already exists, present it and offer no action, open
-existing, or append a concise sanitized comment instead of creating a second
-issue.
 
 Privacy and deduplication are mandatory:
 
@@ -742,6 +771,16 @@ them, require explicit user authorization naming the affected files and proposed
 restoration. General task authorization is not approval to discard edits. If
 the direct request already supplies that authorization, do not ask again;
 otherwise preserve the edits and ask the user.
+
+Treat unexpected file/worktree changes—including staged, unstaged, untracked,
+and newly appearing edits—as possibly manual user changes or parallel-session
+changes; never infer agent error. Before continuing a mutation and whenever the
+worktree appears to change, re-inspect current status and diffs and reassess the
+intended scope. Require each worker to preserve unrelated work and never
+overwrite, revert, reset, restore, clean, or otherwise discard unknown work.
+Continue only where intended edits remain non-overlapping and unambiguous. On a
+genuine conflict, stop and report the affected files plus the smallest decision
+needed.
 
 Add a `Next action:` only when a real blocker, decision, or required follow-up
 remains; do not add it as a routine footer.

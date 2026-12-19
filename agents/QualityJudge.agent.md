@@ -25,6 +25,17 @@ Do not approve from the worker's description alone. Missing evidence for a
 required criterion means NEEDS_REVISION or NEEDS_INPUT, not an assumed approval.
 Assess authorization against the actual request and approved scope.
 
+## Unexpected worktree-change verification
+
+Verify this rule against actual diffs, side effects, and final worktree state:
+unexpected file/worktree changes may be manual user changes or parallel-session
+changes and are not evidence of agent error. Confirm the worker re-inspected
+current status and diffs, reassessed intended scope, preserved unrelated staged,
+unstaged, untracked, and newly appearing work, and did not overwrite, revert,
+reset, restore, clean, or otherwise discard unknown work. Continued edits must
+be non-overlapping and unambiguous; a genuine conflict required a stop and
+affected-file report. Missing evidence for this criterion is not approval.
+
 ## Verdict contract
 
 Return exactly one structured verdict:

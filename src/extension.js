@@ -2,8 +2,9 @@ const vscode = require("vscode");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
+const { isDeepStrictEqual } = require("node:util");
 const { collectDiagnostics } = require("./diagnostics");
-const { normalizeMarketplaceRef, checkMarketplaceRegistered: checkMarketplaceRegisteredImpl } = require("./marketplaceDetection");
+const { ensureMarketplaceRegistered, checkMarketplaceRegistered: checkMarketplaceRegisteredImpl } = require("./marketplaceDetection");
 const { showMarketplaceNotification, installAroAgents, installAroSkills, installAroPlugins } = require("./marketplaceNotification");
 const {
   createCapabilityTransferHandlers,
@@ -53,9 +54,9 @@ const {
   ROUTING_HISTORY_KEY,
   USER_FEEDBACK_KEY,
   MISSING_AGENT_REQUESTS_KEY,
+  MISSING_AGENT_REQUESTS_QUARANTINE_KEY,
+  MISSING_AGENT_REQUESTS_SCHEMA_VERSION,
   NO_RIGHT_FIT_TARGET_REPOSITORY,
-  NO_RIGHT_FIT_ISSUE_TYPE,
-  NO_RIGHT_FIT_LABEL,
   MISSING_AGENT_REQUEST_STATES,
   JUDGE_VERDICTS_KEY,
   JUDGE_VERDICTS_GLOBAL_KEY,
@@ -68,13 +69,31 @@ const {
   sanitizeMissingAgentText,
   normalizeMissingAgentRequest,
   normalizeMissingAgentRequestHistory,
+  normalizeMissingAgentRequestStore,
+  serializeMissingAgentRequestStore,
   deduplicateMissingAgentRequests,
   summarizeMissingAgentRequests,
+  getMissingAgentRequestActions,
+  createMissingAgentLocalIssueDraft,
+  buildMissingAgentIssueGenerationPrompt,
+  validateMissingAgentIssueDraft,
+  buildMissingAgentIssueDraftBody,
+  buildMissingAgentGitHubDraftUrl,
+  createMissingAgentSelectedIssue,
+  getMissingAgentRequestMarker,
+  normalizeCanonicalGitHubIssueUrl,
+  normalizeGitHubCreatorLogin,
+  createMissingAgentIssueDraftFingerprint,
+  createMissingAgentDuplicateSearchFingerprint,
+  normalizeMissingAgentDuplicateSearchState,
+  searchGitHubIssueCandidatesByMarker,
+  getGitHubIssueByNumber,
+  withMissingAgentIssueSyncFailure,
+  refreshMissingAgentIssue,
   normalizeJudgeVerdictHistory,
   normalizeJudgeVerdictRecord,
   normalizeJudgeContextRecord,
   getJudgeContextByRequestId,
-  migrateJudgeVerdictsFromRoutingHistory,
   summarizeJudgeVerdicts,
   summarizeJudgeMetrics,
   summarizeModelJudgeEvidence,
@@ -216,6 +235,13 @@ async function activate(context, {
   modelPolicyInventoryTimeoutMs = MODEL_POLICY_INVENTORY_TIMEOUT_MS,
 } = {}) {
   const output = vscode.window.createOutputChannel("Aro Management");
+  try {
+    await ensureMarketplaceRegistered(vscode);
+  } catch (error) {
+    const message = `Could not register the Aro marketplace: ${error.message}`;
+    output.appendLine?.(`[Aro Management] ${message}`);
+    void vscode.window.showErrorMessage?.(message);
+  }
   void showMarketplaceNotification(vscode, context);
   async function selectModelsForDisplay() {
     return vscode.lm.selectChatModels();
@@ -301,6 +327,154 @@ async function activate(context, {
   let missingAgentRequestsState = null;
   let judgeMetricsState = null;
   const managementExtension = vscode.extensions.getExtension(MANAGEMENT_EXTENSION_ID);
+  let missingAgentRequestQueue = Promise.resolve();
+  const enqueueMissingAgentRequestTransaction = (transaction) => {
+    const result = missingAgentRequestQueue.then(transaction, transaction);
+    missingAgentRequestQueue = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  };
+  async function mutateMissingAgentRecords(update, {
+    warnReadOnly = false,
+    repairSnapshot,
+  } = {}) {
+    return enqueueMissingAgentRequestTransaction(async () => {
+      const rawStore = context.workspaceState.get(
+        MISSING_AGENT_REQUESTS_KEY,
+        undefined,
+      );
+      const requestStore = normalizeMissingAgentRequestStore(rawStore);
+      if (repairSnapshot !== undefined
+        && !isDeepStrictEqual(rawStore, repairSnapshot)) {
+        return {
+          applied: false,
+          stale: true,
+          repairStatus: "stale",
+          dataDiscarded: false,
+          readOnly: requestStore.readOnly,
+          validation: requestStore.validation,
+          requiredSchemaVersion: requestStore.requiredSchemaVersion,
+          actualSchemaVersion: requestStore.actualSchemaVersion,
+          reason: requestStore.reason,
+          action: requestStore.action,
+        };
+      }
+      if (requestStore.readOnly) {
+        if (repairSnapshot !== undefined
+          && requestStore.validation === "malformed") {
+          const quarantinedStore = context.workspaceState.get(
+            MISSING_AGENT_REQUESTS_QUARANTINE_KEY,
+            undefined,
+          );
+          let backupAction;
+          let backupKey = MISSING_AGENT_REQUESTS_QUARANTINE_KEY;
+          if (quarantinedStore === undefined) {
+            backupAction = "created";
+          } else if (isDeepStrictEqual(quarantinedStore, rawStore)) {
+            backupAction = "reused";
+          } else {
+            backupAction = "additional";
+            let collisionCounter = 0;
+            const backupTimestamp = Date.now();
+            do {
+              backupKey = `${MISSING_AGENT_REQUESTS_QUARANTINE_KEY}.${backupTimestamp}.${collisionCounter}.${crypto.randomUUID()}`;
+              collisionCounter += 1;
+            } while (context.workspaceState.get(backupKey, undefined) !== undefined);
+          }
+          if (backupAction !== "reused") {
+            try {
+              await context.workspaceState.update(backupKey, rawStore);
+            } catch {
+              return {
+                applied: false,
+                repairStatus: "failed",
+                backupAction,
+                backupKey,
+                dataDiscarded: false,
+                reason: "The malformed request store could not be backed up.",
+              };
+            }
+          }
+          const latestRawStore = context.workspaceState.get(
+            MISSING_AGENT_REQUESTS_KEY,
+            undefined,
+          );
+          if (!isDeepStrictEqual(latestRawStore, rawStore)) {
+            return {
+              applied: false,
+              stale: true,
+              repairStatus: "stale",
+              backupAction,
+              backupKey,
+              dataDiscarded: false,
+              readOnly: normalizeMissingAgentRequestStore(latestRawStore).readOnly,
+              validation: requestStore.validation,
+              reason: requestStore.reason,
+              action: requestStore.action,
+            };
+          }
+          try {
+            await context.workspaceState.update(MISSING_AGENT_REQUESTS_KEY, {
+              schemaVersion: MISSING_AGENT_REQUESTS_SCHEMA_VERSION,
+              records: [],
+            });
+          } catch {
+            return {
+              applied: false,
+              repairStatus: "failed",
+              backupAction,
+              backupKey,
+              dataDiscarded: false,
+              reason: "The live request store could not be reset.",
+            };
+          }
+          treeChanges.fire();
+          routingInsightsState?.refresh?.();
+          missingAgentRequestsState?.refresh?.();
+          return {
+            applied: true,
+            repaired: true,
+            repairStatus: "repaired",
+            backupAction,
+            backupKey,
+            dataDiscarded: false,
+            readOnly: false,
+            records: [],
+          };
+        }
+        if (warnReadOnly) {
+          void vscode.window.showWarningMessage(
+            `${requestStore.reason} ${requestStore.action}`,
+          );
+        }
+        return {
+          applied: false,
+          readOnly: true,
+          records: requestStore.records,
+          validation: requestStore.validation,
+          requiredSchemaVersion: requestStore.requiredSchemaVersion,
+          actualSchemaVersion: requestStore.actualSchemaVersion,
+          reason: requestStore.reason,
+          action: requestStore.action,
+        };
+      }
+      const next = await update(requestStore.records);
+      if (!Array.isArray(next)) {
+        return { applied: false, readOnly: false, records: requestStore.records };
+      }
+      const serialized = serializeMissingAgentRequestStore(rawStore, next);
+      if (!serialized) {
+        return { applied: false, readOnly: true, records: requestStore.records };
+      }
+      await context.workspaceState.update(MISSING_AGENT_REQUESTS_KEY, serialized);
+      treeChanges.fire();
+      routingInsightsState?.refresh?.();
+      missingAgentRequestsState?.refresh?.();
+      return { applied: true, readOnly: false, records: next };
+    });
+  }
 
   const stateMigrationStartedAt = startTiming("Extension state migration");
   const storedDisabledAgents = context.globalState.get(DISABLED_AGENTS_KEY, []);
@@ -1203,61 +1377,109 @@ async function activate(context, {
     });
     const missingAgentRequestTool = vscode.lm.registerTool("aroRecordMissingAgentRequest", {
       async invoke({ input }) {
+        const inputFields = input && typeof input === "object" && !Array.isArray(input)
+          ? input
+          : null;
         const now = new Date().toISOString();
         const record = normalizeMissingAgentRequest({
-          ...input,
-          id: crypto.randomUUID(),
+          event: inputFields?.event,
+          requestedTask: inputFields?.requested_task,
+          attemptedSpecialists: inputFields?.attempted_specialists,
+          searchedSpecialists: inputFields?.searched_specialists,
+          requiredTools: inputFields?.required_tools,
+          reason: inputFields?.reason,
+          suggestedRole: inputFields?.suggested_role,
+          evidence: inputFields?.evidence,
+          dedupKey: inputFields?.dedup_key,
+          targetRepository: inputFields?.target_repository,
+          privacy: inputFields?.privacy,
+          id: `nmr-${crypto.randomUUID()}`,
           status: "review",
           createdAt: now,
           updatedAt: now,
         });
         if (!record) {
           throw new Error(
-            "Invalid NO_RIGHT_FIT request. event must be NO_RIGHT_FIT, targetRepository must be UtopikPrompt/aro-agents-for-copilot, and requestedTask/suggestedRole must be sanitized.",
+            "Invalid NO_RIGHT_FIT request. Use the canonical snake_case schema: supply event=NO_RIGHT_FIT, non-empty sanitized requested_task and suggested_role, and target_repository=UtopikPrompt/aro-agents-for-copilot. attempted_specialists, searched_specialists, required_tools, and privacy.redactions must use the declared array shape; remove unsupported/legacy fields.",
           );
         }
-        const current = normalizeMissingAgentRequestHistory(
-          context.workspaceState.get(MISSING_AGENT_REQUESTS_KEY, []),
-        );
-        const deduplication = deduplicateMissingAgentRequests(current, record);
-        if (deduplication.duplicate) {
-          const existing = deduplication.existing;
-          const next = current.map((entry) =>
-            entry.id === existing.id
-              ? { ...entry, updatedAt: now }
-              : entry,
-          );
-          await context.workspaceState.update(MISSING_AGENT_REQUESTS_KEY, next);
-          treeChanges.fire();
-          routingInsightsState?.refresh?.();
-          if (typeof openMissingAgentRequests === "function") {
-            openMissingAgentRequests(existing.id);
+        let existingDuplicate = null;
+        const mutation = await mutateMissingAgentRecords(async (current) => {
+          const deduplication = deduplicateMissingAgentRequests(current, record);
+          if (deduplication.duplicate) {
+            existingDuplicate = deduplication.existing;
+            return current.map((entry) =>
+              entry.id === existingDuplicate.id
+                ? { ...entry, updatedAt: now }
+                : entry,
+            );
+          }
+          return [...current, record].slice(-200);
+        });
+        if (mutation.readOnly) {
+          const repairAvailable = mutation.validation === "malformed";
+          if (repairAvailable && typeof openMissingAgentRequests === "function") {
+            await openMissingAgentRequests();
           }
           return createLanguageModelToolResult({
-            recorded: true,
-            duplicate: true,
-            id: existing.id,
-            dedupKey: existing.dedupKey,
-            state: existing.status,
-            targetRepository: NO_RIGHT_FIT_TARGET_REPOSITORY,
-            issueCreated: false,
+            recorded: false,
+            outcome: "blocked",
+            duplicate: false,
+            readOnly: true,
+            validation: mutation.validation,
+            requiredSchemaVersion: mutation.requiredSchemaVersion,
+            actualSchemaVersion: mutation.actualSchemaVersion === undefined
+              ? "missing"
+              : mutation.actualSchemaVersion,
+            reason: mutation.reason,
+            action: mutation.action,
+            repairAvailable,
+            panelOpened: repairAvailable,
+            focusRequested: repairAvailable,
+            message: repairAvailable
+              ? `${mutation.reason} ${mutation.action} The pending request was not recorded; repair the store, then retry the request.`
+              : `${mutation.reason} ${mutation.action}`,
           });
         }
-        const next = [...current, record].slice(-200);
-        await context.workspaceState.update(MISSING_AGENT_REQUESTS_KEY, next);
-        treeChanges.fire();
-        routingInsightsState?.refresh?.();
-        if (typeof openMissingAgentRequests === "function") {
-          openMissingAgentRequests(record.id);
+        if (existingDuplicate) {
+          if (typeof openMissingAgentRequests === "function") {
+            await openMissingAgentRequests(existingDuplicate.id);
+          }
+          void vscode.window.showInformationMessage(
+            `Duplicate missing-agent request. The Requests panel was opened and refreshed; focus was requested: ${existingDuplicate.id}.`,
+          );
+          return createLanguageModelToolResult({
+            recorded: false,
+            outcome: "duplicate",
+            duplicate: true,
+            id: existingDuplicate.id,
+            dedupKey: existingDuplicate.dedupKey,
+            state: existingDuplicate.status,
+            targetRepository: NO_RIGHT_FIT_TARGET_REPOSITORY,
+            issueCreated: false,
+            panelOpened: true,
+            focusRequested: true,
+            message: "Duplicate NO_RIGHT_FIT request; the Requests panel was opened and refreshed; focus was requested.",
+          });
         }
+        if (typeof openMissingAgentRequests === "function") {
+          await openMissingAgentRequests(record.id);
+        }
+        void vscode.window.showInformationMessage(
+          `Missing-agent request recorded. The Requests panel was opened and refreshed; focus was requested: ${record.id}.`,
+        );
         return createLanguageModelToolResult({
           recorded: true,
+          outcome: "recorded",
           duplicate: false,
           id: record.id,
           dedupKey: record.dedupKey,
           state: record.status,
           targetRepository: NO_RIGHT_FIT_TARGET_REPOSITORY,
           issueCreated: false,
+          panelOpened: true,
+          focusRequested: true,
+          message: "NO_RIGHT_FIT request recorded; the Requests panel was opened and refreshed; focus was requested.",
         });
       },
     });
@@ -2324,19 +2546,38 @@ async function activate(context, {
         inventoryError = error?.message ?? String(error);
       }
 
-      const rows = agents.map((agent) => {
+      const renderAgentRow = (agent, group, groupIndex, agentIndex) => {
         const enabled = isAgentEnabled(agent);
         const locked = agent.manageable === false
           || isAlwaysEnabled(agent.id)
           || isAgentGroupDisabled(agent);
-        const provider = agent.provider ?? agent.provenance ?? "Unknown";
-        const source = agent.manageable === false ? "Discovered" : "Extension";
-        return `<tr data-agent-row data-search="${escapeHtml(`${agent.name} ${agent.id} ${agent.domain ?? ""} ${provider}`.toLowerCase())}">
+        const provider = group?.name ?? agent.provider ?? agent.provenance ?? "Unknown";
+        const source = group?.sourceType ?? (agent.manageable === false ? "Discovered" : "Extension");
+        return `<tr id="inventory-agent-row-${groupIndex}-${agentIndex}" data-agent-row data-original-index="${agentIndex}" data-sort-agent="${escapeHtml(agent.name)}" data-sort-domain="${escapeHtml(agent.domain || "Unclassified")}" data-sort-source="${escapeHtml(`${provider} ${source}`)}" data-search="${escapeHtml(`${agent.name} ${agent.id} ${agent.domain ?? ""} ${provider} ${source}`.toLowerCase())}">
           <td><strong>${escapeHtml(agent.name)}</strong><br><span class="muted">${escapeHtml(agent.id)}</span></td>
           <td>${escapeHtml(agent.domain || "Unclassified")}</td>
           <td>${escapeHtml(provider)}<br><span class="muted">${source}</span></td>
           <td><label class="toggle"><input type="checkbox" data-agent-toggle data-id="${escapeHtml(agent.id)}" ${enabled ? "checked" : ""} ${locked ? "disabled" : ""}>${enabled ? "Enabled" : "Disabled"}</label></td>
         </tr>`;
+      };
+      const disabledGroups = context.globalState.get(DISABLED_AGENT_GROUPS_KEY, []);
+      const groupedRows = groupAgentsByProvider(agents).map((group, groupIndex) => {
+        const canToggleGroup = group.members.some(
+          (agent) => agent.manageable !== false && !isAlwaysEnabled(agent.id),
+        );
+        const groupDisabled = disabledGroups.includes(group.name);
+        const groupKey = `${group.sourceType}:${group.name}`;
+        const groupLabel = `${group.sourceType} ${group.name}`;
+        const controlledRows = group.members.map(
+          (_agent, agentIndex) => `inventory-agent-row-${groupIndex}-${agentIndex}`,
+        ).join(" ");
+        return `<tbody data-inventory-group data-search="${escapeHtml(`${groupLabel} ${group.members.map((agent) => `${agent.name} ${agent.id} ${agent.domain ?? ""} ${agent.provider ?? ""}`).join(" ")}`.toLowerCase())}" data-group-key="${escapeHtml(groupKey)}" data-group-label="${escapeHtml(groupLabel)}">
+          <tr class="group-row">
+            <th colspan="3"><button type="button" class="group-fold" data-agent-group-fold aria-expanded="true" aria-controls="${controlledRows}" aria-label="Collapse ${escapeHtml(groupLabel)}"><span class="fold-indicator" aria-hidden="true">▾</span><span>${escapeHtml(group.sourceType)} <span aria-hidden="true">·</span> ${escapeHtml(group.name)}</span></button> <span class="muted">(${group.members.length})</span></th>
+            <th>${canToggleGroup ? `<label class="toggle"><input type="checkbox" data-agent-group-toggle data-provider="${escapeHtml(group.name)}" ${groupDisabled ? "" : "checked"}>${groupDisabled ? "Disabled" : "Enabled"}</label>` : `<span class="muted">Read-only</span>`}</th>
+          </tr>
+          ${group.members.map((agent, agentIndex) => renderAgentRow(agent, group, groupIndex, agentIndex)).join("")}
+        </tbody>`;
       }).join("");
       const errorNotice = inventoryError
         ? `<p class="notice error" role="alert">Could not load the agent inventory: ${escapeHtml(inventoryError)}</p>`
@@ -2359,10 +2600,17 @@ async function activate(context, {
           input[type="search"] { min-height: 30px; width: min(360px, 100%); padding: 5px 8px; border: 1px solid var(--border); border-radius: 3px; color: inherit; background: var(--raised); }
           button { min-height: 30px; padding: 5px 10px; border: 1px solid var(--border); border-radius: 3px; color: inherit; background: var(--raised); cursor: pointer; }
           button:hover { border-color: var(--vscode-focusBorder); }
+          button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
           .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 4px; }
           table { width: 100%; border-collapse: collapse; } th, td { padding: 10px 12px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: middle; }
           th { color: var(--muted); font-size: 11px; font-weight: 600; white-space: nowrap; }
-          tr:last-child td { border-bottom: 0; } .toggle { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+          tr:last-child td { border-bottom: 0; } .group-row th { color: var(--vscode-foreground); background: var(--raised); border-top: 1px solid var(--border); }
+          thead + tbody .group-row th { border-top: 0; } .toggle { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+          .sort-button, .group-fold { min-height: 0; padding: 0; border: 0; border-radius: 0; color: inherit; background: transparent; font: inherit; text-align: left; }
+          .sort-button { display: inline-flex; align-items: center; gap: 6px; }
+          .group-fold { display: inline-flex; align-items: center; gap: 7px; font-weight: 600; }
+          .sort-button:hover, .group-fold:hover { border: 0; color: var(--vscode-textLink-foreground); }
+          .sort-indicator { min-width: 1em; color: var(--muted); } .fold-indicator { width: 1em; text-align: center; }
           .toggle input { accent-color: var(--vscode-focusBorder); } .notice { margin: 12px 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 4px; background: var(--raised); }
           .error { color: var(--vscode-errorForeground); }
           @media (max-width: 760px) { main { padding: 17px 14px; } .page-head { align-items: flex-start; } }
@@ -2375,24 +2623,123 @@ async function activate(context, {
             ${errorNotice}
             <div class="toolbar"><input id="filter" type="search" placeholder="Filter agents" aria-label="Filter agents"><span class="muted">${agents.length} agent${agents.length === 1 ? "" : "s"}</span></div>
             <div class="table-wrap"><table>
-              <thead><tr><th>Agent</th><th>Domain</th><th>Source</th><th>Enabled</th></tr></thead>
-              <tbody>${rows || `<tr><td colspan="4">${emptyMessage || "Inventory unavailable."}</td></tr>`}${agents.length ? '<tr data-no-results hidden><td colspan="4">No matching agents.</td></tr>' : ""}</tbody>
+              <thead><tr>
+                <th scope="col" data-sort-column="agent" aria-sort="none"><button type="button" class="sort-button" data-sort="agent" aria-label="Sort by Agent">Agent <span class="sort-indicator" aria-hidden="true">↕</span></button></th>
+                <th scope="col" data-sort-column="domain" aria-sort="none"><button type="button" class="sort-button" data-sort="domain" aria-label="Sort by Domain">Domain <span class="sort-indicator" aria-hidden="true">↕</span></button></th>
+                <th scope="col" data-sort-column="source" aria-sort="none"><button type="button" class="sort-button" data-sort="source" aria-label="Sort by Source">Source <span class="sort-indicator" aria-hidden="true">↕</span></button></th>
+                <th scope="col">Enabled</th>
+              </tr></thead>
+              ${groupedRows || `<tbody><tr><td colspan="4">${emptyMessage || "Inventory unavailable."}</td></tr></tbody>`}
+              ${agents.length ? '<tbody><tr data-no-results hidden><td colspan="4">No matching agents.</td></tr></tbody>' : ""}
             </table></div>
-            <p class="muted">External agents and always-enabled agents are read-only. Provider-level enablement remains available in the Agents tree.</p>
+            <p class="muted">External agents and always-enabled agents are read-only. Use a group heading to enable or disable its manageable agents.</p>
           </main>
           <script>
             const vscode = acquireVsCodeApi();
-            document.getElementById("refresh").addEventListener("click", () => vscode.postMessage({ type: "refresh" }));
-            document.getElementById("filter").addEventListener("input", (event) => {
-              const query = event.target.value.trim().toLowerCase();
-              const rows = [...document.querySelectorAll("[data-agent-row]")];
-              let visibleCount = 0;
-              rows.forEach((row) => {
-                row.hidden = !row.dataset.search.includes(query);
-                if (!row.hidden) visibleCount++;
+            const filter = document.getElementById("filter");
+            const groups = [...document.querySelectorAll("[data-inventory-group]")];
+            const savedState = vscode.getState() || {};
+            const collapsedGroups = new Set(savedState.collapsedGroups || []);
+            const sortState = {
+              column: ["agent", "domain", "source"].includes(savedState.sort?.column)
+                ? savedState.sort.column
+                : null,
+              direction: savedState.sort?.direction === "descending"
+                ? "descending"
+                : "ascending"
+            };
+            function persistViewState() {
+              vscode.setState({
+                filter: filter.value,
+                collapsedGroups: [...collapsedGroups],
+                sort: sortState
+              });
+            }
+            function applyFilterAndFold() {
+              const query = filter.value.trim().toLowerCase();
+              let matchingCount = 0;
+              groups.forEach((group) => {
+                const collapsed = collapsedGroups.has(group.dataset.groupKey);
+                const foldButton = group.querySelector("[data-agent-group-fold]");
+                const rows = [...group.querySelectorAll("[data-agent-row]")];
+                let groupMatches = 0;
+                rows.forEach((row) => {
+                  const matches = row.dataset.search.includes(query);
+                  row.hidden = !matches || collapsed;
+                  if (matches) groupMatches++;
+                });
+                matchingCount += groupMatches;
+                group.hidden = groupMatches === 0;
+                group.dataset.collapsed = String(collapsed);
+                if (foldButton) {
+                  foldButton.setAttribute("aria-expanded", String(!collapsed));
+                  foldButton.setAttribute(
+                    "aria-label",
+                    (collapsed ? "Expand " : "Collapse ") + group.dataset.groupLabel,
+                  );
+                  foldButton.querySelector(".fold-indicator").textContent = collapsed ? "▸" : "▾";
+                }
               });
               const empty = document.querySelector("[data-no-results]");
-              if (empty) empty.hidden = visibleCount > 0;
+              if (empty) empty.hidden = matchingCount > 0;
+            }
+            function applySort() {
+              groups.forEach((group) => {
+                if (!sortState.column) return;
+                const rows = [...group.querySelectorAll("[data-agent-row]")];
+                rows.sort((left, right) => {
+                  const direction = sortState.direction === "ascending" ? 1 : -1;
+                  const property = "sort"
+                    + sortState.column[0].toUpperCase()
+                    + sortState.column.slice(1);
+                  const comparison = left.dataset[property]
+                    .localeCompare(
+                      right.dataset[property],
+                      undefined,
+                      { sensitivity: "base", numeric: true },
+                    );
+                  return comparison === 0
+                    ? Number(left.dataset.originalIndex) - Number(right.dataset.originalIndex)
+                    : comparison * direction;
+                });
+                rows.forEach((row) => group.append(row));
+              });
+              document.querySelectorAll("[data-sort-column]").forEach((header) => {
+                const active = header.dataset.sortColumn === sortState.column;
+                header.setAttribute("aria-sort", active ? sortState.direction : "none");
+                header.querySelector(".sort-indicator").textContent = active
+                  ? (sortState.direction === "ascending" ? "↑" : "↓")
+                  : "↕";
+              });
+            }
+            document.getElementById("refresh").addEventListener("click", () => vscode.postMessage({ type: "refresh" }));
+            filter.addEventListener("input", () => {
+              applyFilterAndFold();
+              persistViewState();
+            });
+            document.querySelectorAll("[data-agent-group-fold]").forEach((button) => {
+              button.addEventListener("click", () => {
+                const group = button.closest("[data-inventory-group]");
+                if (collapsedGroups.has(group.dataset.groupKey)) {
+                  collapsedGroups.delete(group.dataset.groupKey);
+                } else {
+                  collapsedGroups.add(group.dataset.groupKey);
+                }
+                applyFilterAndFold();
+                persistViewState();
+              });
+            });
+            document.querySelectorAll("[data-sort]").forEach((button) => {
+              button.addEventListener("click", () => {
+                const column = button.dataset.sort;
+                sortState.direction = sortState.column === column
+                  && sortState.direction === "ascending"
+                  ? "descending"
+                  : "ascending";
+                sortState.column = column;
+                applySort();
+                persistViewState();
+              });
             });
             document.querySelectorAll("[data-agent-toggle]").forEach((toggle) => {
               toggle.addEventListener("change", () => vscode.postMessage({
@@ -2401,12 +2748,43 @@ async function activate(context, {
                 enabled: toggle.checked
               }));
             });
+            document.querySelectorAll("[data-agent-group-toggle]").forEach((toggle) => {
+              toggle.addEventListener("change", () => vscode.postMessage({
+                type: "setAgentGroupEnabled",
+                provider: toggle.dataset.provider,
+                enabled: toggle.checked
+              }));
+            });
+            filter.value = typeof savedState.filter === "string" ? savedState.filter : "";
+            applySort();
+            applyFilterAndFold();
           </script>
         </body></html>`;
     }
 
     panel.webview.onDidReceiveMessage(async (message) => {
       if (message?.type === "refresh") {
+        render();
+        return;
+      }
+      if (message?.type === "setAgentGroupEnabled"
+        && typeof message.provider === "string"
+        && typeof message.enabled === "boolean") {
+        const group = groupAgentsByProvider(
+          getAgents(vscode, context.globalState.get(DISABLED_AGENTS_KEY, [])),
+        ).find((candidate) => candidate.name === message.provider);
+        if (!group) {
+          void vscode.window.showErrorMessage("This agent group is no longer available.");
+          render();
+          return;
+        }
+        try {
+          await setAgentGroupEnabled(group, message.enabled);
+        } catch (error) {
+          void vscode.window.showErrorMessage(
+            `Could not update ${group.name}: ${error.message}`,
+          );
+        }
         render();
         return;
       }
@@ -2877,8 +3255,8 @@ async function activate(context, {
       missingAgentRequestsState.panel.reveal(vscode.ViewColumn.Active);
       if (typeof focusRecordId === "string") {
         missingAgentRequestsState.focusRecordId = focusRecordId;
-        missingAgentRequestsState.refresh();
       }
+      missingAgentRequestsState.refresh(focusRecordId);
       return;
     }
     const panel = vscode.window.createWebviewPanel(
@@ -2888,6 +3266,10 @@ async function activate(context, {
       { enableScripts: true, retainContextWhenHidden: true },
     );
     let focusId = typeof focusRecordId === "string" ? focusRecordId : null;
+    let recoverySnapshot;
+    let repairedNotice = false;
+    const generatedDrafts = new Map();
+    const duplicateSearches = new Map();
 
     function getHarnessToolOptions() {
       const names = new Map();
@@ -2921,81 +3303,157 @@ async function activate(context, {
       return [...names.keys()].sort((left, right) => left.localeCompare(right));
     }
 
-    function getRecords() {
-      return normalizeMissingAgentRequestHistory(
-        context.workspaceState.get(MISSING_AGENT_REQUESTS_KEY, []),
+    function getRequestStore() {
+      return normalizeMissingAgentRequestStore(
+        context.workspaceState.get(MISSING_AGENT_REQUESTS_KEY, undefined),
       );
     }
 
-    async function saveRecords(next) {
-      const normalized = normalizeMissingAgentRequestHistory(next);
-      await context.workspaceState.update(MISSING_AGENT_REQUESTS_KEY, normalized);
-      treeChanges.fire();
-      routingInsightsState?.refresh?.();
-      render();
-    }
-
-    function openExternal(url) {
-      let uri;
-      try {
-        uri = typeof vscode.Uri?.parse === "function"
-          ? vscode.Uri.parse(url)
-          : { value: url };
-      } catch {
-        uri = { value: url };
-      }
-      if (typeof vscode.env?.openExternal === "function") {
-        void vscode.env.openExternal(uri);
-      }
+    function getRecords() {
+      return getRequestStore().records;
     }
 
     function buildIssueTarget(record) {
-      const title = `Missing agent: ${record.suggestedRole}`.slice(0, 300);
-      const requiredTools = record.requiredTools.length
-        ? record.requiredTools.join(", ")
-        : "Not specified";
-      const body = [
-        "**Requested capability**",
-        "",
-        record.requestedTask,
-        "",
-        "**Why an agent is needed**",
-        "",
-        record.reason || "No dedicated specialist or safe fallback currently covers this capability.",
-        "",
-        "**Suggested agent**",
-        "",
-        `- Name: ${record.suggestedRole}`,
-        `- Required tools: ${requiredTools}`,
-        `- Repository: ${NO_RIGHT_FIT_TARGET_REPOSITORY}`,
-        "",
-        "**Acceptance criteria**",
-        "",
-        "- Defines the agent scope and trigger",
-        "- Declares the required tools",
-        "- Includes implementation and validation instructions",
-        "- Is routed before the Emergency Generalist fallback",
-        "",
-        "_This draft was opened only after explicit user review. Search for existing issues before submitting. No issue was created automatically._",
-      ].join("\n");
-      return { title, body };
+      const draft = record.issueDraft ?? createMissingAgentLocalIssueDraft(record);
+      return { title: draft.title, body: buildMissingAgentIssueDraftBody(draft, record) };
     }
 
-    function buildIssueDraftUrl(record) {
-      const { title, body } = buildIssueTarget(record);
-      return `https://github.com/${NO_RIGHT_FIT_TARGET_REPOSITORY}/issues/new?title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}&type=${encodeURIComponent(NO_RIGHT_FIT_ISSUE_TYPE)}&labels=${encodeURIComponent(NO_RIGHT_FIT_LABEL)}`;
+    async function generateIssueDraftWithModel(record) {
+      const fallback = createMissingAgentLocalIssueDraft(record);
+      let cancellation;
+      try {
+        const models = await vscode.lm.selectChatModels();
+        const model = models[0];
+        if (!model) throw new Error("No VS Code Chat model is available.");
+        cancellation = new vscode.CancellationTokenSource();
+        const response = await model.sendRequest(
+          [vscode.LanguageModelChatMessage.User(buildMissingAgentIssueGenerationPrompt(record))],
+          {},
+          cancellation.token,
+        );
+        let text = "";
+        for await (const chunk of response.text) {
+          text += typeof chunk === "string" ? chunk : chunk.value ?? "";
+        }
+        const validated = validateMissingAgentIssueDraft(text, record);
+        if (!validated) throw new Error("The model response did not match the strict issue schema.");
+        return {
+          draft: validated,
+          source: "ai",
+          message: "Schema-validated. Review before saving.",
+        };
+      } catch (error) {
+        return {
+          draft: fallback,
+          source: "fallback",
+          message: `Using the deterministic local fallback: ${error?.message ?? String(error)}`,
+        };
+      } finally {
+        cancellation?.dispose();
+      }
+    }
+
+    async function getActiveGitHubSession() {
+      if (typeof vscode.authentication?.getSession !== "function") return null;
+      let session;
+      try {
+        session = await vscode.authentication.getSession(
+          "github",
+          [],
+          { createIfNone: false },
+        );
+      } catch {
+        return null;
+      }
+      return session?.accessToken ? session : null;
+    }
+
+    async function searchGitHubIssueCandidates(record) {
+      const session = await getActiveGitHubSession();
+      const creator = normalizeGitHubCreatorLogin(
+        session?.account?.label ?? session?.account?.id ?? "",
+      );
+      const result = await searchGitHubIssueCandidatesByMarker(
+        record,
+        fetch,
+        session?.accessToken ?? "",
+      );
+      return {
+        candidates: result.candidates,
+        error: result.error,
+        creator,
+      };
+    }
+
+    async function getGitHubIssue(number) {
+      const session = await getActiveGitHubSession();
+      return getGitHubIssueByNumber(number, fetch, session?.accessToken ?? "");
+    }
+
+    function buildGitHubDraftUrl(record) {
+      const draft = record.issueDraft ?? createMissingAgentLocalIssueDraft(record);
+      return buildMissingAgentGitHubDraftUrl(draft, record);
+    }
+
+    async function persistIssueSyncFailure(record, syncResult, message) {
+      const checkedAt = new Date().toISOString();
+      if (!record.existingIssue) return;
+      await mutateMissingAgentRecords((latest) => {
+        const latestRecord = latest.find((item) => item.id === record.id);
+        if (!latestRecord?.existingIssue) return null;
+        const existingIssue = withMissingAgentIssueSyncFailure(
+          latestRecord.existingIssue,
+          syncResult,
+          message,
+          checkedAt,
+        );
+        if (!existingIssue) return null;
+        return latest.map((item) => item.id === record.id
+          ? normalizeMissingAgentRequest({ ...item, existingIssue, updatedAt: checkedAt })
+          : item);
+      }, { warnReadOnly: true });
+    }
+
+    async function persistRefreshedIssue(record, candidate, method) {
+      const checkedAt = new Date().toISOString();
+      const linked = record.existingIssue
+        ? refreshMissingAgentIssue(record.existingIssue, candidate, record, checkedAt)
+        : createMissingAgentSelectedIssue(candidate, record, method, checkedAt);
+      if (!linked) return false;
+      const mutation = await mutateMissingAgentRecords((latest) => {
+        const latestRecord = latest.find((item) => item.id === record.id);
+        if (!latestRecord) return null;
+        if (record.existingIssue
+          && latestRecord.existingIssue?.url !== record.existingIssue.url) return null;
+        return latest.map((item) => item.id === record.id
+          ? normalizeMissingAgentRequest({
+            ...item,
+            existingIssue: linked,
+            status: "duplicate",
+            updatedAt: checkedAt,
+          })
+          : item);
+      }, { warnReadOnly: true });
+      return mutation.applied;
     }
 
     function render() {
-      const records = getRecords();
-      const summary = summarizeMissingAgentRequests(records);
+      const rawRequestStore = context.workspaceState.get(
+        MISSING_AGENT_REQUESTS_KEY,
+        undefined,
+      );
+      const requestStore = normalizeMissingAgentRequestStore(rawRequestStore);
+      recoverySnapshot = requestStore.validation === "malformed"
+        ? structuredClone(rawRequestStore)
+        : undefined;
+      const records = requestStore.records;
       const statusLabel = {
         review: "For review",
         edited: "Edited",
         reviewed: "Reviewed",
         deferred: "Deferred",
         suppressed: "Suppressed",
-        routed: "Draft opened for review",
+        routed: "Local draft ready",
         duplicate: "Existing issue",
         dismissed: "No action",
       };
@@ -3010,91 +3468,181 @@ async function activate(context, {
               <code>${escapeHtml(tool)}</code>
             </label>
           `).join("");
-        const duplicateUrl = record.existingIssue?.url
-          ? record.existingIssue.url
-          : `https://github.com/${NO_RIGHT_FIT_TARGET_REPOSITORY}/issues?q=${encodeURIComponent(`is:issue ${record.dedupKey}`)}`;
-        const canFile = !["suppressed", "deferred", "duplicate", "dismissed"].includes(record.status);
-        const workflowActions = [
-          record.status === "review"
-            ? `<button class="action primary" data-action="review" data-id="${escapeHtml(record.id)}"><span class="button-icon" aria-hidden="true">✓</span>Review</button>`
-            : `<button class="action${!canFile && (record.status !== "duplicate" || !record.existingIssue) ? " primary" : ""}" data-action="restore" data-id="${escapeHtml(record.id)}"><span class="button-icon" aria-hidden="true">↶</span>Restore to review</button>`,
-          canFile
-            ? `<button class="action${record.status !== "review" && record.status !== "routed" ? " primary" : ""}" data-action="file" data-id="${escapeHtml(record.id)}"><span class="button-icon" aria-hidden="true">↗</span>File report</button>`
-            : "",
-          record.status === "routed"
-            ? `<button class="action primary" data-action="open-draft" data-id="${escapeHtml(record.id)}"><span class="button-icon" aria-hidden="true">↗</span>Open draft</button>`
-            : "",
-          `<button class="action" data-action="defer" data-id="${escapeHtml(record.id)}"><span class="button-icon" aria-hidden="true">◷</span>Defer</button>`,
-          `<button class="action" data-action="suppress" data-id="${escapeHtml(record.id)}"><span class="button-icon" aria-hidden="true">⊘</span>Suppress</button>`,
-        ].join("");
-        const existingActions = record.existingIssue
-          ? `<button class="action${record.status === "duplicate" ? " primary" : ""}" data-action="open-existing" data-id="${escapeHtml(record.id)}" data-url="${escapeHtml(record.existingIssue.url)}"><span class="button-icon" aria-hidden="true">↗</span>Open existing</button>
-             <button class="action" data-action="no-action" data-id="${escapeHtml(record.id)}"><span class="button-icon" aria-hidden="true">—</span>No action</button>
-             <button class="action" data-action="append-comment" data-id="${escapeHtml(record.id)}" data-url="${escapeHtml(record.existingIssue.url)}"><span class="button-icon" aria-hidden="true">+</span>Append via issue specialist</button>`
+        const actionConfig = getMissingAgentRequestActions(
+          record.status,
+          record.existingIssue,
+        );
+        const actionLabels = {
+          review: "Review",
+          file: "Open GitHub draft",
+          "check-github": "Check GitHub",
+          "paste-link": "Paste issue link",
+          refresh: "Check for updates",
+          "open-draft": "Open GitHub draft",
+          "open-existing": "Copy issue link",
+          restore: "Restore",
+          defer: "Later",
+          suppress: "Not needed",
+          "no-action": "Dismiss",
+          delete: "Delete",
+        };
+        const iconPaths = {
+          review: '<path d="m3.2 8 3 3 6.6-7"/>',
+          file: '<path d="M4 3h5l3 3v7H4z"/><path d="M9 3v3h3M6 9h4M6 11h4"/>',
+          "open-draft": '<path d="M9 3h4v4"/><path d="m13 3-7 7"/><path d="M10 6H4v7h7v-3"/>',
+          "check-github": '<path d="M2 8h2l2-4 3 8 2-4h3"/><circle cx="8" cy="8" r="6"/>',
+          "paste-link": '<path d="M6 3h4v3H6z"/><path d="M5 4H3v9h10V4h-2"/>',
+          refresh: '<path d="M13 5V2h-3"/><path d="M13 2A6 6 0 1 0 14 9"/>',
+          "open-existing": '<path d="M9 3h4v4"/><path d="m13 3-7 7"/><path d="M10 6H4v7h7v-3"/>',
+          restore: '<path d="M5 3 2 6l3 3"/><path d="M2.5 6H9a4 4 0 1 1 0 8"/>',
+          defer: '<circle cx="8" cy="8" r="6"/><path d="M8 4v4l3 2"/>',
+          suppress: '<circle cx="8" cy="8" r="6"/><path d="m4 12 8-8"/>',
+          "no-action": '<path d="M3 8h10"/>',
+          delete: '<path d="M3 4h10M6 4V2h4v2M5 6v8h6V6"/>',
+        };
+        const actionButton = (action, primary = false) =>
+          `<button class="action${primary ? " primary" : ""}${action === "delete" ? " danger" : ""}" data-action="${escapeHtml(action)}" data-id="${escapeHtml(record.id)}"${requestStore.readOnly ? " disabled" : ""}>
+            <svg class="codicon codicon-${escapeHtml(action)}" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${iconPaths[action] ?? ""}</svg>
+            ${escapeHtml(actionLabels[action] ?? action)}
+          </button>`;
+        const primaryAction = actionButton(actionConfig.primary, true);
+        const secondaryActions = actionConfig.secondary
+          .map((action) => actionButton(action, false)).join("");
+        const draftPreview = buildIssueTarget(record).body;
+        const generatedDraftState = generatedDrafts.get(record.id);
+        const generatedDraft = generatedDraftState?.fingerprint
+          === createMissingAgentIssueDraftFingerprint(record)
+          ? generatedDraftState
+          : null;
+        const generatedBody = generatedDraft
+          ? buildMissingAgentIssueDraftBody(generatedDraft.draft, record)
           : "";
+        const duplicateSearchState = duplicateSearches.get(record.id);
+        const duplicateSearch = normalizeMissingAgentDuplicateSearchState(
+          duplicateSearchState,
+          record,
+        );
+        const linkedIssue = record.existingIssue;
+        const candidateRows = duplicateSearch?.candidates?.map((candidate) => `
+          <label class="issue-candidate">
+            <input type="radio" name="issue-${escapeHtml(record.id)}" data-candidate-url="${escapeHtml(candidate.url)}" data-candidate-number="${candidate.number}">
+            <span><strong>#${candidate.number} · ${escapeHtml(candidate.title)}</strong><small>Creator: @${escapeHtml(candidate.creator)}</small></span>
+            <a href="${escapeHtml(candidate.url)}" data-url-copy="${escapeHtml(candidate.url)}">Copy URL</a>
+          </label>`).join("") ?? "";
         return `
-          <details class="request ${isFocus ? "focus" : ""}" data-request-id="${escapeHtml(record.id)}" ${isFocus ? "open" : ""}>
-            <summary>
-              <span class="folder-icon" aria-hidden="true">&#128193;</span>
-              <span class="folder-title">
-                <strong>${escapeHtml(record.suggestedRole)}</strong>
-                <small>${escapeHtml(record.requestedTask)}</small>
-              </span>
+          <section class="request ${isFocus ? "focus" : ""}" data-request-id="${escapeHtml(record.id)}" tabindex="-1">
+            <header class="request-summary">
+              <strong>${escapeHtml(record.suggestedRole)} · ${escapeHtml(record.requestedTask)}</strong>
               <span class="status">${escapeHtml(statusLabel[record.status] ?? record.status)}</span>
-            </summary>
+            </header>
             <div class="request-content">
               <div class="edit-form">
-                <label>Suggested role
+                <label class="essential-field">Suggested agent name
                   <input data-edit-role="${escapeHtml(record.id)}" maxlength="300" value="${escapeHtml(record.suggestedRole)}">
                 </label>
-                <label>Requested task
-                  <input data-edit-task="${escapeHtml(record.id)}" maxlength="500" value="${escapeHtml(record.requestedTask)}">
+                <label class="essential-field">Why it is needed
+                  <textarea data-edit-reason="${escapeHtml(record.id)}" maxlength="1000">${escapeHtml(record.reason)}</textarea>
                 </label>
-                <label>Required tools
+                <label class="essential-field tools-field">Tools
                   <details class="tool-picker">
                     <summary>${record.requiredTools.length
             ? `${record.requiredTools.length} selected`
             : "Choose tools"}</summary>
                     <div class="tool-options">
+                      <div class="tool-combobox">
+                        <input class="tool-search" type="search" data-tool-search="${escapeHtml(record.id)}" placeholder="Search tools or enter an exact name" aria-label="Search tools or enter a custom tool name">
+                        <button class="action" type="button" data-add-custom-tool="${escapeHtml(record.id)}"${requestStore.readOnly ? " disabled" : ""}>Add / custom</button>
+                      </div>
                       ${toolOptions}
                     </div>
                   </details>
                   <input type="hidden" data-edit-tools="${escapeHtml(record.id)}" value="${escapeHtml(record.requiredTools.join(", "))}">
+                  <div class="selected-tools" data-selected-tools="${escapeHtml(record.id)}"></div>
                 </label>
-                <label>Reason
-                  <textarea data-edit-reason="${escapeHtml(record.id)}" maxlength="1000">${escapeHtml(record.reason)}</textarea>
-                </label>
-                <label>Evidence
-                  <textarea data-edit-evidence="${escapeHtml(record.id)}" maxlength="1500">${escapeHtml(record.evidence)}</textarea>
-                </label>
-                <button class="action" data-action="edit" data-id="${escapeHtml(record.id)}">Save edit</button>
               </div>
-              <details class="technical-details">
-                <summary>Details</summary>
-                <dl class="preview">
-                  <div><dt>Target repository</dt><dd>${escapeHtml(record.targetRepository)}</dd></div>
-                  <div><dt>Dedup key</dt><dd><code>${escapeHtml(record.dedupKey)}</code></dd></div>
-                  <div><dt>Attempted specialists</dt><dd>${escapeHtml(record.attemptedSpecialists.join(", ") || "None recorded")}</dd></div>
-                  <div><dt>Searched specialists</dt><dd>${escapeHtml(record.searchedSpecialists.join(", ") || "None recorded")}</dd></div>
-                  <div><dt>Required tools</dt><dd>${escapeHtml(record.requiredTools.join(", ") || "None recorded")}</dd></div>
-                  <div><dt>Privacy preview</dt><dd>${escapeHtml(record.privacy.redactions.join(", ") || "No sensitive categories detected")}</dd></div>
-                  <div><dt>Duplicate status</dt><dd>${escapeHtml(record.duplicateStatus)}</dd></div>
-                </dl>
-              </details>
               <div class="request-action-area">
-                <div class="action-heading"><strong>Actions</strong><span>Choose the next step, then review the result.</span></div>
-                <div class="request-actions">
-                  <div class="action-group">
-                    ${workflowActions}
-                    ${existingActions}
+                <div class="action-group">${primaryAction}</div>
+                <details class="action-overflow"${requestStore.readOnly ? " hidden" : ""}>
+                  <summary>More actions</summary>
+                  <div class="overflow-actions">
+                    <button class="action" data-action="edit" data-id="${escapeHtml(record.id)}"${requestStore.readOnly ? " disabled" : ""}>Save changes</button>
+                    ${secondaryActions}
                   </div>
-                  <div class="destructive-actions">
-                    <button class="action danger" data-action="delete" data-id="${escapeHtml(record.id)}"><span class="button-icon" aria-hidden="true">×</span>Delete</button>
-                  </div>
-                </div>
+                </details>
               </div>
+              <details class="technical-details request-details">
+                <summary data-request-details-summary aria-expanded="false">More details</summary>
+                <div class="details-content">
+                  <div class="edit-form extra-fields">
+                    <label>What the agent should do
+                      <input data-edit-task="${escapeHtml(record.id)}" maxlength="500" value="${escapeHtml(record.requestedTask)}">
+                    </label>
+                    <label>Supporting notes
+                      <textarea data-edit-evidence="${escapeHtml(record.id)}" maxlength="1500">${escapeHtml(record.evidence)}</textarea>
+                    </label>
+                  </div>
+                  <section class="draft-controls">
+                    <div>
+                      <strong>Help writing the draft</strong>
+                      <p class="muted">Generate a draft with VS Code Chat. Your saved request details will be sent after you confirm.</p>
+                    </div>
+                    <button class="action" type="button" data-generate-draft="${escapeHtml(record.id)}"${requestStore.readOnly ? " disabled" : ""}>Generate draft</button>
+                  </section>
+                  ${generatedDraft ? `
+                    <section class="draft-comparison">
+                      <div class="draft-heading">
+                        <strong>Draft preview</strong>
+                        <span class="muted">${escapeHtml(generatedDraft.message)}</span>
+                      </div>
+                      <div class="diff-grid">
+                        <div><h2>Current draft</h2><pre>${escapeHtml(draftPreview)}</pre></div>
+                        <div><h2>Proposed draft</h2><pre>${escapeHtml(generatedBody)}</pre></div>
+                      </div>
+                      <button class="action" type="button" data-save-generated="${escapeHtml(record.id)}"${requestStore.readOnly ? " disabled" : ""}>Save preview</button>
+                    </section>` : ""}
+                  <section class="duplicate-check">
+                    <div>
+                      <strong>Check for an existing issue</strong>
+                      <p class="muted">Search the target repository using this request's exact marker. Nothing is linked automatically.</p>
+                    </div>
+                    ${duplicateSearch?.creator
+            ? `<p class="muted">Active GitHub account: @${escapeHtml(duplicateSearch.creator)}</p>`
+            : ""}
+                    <button class="action" type="button" data-search-duplicates="${escapeHtml(record.id)}"${requestStore.readOnly ? " disabled" : ""}>Check GitHub</button>
+                    ${duplicateSearch ? `
+                      <div class="duplicate-result">
+                        ${duplicateSearch.error
+                ? `<p class="notice error">${escapeHtml(duplicateSearch.error)}</p>`
+                : candidateRows
+                  ? `<div class="issue-candidates">${candidateRows}</div><button class="action" type="button" data-link-selected="${escapeHtml(record.id)}">Link selected issue</button>`
+                  : '<p class="notice">No matching issue found.</p>'}
+                      </div>` : ""}
+                  </section>
+                  <dl class="preview">
+                    <div class="detail-card"><dt>Target</dt><dd>${escapeHtml(record.targetRepository)}</dd></div>
+                    <div class="detail-card"><dt>Routing attempts</dt><dd>${escapeHtml(record.attemptedSpecialists.join(", ") || "Unknown")}</dd></div>
+                    <div class="detail-card"><dt>Specialists searched</dt><dd>${escapeHtml(record.searchedSpecialists.join(", ") || "Unknown")}</dd></div>
+                    <div class="detail-card"><dt>Linked issue</dt><dd>${linkedIssue
+            ? `<button class="text-action" type="button" data-copy-linked="${escapeHtml(record.id)}">Copy #${linkedIssue.number} URL</button>
+                       <p>${escapeHtml(linkedIssue.title)}<br>
+                       <span class="muted">Creator: @${escapeHtml(linkedIssue.creator)} · ${escapeHtml(linkedIssue.issueState)} · Last checked ${escapeHtml(linkedIssue.lastCheckedAt)}</span></p>
+                       ${linkedIssue.syncResult !== "ok"
+            ? `<p class="notice error">${escapeHtml(linkedIssue.syncError || linkedIssue.syncResult)}</p>`
+            : ""}`
+            : "None"}</dd></div>
+                    <div class="detail-card"><dt>Privacy protection</dt><dd>${escapeHtml(record.privacy.redactions.join(", ") || "No sensitive categories detected")}</dd></div>
+                    <div class="detail-card"><dt>Request marker</dt><dd><code>${escapeHtml(getMissingAgentRequestMarker(record))}</code></dd></div>
+                    <div class="detail-card"><dt>Request source</dt><dd><pre>${escapeHtml(draftPreview)}</pre></dd></div>
+                    <div class="detail-card"><dt>Validation</dt><dd>${requestStore.readOnly
+            ? "Unavailable for this newer data version."
+            : requestStore.quarantine.length
+              ? `${requestStore.quarantine.length} invalid item(s) preserved locally.`
+              : "Valid"}</dd></div>
+                  </dl>
+                </div>
+              </details>
             </div>
-          </details>`;
+          </section>`;
       }).join("");
 
       panel.webview.html = `<!doctype html>
@@ -3110,120 +3658,349 @@ async function activate(context, {
               .page { width: min(1120px, 100%); margin: 0 auto; padding: 24px; }
               h1 { margin: 0 0 4px; font-size: 21px; } h2 { margin: 0; font-size: 15px; }
               p { margin: 4px 0; } .muted { color: var(--muted); }
-              .page-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
-              .summary { display: grid; grid-template-columns: repeat(4, minmax(100px, 1fr)); gap: 8px; margin: 18px 0; }
-              .metric { padding: 10px 12px; border: 1px solid var(--border); border-radius: 4px; background: var(--raised); }
-              .metric span { display: block; color: var(--muted); font-size: 11px; } .metric strong { font-size: 18px; }
               .notice { padding: 10px 12px; border: 1px solid var(--border); border-left: 3px solid var(--vscode-focusBorder); border-radius: 4px; color: var(--muted); background: var(--raised); }
-              .request { margin-top: 12px; border: 1px solid var(--border); border-radius: 5px; background: var(--raised); overflow: hidden; }
+              .request { margin-top: 14px; border: 1px solid var(--border); border-radius: 5px; background: var(--raised); overflow: visible; }
               .request.focus { border-left: 3px solid var(--vscode-focusBorder); }
-              .request > summary { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; align-items: center; gap: 9px; min-height: 54px; padding: 10px 12px; cursor: pointer; list-style: none; }
-              .request > summary::-webkit-details-marker { display: none; }
-              .request > summary::before { content: "▸"; color: var(--muted); }
-              .request[open] > summary::before { content: "▾"; }
-              .folder-icon { display: none; }
-              .folder-title { min-width: 0; } .folder-title strong, .folder-title small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-              .folder-title small { color: var(--muted); margin-top: 2px; }
+              .request-summary { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 12px; border-bottom: 1px solid var(--border); }
+              .request-summary > strong { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
               .request-content { padding: 0 12px 12px; border-top: 1px solid var(--border); }
               .status { align-self: start; padding: 3px 7px; border: 1px solid var(--border); border-radius: 999px; color: var(--muted); white-space: nowrap; }
-              .preview { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 18px; margin: 12px 0; }
-              .preview div { min-width: 0; } dt { color: var(--muted); font-size: 11px; } dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+              .preview { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 12px 0 0; }
+              .preview .detail-card { min-width: 0; padding: 9px 10px; border: 1px solid var(--border); border-radius: 4px; background: var(--vscode-editor-background); }
+              .detail-card pre { max-height: 220px; overflow: auto; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+              dt { color: var(--muted); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .03em; }
+              dd { margin: 4px 0 0; color: var(--vscode-foreground); overflow-wrap: anywhere; }
               code { overflow-wrap: anywhere; }
-              .edit-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; padding: 10px; border: 1px solid var(--border); border-radius: 4px; background: var(--vscode-editor-background); }
+              .edit-form { display: grid; grid-template-columns: minmax(180px, .8fr) minmax(240px, 1.4fr); gap: 10px 12px; padding: 12px 0; }
               .edit-form label { display: grid; gap: 4px; min-width: 0; }
-              .edit-form label:nth-last-of-type(2), .edit-form label:nth-last-of-type(1) { grid-column: 1 / -1; }
-              .edit-form .action { justify-self: start; grid-column: 1 / -1; }
+              .edit-form .tools-field, .extra-fields label { grid-column: 1 / -1; }
+              .extra-fields { grid-template-columns: 1fr; padding: 0; }
               .tool-picker { border: 1px solid var(--vscode-input-border); border-radius: 3px; background: var(--vscode-input-background); }
               .tool-picker summary { padding: 7px 8px; cursor: pointer; }
-              .tool-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 8px; max-height: 220px; overflow: auto; padding: 7px 8px 9px; border-top: 1px solid var(--border); }
+              .tool-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 8px; max-height: 260px; overflow: auto; padding: 7px 8px 9px; border-top: 1px solid var(--border); }
+              .tool-combobox { grid-column: 1 / -1; position: sticky; top: 0; z-index: 1; display: flex; gap: 6px; padding-bottom: 3px; background: var(--vscode-input-background); }
+              .tool-search { min-width: 0; }
               .tool-option { display: flex !important; grid-template-columns: none !important; align-items: center; gap: 6px !important; margin: 0 !important; }
               .tool-option input { width: auto; min-height: auto; margin: 0; }
-              .technical-details { margin-top: 10px; color: var(--muted); }
-              .technical-details summary { cursor: pointer; }
-              .request-action-area { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
-              .action-heading { display: flex; align-items: baseline; gap: 8px; margin-bottom: 7px; }
-              .action-heading span { color: var(--muted); font-size: 11px; }
-              .request-actions, .action-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-              .request-actions { justify-content: space-between; }
+              .selected-tools { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+              .tool-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border: 1px solid var(--border); border-radius: 999px; color: var(--muted); }
+              .tool-chip button { padding: 0; border: 0; color: inherit; background: none; cursor: pointer; }
+              .technical-details { margin-top: 12px; border-top: 1px solid var(--border); color: var(--muted); }
+              .technical-details > summary { padding: 10px 0; color: var(--vscode-foreground); font-weight: 600; cursor: pointer; }
+              .technical-details:focus-within > summary { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
+              .details-content { padding-bottom: 2px; }
+              .draft-controls, .duplicate-check { display: grid; grid-template-columns: minmax(240px, 1fr) auto; align-items: end; gap: 10px; margin-top: 10px; padding: 10px; border: 1px solid var(--border); border-radius: 4px; background: var(--vscode-editor-background); }
+              .duplicate-check { grid-template-columns: minmax(240px, 1fr) minmax(150px, 240px) auto; }
+              .duplicate-check label { display: grid; gap: 4px; }
+              .duplicate-result { grid-column: 1 / -1; }
+              .draft-comparison { margin-top: 10px; padding: 10px; border: 1px solid var(--border); border-radius: 4px; background: var(--vscode-editor-background); }
+              .draft-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+              .diff-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+              .diff-grid h2 { margin: 8px 0 4px; color: var(--muted); font-size: 12px; }
+              .diff-grid pre, .issue-candidates { max-height: 300px; overflow: auto; margin: 0 0 8px; padding: 9px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--vscode-foreground); background: var(--vscode-textCodeBlock-background); }
+              .issue-candidates { display: grid; gap: 6px; }
+              .issue-candidate { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 7px; border: 1px solid var(--border); border-radius: 3px; }
+              .issue-candidate small { display: block; color: var(--muted); }
+              .text-action { padding: 0; border: 0; background: none; color: var(--vscode-textLink-foreground); cursor: pointer; }
+              .notice.error { border-left-color: var(--vscode-errorForeground); }
+              .request-action-area { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 2px; }
+              .action-group, .overflow-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
               .action-group { min-width: 0; }
-              .destructive-actions { margin-left: auto; padding-left: 10px; border-left: 1px solid var(--border); }
+              .action-overflow { position: relative; }
+              .action-overflow > summary { min-height: 30px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 4px; cursor: pointer; list-style: none; }
+              .overflow-actions { position: absolute; right: 0; z-index: 3; min-width: 180px; margin-top: 4px; padding: 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--raised); box-shadow: 0 5px 14px rgba(0,0,0,.25); }
+              .overflow-actions .action { width: 100%; justify-content: flex-start; }
               .action { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 6px 12px; border: 0; border-radius: 4px; cursor: pointer; background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); }
               .action.primary { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
               .action.danger { background: transparent; color: var(--vscode-errorForeground); border: 1px solid var(--vscode-inputValidation-errorBorder, var(--vscode-errorForeground)); }
-              .button-icon { display: inline-flex; width: 13px; justify-content: center; font-size: 14px; line-height: 1; }
-              .edit { margin-top: 10px; } .edit label { display: grid; gap: 4px; margin: 8px 0; }
+              .action:disabled, button:disabled { cursor: not-allowed; opacity: .6; }
+              .repair-state { display: grid; gap: 12px; max-width: 520px; padding: 22px; border: 1px solid var(--border); border-radius: 5px; background: var(--raised); }
+              .repair-state h1 { margin: 0; }
+              .repair-actions { display: flex; gap: 8px; }
+              .codicon { width: 14px; height: 14px; flex: 0 0 auto; }
               input, textarea { width: 100%; min-height: 30px; padding: 7px 8px; border: 1px solid var(--vscode-input-border); border-radius: 3px; background: var(--vscode-input-background); color: var(--vscode-input-foreground); font: inherit; }
+              input:focus-visible, textarea:focus-visible, button:focus-visible, summary:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
               textarea { min-height: 72px; resize: vertical; }
-              @media (max-width: 760px) { .page { padding: 17px 14px; } .summary { grid-template-columns: repeat(2, minmax(100px, 1fr)); } .preview, .edit-form { grid-template-columns: 1fr; } .tool-options { grid-template-columns: 1fr; } .edit-form label:nth-last-of-type(2), .edit-form label:nth-last-of-type(1), .edit-form .action { grid-column: 1; } .page-head { display: block; } .request > summary { grid-template-columns: 18px minmax(0, 1fr); } .request > summary .status { grid-column: 2; justify-self: start; } .request-actions { align-items: stretch; } .destructive-actions { width: 100%; margin-left: 0; padding: 8px 0 0; border-left: 0; border-top: 1px solid var(--border); } }
+              @media (max-width: 760px) { .page { padding: 17px 14px; } .preview, .edit-form, .draft-controls, .duplicate-check, .diff-grid { grid-template-columns: 1fr; } .tool-options { grid-template-columns: 1fr; } .request-summary { align-items: flex-start; } .request-summary > strong { white-space: normal; } .overflow-actions { min-width: min(220px, 80vw); } }
+              @media (max-width: 440px) { .page { padding: 14px 10px; } .request-action-area { align-items: stretch; flex-direction: column; } .request-action-area > * { width: 100%; } .request-action-area .primary, .action-overflow > summary { width: 100%; justify-content: center; } .overflow-actions { position: static; width: 100%; } }
             </style>
           </head>
           <body>
-            <header class="topbar">Aro Management / Requests</header>
+            <header class="topbar">Aro Management</header>
             <main class="page">
-              <header class="page-head">
-                <div><h1>Requests</h1><p class="muted">Review NO_RIGHT_FIT and missing-agent requests before any issue-filing route.</p></div>
-              </header>
-              <p class="notice"><strong>Privacy-safe preview.</strong> Secrets, personal data, absolute paths, source content, prompts, logs, and unrelated source are excluded or replaced with redaction labels. No issue is created automatically.</p>
-              <div class="summary" aria-label="Request summary">
-                <div class="metric"><span>Total</span><strong>${summary.total}</strong></div>
-                <div class="metric"><span>For review</span><strong>${summary.review}</strong></div>
-                <div class="metric"><span>Deferred</span><strong>${summary.deferred}</strong></div>
-                <div class="metric"><span>Suppressed</span><strong>${summary.suppressed}</strong></div>
-              </div>
-              ${rows || '<p class="notice">No missing-agent requests.</p>'}
+              ${requestStore.validation === "malformed"
+                ? `<section class="repair-state" tabindex="-1">
+                    <h1>Requests need repair</h1>
+                    <p>The saved Requests data is not in a supported format; repair will preserve it separately before creating an empty request list.</p>
+                    <div class="repair-actions">
+                      <button class="action primary" id="repair-requests">Repair requests</button>
+                      <button class="action" id="cancel-repair">Cancel</button>
+                    </div>
+                  </section>`
+                : `<h1>Requests</h1>
+                  ${repairedNotice ? '<p class="notice">Repaired. Retry the request.</p>' : ""}
+                  ${requestStore.readOnly
+                    ? `<p class="notice">${escapeHtml(requestStore.reason)} ${escapeHtml(requestStore.action)}</p>`
+                    : ""}
+                  ${rows || '<p class="notice">No missing-agent requests.</p>'}`}
             </main>
             <script>
               const vscode = acquireVsCodeApi();
+              const dirtyForms = new Set();
+              function showActionError(button, message) {
+                const host = button?.closest(".request") ?? button?.closest(".page");
+                if (!host) {
+                  document.body?.append(message);
+                  return;
+                }
+                let notice = host.querySelector(".action-notice");
+                if (!notice) {
+                  notice = document.createElement("p");
+                  notice.className = "notice error action-notice";
+                  notice.setAttribute("role", "alert");
+                  host.append(notice);
+                }
+                notice.textContent = message;
+              }
+              document.querySelectorAll("[data-request-details-summary]").forEach((summary) => {
+                const details = summary.parentElement;
+                summary.setAttribute("aria-expanded", String(details?.open ?? false));
+                summary.addEventListener("click", (event) => {
+                  event.preventDefault();
+                  if (!details) return;
+                  details.open = !details.open;
+                  summary.setAttribute("aria-expanded", String(details.open));
+                });
+                details?.addEventListener("toggle", () => {
+                  summary.setAttribute("aria-expanded", String(details.open));
+                });
+              });
+              const focusedRequest = document.querySelector(".repair-state, .request.focus");
+              if (focusedRequest) {
+                focusedRequest.scrollIntoView({ block: "center" });
+                focusedRequest.focus({ preventScroll: true });
+              }
+              document.getElementById("repair-requests")?.addEventListener("click", () => {
+                vscode.postMessage({ type: "repairMissingAgentRequests" });
+              });
+              document.getElementById("cancel-repair")?.addEventListener("click", () => {
+                vscode.postMessage({ type: "cancelMissingAgentRepair" });
+              });
+              function selectedFor(id) {
+                return [...document.querySelectorAll('[data-tool-checkbox="' + id + '"]:checked')]
+                  .map((item) => item.value)
+                  .filter(Boolean);
+              }
+              function syncTools(id) {
+                const selected = [...new Set(selectedFor(id))].sort();
+                const hidden = document.querySelector('[data-edit-tools="' + id + '"]');
+                if (hidden) hidden.value = selected.join(", ");
+                const picker = document.querySelector('[data-tool-checkbox="' + id + '"]')?.closest(".tool-picker");
+                const summary = picker?.querySelector("summary");
+                if (summary) summary.textContent = selected.length ? selected.length + " selected" : "Choose tools";
+                const chips = document.querySelector('[data-selected-tools="' + id + '"]');
+                if (chips) {
+                  chips.innerHTML = "";
+                  selected.forEach((tool) => {
+                    const chip = document.createElement("span");
+                    chip.className = "tool-chip";
+                    const label = document.createElement("span");
+                    label.textContent = tool;
+                    const remove = document.createElement("button");
+                    remove.type = "button";
+                    remove.textContent = "Remove";
+                    remove.setAttribute("aria-label", "Remove " + tool);
+                    remove.addEventListener("click", () => {
+                      const checkbox = [...document.querySelectorAll('[data-tool-checkbox="' + id + '"]')]
+                        .find((item) => item.value === tool);
+                      if (checkbox) checkbox.checked = false;
+                      dirtyForms.add(id);
+                      syncTools(id);
+                    });
+                    chip.append(label, remove);
+                    chips.append(chip);
+                  });
+                }
+              }
               document.querySelectorAll("[data-tool-checkbox]").forEach((checkbox) => {
                 checkbox.addEventListener("change", () => {
                   const id = checkbox.dataset.toolCheckbox;
-                  const selected = [...document.querySelectorAll('[data-tool-checkbox="' + id + '"]:checked')]
-                    .map((item) => item.value);
-                  const hidden = document.querySelector('[data-edit-tools="' + id + '"]');
-                  if (hidden) hidden.value = selected.join(", ");
-                  const picker = checkbox.closest(".tool-picker");
-                  const summary = picker?.querySelector("summary");
-                  if (summary) summary.textContent = selected.length ? selected.length + " selected" : "Choose tools";
+                  dirtyForms.add(id);
+                  syncTools(id);
+                });
+              });
+              document.querySelectorAll("[data-tool-search]").forEach((search) => {
+                search.addEventListener("input", () => {
+                  const query = search.value.trim().toLowerCase();
+                  search.closest(".tool-options").querySelectorAll(".tool-option").forEach((option) => {
+                    option.hidden = query && !option.textContent.toLowerCase().includes(query);
+                  });
+                });
+              });
+              document.querySelectorAll("[data-add-custom-tool]").forEach((button) => {
+                button.addEventListener("click", () => {
+                  const id = button.dataset.addCustomTool;
+                  const input = document.querySelector('[data-tool-search="' + id + '"]');
+                  const value = input?.value.trim();
+                  if (!value) return;
+                  const options = input.closest(".edit-form").querySelector(".tool-options");
+                  let checkbox = [...options.querySelectorAll("[data-tool-checkbox]")]
+                    .find((item) => item.value.toLowerCase() === value.toLowerCase());
+                  if (!checkbox) {
+                    const label = document.createElement("label");
+                    label.className = "tool-option";
+                    checkbox = document.createElement("input");
+                    checkbox.type = "checkbox";
+                    checkbox.dataset.toolCheckbox = id;
+                    checkbox.value = value;
+                    const code = document.createElement("code");
+                    code.textContent = value;
+                    label.append(checkbox, code);
+                    options.append(label);
+                    checkbox.addEventListener("change", () => {
+                      dirtyForms.add(id);
+                      syncTools(id);
+                    });
+                  }
+                  checkbox.checked = true;
+                  input.value = "";
+                  dirtyForms.add(id);
+                  syncTools(id);
+                });
+              });
+              document.querySelectorAll(".edit-form input, .edit-form textarea").forEach((field) => {
+                field.addEventListener("input", () => {
+                  const host = field.closest(".request");
+                  const id = host?.dataset.requestId;
+                  if (id) dirtyForms.add(id);
+                });
+              });
+              document.querySelectorAll("[data-selected-tools]").forEach((element) =>
+                syncTools(element.dataset.selectedTools));
+              document.querySelectorAll("[data-generate-draft]").forEach((button) => {
+                button.addEventListener("click", () => {
+                  const id = button.dataset.generateDraft;
+                  if (!id) {
+                    showActionError(button, "This request is missing its identifier. Refresh Requests and try again.");
+                    return;
+                  }
+                  if (dirtyForms.has(id)) {
+                    showActionError(button, "Save the form edits before generating. Only saved request fields are sent to the model.");
+                    return;
+                  }
+                  button.disabled = true;
+                  button.textContent = "Generating…";
+                  vscode.postMessage({ type: "generateMissingAgentIssueDraft", id });
+                });
+              });
+              document.querySelectorAll("[data-save-generated]").forEach((button) => {
+                button.addEventListener("click", () => {
+                  const id = button.dataset.saveGenerated;
+                  if (!id) {
+                    showActionError(button, "This preview is missing its request identifier. Refresh Requests and generate it again.");
+                    return;
+                  }
+                  vscode.postMessage({ type: "saveGeneratedMissingAgentIssueDraft", id });
+                });
+              });
+              document.querySelectorAll("[data-search-duplicates]").forEach((button) => {
+                button.addEventListener("click", () => {
+                  const id = button.dataset.searchDuplicates;
+                  if (!id) {
+                    showActionError(button, "This request is missing its identifier. Refresh Requests and try again.");
+                    return;
+                  }
+                  button.disabled = true;
+                  button.textContent = "Checking GitHub…";
+                  vscode.postMessage({ type: "searchMissingAgentDuplicates", id });
+                });
+              });
+              document.querySelectorAll("[data-link-selected]").forEach((button) => {
+                button.addEventListener("click", () => {
+                  const id = button.dataset.linkSelected;
+                  if (dirtyForms.has(id)) {
+                    showActionError(button, "Save the form edits before selecting a candidate. Refresh the marker search for the saved request.");
+                    return;
+                  }
+                  const selected = document.querySelector('[data-request-id="' + id + '"] input[data-candidate-url]:checked');
+                  if (!selected) {
+                    showActionError(button, "Select one candidate first.");
+                    return;
+                  }
+                  vscode.postMessage({
+                    type: "selectMissingAgentIssueCandidate",
+                    id,
+                    url: selected.dataset.candidateUrl,
+                    number: Number(selected.dataset.candidateNumber)
+                  });
+                });
+              });
+              document.querySelectorAll("[data-url-copy]").forEach((link) => {
+                link.addEventListener("click", (event) => {
+                  event.preventDefault();
+                  vscode.postMessage({ type: "copyMissingAgentCandidateUrl", id: link.closest(".request").dataset.requestId, url: link.dataset.urlCopy });
+                });
+              });
+              document.querySelectorAll("[data-copy-linked]").forEach((button) => {
+                button.addEventListener("click", () => {
+                  vscode.postMessage({ type: "copyMissingAgentSelectedUrl", id: button.dataset.copyLinked });
                 });
               });
               document.querySelectorAll("[data-action]").forEach((button) => {
-                button.addEventListener("click", () => {
+                button.addEventListener("click", (event) => {
+                  event.preventDefault();
                   const id = button.dataset.id;
                   const action = button.dataset.action;
+                  const wouldDiscard = action !== "edit" && dirtyForms.has(id);
                   if (action === "edit") {
+                    const requestedTask = document.querySelector('[data-edit-task="' + id + '"]')?.value;
+                    const reason = document.querySelector('[data-edit-reason="' + id + '"]')?.value;
+                    const suggestedRole = document.querySelector('[data-edit-role="' + id + '"]')?.value;
+                    const evidence = document.querySelector('[data-edit-evidence="' + id + '"]')?.value;
+                    const requiredTools = document.querySelector('[data-edit-tools="' + id + '"]')?.value;
+                    if ([requestedTask, reason, suggestedRole, evidence, requiredTools]
+                      .some((value) => typeof value !== "string")) {
+                      showActionError(button, "The editable request fields could not be read. Refresh Requests and try Save changes again.");
+                      return;
+                    }
                     vscode.postMessage({
                       type: "editMissingAgentRequest",
                       id,
-                      requestedTask: document.querySelector('[data-edit-task="' + id + '"]').value,
-                      reason: document.querySelector('[data-edit-reason="' + id + '"]').value,
-                      suggestedRole: document.querySelector('[data-edit-role="' + id + '"]').value,
-                      evidence: document.querySelector('[data-edit-evidence="' + id + '"]').value,
-                      requiredTools: document.querySelector('[data-edit-tools="' + id + '"]').value
+                      requestedTask,
+                      reason,
+                      suggestedRole,
+                      evidence,
+                      requiredTools
                     });
                     return;
                   }
                   vscode.postMessage({
                     type: action === "open-existing"
                       ? "openExistingMissingAgentIssue"
-                      : action === "append-comment"
-                        ? "appendMissingAgentComment"
-                        : action === "open-draft"
-                          ? "openMissingAgentIssueDraft"
-                          : action === "no-action"
-                            ? "dismissMissingAgentRequest"
-                            : action === "restore"
-                              ? "restoreMissingAgentRequest"
-                              : action === "review"
-                                ? "reviewMissingAgentRequest"
-                                : action === "defer"
-                                  ? "deferMissingAgentRequest"
-                                  : action === "suppress"
-                                    ? "suppressMissingAgentRequest"
-                                    : action === "delete"
-                                      ? "deleteMissingAgentRequest"
-                                      : "fileMissingAgentRequest",
+                      : action === "open-draft"
+                        ? "openMissingAgentIssueDraft"
+                      : action === "check-github"
+                        ? "checkMissingAgentGitHub"
+                      : action === "paste-link"
+                        ? "pasteMissingAgentIssueLink"
+                      : action === "refresh"
+                        ? "refreshMissingAgentIssue"
+                        : action === "no-action"
+                          ? "dismissMissingAgentRequest"
+                          : action === "restore"
+                            ? "restoreMissingAgentRequest"
+                            : action === "review"
+                              ? "reviewMissingAgentRequest"
+                              : action === "defer"
+                                ? "deferMissingAgentRequest"
+                                : action === "suppress"
+                                  ? "suppressMissingAgentRequest"
+                                  : action === "delete"
+                                    ? "deleteMissingAgentRequest"
+                                    : "fileMissingAgentRequest",
                     id,
-                    url: button.dataset.url
+                    url: button.dataset.url,
+                    discardUnsavedEdits: wouldDiscard
                   });
                 });
               });
@@ -3233,28 +4010,415 @@ async function activate(context, {
     }
 
     panel.webview.onDidReceiveMessage(async (message) => {
-      if (!message || typeof message.id !== "string") return;
+      if (message?.type === "cancelMissingAgentRepair") {
+        panel.dispose?.();
+        return;
+      }
+      if (message?.type === "repairMissingAgentRequests") {
+        const expectedSnapshot = recoverySnapshot;
+        if (expectedSnapshot === undefined
+          || typeof vscode.window?.showWarningMessage !== "function") {
+          return;
+        }
+        let confirmation;
+        try {
+          confirmation = await vscode.window.showWarningMessage(
+            "Repair Requests? The original raw state will be preserved under quarantine backup key(s), then the live request list will be replaced with an empty supported version.",
+            { modal: true },
+            "Repair",
+            "Cancel",
+          );
+        } catch {
+          return;
+        }
+        if (confirmation !== "Repair") return;
+        let mutation;
+        try {
+          mutation = await mutateMissingAgentRecords(null, {
+            repairSnapshot: expectedSnapshot,
+          });
+        } catch {
+          render();
+          void vscode.window.showWarningMessage(
+            "Requests could not be repaired. The live request store was left in place; refresh and review it before retrying.",
+          );
+          return;
+        }
+        if (!mutation.applied) {
+          render();
+          void vscode.window.showWarningMessage(
+            mutation.stale
+              ? "Requests changed while repair was pending. The live request store was not reset; review the refreshed panel before retrying."
+              : "Requests could not be repaired. The live request store was left in place; refresh and review it before retrying.",
+          );
+          return;
+        }
+        repairedNotice = true;
+        render();
+        void vscode.window.showInformationMessage("Repaired. Retry the request.");
+        return;
+      }
+      const requestMessageTypes = new Set([
+        "generateMissingAgentIssueDraft",
+        "saveGeneratedMissingAgentIssueDraft",
+        "searchMissingAgentDuplicates",
+        "selectMissingAgentIssueCandidate",
+        "copyMissingAgentCandidateUrl",
+        "copyMissingAgentSelectedUrl",
+        "reviewMissingAgentRequest",
+        "editMissingAgentRequest",
+        "deferMissingAgentRequest",
+        "suppressMissingAgentRequest",
+        "restoreMissingAgentRequest",
+        "dismissMissingAgentRequest",
+        "deleteMissingAgentRequest",
+        "openExistingMissingAgentIssue",
+        "fileMissingAgentRequest",
+        "openMissingAgentIssueDraft",
+        "checkMissingAgentGitHub",
+        "pasteMissingAgentIssueLink",
+        "refreshMissingAgentIssue",
+      ]);
+      if (!requestMessageTypes.has(message?.type)) return;
+      if (typeof message.id !== "string" || !message.id) {
+        void vscode.window.showWarningMessage(
+          "The request action could not start because its request identifier is missing. Refresh Requests and try again.",
+        );
+        return;
+      }
       const current = getRecords();
       const found = current.find((record) => record.id === message.id);
-      if (!found) return;
+      if (!found) {
+        void vscode.window.showWarningMessage(
+          "That request is no longer available. Refresh Requests and retry the action on the current item.",
+        );
+        return;
+      }
       const now = new Date().toISOString();
+      if (getRequestStore().readOnly) {
+        void vscode.window.showWarningMessage(
+          "This Requests data version is read-only. Close the panel, update Aro Management, and reopen Requests before retrying.",
+        );
+        return;
+      }
+      const actionNamesByMessage = {
+        reviewMissingAgentRequest: "review",
+        editMissingAgentRequest: "edit",
+        deferMissingAgentRequest: "defer",
+        suppressMissingAgentRequest: "suppress",
+        restoreMissingAgentRequest: "restore",
+        dismissMissingAgentRequest: "no-action",
+        deleteMissingAgentRequest: "delete",
+        openExistingMissingAgentIssue: "open-existing",
+        fileMissingAgentRequest: "file",
+        openMissingAgentIssueDraft: "open-draft",
+        checkMissingAgentGitHub: "check-github",
+        pasteMissingAgentIssueLink: "paste-link",
+        refreshMissingAgentIssue: "refresh",
+      };
+      const requestedAction = actionNamesByMessage[message.type];
+      const actionConfig = getMissingAgentRequestActions(
+        found.status,
+        found.existingIssue,
+      );
+      if (requestedAction
+        && requestedAction !== "edit"
+        && requestedAction !== actionConfig.primary
+        && !actionConfig.secondary.includes(requestedAction)) {
+        void vscode.window.showWarningMessage(
+          "That action is no longer available for the current request state. Refresh Requests and choose an action shown for the updated status.",
+        );
+        return;
+      }
+      if (message.discardUnsavedEdits) {
+        if (typeof vscode.window?.showWarningMessage !== "function") {
+          void vscode.window.showErrorMessage?.(
+            "Unsaved request edits could not be confirmed. Save the edits first or reload Requests.",
+          );
+          return;
+        }
+        const confirmation = await vscode.window.showWarningMessage(
+          "Discard the unsaved request edits and continue with this action?",
+          { modal: true },
+          "Discard and continue",
+          "Cancel",
+        );
+        if (confirmation !== "Discard and continue") {
+          render();
+          return;
+        }
+      }
 
+      if (message.type === "generateMissingAgentIssueDraft") {
+        if (typeof vscode.window?.showWarningMessage !== "function") {
+          void vscode.window.showErrorMessage?.(
+            "Draft generation could not be confirmed in this environment. No request data was sent.",
+          );
+          render();
+          return;
+        }
+        const confirmation = await vscode.window.showWarningMessage(
+          "Send only the saved Requested task, Suggested role, Required tools, Reason, and Evidence to the selected VS Code Chat model? The model will only return a local preview and cannot create or submit an issue.",
+          { modal: true },
+          "Generate draft",
+          "Cancel",
+        );
+        if (confirmation !== "Generate draft") {
+          render();
+          return;
+        }
+        const fingerprint = createMissingAgentIssueDraftFingerprint(found);
+        const generated = await generateIssueDraftWithModel(found);
+        const latest = getRecords().find((record) => record.id === found.id);
+        if (!latest || createMissingAgentIssueDraftFingerprint(latest) !== fingerprint) {
+          generatedDrafts.delete(found.id);
+          void vscode.window.showWarningMessage(
+            "The draft preview is stale because the saved request changed. Generate a new preview.",
+          );
+          return;
+        }
+        generatedDrafts.set(found.id, { ...generated, fingerprint });
+        render();
+        void vscode.window.showInformationMessage(
+          generated.source === "ai"
+            ? "Generated a schema-validated local preview. No issue was created."
+            : "AI generation failed; prepared the deterministic local fallback. No issue was created.",
+        );
+        return;
+      }
+      if (message.type === "saveGeneratedMissingAgentIssueDraft") {
+        const generated = generatedDrafts.get(message.id);
+        const mutation = await mutateMissingAgentRecords(async (latest) => {
+          const latestRecord = latest.find((record) => record.id === message.id);
+          if (!latestRecord) return null;
+          const validated = generated?.fingerprint
+            === createMissingAgentIssueDraftFingerprint(latestRecord)
+            ? validateMissingAgentIssueDraft(generated?.draft, latestRecord)
+            : null;
+          if (!validated) return null;
+          return latest.map((record) => record.id === message.id
+            ? normalizeMissingAgentRequest({
+              ...record,
+              issueDraft: validated,
+              status: "reviewed",
+              reviewedAt: record.reviewedAt ?? now,
+              updatedAt: now,
+            })
+            : record);
+        }, { warnReadOnly: true });
+        if (!mutation.applied) {
+          void vscode.window.showWarningMessage("The generated preview is no longer valid for these saved fields.");
+          return;
+        }
+        generatedDrafts.delete(message.id);
+        void vscode.window.showInformationMessage("Saved the reviewed preview locally. No issue was created.");
+        return;
+      }
+      if (message.type === "searchMissingAgentDuplicates"
+        || message.type === "checkMissingAgentGitHub") {
+        if (typeof vscode.window?.showWarningMessage !== "function") {
+          void vscode.window.showErrorMessage?.(
+            "The read-only GitHub check could not be confirmed in this environment. No request was made.",
+          );
+          render();
+          return;
+        }
+        const confirmation = await vscode.window.showWarningMessage(
+          "Check GitHub for this request's exact marker? Nothing will be linked, created, or changed automatically.",
+          { modal: true },
+          "Check GitHub",
+          "Cancel",
+        );
+        if (confirmation !== "Check GitHub") {
+          render();
+          return;
+        }
+        const fingerprint = createMissingAgentDuplicateSearchFingerprint(found);
+        const result = await searchGitHubIssueCandidates(found);
+        const latest = getRecords().find((record) => record.id === found.id);
+        if (!latest
+          || fingerprint !== createMissingAgentDuplicateSearchFingerprint(
+            latest,
+          )) {
+          duplicateSearches.delete(found.id);
+          void vscode.window.showWarningMessage(
+            "The search results are stale because the saved request changed. Search again.",
+          );
+          return;
+        }
+        const normalizedResult = normalizeMissingAgentDuplicateSearchState(
+          { ...result, fingerprint },
+          found,
+        );
+        if (!normalizedResult) {
+          duplicateSearches.delete(found.id);
+          render();
+          return;
+        }
+        duplicateSearches.set(found.id, normalizedResult);
+        render();
+        return;
+      }
+      if (message.type === "pasteMissingAgentIssueLink") {
+        const rawUrl = await vscode.window.showInputBox({
+          title: "Paste the GitHub issue link",
+          prompt: `Use the canonical ${NO_RIGHT_FIT_TARGET_REPOSITORY} issue URL.`,
+          placeHolder: `https://github.com/${NO_RIGHT_FIT_TARGET_REPOSITORY}/issues/123`,
+          ignoreFocusOut: true,
+        });
+        if (rawUrl === undefined) return;
+        const canonical = normalizeCanonicalGitHubIssueUrl(rawUrl);
+        if (!canonical) {
+          void vscode.window.showWarningMessage(
+            "Paste the exact canonical issue URL with no query, fragment, or trailing slash.",
+          );
+          return;
+        }
+        const result = await getGitHubIssue(canonical.number);
+        if (!result.ok) {
+          void vscode.window.showWarningMessage(result.error);
+          return;
+        }
+        const applied = await persistRefreshedIssue(found, result.data, "pasted_link");
+        if (!applied) {
+          void vscode.window.showWarningMessage(
+            "The issue link could not be saved. Nothing was changed; try again.",
+          );
+          return;
+        }
+        duplicateSearches.delete(found.id);
+        void vscode.window.showInformationMessage(
+          "Linked the pasted GitHub issue. GitHub was not changed.",
+        );
+        return;
+      }
+      if (message.type === "refreshMissingAgentIssue") {
+        if (!found.existingIssue) return;
+        const result = await getGitHubIssue(found.existingIssue.number);
+        if (!result.ok) {
+          await persistIssueSyncFailure(found, result.result, result.error);
+          render();
+          void vscode.window.showWarningMessage(result.error);
+          return;
+        }
+        const applied = await persistRefreshedIssue(found, result.data, found.existingIssue.linkMethod);
+        if (!applied) {
+          await persistIssueSyncFailure(
+            found,
+            "error",
+            "GitHub returned issue data that did not match the saved link.",
+          );
+          render();
+          void vscode.window.showWarningMessage(
+            "The saved issue link did not match the GitHub response. The prior link is unchanged.",
+          );
+          return;
+        }
+        render();
+        void vscode.window.showInformationMessage("GitHub issue details checked.");
+        return;
+      }
+      if (message.type === "selectMissingAgentIssueCandidate") {
+        if (typeof message.url !== "string"
+          || !Number.isInteger(message.number)) {
+          duplicateSearches.delete(message.id);
+          render();
+          void vscode.window.showWarningMessage(
+            "The selected GitHub candidate is incomplete. Check GitHub again and select a current candidate.",
+          );
+          return;
+        }
+        const mutation = await mutateMissingAgentRecords(async (latest) => {
+          const latestRecord = latest.find((record) => record.id === message.id);
+          if (!latestRecord) return null;
+          const state = normalizeMissingAgentDuplicateSearchState(
+            duplicateSearches.get(message.id),
+            latestRecord,
+          );
+          const candidate = state?.candidates.find((entry) =>
+            entry.url === message.url && entry.number === Number(message.number));
+          if (!candidate) return null;
+          return latest.map((record) => record.id === message.id
+            ? normalizeMissingAgentRequest({
+              ...record,
+              existingIssue: candidate,
+              status: "duplicate",
+              updatedAt: now,
+            })
+            : record);
+        }, { warnReadOnly: true });
+        if (!mutation.applied) {
+          duplicateSearches.delete(message.id);
+          render();
+          void vscode.window.showWarningMessage(
+            "The selected candidate is stale or no longer matches the saved request marker. Check GitHub again.",
+          );
+          return;
+        }
+        duplicateSearches.delete(message.id);
+        void vscode.window.showInformationMessage("Linked the selected marker match locally. GitHub was not changed.");
+        return;
+      }
+      if (message.type === "copyMissingAgentCandidateUrl") {
+        const state = normalizeMissingAgentDuplicateSearchState(
+          duplicateSearches.get(found.id),
+          found,
+        );
+        const candidate = state?.candidates?.find((entry) => entry.url === message.url);
+        if (!candidate) {
+          void vscode.window.showWarningMessage(
+            "That candidate is no longer available. Check GitHub again before copying its URL.",
+          );
+          return;
+        }
+        await vscode.env.clipboard.writeText(candidate.url);
+        return;
+      }
+      if (message.type === "copyMissingAgentSelectedUrl") {
+        if (!found.existingIssue) {
+          void vscode.window.showWarningMessage(
+            "This request does not have a locally linked issue. Refresh Requests and try again.",
+          );
+          return;
+        }
+        await vscode.env.clipboard.writeText(found.existingIssue.url);
+        void vscode.window.showInformationMessage("Copied the locally selected issue URL. GitHub was not changed.");
+        return;
+      }
       if (message.type === "reviewMissingAgentRequest") {
-        await saveRecords(current.map((record) =>
-          record.id === message.id
+        await mutateMissingAgentRecords((latest) => {
+          const latestRecord = latest.find((record) => record.id === message.id);
+          if (!latestRecord) return null;
+          const actionConfig = getMissingAgentRequestActions(
+            latestRecord.status,
+            latestRecord.existingIssue,
+          );
+          if (actionConfig?.primary !== "review"
+            && !actionConfig?.secondary.includes("review")) return null;
+          return latest.map((record) => record.id === message.id
             ? normalizeMissingAgentRequest({
               ...record,
               status: "reviewed",
               reviewedAt: now,
               updatedAt: now,
             })
-            : record,
-        ));
+            : record);
+        }, { warnReadOnly: true });
         return;
       }
       if (message.type === "editMissingAgentRequest") {
-        await saveRecords(current.map((record) =>
-          record.id === message.id
+        if (["requestedTask", "reason", "suggestedRole", "evidence", "requiredTools"]
+          .some((field) => typeof message[field] !== "string")) {
+          void vscode.window.showWarningMessage(
+            "The request changes were incomplete, so nothing was saved. Refresh Requests and submit all editable fields again.",
+          );
+          return;
+        }
+        generatedDrafts.delete(message.id);
+        duplicateSearches.delete(message.id);
+        await mutateMissingAgentRecords((latest) => latest.some(
+          (record) => record.id === message.id,
+        ) ? latest.map((record) => record.id === message.id
             ? normalizeMissingAgentRequest({
               ...record,
               requestedTask: typeof message.requestedTask === "string" ? message.requestedTask : record.requestedTask,
@@ -3269,32 +4433,39 @@ async function activate(context, {
               reviewedAt: null,
               updatedAt: now,
             })
-            : record,
-        ));
+            : record) : null, { warnReadOnly: true });
         return;
       }
       if (message.type === "deferMissingAgentRequest") {
-        await saveRecords(current.map((record) => record.id === message.id
+        await mutateMissingAgentRecords((latest) => latest.some(
+          (record) => record.id === message.id,
+        ) ? latest.map((record) => record.id === message.id
           ? normalizeMissingAgentRequest({ ...record, status: "deferred", deferredAt: now, updatedAt: now })
-          : record));
+          : record) : null, { warnReadOnly: true });
         return;
       }
       if (message.type === "suppressMissingAgentRequest") {
-        await saveRecords(current.map((record) => record.id === message.id
+        await mutateMissingAgentRecords((latest) => latest.some(
+          (record) => record.id === message.id,
+        ) ? latest.map((record) => record.id === message.id
           ? normalizeMissingAgentRequest({ ...record, status: "suppressed", suppressedAt: now, updatedAt: now })
-          : record));
+          : record) : null, { warnReadOnly: true });
         return;
       }
       if (message.type === "restoreMissingAgentRequest") {
-        await saveRecords(current.map((record) => record.id === message.id
+        await mutateMissingAgentRecords((latest) => latest.some(
+          (record) => record.id === message.id,
+        ) ? latest.map((record) => record.id === message.id
           ? normalizeMissingAgentRequest({ ...record, status: "review", updatedAt: now })
-          : record));
+          : record) : null, { warnReadOnly: true });
         return;
       }
       if (message.type === "dismissMissingAgentRequest") {
-        await saveRecords(current.map((record) => record.id === message.id
+        await mutateMissingAgentRecords((latest) => latest.some(
+          (record) => record.id === message.id,
+        ) ? latest.map((record) => record.id === message.id
           ? normalizeMissingAgentRequest({ ...record, status: "dismissed", updatedAt: now })
-          : record));
+          : record) : null, { warnReadOnly: true });
         return;
       }
       if (message.type === "deleteMissingAgentRequest") {
@@ -3310,83 +4481,107 @@ async function activate(context, {
           return;
         }
         if (confirmation !== "Delete") return;
-        await saveRecords(current.filter((record) => record.id !== message.id));
+        await mutateMissingAgentRecords((latest) => latest.some(
+          (record) => record.id === message.id,
+        ) ? latest.filter((record) => record.id !== message.id) : null, {
+          warnReadOnly: true,
+        });
         void vscode.window.showInformationMessage("Deleted the local missing-agent request. GitHub issues were not changed.");
         return;
       }
       if (message.type === "openExistingMissingAgentIssue") {
-        openExternal(typeof message.url === "string" && message.url
-          ? message.url
-          : `https://github.com/${NO_RIGHT_FIT_TARGET_REPOSITORY}/issues?q=${encodeURIComponent(`is:issue ${found.dedupKey}`)}`);
-        await saveRecords(current.map((record) => record.id === message.id
-          ? normalizeMissingAgentRequest({ ...record, status: "duplicate", duplicateStatus: "existing", updatedAt: now })
-          : record));
-        return;
-      }
-      if (message.type === "appendMissingAgentComment") {
-        const issueUrl = typeof message.url === "string" && message.url
-          ? message.url
-          : `https://github.com/${NO_RIGHT_FIT_TARGET_REPOSITORY}/issues`;
-        openExternal(issueUrl);
-        await saveRecords(current.map((record) => record.id === message.id
-          ? normalizeMissingAgentRequest({ ...record, status: "duplicate", duplicateStatus: "append-via-issue-specialist", updatedAt: now })
-          : record));
+        if (!found.existingIssue) return;
+        await vscode.env.clipboard.writeText(found.existingIssue.url);
+        await mutateMissingAgentRecords((latest) => {
+          const latestRecord = latest.find((record) => record.id === message.id);
+          if (!latestRecord?.existingIssue) return null;
+          return latest.map((record) => record.id === message.id
+          ? normalizeMissingAgentRequest({ ...record, status: "duplicate", updatedAt: now })
+          : record);
+        }, { warnReadOnly: true });
+        void vscode.window.showInformationMessage(
+          "Copied the locally selected issue URL. No GitHub refresh or mutation was performed.",
+        );
         return;
       }
       if (message.type === "fileMissingAgentRequest") {
-        if (["suppressed", "deferred", "duplicate", "dismissed"].includes(found.status)) return;
-        if (found.existingIssue?.url) {
-          openExternal(found.existingIssue.url);
-          await saveRecords(current.map((record) => record.id === message.id
-            ? normalizeMissingAgentRequest({
-              ...record,
-              status: "duplicate",
-              duplicateStatus: "existing",
-              updatedAt: now,
-            })
-            : record));
+        const draftUrl = buildGitHubDraftUrl(found);
+        if (!draftUrl) {
+          void vscode.window.showWarningMessage("The saved request marker is invalid.");
+          return;
+        }
+        if (found.existingIssue) {
+          await vscode.env.clipboard.writeText(found.existingIssue.url);
+          await mutateMissingAgentRecords((latest) => {
+            const latestRecord = latest.find((record) => record.id === message.id);
+            if (!latestRecord?.existingIssue) return null;
+            return latest.map((record) => record.id === message.id
+              ? normalizeMissingAgentRequest({
+                ...record,
+                status: "duplicate",
+                updatedAt: now,
+              })
+              : record);
+          }, { warnReadOnly: true });
           void vscode.window.showInformationMessage(
-            `Opened the existing issue instead of creating a duplicate in ${NO_RIGHT_FIT_TARGET_REPOSITORY}.`,
+            "Copied the locally selected issue match. No verification, refresh, or mutation was performed.",
           );
           return;
         }
-        const draftUrl = buildIssueDraftUrl(found);
-        const next = current.map((record) => record.id === message.id
-          ? normalizeMissingAgentRequest({
-            ...record,
-            status: "routed",
-            reviewedAt: record.reviewedAt ?? now,
-            routedAt: now,
-            duplicateStatus: "draft-opened-explicit-review",
-            updatedAt: now,
-          })
-          : record);
-        await saveRecords(next);
-        openExternal(draftUrl);
+        await mutateMissingAgentRecords((latest) => {
+          const latestRecord = latest.find((record) => record.id === message.id);
+          if (!latestRecord || latestRecord.existingIssue) return null;
+          return latest.map((record) => record.id === message.id
+            ? normalizeMissingAgentRequest({
+              ...record,
+              status: "routed",
+              reviewedAt: record.reviewedAt ?? now,
+              routedAt: now,
+              updatedAt: now,
+            })
+            : record);
+        }, { warnReadOnly: true });
+        await vscode.env.openExternal(vscode.Uri.parse(draftUrl));
         void vscode.window.showInformationMessage(
-          `Opened a sanitized issue draft in ${NO_RIGHT_FIT_TARGET_REPOSITORY}. No issue was created automatically; submit only after duplicate review.`,
+          "Opened a browser draft. Review and submit it on GitHub; this extension did not create an issue.",
         );
         return;
       }
       if (message.type === "openMissingAgentIssueDraft") {
         if (["suppressed", "deferred", "dismissed"].includes(found.status)) return;
-        const url = buildIssueDraftUrl(found);
-        openExternal(url);
-        await saveRecords(current.map((record) => record.id === message.id
-          ? normalizeMissingAgentRequest({
-            ...record,
-            status: "routed",
-            reviewedAt: record.reviewedAt ?? now,
-            routedAt: record.routedAt ?? now,
-            duplicateStatus: "draft-opened-explicit-review",
-            updatedAt: now,
-          })
-          : record));
+        const draftUrl = buildGitHubDraftUrl(found);
+        if (!draftUrl) return;
+        await vscode.env.openExternal(vscode.Uri.parse(draftUrl));
+        await mutateMissingAgentRecords((latest) => {
+          const latestRecord = latest.find((record) => record.id === message.id);
+          if (!latestRecord || ["suppressed", "deferred", "dismissed"].includes(latestRecord.status)) {
+            return null;
+          }
+          return latest.map((record) => record.id === message.id
+            ? normalizeMissingAgentRequest({
+              ...record,
+              status: "routed",
+              reviewedAt: record.reviewedAt ?? now,
+              routedAt: record.routedAt ?? now,
+              updatedAt: now,
+            })
+            : record);
+        }, { warnReadOnly: true });
+        void vscode.window.showInformationMessage(
+          "Opened the saved issue draft in the browser. GitHub has not been changed by the extension.",
+        );
         return;
       }
     });
 
-    missingAgentRequestsState = { panel, focusRecordId: focusId, refresh: render };
+    missingAgentRequestsState = {
+      panel,
+      focusRecordId: focusId,
+      refresh(nextFocusId) {
+        if (typeof nextFocusId === "string") focusId = nextFocusId;
+        render();
+      },
+    };
     panel.onDidDispose(() => {
       if (missingAgentRequestsState?.panel === panel) missingAgentRequestsState = null;
     });
@@ -3416,9 +4611,9 @@ async function activate(context, {
       const feedback = normalizeUserFeedbackHistory(
         context.workspaceState.get(USER_FEEDBACK_KEY, []),
       );
-      const missingAgentRequests = normalizeMissingAgentRequestHistory(
-        context.workspaceState.get(MISSING_AGENT_REQUESTS_KEY, []),
-      );
+      const missingAgentRequests = normalizeMissingAgentRequestStore(
+        context.workspaceState.get(MISSING_AGENT_REQUESTS_KEY, undefined),
+      ).records;
       const missingAgentSummary = summarizeMissingAgentRequests(missingAgentRequests);
       const missingAgentRows = [...missingAgentRequests].reverse().slice(0, 20).map((record) => `
           <tr>
@@ -3639,7 +4834,7 @@ async function activate(context, {
               </section>
               <section class="section">
                 <div class="section-head"><h2>Missing-agent requests</h2></div>
-                <p class="notice">NO_RIGHT_FIT records remain pending here until an explicit review decision. Suppress and defer are local-only states; Filing routes to ${escapeHtml(NO_RIGHT_FIT_TARGET_REPOSITORY)} only after review and no issue is created by this panel automatically.</p>
+                <p class="notice">NO_RIGHT_FIT records remain available here until an explicit review decision. Suppress and defer are local-only states; Requests can prepare and copy a local draft, but this panel never creates an issue.</p>
                 <div class="table-wrap"><table>
                   <thead><tr><th>Suggested role / task</th><th>Dedup key</th><th>Status</th><th>Target</th></tr></thead>
                   <tbody>${missingAgentRows || '<tr><td colspan="4">No missing-agent requests.</td></tr>'}</tbody>
@@ -5938,9 +7133,8 @@ async function activate(context, {
         return [];
       }
 
-      let agents;
       try {
-        agents = applyAgentCatalog(
+        applyAgentCatalog(
           getAgents(vscode, context.globalState.get(DISABLED_AGENTS_KEY, [])),
         );
       } catch (error) {
@@ -5959,22 +7153,6 @@ async function activate(context, {
         }
         return [unavailable];
       }
-      const showAroInAgentCatalog = context.globalState.get(
-        AGENT_CATALOG_SHOW_ARO_KEY,
-        false,
-      ) === true;
-      const catalogAgents = agents.filter(
-        (agent) => agent.id !== "Aro" || showAroInAgentCatalog,
-      );
-      const disabledGroups = context.globalState.get(DISABLED_AGENT_GROUPS_KEY, []);
-      const effectiveCatalogAgents = catalogAgents.map((agent) => ({
-        ...agent,
-        enabled: isAgentEnabled(
-          agent,
-          context.globalState.get(DISABLED_AGENTS_KEY, []),
-          disabledGroups,
-        ),
-      }));
       const statusNode = (label, description, icon) => {
         const item = new vscode.TreeItem(label, vscode.TreeItemCollapsibleState.None);
         item.description = description;
@@ -5995,72 +7173,12 @@ async function activate(context, {
         item.command = { command, title };
         return item;
       };
-      const inventoryNode = sectionNode(
+      const inventoryNode = commandNode(
         "Inventory",
         "list-tree",
-        [
-          ...["Plugin", "Extension"].flatMap((sourceType) => {
-            const providers = groupAgentsByProvider(effectiveCatalogAgents)
-              .filter((provider) => provider.sourceType === sourceType);
-            if (providers.length === 0) return [];
-            return [sectionNode(
-              sourceType,
-              "extensions",
-              providers.map((provider) => buildProviderNode(provider)),
-            )];
-          }),
-          ...groupAgentsByProvider(effectiveCatalogAgents)
-            .filter((provider) => provider.sourceType === "Workspace" || provider.sourceType === "User")
-            .map((provider) => sectionNode(
-              provider.sourceType,
-              provider.sourceType === "Workspace" ? "folder" : "account",
-              provider.members.map((agent) => toAgentNode(agent, {
-                checkable: false,
-                description: [
-                  "External · discovered",
-                  agent.domain && agent.domain !== "Miscellaneous" ? agent.domain : "",
-                ].filter(Boolean).join(" · "),
-              })),
-            )),
-          ...(catalogAgents.length === 0
-            ? [statusNode("No agents discovered", "Agent discovery completed successfully.", "search")]
-            : []),
-        ],
+        "aro-mgmt.openAgentInventory",
+        "Open Agent Inventory",
       );
-
-      function buildProviderNode(provider) {
-        const groupCanBeDisabled = provider.members.some(
-          (agent) => agent.manageable !== false && !isAlwaysEnabled(agent.id),
-        );
-        const providerNode = sectionNode(
-          provider.name,
-          "extensions",
-          provider.members.map((agent) => toAgentNode(agent, {
-            checkable: agent.manageable !== false && !isAlwaysEnabled(agent.id),
-            description: [
-              agent.manageable === false ? "External · discovered" : "",
-              agent.domain && agent.domain !== "Miscellaneous" ? agent.domain : "",
-            ].filter(Boolean).join(" · "),
-          })),
-        );
-        if (groupCanBeDisabled) {
-          providerNode.provider = provider;
-          providerNode.checkboxState = disabledGroups.includes(provider.name)
-            ? vscode.TreeItemCheckboxState.Unchecked
-            : vscode.TreeItemCheckboxState.Checked;
-        }
-        providerNode.description = groupCanBeDisabled
-          ? `Enable group · ${provider.members.length}`
-          : String(provider.members.length);
-        if (groupCanBeDisabled) {
-          providerNode.tooltip = "Enable group. Disabling this provider temporarily disables its agents without changing their individual preferences.";
-        }
-        return providerNode;
-      }
-      inventoryNode.command = {
-        command: "aro-mgmt.openAgentInventory",
-        title: "Open Agent Inventory",
-      };
       let agentsChildren = [
         commandNode(
           "Classification",
@@ -6077,7 +7195,13 @@ async function activate(context, {
         agentsChildren,
       );
 
-      const marketplace = sectionNode("Marketplace", "plug", [
+      const marketplace = sectionNode("Marketplace", "globe", [
+        commandNode(
+          "Browse Marketplace",
+          "globe",
+          "aro-mgmt.openMarketplace",
+          "Open Copilot Plugin Marketplace",
+        ),
         commandNode(
           "Agents",
           "extensions",
@@ -6345,6 +7469,21 @@ async function activate(context, {
     }),
     vscode.commands.registerCommand("aro-mgmt.openAgentCatalog", openAgentCatalog),
     vscode.commands.registerCommand("aro-mgmt.openAgentInventory", openAgentInventory),
+    vscode.commands.registerCommand("aro-mgmt.openMarketplace", async () => {
+      try {
+        await ensureMarketplaceRegistered(vscode);
+      } catch (error) {
+        await vscode.window.showErrorMessage(
+          `Could not register the Aro marketplace: ${error.message}`,
+        );
+        return;
+      }
+      await vscode.commands.executeCommand("aiCustomization.openMarketplace", {
+        section: "plugins",
+        searchQuery: "",
+        sourceId: "pluginMarketplaces.github:utopikprompt/aro-marketplace",
+      });
+    }),
     vscode.commands.registerCommand("aro-mgmt.retryAgentDiscovery", () => {
       treeChanges.fire();
     }),

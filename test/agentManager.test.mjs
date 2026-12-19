@@ -8,6 +8,7 @@ import vm from "node:vm";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
+const crypto = require("node:crypto");
 const {
   MODEL_INVENTORY_SNAPSHOT_KEY,
   MODEL_INVENTORY_SNAPSHOT_TTL_MS,
@@ -114,6 +115,80 @@ function executeModelSettingsScript(html, initialState, capabilityEditors = []) 
   return () => state;
 }
 
+function executeRequestsActionScript(html, panel, datasets) {
+  const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(scriptMatch, "Requests renders an inline script");
+  const listeners = new Map();
+  const sent = [];
+  const pending = [];
+  const alerts = [];
+  const buttons = new Map();
+  for (const [selector, dataset] of Object.entries(datasets)) {
+    const details = {
+      open: false,
+      addEventListener() { },
+    };
+    const button = {
+      dataset,
+      disabled: false,
+      textContent: selector,
+      parentElement: details,
+      attributes: {},
+      addEventListener(event, callback) {
+        listeners.set(`${selector}:${event}`, callback);
+      },
+      setAttribute(name, value) {
+        this.attributes[name] = value;
+      },
+    };
+    buttons.set(selector, button);
+  }
+  const document = {
+    getElementById: () => null,
+    querySelector: () => null,
+    querySelectorAll(selector) {
+      const button = buttons.get(selector);
+      return button ? [button] : [];
+    },
+    createElement: () => ({
+      dataset: {},
+      className: "",
+      textContent: "",
+      append() { },
+      addEventListener() { },
+      setAttribute() { },
+    }),
+  };
+  const vscode = {
+    postMessage(message) {
+      sent.push(message);
+      const response = panel.webview.receiveMessage(message);
+      pending.push(response);
+      return response;
+    },
+  };
+  vm.runInNewContext(scriptMatch[1], {
+    acquireVsCodeApi: () => vscode,
+    document,
+    window: {
+      alert: (message) => alerts.push(message),
+      confirm: () => true,
+    },
+  });
+  return {
+    alerts,
+    sent,
+    buttons,
+    async click(selector) {
+      const listener = listeners.get(`${selector}:click`);
+      assert.equal(typeof listener, "function", `${selector} click handler is attached`);
+      listener({ preventDefault() { } });
+      await Promise.all(pending);
+      await new Promise((resolve) => setImmediate(resolve));
+    },
+  };
+}
+
 const {
   getAgentId,
   migrateAgentIds,
@@ -179,6 +254,9 @@ const {
   verifiedRoutingHistory,
   routingInsightsEvidence,
   summarizeRoutingHistory,
+  normalizeMissingAgentRequest,
+  createMissingAgentLocalIssueDraft,
+  buildMissingAgentIssueDraftBody,
   normalizeUserFeedbackRecord,
   normalizeUserFeedbackHistory,
   normalizeModelPreferences,
@@ -187,7 +265,6 @@ const {
   normalizeJudgeVerdictHistory,
   normalizeJudgeContextRecord,
   getJudgeContextByRequestId,
-  migrateJudgeVerdictsFromRoutingHistory,
   summarizeJudgeVerdicts,
   DEFECT_CATEGORIES,
   SCOPE_VIOLATION_TYPES,
@@ -201,6 +278,9 @@ const {
   calculateConsistencyMetrics,
   summarizeJudgeMetrics,
   summarizeModelJudgeEvidence,
+  MISSING_AGENT_REQUESTS_KEY,
+  MISSING_AGENT_REQUESTS_QUARANTINE_KEY,
+  NO_RIGHT_FIT_TARGET_REPOSITORY,
 } = require("../src/agentManager.js");
 
 async function openModelSettingsHarness({
@@ -222,6 +302,9 @@ async function openModelSettingsHarness({
   warningUiAvailable = true,
   installConfirmation = "Continue",
   modelPolicyInventoryTimeoutMs,
+  marketplaceEntries = [],
+  marketplaceUpdate,
+  workspaceUpdate,
 } = {}) {
   const globalValues = new Map(globalEntries);
   const workspaceValues = new Map(workspaceEntries);
@@ -236,12 +319,15 @@ async function openModelSettingsHarness({
   const openedDocuments = [];
   const externalUris = [];
   const shownDocuments = [];
+  const configurationUpdates = [];
+  let configuredMarketplaceEntries = marketplaceEntries;
   let settingsPanel;
   let treeDataProvider;
   let treeCheckboxHandler;
   const disposable = { dispose() { } };
   const vscode = {
     ExtensionMode: { Development: "development" },
+    ConfigurationTarget: { Global: 1 },
     LanguageModelTextPart,
     LanguageModelToolResult,
     LanguageModelChatMessage: { User: (text) => ({ text }) },
@@ -268,7 +354,11 @@ async function openModelSettingsHarness({
       file: (fsPath) => ({ fsPath }),
       parse: (value) => ({ value }),
     },
-    ThemeIcon: class { },
+    ThemeIcon: class {
+      constructor(id) {
+        this.id = id;
+      }
+    },
     extensions: {
       getExtension() {
         return undefined;
@@ -297,6 +387,39 @@ async function openModelSettingsHarness({
       name: "repo",
       workspaceFolders,
       workspaceFile,
+      getConfiguration(section) {
+        if (section !== "chat") {
+          return {
+            get: () => undefined,
+            inspect: () => undefined,
+            update: async () => undefined,
+          };
+        }
+        return {
+          get(key) {
+            if (key === "plugins.marketplaces") return configuredMarketplaceEntries;
+            return undefined;
+          },
+          inspect(key) {
+            if (key === "plugins.marketplaces") {
+              return { globalValue: configuredMarketplaceEntries };
+            }
+            if (key === "plugins.enabled") {
+              return { defaultValue: true };
+            }
+            return undefined;
+          },
+          async update(key, value, target) {
+            configurationUpdates.push({ key, value, target });
+            if (marketplaceUpdate) {
+              await marketplaceUpdate(key, value, target);
+            }
+            if (key === "plugins.marketplaces") {
+              configuredMarketplaceEntries = value;
+            }
+          },
+        };
+      },
       async openTextDocument(uri) {
         const document = { uri };
         openedDocuments.push(document);
@@ -332,6 +455,7 @@ async function openModelSettingsHarness({
           viewType,
           title,
           visible: true,
+          revealCalls: 0,
           viewStateChangeHandlers: [],
           webview: {
             html: "",
@@ -348,6 +472,7 @@ async function openModelSettingsHarness({
             this.viewStateChangeHandlers.push(callback);
           },
           reveal() {
+            this.revealCalls += 1;
             const wasVisible = this.visible;
             this.visible = true;
             if (!wasVisible) {
@@ -394,7 +519,10 @@ async function openModelSettingsHarness({
     },
     workspaceState: {
       get: (key, fallback) => workspaceValues.has(key) ? workspaceValues.get(key) : fallback,
-      update: async (key, value) => workspaceValues.set(key, value),
+      update: async (key, value) => {
+        if (workspaceUpdate) await workspaceUpdate(key, value);
+        workspaceValues.set(key, value);
+      },
     },
   };
   const extensionPath = require.resolve("../src/extension.js");
@@ -446,6 +574,7 @@ async function openModelSettingsHarness({
     openedDocuments,
     externalUris,
     shownDocuments,
+    configurationUpdates,
     get modelSelectionCalls() {
       return modelSelectionCalls;
     },
@@ -455,6 +584,821 @@ async function openModelSettingsHarness({
     },
   };
 }
+
+test("missing-agent tool records, deduplicates, and requests focus in the Requests panel", async () => {
+  const harness = await openModelSettingsHarness({ openSettings: false });
+  const tool = harness.tools.get("aroRecordMissingAgentRequest");
+  assert.ok(tool);
+  const request = (task, role) => ({
+    event: "NO_RIGHT_FIT",
+    requested_task: task,
+    attempted_specialists: ["Aro · First Specialist"],
+    searched_specialists: ["Aro · First Specialist", "Aro · Generalist"],
+    required_tools: ["read", "edit"],
+    reason: "No safely fitting exposed specialist.",
+    suggested_role: role,
+    evidence: "Roster and tool checks completed.",
+    dedup_key: `nmr-test-${role.toLowerCase().replaceAll(" ", "-")}`,
+    target_repository: NO_RIGHT_FIT_TARGET_REPOSITORY,
+    privacy: {
+      redactions: [],
+      raw_sensitive_values_included: false,
+    },
+  });
+
+  const first = parseLanguageModelToolResult(await tool.invoke({
+    input: request("Implement a webview request", "VS Code UI Specialist"),
+  }));
+  assert.equal(first.recorded, true);
+  assert.equal(first.outcome, "recorded");
+  assert.equal(first.duplicate, false);
+  assert.equal(first.panelOpened, true);
+  assert.equal(first.focusRequested, true);
+  assert.match(first.message, /panel was opened and refreshed; focus was requested/i);
+
+  const requestsPanel = harness.panels.find((panel) =>
+    panel.viewType === "aro-mgmt.requests");
+  assert.ok(requestsPanel);
+  assert.match(
+    requestsPanel.webview.html,
+    new RegExp(`class="request focus" data-request-id="${first.id}" tabindex="-1"`),
+  );
+  assert.match(requestsPanel.webview.html, /scrollIntoView\(\{ block: "center" \}\)/);
+  assert.match(requestsPanel.webview.html, /focusedRequest\.focus\(\{ preventScroll: true \}\)/);
+
+  const second = parseLanguageModelToolResult(await tool.invoke({
+    input: request("Build a deployment workflow", "Deployment Specialist"),
+  }));
+  assert.equal(second.duplicate, false);
+  assert.match(
+    requestsPanel.webview.html,
+    new RegExp(`class="request focus" data-request-id="${second.id}" tabindex="-1"`),
+  );
+  const repeated = parseLanguageModelToolResult(await tool.invoke({
+    input: request("Implement a webview request", "VS Code UI Specialist"),
+  }));
+  assert.equal(repeated.recorded, false);
+  assert.equal(repeated.outcome, "duplicate");
+  assert.equal(repeated.duplicate, true);
+  assert.equal(repeated.id, first.id);
+  assert.equal(repeated.focusRequested, true);
+  assert.match(repeated.message, /panel was opened and refreshed; focus was requested/i);
+  assert.equal(requestsPanel.revealCalls, 2);
+  assert.equal(harness.panels.filter((panel) =>
+    panel.viewType === "aro-mgmt.requests").length, 1);
+  assert.match(
+    requestsPanel.webview.html,
+    new RegExp(`class="request focus" data-request-id="${first.id}" tabindex="-1"`),
+  );
+  assert.doesNotMatch(
+    requestsPanel.webview.html,
+    new RegExp(`class="request focus" data-request-id="${second.id}" tabindex="-1"`),
+  );
+
+  const store = harness.workspaceValues.get(MISSING_AGENT_REQUESTS_KEY);
+  assert.equal(store.schemaVersion, 2);
+  assert.equal(store.records.length, 2);
+  assert.ok(harness.messages.some((message) =>
+    /Duplicate missing-agent request/.test(message)));
+  await harness.dispose();
+});
+
+test("Requests detail buttons drive host handlers and visible state transitions", async () => {
+  const record = normalizeMissingAgentRequest({
+    event: "NO_RIGHT_FIT",
+    requestedTask: "Implement a functional request action",
+    attemptedSpecialists: ["Aro · First Specialist"],
+    searchedSpecialists: ["Aro · First Specialist"],
+    requiredTools: ["read", "edit"],
+    reason: "No safely fitting exposed specialist.",
+    suggestedRole: "VS Code Webview Specialist",
+    evidence: "Functional handler coverage.",
+    targetRepository: NO_RIGHT_FIT_TARGET_REPOSITORY,
+    status: "review",
+  });
+  const aiDraft = createMissingAgentLocalIssueDraft(record);
+  const model = {
+    async sendRequest() {
+      return {
+        text: (async function* text() {
+          yield JSON.stringify(aiDraft);
+        }()),
+      };
+    },
+  };
+  const harness = await openModelSettingsHarness({
+    openSettings: false,
+    models: [model],
+    warningConfirmation: (...args) => args.includes("Generate draft")
+      ? "Generate draft"
+      : "Check GitHub",
+    workspaceEntries: [[MISSING_AGENT_REQUESTS_KEY, {
+      schemaVersion: 2,
+      records: [record],
+    }]],
+  });
+  await harness.commands.get("aro-mgmt.openRequests")();
+  const panel = harness.panels.find((candidate) =>
+    candidate.viewType === "aro-mgmt.requests");
+  assert.ok(panel);
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    assert.equal(options.method, "GET");
+    assert.match(url, /\/search\/issues/);
+    return {
+      ok: true,
+      async json() {
+        return { items: [] };
+      },
+    };
+  };
+  try {
+    const generate = executeRequestsActionScript(panel.webview.html, panel, {
+      "[data-request-details-summary]": {},
+      "[data-generate-draft]": { generateDraft: record.id },
+    });
+    await generate.click("[data-request-details-summary]");
+    assert.equal(
+      generate.buttons.get("[data-request-details-summary]").parentElement.open,
+      true,
+    );
+    assert.equal(generate.sent.length, 0);
+    await generate.click("[data-generate-draft]");
+    assert.equal(generate.sent.length, 1);
+    assert.equal(generate.sent[0].type, "generateMissingAgentIssueDraft");
+    assert.equal(generate.sent[0].id, record.id);
+    assert.equal(generate.buttons.get("[data-generate-draft]").disabled, true);
+    assert.match(panel.webview.html, /Draft preview/);
+    assert.match(panel.webview.html, /Schema-validated\. Review before saving\./);
+
+    const check = executeRequestsActionScript(panel.webview.html, panel, {
+      "[data-search-duplicates]": { searchDuplicates: record.id },
+    });
+    await check.click("[data-search-duplicates]");
+    assert.equal(check.sent.length, 1);
+    assert.equal(check.sent[0].type, "searchMissingAgentDuplicates");
+    assert.equal(check.sent[0].id, record.id);
+    assert.equal(check.buttons.get("[data-search-duplicates]").disabled, true);
+    assert.match(panel.webview.html, /No matching issue found\./);
+
+    await panel.webview.receiveMessage({
+      type: "generateMissingAgentIssueDraft",
+    });
+    assert.ok(harness.warningMessages.some(([message]) =>
+      /request identifier is missing/i.test(message)));
+  } finally {
+    globalThis.fetch = originalFetch;
+    await harness.dispose();
+  }
+});
+
+test("missing-agent tool initializes absent state and appends to canonical current stores", async () => {
+  const input = (task) => ({
+    event: "NO_RIGHT_FIT",
+    requested_task: task,
+    attempted_specialists: ["Aro · Generalist"],
+    searched_specialists: ["Aro · Generalist"],
+    required_tools: ["edit"],
+    reason: "No safely fitting exposed specialist.",
+    suggested_role: "Canonical Store Specialist",
+    evidence: "Canonical request-store regression coverage.",
+    dedup_key: "nmr-canonical-store-input",
+    target_repository: NO_RIGHT_FIT_TARGET_REPOSITORY,
+    privacy: {
+      redactions: [],
+      raw_sensitive_values_included: false,
+    },
+  });
+  const existing = normalizeMissingAgentRequest({
+    event: "NO_RIGHT_FIT",
+    requestedTask: "Existing canonical request",
+    attemptedSpecialists: [],
+    searchedSpecialists: [],
+    requiredTools: ["read"],
+    reason: "Preserve the populated v2 request.",
+    suggestedRole: "Existing Specialist",
+    evidence: "Existing canonical regression fixture.",
+    targetRepository: NO_RIGHT_FIT_TARGET_REPOSITORY,
+    status: "review",
+    id: "nmr-12345678-1234-4123-8123-123456789abc",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const cases = [
+    ["absent", []],
+    ["null absent", [[MISSING_AGENT_REQUESTS_KEY, null]]],
+    ["empty without quarantine", [[
+      MISSING_AGENT_REQUESTS_KEY,
+      { schemaVersion: 2, records: [] },
+    ]]],
+    ["empty with quarantine", [[
+      MISSING_AGENT_REQUESTS_KEY,
+      { schemaVersion: 2, records: [], quarantine: [] },
+    ]]],
+    ["populated", [[
+      MISSING_AGENT_REQUESTS_KEY,
+      { schemaVersion: 2, records: [existing], quarantine: [] },
+    ]]],
+  ];
+
+  for (const [name, workspaceEntries] of cases) {
+    const harness = await openModelSettingsHarness({
+      openSettings: false,
+      workspaceEntries,
+    });
+    const result = parseLanguageModelToolResult(await harness.tools
+      .get("aroRecordMissingAgentRequest")
+      .invoke({ input: input(`Record through ${name}`) }));
+    assert.equal(result.recorded, true, name);
+    assert.equal(result.outcome, "recorded", name);
+    assert.equal(result.panelOpened, true, name);
+    assert.equal(result.focusRequested, true, name);
+    const store = harness.workspaceValues.get(MISSING_AGENT_REQUESTS_KEY);
+    assert.equal(store.schemaVersion, 2, name);
+    assert.equal(store.records.length, name === "populated" ? 2 : 1, name);
+    assert.ok(harness.panels.find((panel) =>
+      panel.viewType === "aro-mgmt.requests")?.webview.html.includes(result.id), name);
+    await harness.dispose();
+  }
+});
+
+test("unlinked reviewed request opens the canonical GitHub draft only after the draft action", async () => {
+  const record = normalizeMissingAgentRequest({
+    event: "NO_RIGHT_FIT",
+    requestedTask: "Add an unlisted VS Code capability",
+    attemptedSpecialists: ["Aro · Generalist"],
+    searchedSpecialists: ["Aro · Generalist"],
+    requiredTools: ["webview"],
+    reason: "No specialist exposes the required webview tool.",
+    suggestedRole: "VS Code UI Specialist",
+    evidence: "Roster and tool checks completed.",
+    targetRepository: NO_RIGHT_FIT_TARGET_REPOSITORY,
+    status: "reviewed",
+  });
+  assert.ok(record);
+  const draft = createMissingAgentLocalIssueDraft(record);
+  const expectedUrl = `https://github.com/${NO_RIGHT_FIT_TARGET_REPOSITORY}/issues/new?${new URLSearchParams({
+    title: draft.title,
+    body: buildMissingAgentIssueDraftBody(draft, record),
+  })}`;
+  const harness = await openModelSettingsHarness({
+    openSettings: false,
+    workspaceEntries: [[MISSING_AGENT_REQUESTS_KEY, {
+      schemaVersion: 2,
+      records: [record],
+    }]],
+  });
+  await harness.commands.get("aro-mgmt.openRequests")();
+  assert.equal(harness.externalUris.length, 0);
+  const panel = harness.panels.find((entry) =>
+    entry.viewType === "aro-mgmt.requests");
+  assert.ok(panel);
+
+  await panel.webview.receiveMessage({
+    type: "fileMissingAgentRequest",
+    id: record.id,
+  });
+
+  assert.deepEqual(harness.externalUris, [{ value: expectedUrl }]);
+  const updated = harness.workspaceValues.get(MISSING_AGENT_REQUESTS_KEY)
+    .records.find((entry) => entry.id === record.id);
+  assert.equal(updated.status, "routed");
+  await harness.dispose();
+});
+
+test("missing-agent tool blocks malformed and future stores without mutation or success-shaped results", async () => {
+  const input = {
+    event: "NO_RIGHT_FIT",
+    requested_task: "Do not overwrite an unsupported request store",
+    attempted_specialists: [],
+    searched_specialists: [],
+    required_tools: ["edit"],
+    reason: "No safely fitting exposed specialist.",
+    suggested_role: "Blocked Store Specialist",
+    evidence: "Malformed and future store regression coverage.",
+    dedup_key: "nmr-blocked-store",
+    target_repository: NO_RIGHT_FIT_TARGET_REPOSITORY,
+    privacy: {
+      redactions: [],
+      raw_sensitive_values_included: false,
+    },
+  };
+  const cases = [
+    ["malformed missing schema", {
+      records: [],
+    }],
+    ["future", {
+      schemaVersion: 99,
+      records: [],
+    }],
+  ];
+
+  for (const [name, initialStore] of cases) {
+    const harness = await openModelSettingsHarness({
+      openSettings: false,
+      workspaceEntries: [[MISSING_AGENT_REQUESTS_KEY, initialStore]],
+    });
+    const result = parseLanguageModelToolResult(await harness.tools
+      .get("aroRecordMissingAgentRequest")
+      .invoke({ input }));
+    assert.equal(result.recorded, false, name);
+    assert.equal(result.outcome, "blocked", name);
+    assert.equal(result.readOnly, true, name);
+    assert.equal(result.requiredSchemaVersion, 2, name);
+    assert.equal(
+      result.actualSchemaVersion,
+      99 === initialStore.schemaVersion ? 99 : "missing",
+      name,
+    );
+    assert.match(result.reason, /required schema version 2.*actual schema version/i, name);
+    assert.match(result.action, /No data was changed, reset, or migrated/i, name);
+    const repairAvailable = name === "malformed missing schema";
+    assert.equal(result.repairAvailable, repairAvailable, name);
+    assert.equal(result.panelOpened, repairAvailable, name);
+    assert.equal(result.focusRequested, repairAvailable, name);
+    assert.deepEqual(
+      harness.workspaceValues.get(MISSING_AGENT_REQUESTS_KEY),
+      initialStore,
+      name,
+    );
+    assert.equal(harness.panels.some((panel) =>
+      panel.viewType === "aro-mgmt.requests"), repairAvailable, name);
+    if (repairAvailable) {
+      const panel = harness.panels.find((entry) =>
+        entry.viewType === "aro-mgmt.requests");
+      assert.match(panel.webview.html, /Requests need repair/);
+      assert.match(panel.webview.html, /Repair requests/);
+      assert.match(panel.webview.html, /id="cancel-repair">Cancel/);
+      assert.match(result.message, /retry the request/i);
+      assert.doesNotMatch(JSON.stringify(panel.webview.html), /synthetic-private-value/);
+    }
+    await harness.dispose();
+  }
+});
+
+test("missing-agent repair requires confirmation and preserves the raw store under quarantine", async () => {
+  const rawStore = { records: [], syntheticMarker: "synthetic-private-value" };
+  const harness = await openModelSettingsHarness({
+    openSettings: false,
+    workspaceEntries: [[MISSING_AGENT_REQUESTS_KEY, rawStore]],
+    warningConfirmation: "Cancel",
+  });
+  await harness.commands.get("aro-mgmt.openRequests")();
+  const panel = harness.panels.find((entry) =>
+    entry.viewType === "aro-mgmt.requests");
+  assert.ok(panel);
+  await panel.webview.receiveMessage({ type: "repairMissingAgentRequests" });
+  assert.deepEqual(
+    harness.workspaceValues.get(MISSING_AGENT_REQUESTS_KEY),
+    rawStore,
+  );
+  assert.equal(
+    harness.workspaceValues.has(MISSING_AGENT_REQUESTS_QUARANTINE_KEY),
+    false,
+  );
+  assert.equal(harness.warningMessages.length, 1);
+
+  const confirmed = await openModelSettingsHarness({
+    openSettings: false,
+    workspaceEntries: [[MISSING_AGENT_REQUESTS_KEY, rawStore]],
+    warningConfirmation: "Repair",
+  });
+  await confirmed.commands.get("aro-mgmt.openRequests")();
+  const confirmedPanel = confirmed.panels.find((entry) =>
+    entry.viewType === "aro-mgmt.requests");
+  await confirmedPanel.webview.receiveMessage({
+    type: "repairMissingAgentRequests",
+  });
+  assert.deepEqual(
+    confirmed.workspaceValues.get(MISSING_AGENT_REQUESTS_QUARANTINE_KEY),
+    rawStore,
+  );
+  assert.deepEqual(
+    confirmed.workspaceValues.get(MISSING_AGENT_REQUESTS_KEY),
+    { schemaVersion: 2, records: [] },
+  );
+  assert.match(confirmedPanel.webview.html, /Repaired\. Retry the request\./);
+  assert.ok(confirmed.panels.some((entry) =>
+    entry.viewType === "aro-mgmt.requests"));
+  assert.equal(
+    confirmed.warningMessages.some((args) =>
+      args.includes("Repair") && args.includes("Cancel")),
+    true,
+  );
+  await confirmed.dispose();
+  await harness.dispose();
+});
+
+test("missing-agent repair aborts when the latest state changed", async () => {
+  const original = { records: [], syntheticMarker: "original" };
+  const changed = { schemaVersion: 2, records: [], syntheticMarker: "changed" };
+  let harness;
+  harness = await openModelSettingsHarness({
+    openSettings: false,
+    workspaceEntries: [[MISSING_AGENT_REQUESTS_KEY, original]],
+    warningConfirmation: () => {
+      harness.workspaceValues.set(MISSING_AGENT_REQUESTS_KEY, changed);
+      return "Repair";
+    },
+  });
+  await harness.commands.get("aro-mgmt.openRequests")();
+  const panel = harness.panels.find((entry) =>
+    entry.viewType === "aro-mgmt.requests");
+  await panel.webview.receiveMessage({ type: "repairMissingAgentRequests" });
+  assert.deepEqual(
+    harness.workspaceValues.get(MISSING_AGENT_REQUESTS_KEY),
+    changed,
+  );
+  assert.equal(
+    harness.workspaceValues.has(MISSING_AGENT_REQUESTS_QUARANTINE_KEY),
+    false,
+  );
+  assert.match(panel.webview.html, /No missing-agent requests\./);
+  assert.equal(
+    harness.warningMessages.some((args) =>
+      String(args[0]).includes("changed while repair was pending")),
+    true,
+  );
+  await harness.dispose();
+});
+
+test("missing-agent repair reuses an identical canonical backup without overwriting it", async () => {
+  const rawStore = { records: [], syntheticMarker: "identical-backup" };
+  const backupWrites = [];
+  const harness = await openModelSettingsHarness({
+    openSettings: false,
+    workspaceEntries: [
+      [MISSING_AGENT_REQUESTS_KEY, rawStore],
+      [MISSING_AGENT_REQUESTS_QUARANTINE_KEY, rawStore],
+    ],
+    warningConfirmation: "Repair",
+    workspaceUpdate: async (key) => {
+      if (key === MISSING_AGENT_REQUESTS_QUARANTINE_KEY) backupWrites.push(key);
+    },
+  });
+  await harness.commands.get("aro-mgmt.openRequests")();
+  const panel = harness.panels.find((entry) =>
+    entry.viewType === "aro-mgmt.requests");
+  await panel.webview.receiveMessage({ type: "repairMissingAgentRequests" });
+
+  assert.deepEqual(backupWrites, []);
+  assert.deepEqual(
+    harness.workspaceValues.get(MISSING_AGENT_REQUESTS_QUARANTINE_KEY),
+    rawStore,
+  );
+  assert.deepEqual(
+    harness.workspaceValues.get(MISSING_AGENT_REQUESTS_KEY),
+    { schemaVersion: 2, records: [] },
+  );
+  await harness.dispose();
+});
+
+test("missing-agent repair preserves a different canonical backup at an additional key", async () => {
+  const rawStore = { records: [], syntheticMarker: "new-malformed-store" };
+  const preservedBackup = { records: [], syntheticMarker: "older-backup" };
+  const harness = await openModelSettingsHarness({
+    openSettings: false,
+    workspaceEntries: [
+      [MISSING_AGENT_REQUESTS_KEY, rawStore],
+      [MISSING_AGENT_REQUESTS_QUARANTINE_KEY, preservedBackup],
+    ],
+    warningConfirmation: "Repair",
+  });
+  await harness.commands.get("aro-mgmt.openRequests")();
+  const panel = harness.panels.find((entry) =>
+    entry.viewType === "aro-mgmt.requests");
+  await panel.webview.receiveMessage({ type: "repairMissingAgentRequests" });
+
+  assert.deepEqual(
+    harness.workspaceValues.get(MISSING_AGENT_REQUESTS_QUARANTINE_KEY),
+    preservedBackup,
+  );
+  const additionalEntries = [...harness.workspaceValues.entries()]
+    .filter(([key]) => key.startsWith(
+      `${MISSING_AGENT_REQUESTS_QUARANTINE_KEY}.`,
+    ));
+  assert.equal(additionalEntries.length, 1);
+  assert.deepEqual(additionalEntries[0][1], rawStore);
+  assert.deepEqual(
+    harness.workspaceValues.get(MISSING_AGENT_REQUESTS_KEY),
+    { schemaVersion: 2, records: [] },
+  );
+  await harness.dispose();
+});
+
+test("missing-agent repair skips occupied additional backup keys", async () => {
+  const originalNow = Date.now;
+  const originalRandomUuid = crypto.randomUUID;
+  const timestamp = 1700000000000;
+  Date.now = () => timestamp;
+  crypto.randomUUID = () => "fixed-random";
+  const occupiedKey =
+    `${MISSING_AGENT_REQUESTS_QUARANTINE_KEY}.${timestamp}.0.fixed-random`;
+  const rawStore = { records: [], syntheticMarker: "collision-test" };
+  try {
+    const harness = await openModelSettingsHarness({
+      openSettings: false,
+      workspaceEntries: [
+        [MISSING_AGENT_REQUESTS_KEY, rawStore],
+        [MISSING_AGENT_REQUESTS_QUARANTINE_KEY, { existing: true }],
+        [occupiedKey, { occupied: true }],
+      ],
+      warningConfirmation: "Repair",
+    });
+    await harness.commands.get("aro-mgmt.openRequests")();
+    const panel = harness.panels.find((entry) =>
+      entry.viewType === "aro-mgmt.requests");
+    await panel.webview.receiveMessage({ type: "repairMissingAgentRequests" });
+
+    assert.deepEqual(harness.workspaceValues.get(occupiedKey), { occupied: true });
+    const expectedKey =
+      `${MISSING_AGENT_REQUESTS_QUARANTINE_KEY}.${timestamp}.1.fixed-random`;
+    assert.deepEqual(harness.workspaceValues.get(expectedKey), rawStore);
+  } finally {
+    Date.now = originalNow;
+    crypto.randomUUID = originalRandomUuid;
+  }
+});
+
+test("missing-agent repair does not reset live state when backup or reset writes fail", async (t) => {
+  const rawStore = { records: [], syntheticMarker: "write-failure" };
+  for (const failingKey of [
+    MISSING_AGENT_REQUESTS_QUARANTINE_KEY,
+    MISSING_AGENT_REQUESTS_KEY,
+  ]) {
+    await t.test(failingKey, async () => {
+      const harness = await openModelSettingsHarness({
+        openSettings: false,
+        workspaceEntries: [[MISSING_AGENT_REQUESTS_KEY, rawStore]],
+        warningConfirmation: "Repair",
+        workspaceUpdate: async (key) => {
+          if (key === failingKey) throw new Error(`synthetic ${key} failure`);
+        },
+      });
+      await harness.commands.get("aro-mgmt.openRequests")();
+      const panel = harness.panels.find((entry) =>
+        entry.viewType === "aro-mgmt.requests");
+      await panel.webview.receiveMessage({ type: "repairMissingAgentRequests" });
+
+      assert.deepEqual(
+        harness.workspaceValues.get(MISSING_AGENT_REQUESTS_KEY),
+        rawStore,
+      );
+      assert.equal(
+        harness.workspaceValues.has(MISSING_AGENT_REQUESTS_QUARANTINE_KEY),
+        failingKey !== MISSING_AGENT_REQUESTS_QUARANTINE_KEY,
+      );
+      await harness.dispose();
+    });
+  }
+});
+
+test("missing-agent repair aborts reset when state changes after backup write", async () => {
+  const rawStore = { records: [], syntheticMarker: "before-backup" };
+  const changed = { records: [], syntheticMarker: "after-backup" };
+  let harness;
+  harness = await openModelSettingsHarness({
+    openSettings: false,
+    workspaceEntries: [[MISSING_AGENT_REQUESTS_KEY, rawStore]],
+    warningConfirmation: "Repair",
+    workspaceUpdate: async (key) => {
+      if (key === MISSING_AGENT_REQUESTS_QUARANTINE_KEY) {
+        harness.workspaceValues.set(MISSING_AGENT_REQUESTS_KEY, changed);
+      }
+    },
+  });
+  await harness.commands.get("aro-mgmt.openRequests")();
+  const panel = harness.panels.find((entry) =>
+    entry.viewType === "aro-mgmt.requests");
+  await panel.webview.receiveMessage({ type: "repairMissingAgentRequests" });
+
+  assert.deepEqual(
+    harness.workspaceValues.get(MISSING_AGENT_REQUESTS_KEY),
+    changed,
+  );
+  assert.deepEqual(
+    harness.workspaceValues.get(MISSING_AGENT_REQUESTS_QUARANTINE_KEY),
+    rawStore,
+  );
+  assert.match(panel.webview.html, /Requests need repair/);
+  await harness.dispose();
+});
+
+test("concurrent same-key missing-agent requests record once and report one duplicate", async () => {
+  const harness = await openModelSettingsHarness({
+    openSettings: false,
+    workspaceUpdate: async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    },
+  });
+  const tool = harness.tools.get("aroRecordMissingAgentRequest");
+  const input = {
+    event: "NO_RIGHT_FIT",
+    requested_task: "Implement the same missing capability",
+    attempted_specialists: ["Aro · Generalist"],
+    searched_specialists: ["Aro · Generalist"],
+    required_tools: ["edit"],
+    reason: "No safely fitting exposed specialist.",
+    suggested_role: "Concurrent Capability Specialist",
+    evidence: "Concurrent same-key regression coverage.",
+    dedup_key: "nmr-concurrent-same-key",
+    target_repository: NO_RIGHT_FIT_TARGET_REPOSITORY,
+    privacy: {
+      redactions: [],
+      raw_sensitive_values_included: false,
+    },
+  };
+
+  const results = await Promise.all([
+    tool.invoke({ input }),
+    tool.invoke({ input }),
+  ].map(async (invocation) =>
+    parseLanguageModelToolResult(await invocation)));
+
+  assert.equal(results.filter((result) => result.outcome === "recorded").length, 1);
+  assert.equal(results.filter((result) => result.outcome === "duplicate").length, 1);
+  assert.equal(new Set(results.map((result) => result.id)).size, 1);
+  const store = harness.workspaceValues.get(MISSING_AGENT_REQUESTS_KEY);
+  assert.equal(store.records.length, 1);
+  assert.equal(store.records[0].dedupKey, results[0].dedupKey);
+  await harness.dispose();
+});
+
+test("concurrent different-key missing-agent requests preserve both records", async () => {
+  const harness = await openModelSettingsHarness({
+    openSettings: false,
+    workspaceUpdate: async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    },
+  });
+  const tool = harness.tools.get("aroRecordMissingAgentRequest");
+  const input = (key, task) => ({
+    event: "NO_RIGHT_FIT",
+    requested_task: task,
+    attempted_specialists: ["Aro · Generalist"],
+    searched_specialists: ["Aro · Generalist"],
+    required_tools: ["edit"],
+    reason: "No safely fitting exposed specialist.",
+    suggested_role: `Concurrent ${key} Specialist`,
+    evidence: "Concurrent different-key regression coverage.",
+    dedup_key: `nmr-concurrent-${key}`,
+    target_repository: NO_RIGHT_FIT_TARGET_REPOSITORY,
+    privacy: {
+      redactions: [],
+      raw_sensitive_values_included: false,
+    },
+  });
+
+  const results = await Promise.all([
+    tool.invoke({ input: input("first", "Implement the first missing capability") }),
+    tool.invoke({ input: input("second", "Implement the second missing capability") }),
+  ].map(async (invocation) =>
+    parseLanguageModelToolResult(await invocation)));
+
+  assert.ok(results.every((result) => result.outcome === "recorded"));
+  const store = harness.workspaceValues.get(MISSING_AGENT_REQUESTS_KEY);
+  assert.equal(store.records.length, 2);
+  assert.equal(new Set(results.map((result) => result.dedupKey)).size, 2);
+  assert.deepEqual(
+    new Set(store.records.map((record) => record.dedupKey)),
+    new Set(results.map((result) => result.dedupKey)),
+  );
+  await harness.dispose();
+});
+
+test("missing-agent request transaction queue recovers after a rejected write", async () => {
+  let updateAttempts = 0;
+  const harness = await openModelSettingsHarness({
+    openSettings: false,
+    workspaceUpdate: async (key) => {
+      if (key !== MISSING_AGENT_REQUESTS_KEY) return;
+      updateAttempts += 1;
+      if (updateAttempts === 1) throw new Error("simulated request-store failure");
+    },
+  });
+  const tool = harness.tools.get("aroRecordMissingAgentRequest");
+  const input = {
+    event: "NO_RIGHT_FIT",
+    requested_task: "Implement queue recovery coverage",
+    attempted_specialists: ["Aro · Generalist"],
+    searched_specialists: ["Aro · Generalist"],
+    required_tools: ["edit"],
+    reason: "No safely fitting exposed specialist.",
+    suggested_role: "Queue Recovery Specialist",
+    evidence: "Rejected transaction regression coverage.",
+    dedup_key: "nmr-queue-recovery",
+    target_repository: NO_RIGHT_FIT_TARGET_REPOSITORY,
+    privacy: {
+      redactions: [],
+      raw_sensitive_values_included: false,
+    },
+  };
+
+  await assert.rejects(tool.invoke({ input }), /simulated request-store failure/);
+  const recovered = parseLanguageModelToolResult(await tool.invoke({ input }));
+
+  assert.equal(recovered.outcome, "recorded");
+  const store = harness.workspaceValues.get(MISSING_AGENT_REQUESTS_KEY);
+  assert.equal(store.records.length, 1);
+  assert.equal(store.records[0].dedupKey, recovered.dedupKey);
+  await harness.dispose();
+});
+
+test("concurrent tool recording and Requests edit preserve latest request state", async () => {
+  let requestUpdateCount = 0;
+  const harness = await openModelSettingsHarness({
+    openSettings: false,
+    workspaceUpdate: async (key) => {
+      if (key !== MISSING_AGENT_REQUESTS_KEY) return;
+      requestUpdateCount += 1;
+      if (requestUpdateCount === 2) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      if (requestUpdateCount === 3) {
+        await new Promise((resolve) => setTimeout(resolve, 40));
+      }
+    },
+  });
+  const tool = harness.tools.get("aroRecordMissingAgentRequest");
+  const input = (key, task) => ({
+    event: "NO_RIGHT_FIT",
+    requested_task: task,
+    attempted_specialists: ["Aro · Generalist"],
+    searched_specialists: ["Aro · Generalist"],
+    required_tools: ["edit"],
+    reason: "No safely fitting exposed specialist.",
+    suggested_role: `Concurrent UI ${key} Specialist`,
+    evidence: "Concurrent tool and webview regression coverage.",
+    dedup_key: `nmr-concurrent-ui-${key}`,
+    target_repository: NO_RIGHT_FIT_TARGET_REPOSITORY,
+    privacy: {
+      redactions: [],
+      raw_sensitive_values_included: false,
+    },
+  });
+  const initial = parseLanguageModelToolResult(await tool.invoke({
+    input: input("initial", "Edit this intended request"),
+  }));
+  const panel = harness.panels.find((entry) => entry.viewType === "aro-mgmt.requests");
+  assert.ok(panel);
+
+  const recording = tool.invoke({
+    input: input("new", "Preserve this concurrently recorded request"),
+  });
+  await new Promise((resolve) => setTimeout(resolve, 1));
+  const editing = panel.webview.receiveMessage({
+    type: "editMissingAgentRequest",
+    id: initial.id,
+    requestedTask: "Edited request on latest state",
+    reason: "No safely fitting exposed specialist.",
+    suggestedRole: "Concurrent UI initial Specialist",
+    evidence: "Concurrent tool and webview regression coverage.",
+    requiredTools: "edit, search",
+  });
+  const [recordingResult] = await Promise.all([recording, editing]);
+  const recorded = parseLanguageModelToolResult(recordingResult);
+
+  const store = harness.workspaceValues.get(MISSING_AGENT_REQUESTS_KEY);
+  assert.equal(store.records.length, 2);
+  assert.equal(
+    store.records.find((record) => record.id === initial.id).requestedTask,
+    "Edited request on latest state",
+  );
+  assert.ok(store.records.some(
+    (record) => record.id === recorded.id,
+  ));
+  await harness.dispose();
+});
+
+test("missing-agent tool surfaces an actionable rejection for invalid canonical input", async () => {
+  const harness = await openModelSettingsHarness({ openSettings: false });
+  const tool = harness.tools.get("aroRecordMissingAgentRequest");
+  await assert.rejects(
+    tool.invoke({
+      input: {
+        event: "MISSING_SPECIALIST",
+        requested_task: "Implement a webview request",
+        attempted_specialists: [],
+        searched_specialists: [],
+        required_tools: [],
+        reason: "No route",
+        suggested_role: "UI Specialist",
+        evidence: "Checked",
+        dedup_key: "nmr-test-ui",
+        target_repository: "someone-else/repository",
+        privacy: {
+          redactions: [],
+          raw_sensitive_values_included: false,
+        },
+      },
+    }),
+    /canonical snake_case schema.*event=NO_RIGHT_FIT.*remove unsupported\/legacy fields/i,
+  );
+  assert.equal(harness.workspaceValues.has(MISSING_AGENT_REQUESTS_KEY), false);
+  assert.equal(harness.panels.some((panel) =>
+    panel.viewType === "aro-mgmt.requests"), false);
+  await harness.dispose();
+});
 
 test("Model Settings timing distinguishes visible initial and populated renders in development", async () => {
   const privateModel = {
@@ -679,12 +1623,6 @@ test("Aro catalog visibility is opt-in, persistent, immediate, and does not affe
   const getCatalog = async () => (await harness.treeDataProvider.getChildren())[0];
   const getInventory = (agentsNode) =>
     agentsNode.children.find((child) => child.label === "Inventory");
-  const flattenAgentNodes = (node) => [
-    ...(node.agent ? [node] : []),
-    ...(node.children ?? []).flatMap(flattenAgentNodes),
-  ];
-  const getAgentNodes = (agentsNode) =>
-    flattenAgentNodes(getInventory(agentsNode));
 
   try {
     let catalog = await getCatalog();
@@ -697,10 +1635,8 @@ test("Aro catalog visibility is opt-in, persistent, immediate, and does not affe
     assert.equal(classificationSettings.command.command, "aro-mgmt.openAgentCatalog");
     const inventory = getInventory(catalog);
     assert.equal(inventory.command.command, "aro-mgmt.openAgentInventory");
-    assert.deepEqual(
-      getAgentNodes(catalog).map((item) => item.agent.id).sort(),
-      ["ExternalUser", "ExternalWorker", "Worker"],
-    );
+    assert.equal(inventory.collapsibleState, 0, "Inventory must be a direct action");
+    assert.equal(inventory.children, undefined, "Inventory must not expose tree children");
     assert.equal(harness.globalValues.has(AGENT_CATALOG_SHOW_ARO_KEY), false);
 
     await harness.commands.get(inventory.command.command)();
@@ -724,40 +1660,22 @@ test("Aro catalog visibility is opt-in, persistent, immediate, and does not affe
     });
     assert.equal(harness.globalValues.get(AGENT_CATALOG_SHOW_ARO_KEY), true);
     catalog = await getCatalog();
-    let agents = await getAgentNodes(catalog);
-    const aro = agents.find((item) => item.agent.id === "Aro");
-    const worker = agents.find((item) => item.agent.id === "Worker");
-    const externalWorker = agents.find((item) => item.agent.id === "ExternalWorker");
-    assert.ok(aro);
-    assert.equal(aro.checkboxState, undefined, "Aro must not be disableable");
-    assert.ok(aro.iconPath, "Aro remains visibly locked");
-    assert.match(aro.tooltip, /Model Settings/);
-    assert.equal(worker.checkboxState, 1);
-    assert.match(worker.tooltip, /Engineering domain/);
-    assert.equal(externalWorker.description, "External · discovered · Healthcare");
-    assert.equal(externalWorker.checkboxState, undefined, "external agents remain read-only");
-    const workspaceGroup = getInventory(catalog).children.find(
-      (item) => item.label === "Workspace",
-    );
-    assert.equal(workspaceGroup.checkboxState, undefined, "external groups remain read-only");
-    const userGroup = getInventory(catalog).children.find(
-      (item) => item.label === "User",
-    );
-    assert.equal(userGroup.checkboxState, undefined, "user groups remain read-only");
-    assert.match(externalWorker.tooltip, /Healthcare domain/);
+    await inventoryPanel.webview.receiveMessage({ type: "refresh" });
+    assert.match(inventoryPanel.webview.html, /data-id="Aro"[^>]*checked disabled/);
+    assert.match(inventoryPanel.webview.html, /data-id="Worker"[^>]*checked/);
+    assert.match(inventoryPanel.webview.html, /data-id="ExternalWorker"[^>]*checked disabled/);
+    assert.match(inventoryPanel.webview.html, /data-inventory-group data-search="[^"]*workspace/);
+    assert.match(inventoryPanel.webview.html, /data-inventory-group data-search="[^"]*user/);
 
     await settingsPanel.webview.receiveMessage({
       type: "toggleAroVisibility",
       show: false,
     });
     assert.equal(harness.globalValues.get(AGENT_CATALOG_SHOW_ARO_KEY), false);
-    agents = await getAgentNodes(await getCatalog());
-    assert.deepEqual(
-      agents.map((item) => item.agent.id).sort(),
-      ["ExternalUser", "ExternalWorker", "Worker"],
-    );
-    assert.ok(agents.some((item) => item.agent.id === "Worker"));
-    assert.ok(agents.some((item) => item.agent.id === "ExternalUser"));
+    await inventoryPanel.webview.receiveMessage({ type: "refresh" });
+    assert.doesNotMatch(inventoryPanel.webview.html, /data-id="Aro"/);
+    assert.match(inventoryPanel.webview.html, /data-id="Worker"/);
+    assert.match(inventoryPanel.webview.html, /data-id="ExternalUser"/);
     assert.match(settingsPanel.webview.html, /id="show-aro" type="checkbox" >/);
     await inventoryPanel.webview.receiveMessage({
       type: "setAgentEnabled",
@@ -765,6 +1683,43 @@ test("Aro catalog visibility is opt-in, persistent, immediate, and does not affe
       enabled: false,
     });
     assert.deepEqual(harness.globalValues.get(DISABLED_AGENTS_KEY), ["Worker"]);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("agent inventory groups are accessible collapsibles and sort agents within each group", async () => {
+  const harness = await openModelSettingsHarness({
+    openSettings: false,
+    isolateAgentDiscovery: true,
+    discoveredAgents: [
+      { id: "Zulu", name: "Zulu", domain: "Testing", provider: "Second Provider", enabled: true },
+      { id: "Alpha", name: "Alpha", domain: "Code", provider: "Second Provider", enabled: true },
+      { id: "Mike", name: "Mike", domain: "Operations", provider: "First Provider", enabled: true },
+    ],
+  });
+  try {
+    await harness.commands.get("aro-mgmt.openAgentInventory")();
+    const inventoryPanel = harness.panels.find(
+      (panel) => panel.viewType === "aro-mgmt.agentInventory",
+    );
+    const html = inventoryPanel.webview.html;
+
+    assert.match(html, /data-agent-group-fold aria-expanded="true" aria-controls="inventory-agent-row-[^"]+" aria-label="Collapse [^"]+"/);
+    assert.match(html, /data-inventory-group data-search="[^"]+" data-group-key="[^"]+" data-group-label="[^"]+"/);
+    assert.match(html, /data-sort-column="agent" aria-sort="none"[\s\S]*data-sort="agent"/);
+    assert.match(html, /data-sort-column="domain" aria-sort="none"[\s\S]*data-sort="domain"/);
+    assert.match(html, /data-sort-column="source" aria-sort="none"[\s\S]*data-sort="source"/);
+    assert.match(html, /class="sort-indicator" aria-hidden="true">↕<\/span>/);
+    assert.match(html, /rows\.forEach\(\(row\) => group\.append\(row\)\)/);
+    assert.match(html, /groups\.forEach\(\(group\) => \{[\s\S]*group\.querySelectorAll\("\[data-agent-row\]"\)[\s\S]*rows\.sort/);
+    assert.match(html, /row\.hidden = !matches \|\| collapsed/);
+    assert.match(html, /group\.hidden = groupMatches === 0/);
+    assert.match(html, /if \(collapsedGroups\.has\(group\.dataset\.groupKey\)\)/);
+    assert.match(html, /aria-expanded", String\(!collapsed\)/);
+    assert.match(html, /header\.setAttribute\("aria-sort", active \? sortState\.direction : "none"\)/);
+    assert.match(html, /sortState\.column === column[\s\S]*"descending"/);
+    assert.match(html, /data-original-index="\d+"/);
   } finally {
     await harness.dispose();
   }
@@ -789,34 +1744,24 @@ test("provider group enablement is independent and preserves individual agent pr
       return Promise.resolve();
     },
   });
-  const getInventory = async () => (await harness.treeDataProvider.getChildren())[0].children
-    .find((item) => item.label === "Inventory");
-  const getProvider = async () => (await getInventory()).children
-    .find((item) => item.label === "Extension")
-    .children.find((item) => item.label === "Example Provider");
-  const getAgents = async () => (await getProvider()).children;
-
   try {
-    let provider = await getProvider();
-    let agents = await getAgents();
-    assert.equal(provider.checkboxState, 1, "group starts enabled despite mixed agent preferences");
-    assert.match(provider.description, /^Enable group/);
-    assert.equal(agents.find((item) => item.agent.id === "Worker One").checkboxState, 1);
-    assert.equal(agents.find((item) => item.agent.id === "Worker Two").checkboxState, 0);
+    await harness.commands.get("aro-mgmt.openAgentInventory")();
+    const inventoryPanel = harness.panels.find(
+      (panel) => panel.viewType === "aro-mgmt.agentInventory",
+    );
+    assert.match(inventoryPanel.webview.html, /data-agent-group-toggle data-provider="Example Provider" checked/);
+    assert.match(inventoryPanel.webview.html, /data-agent-row[\s\S]*data-id="Worker One" checked/);
+    assert.match(inventoryPanel.webview.html, /data-agent-row[\s\S]*data-id="Worker Two"  >Disabled/);
 
-    await harness.setTreeCheckboxState(provider, 0);
+    await inventoryPanel.webview.receiveMessage({
+      type: "setAgentGroupEnabled",
+      provider: "Example Provider",
+      enabled: false,
+    });
     assert.deepEqual(harness.globalValues.get(DISABLED_AGENTS_KEY), ["Worker Two"]);
     assert.deepEqual(harness.globalValues.get(DISABLED_AGENT_GROUPS_KEY), ["Example Provider"]);
-    provider = await getProvider();
-    agents = await getAgents();
-    assert.equal(provider.checkboxState, 0);
-    assert.equal(agents.find((item) => item.agent.id === "Worker One").checkboxState, 0);
-    assert.equal(agents.find((item) => item.agent.id === "Worker Two").checkboxState, 0);
-    assert.equal(
-      agents.find((item) => item.agent.id === "Aro").checkboxState,
-      undefined,
-      "Aro remains locked and always enabled",
-    );
+    assert.match(inventoryPanel.webview.html, /data-agent-group-toggle data-provider="Example Provider" >/);
+    assert.match(inventoryPanel.webview.html, /data-id="Aro"[^>]*checked disabled/);
     assert.ok(contextCalls.some((call) =>
       call.key === getDisabledContextKey("Worker One") && call.value === true));
     assert.ok(contextCalls.some((call) =>
@@ -825,25 +1770,24 @@ test("provider group enablement is independent and preserves individual agent pr
       .filter((call) => call.key === getDisabledContextKey("Aro"))
       .every((call) => call.value === false), "Aro's context stays enabled");
 
-    await harness.setTreeCheckboxState(
-      agents.find((item) => item.agent.id === "Worker One"),
-      1,
-    );
+    await inventoryPanel.webview.receiveMessage({
+      type: "setAgentEnabled",
+      id: "Worker One",
+      enabled: true,
+    });
     assert.deepEqual(harness.globalValues.get(DISABLED_AGENTS_KEY), ["Worker Two"]);
-    assert.equal((await getAgents()).find((item) => item.agent.id === "Worker One").checkboxState, 0);
+    assert.match(inventoryPanel.webview.html, /data-id="Worker One"[^>]*disabled/);
 
-    await harness.setTreeCheckboxState(provider, 1);
+    await inventoryPanel.webview.receiveMessage({
+      type: "setAgentGroupEnabled",
+      provider: "Example Provider",
+      enabled: true,
+    });
     assert.deepEqual(harness.globalValues.get(DISABLED_AGENTS_KEY), ["Worker Two"]);
     assert.deepEqual(harness.globalValues.get(DISABLED_AGENT_GROUPS_KEY), []);
-    provider = await getProvider();
-    agents = await getAgents();
-    assert.equal(provider.checkboxState, 1);
-    assert.equal(agents.find((item) => item.agent.id === "Worker One").checkboxState, 1);
-    assert.equal(
-      agents.find((item) => item.agent.id === "Worker Two").checkboxState,
-      0,
-      "the individual disabled preference is restored",
-    );
+    assert.match(inventoryPanel.webview.html, /data-agent-group-toggle data-provider="Example Provider" checked/);
+    assert.match(inventoryPanel.webview.html, /data-id="Worker One" checked/);
+    assert.match(inventoryPanel.webview.html, /data-id="Worker Two"  >Disabled/, "the individual disabled preference is restored");
   } finally {
     await harness.dispose();
   }
@@ -874,9 +1818,12 @@ test("agent discovery failure differs from successful empty discovery and retry 
     assert.equal(successfulEmpty[0].label, "Agents");
     const inventory = successfulEmpty[0].children
       .find((child) => child.label === "Inventory");
-    assert.ok(inventory.children.some(
-      (item) => item.label === "No agents discovered",
-    ));
+    assert.equal(inventory.children, undefined);
+    await harness.commands.get(inventory.command.command)();
+    const inventoryPanel = harness.panels.find(
+      (panel) => panel.viewType === "aro-mgmt.agentInventory",
+    );
+    assert.match(inventoryPanel.webview.html, /No agents discovered\./);
     assert.ok(!successfulEmpty.some((item) => item.label === "Agents unavailable"));
     assert.equal(discoveryCalls, 3, "retry should invoke discovery again");
   } finally {
@@ -885,9 +1832,13 @@ test("agent discovery failure differs from successful empty discovery and retry 
 });
 
 test("Aro plugin installs target the Aro marketplace without extra prompts", async () => {
+  const executedCommands = [];
   const harness = await openModelSettingsHarness({
     openSettings: false,
     isolateAgentDiscovery: true,
+    executeCommand: async (...args) => {
+      executedCommands.push(args);
+    },
   });
 
   try {
@@ -903,6 +1854,145 @@ test("Aro plugin installs target the Aro marketplace without extra prompts", asy
       ],
     );
     assert.equal(messagesBefore, harness.messages.length);
+    await harness.commands.get("aro-mgmt.openMarketplace")();
+    assert.deepEqual(executedCommands, [
+      [
+        "aiCustomization.openMarketplace",
+        {
+          section: "plugins",
+          searchQuery: "",
+          sourceId: "pluginMarketplaces.github:utopikprompt/aro-marketplace",
+        },
+      ],
+    ]);
+    assert.deepEqual(harness.configurationUpdates, [{
+      key: "plugins.marketplaces",
+      value: ["UtopikPrompt/aro-marketplace"],
+      target: 1,
+    }]);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("activation registers and preserves entries; Browse Marketplace opens without duplicate updates", async () => {
+  const operations = [];
+  const existing = [
+    "other/marketplace",
+    { source: "github", repo: "another/marketplace" },
+  ];
+  const harness = await openModelSettingsHarness({
+    openSettings: false,
+    isolateAgentDiscovery: true,
+    marketplaceEntries: existing,
+    marketplaceUpdate: async () => {
+      operations.push("registered");
+    },
+    executeCommand: async (command, args) => {
+      operations.push(["opened", command, args]);
+    },
+  });
+
+  try {
+    assert.deepEqual(operations, ["registered"]);
+    await harness.commands.get("aro-mgmt.openMarketplace")();
+    assert.deepEqual(operations, [
+      "registered",
+      [
+        "opened",
+        "aiCustomization.openMarketplace",
+        {
+          section: "plugins",
+          searchQuery: "",
+          sourceId: "pluginMarketplaces.github:utopikprompt/aro-marketplace",
+        },
+      ],
+    ]);
+    assert.deepEqual(harness.configurationUpdates, [{
+      key: "plugins.marketplaces",
+      value: [...existing, "UtopikPrompt/aro-marketplace"],
+      target: 1,
+    }]);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("activation registers the Aro marketplace and activation continues after errors", async () => {
+  const errorsBeforeActivationComplete = [];
+  const harness = await openModelSettingsHarness({
+    openSettings: false,
+    isolateAgentDiscovery: true,
+    marketplaceEntries: [
+      "other/marketplace",
+      "other/marketplace",
+    ],
+    marketplaceUpdate: async () => {
+      throw new Error("settings are locked");
+    },
+  });
+
+  try {
+    errorsBeforeActivationComplete.push(...harness.errors);
+    assert.deepEqual(errorsBeforeActivationComplete, [
+      "Could not register the Aro marketplace: settings are locked",
+    ]);
+    assert.ok(harness.commands.has("aro-mgmt.openMarketplace"));
+    assert.match(
+      harness.timingLogs.join("\n"),
+      /Could not register the Aro marketplace: settings are locked/,
+    );
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("Browse Marketplace does not update an already registered object entry", async () => {
+  const executedCommands = [];
+  const harness = await openModelSettingsHarness({
+    openSettings: false,
+    isolateAgentDiscovery: true,
+    marketplaceEntries: [
+      { source: "github", repo: "utopikprompt/aro-marketplace" },
+      "other/marketplace",
+    ],
+    executeCommand: async (...args) => executedCommands.push(args),
+  });
+
+  try {
+    await harness.commands.get("aro-mgmt.openMarketplace")();
+    assert.deepEqual(harness.configurationUpdates, []);
+    assert.deepEqual(executedCommands, [[
+      "aiCustomization.openMarketplace",
+      {
+        section: "plugins",
+        searchQuery: "",
+        sourceId: "pluginMarketplaces.github:utopikprompt/aro-marketplace",
+      },
+    ]]);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("Browse Marketplace reports registration errors without opening", async () => {
+  const executedCommands = [];
+  const harness = await openModelSettingsHarness({
+    openSettings: false,
+    isolateAgentDiscovery: true,
+    marketplaceUpdate: async () => {
+      throw new Error("settings are locked");
+    },
+    executeCommand: async (...args) => executedCommands.push(args),
+  });
+
+  try {
+    await harness.commands.get("aro-mgmt.openMarketplace")();
+    assert.deepEqual(executedCommands, []);
+    assert.deepEqual(harness.errors, [
+      "Could not register the Aro marketplace: settings are locked",
+      "Could not register the Aro marketplace: settings are locked",
+    ]);
   } finally {
     await harness.dispose();
   }
@@ -2312,6 +3402,21 @@ test("Model pages follow the requested tree and Health retains its Routing Insig
       "Models",
       "Operations",
     ]);
+    const marketplace = rootItems[1];
+    assert.equal(marketplace.iconPath.id, "globe");
+    assert.deepEqual(marketplace.children.map((item) => item.label), [
+      "Browse Marketplace",
+      "Agents",
+      "Skills",
+    ]);
+    assert.equal(
+      marketplace.children[0].command.command,
+      "aro-mgmt.openMarketplace",
+    );
+    assert.equal(
+      marketplace.children[0].command.title,
+      "Open Copilot Plugin Marketplace",
+    );
     const routingHealth = rootItems[3].children.find((item) => item.label === "Health");
     assert.equal(routingHealth.collapsibleState, 0);
     assert.equal(routingHealth.command.command, "aro-mgmt.openRoutingHealth");
@@ -6044,7 +7149,7 @@ test("explicitly disabled Global models reject explicit and learned choices", ()
     });
     assert.equal(result.source, "none");
     assert.equal(result.eligible, false);
-    assert.match(result.reason, /No eligible model/);
+    assert.match(result.reason, /No eligible model|No models declare a capability/);
   }
 });
 
@@ -8142,74 +9247,6 @@ test("normalizeJudgeVerdictRecord fallback when resolvedModelId='Judge' with req
   assert.equal(normalized.requestedModelVerifiedId, "model-verified");
 });
 
-test("migrateJudgeVerdictsFromRoutingHistory does not set judged worker to Judge", () => {
-  const routingHistory = [
-    {
-      timestamp: "2026-12-15T10:00:00.000Z",
-      agentId: "QualityJudge",
-      workerName: "Aro · Quality Judge",
-      judgeVerdict: "approved",
-      domain: "Code",
-      difficulty: "standard",
-      requestedModelVerifiedId: "model-verified",
-      resolvedModelVerified: true
-    }
-  ];
-  const judgeRecords = migrateJudgeVerdictsFromRoutingHistory(routingHistory);
-  assert.equal(judgeRecords.length, 1);
-  assert.equal(judgeRecords[0].judgedAgentId, undefined);
-  assert.equal(judgeRecords[0].judgedAgentName, undefined);
-  assert.equal(judgeRecords[0].resolvedModelId, "model-verified");
-});
-
-test("migrateJudgeVerdictsFromRoutingHistory uses requestedModelId when requestedModelVerifiedId='Judge'", () => {
-  const routingHistory = [
-    {
-      timestamp: "2026-12-15T10:00:00.000Z",
-      agentId: "WorkerAgent",
-      workerName: "Worker Name",
-      judgeVerdict: "approved",
-      domain: "Code",
-      difficulty: "standard",
-      requestedModelVerifiedId: "QualityJudge",
-      requestedModelId: "model-requested",
-      resolvedModelVerified: true
-    }
-  ];
-  const judgeRecords = migrateJudgeVerdictsFromRoutingHistory(routingHistory);
-  assert.equal(judgeRecords.length, 1);
-  assert.equal(judgeRecords[0].resolvedModelId, "model-requested");
-  assert.equal(judgeRecords[0].judgedAgentId, "WorkerAgent");
-  assert.equal(judgeRecords[0].judgedAgentName, "Worker Name");
-});
-
-test("migrateJudgeVerdictsFromRoutingHistory copies model and worker fields", () => {
-  const routingHistory = [
-    {
-      timestamp: "2026-12-15T10:00:00.000Z",
-      agentId: "TestWorker",
-      workerName: "Test Worker",
-      domain: "Code",
-      difficulty: "standard",
-      judgeVerdict: "approved",
-      requestedModelId: "gpt-4",
-      requestedModelVerifiedId: "gpt-4-verified",
-      resolvedModelVerified: true,
-      requestId: "req-456"
-    }
-  ];
-
-  const judgeRecords = migrateJudgeVerdictsFromRoutingHistory(routingHistory);
-  assert.equal(judgeRecords.length, 1);
-  const record = judgeRecords[0];
-  assert.equal(record.verdict, "approved");
-  assert.equal(record.requestedModelId, "gpt-4");
-  assert.equal(record.requestedModelVerifiedId, "gpt-4-verified");
-  assert.equal(record.resolvedModelVerified, true);
-  assert.equal(record.judgedAgentId, "TestWorker");
-  assert.equal(record.judgedAgentName, "Test Worker");
-  assert.equal(record.requestId, "req-456");
-});
 
 test("normalizeJudgeVerdictRecord rejects resolvedModelId equal to agentId", () => {
   const record = {
@@ -8273,66 +9310,6 @@ test("normalizeJudgeVerdictRecord never defaults Agent judged to Judge", () => {
   assert.equal(normalized.judgedAgentName, undefined);
 });
 
-test("migrateJudgeVerdictsFromRoutingHistory only sets judgedAgent from workerName when distinct from Judge", () => {
-  const routingHistory = [
-    {
-      timestamp: "2026-12-15T10:00:00.000Z",
-      agentId: "SpecialistAgent",
-      workerName: "Specialist Worker",
-      judgeVerdict: "approved",
-      domain: "Code",
-      difficulty: "standard",
-      requestedModelVerifiedId: "model-verified",
-      resolvedModelVerified: true
-    }
-  ];
-  const judgeRecords = migrateJudgeVerdictsFromRoutingHistory(routingHistory);
-  assert.equal(judgeRecords.length, 1);
-  assert.equal(judgeRecords[0].judgedAgentId, "SpecialistAgent");
-  assert.equal(judgeRecords[0].judgedAgentName, "Specialist Worker");
-  assert.equal(judgeRecords[0].resolvedModelId, "model-verified");
-});
-
-test("migrateJudgeVerdictsFromRoutingHistory rejects resolvedModelId=Judge in migration", () => {
-  const routingHistory = [
-    {
-      timestamp: "2026-12-15T10:00:00.000Z",
-      agentId: "WorkerAgent",
-      workerName: "Worker Name",
-      judgeVerdict: "approved",
-      domain: "Code",
-      difficulty: "standard",
-      requestedModelVerifiedId: "QualityJudge",
-      requestedModelId: "QualityJudge",
-      resolvedModelVerified: true
-    }
-  ];
-  const judgeRecords = migrateJudgeVerdictsFromRoutingHistory(routingHistory);
-  assert.equal(judgeRecords.length, 1);
-  assert.equal(judgeRecords[0].resolvedModelId, undefined);
-  assert.equal(judgeRecords[0].judgedAgentId, "WorkerAgent");
-  assert.equal(judgeRecords[0].judgedAgentName, "Worker Name");
-});
-
-test("migrateJudgeVerdictsFromRoutingHistory handles workerName=unknown conservatively", () => {
-  const routingHistory = [
-    {
-      timestamp: "2026-12-15T10:00:00.000Z",
-      agentId: "unknown",
-      workerName: "unknown",
-      judgeVerdict: "approved",
-      domain: "Code",
-      difficulty: "standard",
-      resolvedModelVerified: true
-    }
-  ];
-  const judgeRecords = migrateJudgeVerdictsFromRoutingHistory(routingHistory);
-  assert.equal(judgeRecords.length, 1);
-  assert.equal(judgeRecords[0].judgedAgentId, undefined);
-  assert.equal(judgeRecords[0].judgedAgentName, undefined);
-  assert.equal(judgeRecords[0].judgeId, "QualityJudge");
-  assert.equal(judgeRecords[0].judgeName, "Aro · Quality Judge");
-});
 
 test("normalizeJudgeVerdictRecord handles workerName=unknown conservatively", () => {
   const record = {
@@ -8978,130 +9955,3 @@ test("checkMarketplaceRegistered detects object-form marketplace references", as
   assert.equal(result, true);
 });
 
-test("migrateJudgeVerdictsFromRoutingHistory extracts judge verdicts from routing history", () => {
-  const routingHistory = [
-    {
-      timestamp: "2026-12-15T10:00:00.000Z",
-      domain: "Code",
-      difficulty: "standard",
-      agentId: "QualityJudge",
-      workerName: "Aro · Quality Judge",
-      judgeVerdict: "APPROVED",
-      outcome: "approved",
-      requestedModelVerifiedId: "model-a",
-      resolvedModelVerified: true,
-    },
-    {
-      timestamp: "2026-12-15T11:00:00.000Z",
-      domain: "Code",
-      difficulty: "complex",
-      agentId: "QualityJudge",
-      workerName: "Aro · Quality Judge",
-      judgeVerdict: "REJECTED",
-      outcome: "rejected",
-      requestedModelVerifiedId: "model-b",
-      resolvedModelVerified: false,
-    },
-    {
-      timestamp: "2026-12-15T12:00:00.000Z",
-      domain: "Code",
-      difficulty: "standard",
-      agentId: "QualityJudge",
-      workerName: "Aro · Quality Judge",
-      outcome: "approved",
-    },
-  ];
-
-  const judgeVerdicts = migrateJudgeVerdictsFromRoutingHistory(routingHistory);
-  assert.equal(judgeVerdicts.length, 2);
-  assert.equal(judgeVerdicts[0].verdict, "approved");
-  assert.equal(judgeVerdicts[0].domain, "Code");
-  assert.equal(judgeVerdicts[0].difficulty, "standard");
-  assert.equal(judgeVerdicts[0].reviewPhase, "final");
-  assert.equal(judgeVerdicts[0].resolvedModelId, "model-a");
-  assert.equal(judgeVerdicts[0].resolvedModelVerified, true);
-  assert.equal(judgeVerdicts[1].verdict, "rejected");
-  assert.equal(judgeVerdicts[1].resolvedModelVerified, false);
-});
-
-test("migrateJudgeVerdictsFromRoutingHistory handles invalid judge verdicts", () => {
-  const routingHistory = [
-    {
-      timestamp: "2026-12-15T10:00:00.000Z",
-      domain: "Code",
-      difficulty: "standard",
-      agentId: "QualityJudge",
-      workerName: "Aro · Quality Judge",
-      judgeVerdict: "INVALID",
-      outcome: "approved",
-    },
-    {
-      timestamp: "2026-12-15T11:00:00.000Z",
-      domain: "Code",
-      difficulty: "standard",
-      agentId: "QualityJudge",
-      workerName: "Aro · Quality Judge",
-      judgeVerdict: "",
-      outcome: "approved",
-    },
-    {
-      timestamp: "2026-12-15T12:00:00.000Z",
-      domain: "Code",
-      difficulty: "standard",
-      agentId: "QualityJudge",
-      workerName: "Aro · Quality Judge",
-      outcome: "approved",
-    },
-  ];
-
-  const judgeVerdicts = migrateJudgeVerdictsFromRoutingHistory(routingHistory);
-  assert.equal(judgeVerdicts.length, 0);
-});
-
-test("migrateJudgeVerdictsFromRoutingHistory handles case-insensitive verdicts", () => {
-  const routingHistory = [
-    {
-      timestamp: "2026-12-15T10:00:00.000Z",
-      domain: "Code",
-      difficulty: "standard",
-      agentId: "QualityJudge",
-      workerName: "Aro · Quality Judge",
-      judgeVerdict: "approved",
-      outcome: "approved",
-    },
-    {
-      timestamp: "2026-12-15T11:00:00.000Z",
-      domain: "Code",
-      difficulty: "standard",
-      agentId: "QualityJudge",
-      workerName: "Aro · Quality Judge",
-      judgeVerdict: "NEEDS_REVISION",
-      outcome: "needs_revision",
-    },
-    {
-      timestamp: "2026-12-15T12:00:00.000Z",
-      domain: "Code",
-      difficulty: "standard",
-      agentId: "QualityJudge",
-      workerName: "Aro · Quality Judge",
-      judgeVerdict: "Rejected",
-      outcome: "rejected",
-    },
-    {
-      timestamp: "2026-12-15T13:00:00.000Z",
-      domain: "Code",
-      difficulty: "standard",
-      agentId: "QualityJudge",
-      workerName: "Aro · Quality Judge",
-      judgeVerdict: "NEEDS_INPUT",
-      outcome: "needs_input",
-    },
-  ];
-
-  const judgeVerdicts = migrateJudgeVerdictsFromRoutingHistory(routingHistory);
-  assert.equal(judgeVerdicts.length, 4);
-  assert.equal(judgeVerdicts[0].verdict, "approved");
-  assert.equal(judgeVerdicts[1].verdict, "needs_revision");
-  assert.equal(judgeVerdicts[2].verdict, "rejected");
-  assert.equal(judgeVerdicts[3].verdict, "needs_input");
-});

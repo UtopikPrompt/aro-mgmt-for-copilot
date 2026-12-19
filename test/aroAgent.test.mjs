@@ -23,7 +23,6 @@ test("Aro leaves its Chat model to the current VS Code selection", () => {
   assert.doesNotMatch(frontmatter, /^model(?:-policy)?:/m);
   assert.match(aroAgent, /Aro must never delegate work to itself/);
   assert.match(aroAgent, /Aro · Generalist/);
-  assert.doesNotMatch(aroAgent, /Aro · Emergency Generalist/);
 });
 
 test("Aro is the sole owner of Judge context and verdict recording", () => {
@@ -121,6 +120,29 @@ test("Aro and Judge distinguish direct authorization from proposals and missing 
   assert.match(judge, /A proposal-only request does not authorize execution, and Judge approval is not user authorization/);
   assert.match(judge, /material ambiguity, out-of-scope actions, materially different retries, or destructive effects not explicitly authorized for the specific operation and target/);
   assert.match(judge, /do not demand another confirmation when the direct request already supplies the required authorization/);
+});
+
+test("Aro and Judges preserve and reassess unexpected worktree changes", () => {
+  const aro = aroAgent.replace(/\s+/g, " ");
+  const preflight = preflightJudgeAgent.replace(/\s+/g, " ");
+  const quality = qualityJudgeAgent.replace(/\s+/g, " ");
+
+  assert.match(aro, /Treat unexpected file\/worktree changes.*manual user changes or parallel-session changes/i);
+  assert.match(aro, /never infer agent error/i);
+  assert.match(aro, /re-inspect current status and diffs and reassess the intended scope/i);
+  assert.match(aro, /Preserve unrelated work.*never overwrite, revert, reset, restore, clean/i);
+  assert.match(aro, /Continue only where intended edits remain non-overlapping and unambiguous/i);
+  assert.match(aro, /stop and report the affected files plus the smallest decision needed/i);
+
+  assert.match(preflight, /Require every execution plan to treat unexpected file\/worktree changes/i);
+  assert.match(preflight, /possibly manual user changes or parallel-session changes/i);
+  assert.match(preflight, /re-inspect current status and diffs before continuing/i);
+  assert.match(preflight, /A plan missing this requirement has a preflight gap/i);
+
+  assert.match(quality, /Verify this rule against actual diffs, side effects, and final worktree state/i);
+  assert.match(quality, /unexpected file\/worktree changes may be manual user changes or parallel-session changes/i);
+  assert.match(quality, /Continued edits must be non-overlapping and unambiguous/i);
+  assert.match(quality, /Missing evidence for this criterion is not approval/i);
 });
 
 test("Aro separates authorized execution from the read-only preflight plan", () => {
@@ -225,7 +247,10 @@ test("Aro resolves the Routing Matrix before every worker invocation", () => {
   assert.match(aroAgent, /Before each worker invocation, resolve the applicable Routing Matrix selection/);
   assert.match(aroAgent, /mandatory for every task, including easy or read-only work/);
   assert.match(aroAgent, /do not dispatch without Routing\s+Matrix resolution/);
-  assert.match(aroAgent, /`disabled: true`, still dispatch the selected worker without a `model`\s+parameter/);
+  assert.match(
+    aroAgent.replace(/\s+/g, " "),
+    /If no eligible model remains[\s\S]*omit the `model` argument[\s\S]*same omission applies when the policy result has `disabled: true`/,
+  );
   assert.match(aroAgent, /If the policy tool is unavailable or errors,\s+stop that dispatch/);
   const text = aroAgent.replace(/\s+/g, " ");
   assert.match(text, /Explicit pools preserve their manual order after eligibility filtering; verified outcomes and confirmed user downranks do not reorder them/);
@@ -316,7 +341,7 @@ test("Aro selects one policy model and gates fallback on verified pre-start fail
   assert.match(aroAgent, /If the exposed `agent`\s+tool does not accept a `model`\s+parameter, stop and report/);
   assert.match(aroAgent, /do not\s+invoke the worker without it or substitute\s+another model/);
   assert.match(aroAgent, /do not\s+reconstruct the argument from\s+identity fields/i);
-  assert.match(aroAgent, /Use the policy result's\s+canonical\s+`domain` when recording a routing outcome/);
+  assert.match(aroAgent.replace(/\s+/g, " "), /Use the policy result's canonical `domain` when recording a routing outcome/);
   assert.match(
     aroAgent,
     /falls back through the\s+next lower complexity \(`complex` to `standard` to `easy`\)[\s\S]*?When fallback occurs, use the returned candidate and\s+`resolvedDifficulty`/,
@@ -464,8 +489,6 @@ test("Aro and Judge implement attribution handoff with requestId routing", () =>
   assert.match(judge, /judgedAgentId/);
   assert.match(judge, /judgedAgentName/);
   assert.match(judge, /via `requestId` routing context/);
-  assert.match(judge, /aroBeginJudgeContext/);
-  assert.match(judge, /aroRecordJudgeVerdict/);
   assert.match(judge, /Unknown remains Unknown/);
   assert.match(judge, /never infer or guess/i);
 

@@ -130,24 +130,52 @@ const USER_FEEDBACK_CATEGORIES = [
 ];
 const FEEDBACK_ATTRIBUTION_STATES = ["confirmed", "corrected", "unknown"];
 const MISSING_AGENT_REQUESTS_KEY = "aro-mgmt.missingAgentRequests.v1";
-const MISSING_AGENT_REQUEST_KEY = MISSING_AGENT_REQUESTS_KEY;
+const MISSING_AGENT_REQUESTS_QUARANTINE_KEY =
+  "aro-mgmt.missingAgentRequests.quarantine.v1";
+const MISSING_AGENT_REQUESTS_SCHEMA_VERSION = 2;
 const NO_RIGHT_FIT_TARGET_REPOSITORY = "UtopikPrompt/aro-agents-for-copilot";
-const NO_RIGHT_FIT_REPOSITORY = NO_RIGHT_FIT_TARGET_REPOSITORY;
-const NO_RIGHT_FIT_ISSUE_TYPE = "Feature";
-const NO_RIGHT_FIT_LABEL = "agent-request";
+const MISSING_AGENT_ISSUE_DRAFT_SCHEMA_VERSION = 1;
+const MISSING_AGENT_ISSUE_DRAFT_FIELDS = Object.freeze([
+  "schemaVersion",
+  "title",
+  "requestedTask",
+  "suggestedRole",
+  "requiredTools",
+  "reason",
+  "evidence",
+]);
 const MISSING_AGENT_REQUEST_STATES = [
   "review",
-  "edit",
   "edited",
-  "defer",
   "deferred",
-  "suppress",
   "suppressed",
   "reviewed",
-  "approved",
   "routed",
   "duplicate",
   "dismissed",
+];
+const MISSING_AGENT_ISSUE_FIELDS = Object.freeze([
+  "repo",
+  "number",
+  "url",
+  "title",
+  "creator",
+  "marker",
+  "linkageState",
+  "issueState",
+  "linkMethod",
+  "lastCheckedAt",
+  "lastUpdatedAt",
+  "syncResult",
+  "syncError",
+]);
+const MISSING_AGENT_ISSUE_SYNC_RESULTS = [
+  "ok",
+  "offline",
+  "auth_required",
+  "rate_limited",
+  "not_found",
+  "error",
 ];
 
 function getAgentId(agentPath) {
@@ -1723,16 +1751,9 @@ function normalizeMissingAgentNameList(value) {
 }
 
 function normalizeMissingAgentStatus(value) {
-  const status = typeof value === "string" ? value.trim().toLowerCase() : "";
-  if (["review", "for_review", "needs_review", "pending"].includes(status)) return "review";
-  if (["edit", "editing", "edited"].includes(status)) return "edited";
-  if (["defer", "deferred"].includes(status)) return "deferred";
-  if (["suppress", "suppressed", "ignored"].includes(status)) return "suppressed";
-  if (["reviewed", "approved", "ready", "ready_to_file"].includes(status)) return "reviewed";
-  if (["routed", "filing", "file_routing_opened", "routed_for_filing"].includes(status)) return "routed";
-  if (["duplicate", "existing", "existing_issue"].includes(status)) return "duplicate";
-  if (["dismissed", "no_action"].includes(status)) return "dismissed";
-  return "review";
+  return typeof value === "string" && MISSING_AGENT_REQUEST_STATES.includes(value)
+    ? value
+    : null;
 }
 
 function normalizeMissingAgentTimestamp(value, fallback) {
@@ -1740,77 +1761,461 @@ function normalizeMissingAgentTimestamp(value, fallback) {
   return fallback;
 }
 
-function normalizeExistingMissingAgentIssue(value) {
-  let issue = value;
-  if (typeof value === "string") issue = { url: value };
+function normalizeMissingAgentIssue(value) {
+  const issue = value;
   if (!issue || typeof issue !== "object" || Array.isArray(issue)) return null;
-  const rawUrl = typeof issue.url === "string"
-    ? issue.url
-    : typeof issue.html_url === "string"
-      ? issue.html_url
-      : "";
+  const keys = Object.keys(issue);
+  if (keys.length !== MISSING_AGENT_ISSUE_FIELDS.length
+    || !MISSING_AGENT_ISSUE_FIELDS.every((field) => Object.hasOwn(issue, field))) {
+    return null;
+  }
+  if (issue.repo !== NO_RIGHT_FIT_TARGET_REPOSITORY) return null;
+  const rawUrl = typeof issue.url === "string" ? issue.url : "";
   let url = "";
   try {
     const parsed = new URL(rawUrl);
     if (parsed.protocol === "https:"
       && parsed.hostname === "github.com"
-      && /^\/UtopikPrompt\/aro-mgmt-for-copilot\/issues\/\d+\/?$/.test(parsed.pathname)) {
-      url = parsed.toString();
+      && parsed.username === ""
+      && parsed.password === ""
+      && parsed.search === ""
+      && parsed.hash === ""
+      && /^\/UtopikPrompt\/aro-agents-for-copilot\/issues\/[1-9]\d*$/.test(parsed.pathname)) {
+      url = `https://github.com${parsed.pathname}`;
     }
   } catch {
     url = "";
   }
-  const number = Number.isInteger(issue.number) && issue.number > 0
-    ? issue.number
-    : null;
+  if (!url) return null;
+  if (!Number.isInteger(issue.number) || issue.number <= 0) return null;
+  const number = issue.number;
+  const urlNumber = Number.parseInt(url.match(/\/issues\/(\d+)$/)?.[1] ?? "", 10);
+  if (number !== urlNumber) return null;
   const title = typeof issue.title === "string"
-    ? sanitizeMissingAgentText(issue.title, 300)
+    ? issue.title.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 300)
     : "";
-  if (!url && number === null && !title) return null;
-  return { url, number, title };
+  const creator = normalizeGitHubCreatorLogin(issue.creator);
+  const marker = normalizeMissingAgentRequestMarker(issue.marker);
+  if (!title || !creator || !marker) return null;
+  if (issue.linkageState !== "linked"
+    || !["open", "closed"].includes(issue.issueState)
+    || !["marker_search", "pasted_link"].includes(issue.linkMethod)
+    || !MISSING_AGENT_ISSUE_SYNC_RESULTS.includes(issue.syncResult)) return null;
+  const lastCheckedAt = normalizeMissingAgentTimestamp(issue.lastCheckedAt, null);
+  const lastUpdatedAt = normalizeMissingAgentTimestamp(issue.lastUpdatedAt, null);
+  if (!lastCheckedAt || !lastUpdatedAt) return null;
+  const syncError = typeof issue.syncError === "string"
+    ? sanitizeMissingAgentText(issue.syncError, 300)
+    : "";
+  return {
+    repo: NO_RIGHT_FIT_TARGET_REPOSITORY,
+    number,
+    url,
+    title,
+    creator,
+    marker,
+    linkageState: "linked",
+    issueState: issue.issueState,
+    linkMethod: issue.linkMethod,
+    lastCheckedAt,
+    lastUpdatedAt,
+    syncResult: issue.syncResult,
+    syncError,
+  };
+}
+
+function normalizeGitHubCreatorLogin(value) {
+  const login = typeof value === "string" ? value.trim() : "";
+  return /^(?!-)[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/.test(login)
+    && !login.includes("--")
+    ? login
+    : "";
+}
+
+function normalizeCanonicalGitHubIssueUrl(value) {
+  if (typeof value !== "string" || value.trim() !== value) return null;
+  const number = Number.parseInt(
+    value.match(
+      /^https:\/\/github\.com\/UtopikPrompt\/aro-agents-for-copilot\/issues\/([1-9]\d*)$/,
+    )?.[1] ?? "",
+    10,
+  );
+  return Number.isInteger(number) && number > 0
+    ? { url: value, number, repo: NO_RIGHT_FIT_TARGET_REPOSITORY }
+    : null;
+}
+
+async function readGitHubJson(url, fetchImpl, accessToken = "") {
+  if (typeof fetchImpl !== "function") {
+    return { ok: false, result: "offline", error: "GitHub is unavailable." };
+  }
+  let response;
+  try {
+    response = await fetchImpl(url, {
+      method: "GET",
+      headers: {
+        Accept: "application/vnd.github+json",
+        ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+        "User-Agent": "aro-mgmt-for-copilot",
+        "X-GitHub-Api-Version": "2022-11-28",
+      },
+    });
+  } catch {
+    return { ok: false, result: "offline", error: "GitHub could not be reached. The prior link is unchanged." };
+  }
+  if (response?.ok) {
+    try {
+      return { ok: true, result: "ok", data: await response.json() };
+    } catch {
+      return { ok: false, result: "error", error: "GitHub returned an unreadable response." };
+    }
+  }
+  const status = Number(response?.status);
+  if (status === 401) {
+    return { ok: false, result: "auth_required", error: "GitHub sign-in is required. The prior link is unchanged." };
+  }
+  if (status === 404) {
+    return { ok: false, result: "not_found", error: "The GitHub issue was not found. The prior link is unchanged." };
+  }
+  if (status === 403 || status === 429) {
+    return { ok: false, result: "rate_limited", error: "GitHub rate-limited this check. Try later." };
+  }
+  return { ok: false, result: "error", error: "GitHub could not complete this check. The prior link is unchanged." };
+}
+
+async function searchGitHubIssueCandidatesByMarker(
+  record,
+  fetchImpl,
+  accessToken = "",
+) {
+  const marker = getMissingAgentRequestMarker(record);
+  if (!marker) return { ok: false, candidates: [], result: "error", error: "The request marker is invalid." };
+  const query = `repo:${NO_RIGHT_FIT_TARGET_REPOSITORY} is:issue in:body "${marker}"`;
+  const response = await readGitHubJson(
+    `https://api.github.com/search/issues?q=${encodeURIComponent(query)}&per_page=50`,
+    fetchImpl,
+    accessToken,
+  );
+  if (!response.ok) return { ...response, candidates: [] };
+  const candidates = Array.isArray(response.data?.items)
+    ? response.data.items.map((candidate) => matchGitHubIssueCandidate(candidate, record)).filter(Boolean)
+    : [];
+  return { ok: true, result: "ok", candidates, error: "" };
+}
+
+async function getGitHubIssueByNumber(
+  number,
+  fetchImpl,
+  accessToken = "",
+) {
+  if (!Number.isInteger(number) || number <= 0) {
+    return { ok: false, result: "error", error: "The issue number is invalid." };
+  }
+  return readGitHubJson(
+    `https://api.github.com/repos/${NO_RIGHT_FIT_TARGET_REPOSITORY}/issues/${number}`,
+    fetchImpl,
+    accessToken,
+  );
+}
+
+function createMissingAgentRequestId() {
+  return `nmr-${crypto.randomUUID()}`;
+}
+
+function normalizeMissingAgentRequestId(value) {
+  return typeof value === "string"
+    && /^nmr-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value)
+    ? value
+    : "";
+}
+
+function normalizeMissingAgentRequestMarker(value) {
+  if (typeof value !== "string") return "";
+  const match = value.match(/^<!-- aro-request: (.+) -->$/);
+  if (!match) return "";
+  const requestId = match[1];
+  return normalizeMissingAgentRequestId(requestId)
+    ? `<!-- aro-request: ${requestId} -->`
+    : "";
+}
+
+function getMissingAgentRequestMarker(record) {
+  const requestId = normalizeMissingAgentRequestId(record?.id);
+  return requestId ? `<!-- aro-request: ${requestId} -->` : "";
+}
+
+function buildMissingAgentIssueDraftContext(record) {
+  const value = (field, limit) =>
+    sanitizeMissingAgentText(record?.[field] ?? "", limit) || "Unknown";
+  return {
+    requestedTask: value("requestedTask", 500),
+    suggestedRole: value("suggestedRole", 300),
+    requiredTools: normalizeMissingAgentNameList(record?.requiredTools).length
+      ? normalizeMissingAgentNameList(record.requiredTools)
+      : ["Unknown"],
+    reason: value("reason", 1000),
+    evidence: value("evidence", 1500),
+  };
+}
+
+function createMissingAgentLocalIssueDraft(record) {
+  const fields = buildMissingAgentIssueDraftContext(record);
+  return {
+    schemaVersion: MISSING_AGENT_ISSUE_DRAFT_SCHEMA_VERSION,
+    title: `[NO_RIGHT_FIT] ${fields.suggestedRole}`.slice(0, 300),
+    ...fields,
+  };
+}
+
+function buildMissingAgentIssueGenerationPrompt(record) {
+  const fields = buildMissingAgentIssueDraftContext(record);
+  const allowlisted = {
+    ...fields,
+  };
+  return [
+    "You are preparing a local issue draft only. You MUST NOT create, submit, comment on, or mutate a GitHub issue.",
+    "Return one valid JSON object and no markdown or commentary.",
+    "The object must contain exactly these keys in this order: schemaVersion, title, requestedTask, suggestedRole, requiredTools, reason, evidence.",
+    "Use schemaVersion 1 and copy every supplied field exactly. Do not paraphrase, invent, infer, omit, reorder, rename, expand, or merge fields.",
+    "requiredTools must be an array of the exact supplied values. Use the literal string \"Unknown\" for a missing fact; never guess.",
+    "Set title to the exact deterministic value: \"[NO_RIGHT_FIT] \" followed by suggestedRole, truncated to 300 total characters.",
+    "The only data supplied for generation is the allowlisted sanitized object below. Do not rely on any other context.",
+    JSON.stringify(allowlisted),
+  ].join("\n");
+}
+
+function validateMissingAgentIssueDraft(value, record) {
+  let draft = value;
+  if (typeof draft === "string") {
+    const trimmed = draft.trim();
+    if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return null;
+    try {
+      draft = JSON.parse(trimmed);
+    } catch {
+      return null;
+    }
+  }
+  if (!draft || typeof draft !== "object" || Array.isArray(draft)) return null;
+  const keys = Object.keys(draft);
+  if (JSON.stringify(keys) !== JSON.stringify(MISSING_AGENT_ISSUE_DRAFT_FIELDS)) return null;
+  const expected = createMissingAgentLocalIssueDraft(record);
+  if (draft.schemaVersion !== expected.schemaVersion
+    || draft.title !== expected.title
+    || draft.requestedTask !== expected.requestedTask
+    || draft.suggestedRole !== expected.suggestedRole
+    || draft.reason !== expected.reason
+    || draft.evidence !== expected.evidence
+    || !Array.isArray(draft.requiredTools)
+    || JSON.stringify(draft.requiredTools) !== JSON.stringify(expected.requiredTools)) {
+    return null;
+  }
+  return expected;
+}
+
+function buildMissingAgentIssueDraftBody(draft, record) {
+  const valid = draft && typeof draft === "object" && !Array.isArray(draft)
+    ? draft
+    : null;
+  if (!valid) return "";
+  const marker = getMissingAgentRequestMarker(record);
+  if (!marker) return "";
+  return [
+    "### Requested task",
+    "",
+    valid.requestedTask,
+    "",
+    "### Suggested agent role",
+    "",
+    valid.suggestedRole,
+    "",
+    "### Required tools",
+    "",
+    valid.requiredTools.join(", "),
+    "",
+    "### Reason",
+    "",
+    valid.reason,
+    "",
+    "### Evidence",
+    "",
+    valid.evidence,
+    "",
+    "### ARO tracking",
+    "",
+    marker,
+  ].join("\n").slice(0, 8000);
+}
+
+function buildMissingAgentGitHubDraftUrl(draft, record) {
+  if (!draft || typeof draft.title !== "string") return "";
+  const body = buildMissingAgentIssueDraftBody(draft, record);
+  if (!draft.title || !body) return "";
+  const url = new URL(
+    `https://github.com/${NO_RIGHT_FIT_TARGET_REPOSITORY}/issues/new`,
+  );
+  url.searchParams.set("title", draft.title);
+  url.searchParams.set("body", body);
+  return url.toString();
+}
+
+function hasExactMissingAgentMarker(body, marker) {
+  const expected = normalizeMissingAgentRequestMarker(marker);
+  if (!expected || typeof body !== "string") return false;
+  return body.split(/\r?\n/).some((line) => line.trim() === expected);
+}
+
+function createMissingAgentSelectedIssue(
+  candidate,
+  record,
+  linkMethod = "marker_search",
+  checkedAt = new Date().toISOString(),
+) {
+  const marker = getMissingAgentRequestMarker(record);
+  const body = typeof candidate?.body === "string" ? candidate.body : "";
+  if (!marker || (linkMethod === "marker_search" && !hasExactMissingAgentMarker(body, marker))) {
+    return null;
+  }
+  return normalizeMissingAgentIssue({
+    repo: NO_RIGHT_FIT_TARGET_REPOSITORY,
+    number: candidate?.number,
+    url: candidate?.html_url ?? candidate?.url,
+    title: candidate?.title,
+    creator: candidate?.creator ?? candidate?.user?.login,
+    marker,
+    linkageState: "linked",
+    issueState: candidate?.state === "closed" ? "closed" : "open",
+    linkMethod,
+    lastCheckedAt: checkedAt,
+    lastUpdatedAt: normalizeMissingAgentTimestamp(candidate?.updated_at, checkedAt),
+    syncResult: "ok",
+    syncError: "",
+  });
+}
+
+function matchGitHubIssueCandidate(candidate, record) {
+  return createMissingAgentSelectedIssue(candidate, record, "marker_search");
+}
+
+function createMissingAgentIssueDraftFingerprint(record) {
+  return JSON.stringify([
+    getMissingAgentRequestMarker(record),
+    buildMissingAgentIssueDraftContext(record),
+  ]);
+}
+
+function createMissingAgentDuplicateSearchFingerprint(record) {
+  return JSON.stringify([getMissingAgentRequestMarker(record), NO_RIGHT_FIT_TARGET_REPOSITORY]);
+}
+
+function validateMissingAgentIssueCandidate(candidate, record) {
+  const issue = normalizeMissingAgentIssue(candidate);
+  return issue?.marker === getMissingAgentRequestMarker(record) ? issue : null;
+}
+
+function normalizeMissingAgentDuplicateSearchState(value, record) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const fingerprint = createMissingAgentDuplicateSearchFingerprint(record);
+  if (value.fingerprint !== fingerprint) return null;
+  const candidates = Array.isArray(value.candidates)
+    ? value.candidates
+      .map((candidate) => validateMissingAgentIssueCandidate(candidate, record))
+      .filter(Boolean)
+    : [];
+  const error = typeof value.error === "string"
+    ? sanitizeMissingAgentText(value.error, 500)
+    : "";
+  return {
+    candidates,
+    error,
+    creator: normalizeGitHubCreatorLogin(value.creator),
+    fingerprint,
+  };
+}
+
+function withMissingAgentIssueSyncFailure(issue, syncResult, message, checkedAt) {
+  const normalized = normalizeMissingAgentIssue(issue);
+  if (!normalized || !MISSING_AGENT_ISSUE_SYNC_RESULTS.includes(syncResult)
+    || syncResult === "ok") return null;
+  return normalizeMissingAgentIssue({
+    ...normalized,
+    lastCheckedAt: normalizeMissingAgentTimestamp(checkedAt, new Date().toISOString()),
+    syncResult,
+    syncError: sanitizeMissingAgentText(message, 300),
+  });
+}
+
+function refreshMissingAgentIssue(
+  issue,
+  candidate,
+  record,
+  checkedAt = new Date().toISOString(),
+) {
+  const normalized = normalizeMissingAgentIssue(issue);
+  if (!normalized) return null;
+  const refreshed = createMissingAgentSelectedIssue(
+    candidate,
+    record,
+    normalized.linkMethod,
+    checkedAt,
+  );
+  return refreshed?.url === normalized.url ? refreshed : null;
+}
+
+function normalizeMissingAgentUnknownValue(value, depth = 0) {
+  if (depth >= 6) return null;
+  if (value === null || typeof value === "boolean") return value;
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "string") return sanitizeMissingAgentText(value, 1000);
+  if (Array.isArray(value)) {
+    return value.slice(0, 50).map((entry) =>
+      normalizeMissingAgentUnknownValue(entry, depth + 1));
+  }
+  if (typeof value === "object") {
+    const output = {};
+    for (const [key, entry] of Object.entries(value).slice(0, 100)) {
+      const normalized = normalizeMissingAgentUnknownValue(entry, depth + 1);
+      if (normalized !== null && normalized !== undefined) output[key] = normalized;
+    }
+    return output;
+  }
+  return null;
 }
 
 function normalizeMissingAgentRequest(record) {
   if (!record || typeof record !== "object" || Array.isArray(record)) return null;
+  const forbiddenAliases = [
+    "requested_task", "attempted_specialists", "searched_specialists",
+    "required_tools", "suggested_role", "dedup_key", "target_repository",
+    "manualIssueUrl", "manual_issue_url", "existing_issue",
+    "existingIssueUrl", "existing_issue_url", "duplicate_status",
+  ];
+  if (forbiddenAliases.some((key) => Object.hasOwn(record, key))) return null;
   const event = record.event === "NO_RIGHT_FIT"
     ? "NO_RIGHT_FIT"
     : null;
   if (!event) return null;
-  const targetRepository = record.targetRepository
-    ?? record.target_repository
-    ?? NO_RIGHT_FIT_TARGET_REPOSITORY;
+  const targetRepository = record.targetRepository;
   if (typeof targetRepository !== "string"
     || targetRepository !== NO_RIGHT_FIT_TARGET_REPOSITORY) return null;
+  const requestId = record.id === undefined
+    ? createMissingAgentRequestId()
+    : normalizeMissingAgentRequestId(record.id);
+  if (!requestId) return null;
 
-  const requestedTask = sanitizeMissingAgentText(
-    record.requestedTask ?? record.requested_task ?? "",
-    500,
-  );
+  const requestedTask = sanitizeMissingAgentText(record.requestedTask ?? "", 500);
   if (!requestedTask) return null;
   const reason = sanitizeMissingAgentText(record.reason ?? "", 1000);
-  const suggestedRole = sanitizeMissingAgentText(
-    record.suggestedRole ?? record.suggested_role ?? "",
-    300,
-  );
+  const suggestedRole = sanitizeMissingAgentText(record.suggestedRole ?? "", 300);
   if (!suggestedRole) return null;
   const evidence = sanitizeMissingAgentText(record.evidence ?? "", 1500);
   const now = new Date().toISOString();
   const createdAt = normalizeMissingAgentTimestamp(record.createdAt, now);
   const updatedAt = normalizeMissingAgentTimestamp(record.updatedAt, createdAt);
   const fallbackParts = { requestedTask, reason, suggestedRole };
-  const dedupKey = normalizePrivacySafeMissingAgentDedupKey(
-    record.dedupKey ?? record.dedup_key,
-    fallbackParts,
-  );
-  const attemptedSpecialists = normalizeMissingAgentNameList(
-    record.attemptedSpecialists ?? record.attempted_specialists,
-  );
-  const searchedSpecialists = normalizeMissingAgentNameList(
-    record.searchedSpecialists ?? record.searched_specialists,
-  );
-  const requiredTools = normalizeMissingAgentNameList(
-    record.requiredTools ?? record.required_tools,
-  );
+  const dedupKey = createMissingAgentDedupKey(fallbackParts);
+  const attemptedSpecialists = normalizeMissingAgentNameList(record.attemptedSpecialists);
+  const searchedSpecialists = normalizeMissingAgentNameList(record.searchedSpecialists);
+  const requiredTools = normalizeMissingAgentNameList(record.requiredTools);
 
   const redactions = new Set(detectMissingAgentRedactions(
     `${requestedTask}\n${reason}\n${evidence}\n${suggestedRole}`,
@@ -1829,23 +2234,36 @@ function normalizeMissingAgentRequest(record) {
   }
 
   const status = normalizeMissingAgentStatus(record.status);
-  const existingIssue = normalizeExistingMissingAgentIssue(
-    record.existingIssue
-    ?? record.existing_issue
-    ?? record.existingIssueUrl
-    ?? record.existing_issue_url,
-  );
-  const duplicateStatus = typeof record.duplicateStatus === "string"
-    ? record.duplicateStatus
-    : typeof record.duplicate_status === "string"
-      ? record.duplicate_status
-      : existingIssue
-        ? "existing"
-        : "unknown";
+  if (!status) return null;
+  const existingIssue = record.existingIssue == null
+    ? null
+    : normalizeMissingAgentIssue(record.existingIssue);
+  if (record.existingIssue != null && !existingIssue) return null;
+  if (existingIssue
+    && existingIssue.marker !== getMissingAgentRequestMarker({ id: requestId })) return null;
+  const issueDraft = validateMissingAgentIssueDraft(record.issueDraft, {
+    requestedTask,
+    suggestedRole,
+    requiredTools,
+    reason,
+    evidence,
+  });
+  const knownFields = new Set([
+    "id", "event", "requestedTask", "attemptedSpecialists",
+    "searchedSpecialists", "requiredTools", "reason", "suggestedRole",
+    "evidence", "dedupKey", "targetRepository", "privacy", "status",
+    "createdAt", "updatedAt", "reviewedAt", "suppressedAt", "deferredAt",
+    "routedAt", "existingIssue", "issueDraft",
+  ]);
+  const unknownFields = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (knownFields.has(key)) continue;
+    const normalized = normalizeMissingAgentUnknownValue(value);
+    if (normalized !== null && normalized !== undefined) unknownFields[key] = normalized;
+  }
   return {
-    id: typeof record.id === "string" && record.id.trim()
-      ? sanitizeMissingAgentText(record.id, 120)
-      : `nmr-${crypto.randomUUID()}`,
+    ...unknownFields,
+    id: requestId,
     event,
     requestedTask,
     attemptedSpecialists,
@@ -1868,7 +2286,113 @@ function normalizeMissingAgentRequest(record) {
     deferredAt: normalizeMissingAgentTimestamp(record.deferredAt, null),
     routedAt: normalizeMissingAgentTimestamp(record.routedAt, null),
     existingIssue,
-    duplicateStatus,
+    issueDraft,
+  };
+}
+
+function normalizeMissingAgentRequestStore(value) {
+  // VS Code Memento implementations may represent an absent key as either
+  // undefined or null. Neither value is a stored envelope, so initialize both
+  // through the one supported current-v1 shape.
+  const isEmptyInitialization = value === undefined || value === null;
+  const envelope = value && typeof value === "object" && !Array.isArray(value)
+    ? value
+    : null;
+  const actualSchemaVersion = isEmptyInitialization
+    ? MISSING_AGENT_REQUESTS_SCHEMA_VERSION
+    : Object.hasOwn(envelope ?? {}, "schemaVersion")
+      ? envelope.schemaVersion
+      : undefined;
+  const hasCurrentVersion = actualSchemaVersion === MISSING_AGENT_REQUESTS_SCHEMA_VERSION;
+  const isFuture = Number.isInteger(actualSchemaVersion)
+    && actualSchemaVersion > MISSING_AGENT_REQUESTS_SCHEMA_VERSION;
+  const hasCanonicalRecords = Array.isArray(envelope?.records);
+  const hasCanonicalQuarantine = envelope?.quarantine === undefined
+    || Array.isArray(envelope.quarantine);
+  let validation = isEmptyInitialization
+    ? "current"
+    : isFuture
+      ? "future"
+      : hasCurrentVersion && hasCanonicalRecords && hasCanonicalQuarantine
+        ? "current"
+        : "malformed";
+  const sourceRecords = validation === "current"
+    && !isEmptyInitialization
+    ? envelope.records
+    : [];
+  const records = [];
+  const quarantine = Array.isArray(envelope?.quarantine)
+    ? envelope.quarantine.slice(-200)
+    : [];
+  const seen = new Set();
+  sourceRecords.slice(-200).forEach((candidate, index) => {
+    const normalized = normalizeMissingAgentRequest(candidate);
+    if (!normalized) {
+      validation = "malformed";
+      quarantine.push({
+        index,
+        reason: "invalid-record",
+        type: Array.isArray(candidate) ? "array" : typeof candidate,
+        value: normalizeMissingAgentUnknownValue(candidate),
+      });
+      return;
+    }
+    if (seen.has(normalized.dedupKey)) return;
+    seen.add(normalized.dedupKey);
+    records.push(normalized);
+  });
+  const unknownFields = {};
+  for (const [key, entry] of Object.entries(envelope ?? {})) {
+    if (["schemaVersion", "records", "quarantine"].includes(key)) continue;
+    const normalized = normalizeMissingAgentUnknownValue(entry);
+    if (normalized !== null && normalized !== undefined) unknownFields[key] = normalized;
+  }
+  const malformedEnvelope = !isEmptyInitialization && envelope === null;
+  if (malformedEnvelope) {
+    quarantine.push({
+      reason: "malformed-store",
+      type: typeof value,
+      value: normalizeMissingAgentUnknownValue(value),
+    });
+  }
+  const readOnly = validation !== "current";
+  const actualVersionLabel = actualSchemaVersion === undefined
+    ? "missing"
+    : JSON.stringify(actualSchemaVersion);
+  const reason = validation === "future"
+    ? `Future request schema is read-only. Required schema version ${MISSING_AGENT_REQUESTS_SCHEMA_VERSION}; actual schema version ${actualVersionLabel}.`
+    : validation === "malformed"
+      ? `Malformed request store is read-only. Required schema version ${MISSING_AGENT_REQUESTS_SCHEMA_VERSION}; actual schema version ${actualVersionLabel}.`
+      : null;
+  const action = validation === "future"
+    ? "Use an extension version that supports this future schema, or inspect the stored state manually. No data was changed, reset, or migrated."
+    : validation === "malformed"
+      ? "Use Repair requests in the Requests panel to preserve the raw state and replace the live store with an empty current-version envelope. No data was changed, reset, or migrated."
+      : null;
+  return {
+    schemaVersion: hasCurrentVersion || isEmptyInitialization
+      ? MISSING_AGENT_REQUESTS_SCHEMA_VERSION
+      : actualSchemaVersion,
+    actualSchemaVersion,
+    requiredSchemaVersion: MISSING_AGENT_REQUESTS_SCHEMA_VERSION,
+    validation,
+    records: validation === "current" ? records : [],
+    quarantine: quarantine.slice(-200),
+    unknownFields,
+    readOnly,
+    reason,
+    action,
+  };
+}
+
+function serializeMissingAgentRequestStore(value, records) {
+  const store = normalizeMissingAgentRequestStore(value);
+  if (store.readOnly) return null;
+  return {
+    ...store.unknownFields,
+    schemaVersion: MISSING_AGENT_REQUESTS_SCHEMA_VERSION,
+    records: normalizeMissingAgentRequestHistory(records),
+    quarantine: store.quarantine,
   };
 }
 
@@ -1900,7 +2424,9 @@ function deduplicateMissingAgentRequests(history, record) {
 }
 
 function summarizeMissingAgentRequests(value) {
-  const history = normalizeMissingAgentRequestHistory(value);
+  const history = normalizeMissingAgentRequestHistory(
+    Array.isArray(value) ? value : normalizeMissingAgentRequestStore(value).records,
+  );
   const counts = {};
   for (const record of history) {
     counts[record.status] = (counts[record.status] ?? 0) + 1;
@@ -1915,6 +2441,31 @@ function summarizeMissingAgentRequests(value) {
     routed: counts.routed ?? 0,
     duplicate: counts.duplicate ?? 0,
   };
+}
+
+function getMissingAgentRequestActions(status, existingIssue = null) {
+  const normalized = normalizeMissingAgentStatus(status);
+  if (!normalized) return null;
+  const hasSelectedIssue = Boolean(normalizeMissingAgentIssue(existingIssue));
+  const secondary = [];
+  if (normalized === "review" || normalized === "edited") {
+    return { primary: "review", secondary: ["defer", "suppress", "delete"] };
+  }
+  if (["deferred", "suppressed", "dismissed"].includes(normalized)) {
+    return { primary: "restore", secondary: ["delete"] };
+  }
+  if (normalized === "duplicate" && hasSelectedIssue) {
+    return { primary: "refresh", secondary: ["open-existing", "restore", "no-action", "delete"] };
+  }
+  if (normalized === "routed") {
+    return { primary: "check-github", secondary: ["paste-link", "defer", "delete"] };
+  }
+  if (normalized === "reviewed") {
+    return hasSelectedIssue
+      ? { primary: "refresh", secondary: ["open-existing", "restore", "defer", "suppress", "delete"] }
+      : { primary: "file", secondary: ["restore", "defer", "suppress", "delete"] };
+  }
+  return { primary: "restore", secondary };
 }
 
 function normalizeRoutingRecord(record) {
@@ -2277,71 +2828,6 @@ function getJudgeContextByRequestId(contextRecords, requestId) {
 
   const record = contextRecords.find(r => r.requestId === requestId);
   return record ? normalizeJudgeContextRecord(record) : null;
-}
-
-function migrateJudgeVerdictsFromRoutingHistory(routingHistory) {
-  const records = normalizeRoutingHistory(routingHistory);
-  const judgeRecords = [];
-
-  for (const record of records) {
-    if (typeof record.judgeVerdict === "string" && record.judgeVerdict.trim()) {
-      const judgeVerdict = record.judgeVerdict.trim().toLowerCase();
-      const normalizedVerdict = JUDGE_VERDICTS.includes(judgeVerdict) ? judgeVerdict : null;
-
-      if (normalizedVerdict) {
-        // Ensure judgedAgentId is not a judge identity unless that exact worker was actually judged
-        // Migration/routing fallback must only set judgedAgent fields from workerName/agentId
-        // when explicitly distinct from Judge and not "unknown"
-        const judgeIdentityValues = new Set(["PreflightJudge", "QualityJudge", "Aro · Preflight Judge", "Aro · Quality Judge"]);
-        const judgedAgentId = judgeIdentityValues.has(record.agentId) || record.agentId === "unknown" ? undefined : record.agentId;
-        const judgedAgentName = judgeIdentityValues.has(record.workerName) || record.workerName === "unknown" ? undefined : record.workerName;
-
-        // Use requestedModelVerifiedId as resolvedModelId only if it's not Judge, any agent ID, or "unknown"
-        // Otherwise use requestedModelId, or leave undefined
-        // Never place judge in model fields
-        let resolvedModelId = record.requestedModelVerifiedId;
-        if (judgeIdentityValues.has(resolvedModelId) || resolvedModelId === "unknown" || resolvedModelId === record.agentId) {
-          resolvedModelId = record.requestedModelId;
-        }
-        if (judgeIdentityValues.has(resolvedModelId) || resolvedModelId === "unknown" || resolvedModelId === record.agentId) {
-          resolvedModelId = undefined;
-        }
-
-        // Also clean up requestedModelVerifiedId and requestedModelId if they're invalid
-        let requestedModelVerifiedId = record.requestedModelVerifiedId;
-        let requestedModelId = record.requestedModelId;
-        if (judgeIdentityValues.has(requestedModelVerifiedId) || requestedModelVerifiedId === "unknown" || requestedModelVerifiedId === record.agentId) {
-          requestedModelVerifiedId = undefined;
-        }
-        if (judgeIdentityValues.has(requestedModelId) || requestedModelId === "unknown" || requestedModelId === record.agentId) {
-          requestedModelId = undefined;
-        }
-
-        const judgeRecord = normalizeJudgeVerdictRecord({
-          timestamp: record.timestamp,
-          agentId: record.agentId,
-          workerName: record.workerName,
-          domain: record.domain,
-          difficulty: record.difficulty,
-          reviewPhase: "final",
-          verdict: normalizedVerdict,
-          resolvedModelId: resolvedModelId,
-          resolvedModelVendor: undefined,
-          resolvedModelVerified: record.resolvedModelVerified === true,
-          requestedModelId: requestedModelId,
-          requestedModelVerifiedId: requestedModelVerifiedId,
-          judgedAgentId: judgedAgentId,
-          judgedAgentName: judgedAgentName,
-          requestId: record.requestId,
-        });
-        if (judgeRecord) {
-          judgeRecords.push(judgeRecord);
-        }
-      }
-    }
-  }
-
-  return judgeRecords;
 }
 
 function summarizeJudgeVerdicts(verdicts) {
@@ -3024,11 +3510,9 @@ module.exports = {
   USER_FEEDBACK_CATEGORIES,
   FEEDBACK_ATTRIBUTION_STATES,
   MISSING_AGENT_REQUESTS_KEY,
-  MISSING_AGENT_REQUEST_KEY,
+  MISSING_AGENT_REQUESTS_QUARANTINE_KEY,
+  MISSING_AGENT_REQUESTS_SCHEMA_VERSION,
   NO_RIGHT_FIT_TARGET_REPOSITORY,
-  NO_RIGHT_FIT_REPOSITORY,
-  NO_RIGHT_FIT_ISSUE_TYPE,
-  NO_RIGHT_FIT_LABEL,
   MISSING_AGENT_REQUEST_STATES,
   DIFFICULTIES,
   getAgentId,
@@ -3095,15 +3579,45 @@ module.exports = {
   normalizePrivacySafeMissingAgentDedupKey,
   normalizeMissingAgentNameList,
   normalizeMissingAgentStatus,
+  normalizeMissingAgentIssue,
   normalizeMissingAgentRequest,
   normalizeMissingAgentRequestHistory,
+  normalizeMissingAgentRequestStore,
+  serializeMissingAgentRequestStore,
   deduplicateMissingAgentRequests,
   summarizeMissingAgentRequests,
+  getMissingAgentRequestActions,
+  MISSING_AGENT_ISSUE_DRAFT_SCHEMA_VERSION,
+  MISSING_AGENT_ISSUE_DRAFT_FIELDS,
+  MISSING_AGENT_ISSUE_FIELDS,
+  createMissingAgentRequestId,
+  normalizeMissingAgentRequestId,
+  normalizeMissingAgentRequestMarker,
+  getMissingAgentRequestMarker,
+  normalizeCanonicalGitHubIssueUrl,
+  normalizeGitHubCreatorLogin,
+  buildMissingAgentIssueDraftContext,
+  createMissingAgentLocalIssueDraft,
+  buildMissingAgentIssueGenerationPrompt,
+  validateMissingAgentIssueDraft,
+  buildMissingAgentIssueDraftBody,
+  buildMissingAgentGitHubDraftUrl,
+  hasExactMissingAgentMarker,
+  createMissingAgentSelectedIssue,
+  matchGitHubIssueCandidate,
+  createMissingAgentIssueDraftFingerprint,
+  createMissingAgentDuplicateSearchFingerprint,
+  validateMissingAgentIssueCandidate,
+  normalizeMissingAgentDuplicateSearchState,
+  withMissingAgentIssueSyncFailure,
+  refreshMissingAgentIssue,
+  readGitHubJson,
+  searchGitHubIssueCandidatesByMarker,
+  getGitHubIssueByNumber,
   normalizeJudgeVerdictRecord,
   normalizeJudgeVerdictHistory,
   normalizeJudgeContextRecord,
   getJudgeContextByRequestId,
-  migrateJudgeVerdictsFromRoutingHistory,
   summarizeJudgeVerdicts,
   summarizeJudgeMetrics,
   summarizeModelJudgeEvidence,

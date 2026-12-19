@@ -5,6 +5,18 @@ For approval gates and orchestration steps, see
 [Aro Execution Flow](approved-execution-flow.md). Aro's operational
 instructions are maintained in [`agents/Aro.agent.md`](../agents/Aro.agent.md).
 
+## Existing and newly appearing work
+
+Execution plans and final reviews explicitly account for shared worktrees.
+Unexpected staged, unstaged, untracked, or newly appearing edits can be manual
+user changes or parallel-session changes and do not establish agent error.
+Before continuing, workers re-inspect current status and diffs, reassess the
+intended scope, and preserve all unrelated edits. They proceed only for
+non-overlapping, unambiguous intended edits; otherwise they stop, identify the
+affected files, and request only the smallest needed decision. The preflight
+judge requires this in plans, and the quality judge verifies it against actual
+diffs, side effects, and final state.
+
 ## Extension components
 
 The extension contributes the Aro dispatcher, separate Preflight and Quality
@@ -266,14 +278,78 @@ reason, evidence, deduplication key, target repository, and privacy redactions.
 Supported states are review, edited, reviewed, deferred, suppressed, routed,
 existing-issue duplicate, and dismissed/no-action.
 
+Missing-agent recording reads, deduplicates, and writes the workspace store
+inside one extension-scoped transaction queue. The state is reread inside the
+queue, so concurrent requests cannot overwrite one another or both record the
+same deduplication key. After recording, the structured result reports
+`panelOpened` and `focusRequested`; opening or refreshing the panel is not an
+acknowledgement that webview DOM focus completed.
+
+Requests is a local workflow with explicit, click-gated outbound actions.
+Generate preview sends only the strict saved-form allowlist to the selected
+VS Code Chat model and shows a schema-validated local draft. Opening a draft
+uses a browser URL with the same bounded fields; it never creates an issue
+through the API. Marker search sends a read-only query for the exact
+`<!-- aro-request: <opaque request id> -->` comment in the configured repository. It may
+reuse an already-active GitHub login for convenience, with no requested OAuth
+scopes and no persisted token.
+
 Recording a request does not create or comment on an issue. Review, edit,
-suppress, and defer are local actions. An issue-filing route is opened only
-after an explicit review action: if no existing issue URL is known, the UI
-opens a sanitized GitHub issue form in the target repository; if an existing
-issue URL is known, it opens that issue instead of creating a duplicate.
-The issue is still not submitted by the extension.
-The approved payload is meant to be routed to `Aro · GitHub Issues and Projects
-Specialist`, which must target exactly
-`UtopikPrompt/aro-agents-for-copilot` and deduplicate before filing.
+copy, suppress, and defer are local actions. The draft uses only bounded saved
+fields, follows the Agent Request template field order, and carries the visible
+request marker. Search candidates must contain that exact marker line and are
+not linked automatically. A user may instead paste the exact canonical issue
+URL; a direct GET supplies the canonical issue metadata before linkage. The
+selected issue stores repository, number, URL, title, creator, marker, linkage
+state, issue state, link method, last-checked/updated times, sync result, and a
+sanitized error.
+
+Required tools come from the local harness and agent definitions, can be
+searched, and support explicit custom entries. Saved edits invalidate cached
+searches and AI previews; selection revalidates the candidate against the latest
+selected marker and reject stale results clearly. Linked issues refresh only on
+an explicit user GET. Offline, authentication, rate-limit, and not-found
+failures preserve the prior link and cached metadata while recording a concise
+sync result and error. There is no polling, webhook, background refresh, or
+GitHub write mutation.
+
+The request record uses canonical camel-case fields and one `existingIssue`
+object with the complete issue fields listed above; URL-only, number-only,
+snake-case, duplicate-status, and other noncanonical shapes are not synthesized
+or converted. Status values are exactly `review`, `edited`, `reviewed`,
+`deferred`, `suppressed`, `routed`, `duplicate`, and `dismissed`; invalid
+values are rejected. The current canonical store is
+`{ schemaVersion: 2, records: [] }`, with optional quarantine data and retained
+unknown fields. Earlier releases wrote a bare record array to the same canonical
+Memento key, so that array (or any other object missing `schemaVersion`) is now
+malformed rather than migrated. Future stores remain read-only. A malformed
+store is never overwritten during recording: the tool opens Requests in a
+minimal repair state and reports a blocked, actionable result.
+
+Repair runs in the same serialized missing-agent transaction queue. After the
+user chooses **Repair requests** and confirms a modal VS Code dialog, the
+transaction rereads the latest state and compares it with the malformed snapshot
+rendered in the panel. The canonical quarantine key is read first. An absent
+backup is created there, an identical backup is reused, and a different backup
+is preserved there while the raw value is written to an additional
+collision-safe key with a timestamp, counter, and random component. The repair
+then verifies that the live value still matches the snapshot before replacing
+it with an empty schema-v2 envelope. Backup writes precede the live reset, and
+a failed write or stale-state check leaves the live store in place. No records
+are salvaged or interpreted, and no data is discarded. The structured repair
+result identifies `repairStatus`, `backupAction`, and `backupKey`; the failed
+tool request is not replayed. The panel remains open with
+**Repaired. Retry the request.**
+
+Unsaved form changes require an explicit discard confirmation before an action
+can rerender the page.
+
+Requests perform no automatic GitHub action. They never link, create, submit,
+comment on, label, close, poll, webhook-refresh, or launch a browser automatically. Specialist/external
+issue filing is a separately authorized future action. When separately
+authorized, `Aro · GitHub Issues and Projects
+Specialist` may be routed the approved payload and must target exactly
+`UtopikPrompt/aro-agents-for-copilot`, deduplicate, and follow the user's
+separate filing authorization.
 
 ![Routing Health view](images/health.png)

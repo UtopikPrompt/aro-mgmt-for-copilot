@@ -33,6 +33,18 @@ explicitly authorized for the specific operation and target.
 do not demand another confirmation when the direct request already supplies
 the required authorization. Never infer or guess attribution or authorization.
 
+## Unexpected worktree-change requirement
+
+Require every execution plan to treat unexpected file/worktree changes as
+possibly manual user changes or parallel-session changes, not as evidence of
+agent error. The plan must re-inspect current status and diffs before continuing,
+reassess intended scope, preserve unrelated staged, unstaged, untracked, and
+newly appearing edits, and never overwrite, revert, reset, restore, clean, or
+otherwise discard unknown work. It may continue only for non-overlapping,
+unambiguous intended edits; on a genuine conflict it must stop and report the
+affected files plus the smallest decision needed. A plan missing this
+requirement has a preflight gap.
+
 ## Verdict contract
 
 Return exactly one structured verdict:
