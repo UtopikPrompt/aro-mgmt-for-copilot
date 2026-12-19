@@ -3314,6 +3314,226 @@ function getExtensionProviderName(extension, extensionId) {
   return extensionId;
 }
 
+const CATALOG_DISCOVERY_TOP_K = 10;
+
+function normalizeCatalogDiscoveryTopK(topK) {
+  if (!Number.isInteger(topK) || topK < 1) return CATALOG_DISCOVERY_TOP_K;
+  return Math.min(topK, CATALOG_DISCOVERY_TOP_K);
+}
+
+function firstCatalogValue(...values) {
+  for (const value of values) {
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return null;
+}
+
+function catalogCompatibilityValues(value) {
+  if (Array.isArray(value)) return value.filter((item) => typeof item === "string").map((item) => item.trim()).filter(Boolean);
+  if (typeof value === "string" && value.trim()) return [value.trim()];
+  return [];
+}
+
+function catalogCompatibilityStatus(resource, context) {
+  const compatibility = resource.compatibility && typeof resource.compatibility === "object"
+    ? resource.compatibility
+    : {};
+  const tenant = firstCatalogValue(
+    context?.tenantId,
+    context?.tenant,
+    resource.activeTenantId,
+  );
+  const workspace = firstCatalogValue(
+    context?.workspaceId,
+    context?.workspace,
+    resource.activeWorkspaceId,
+  );
+  const environment = firstCatalogValue(
+    context?.environmentId,
+    context?.environment,
+  );
+
+  function dimensionStatus(kind, directKeys, allowedKeys) {
+    for (const key of directKeys) {
+      if (typeof compatibility[key] === "boolean") return compatibility[key];
+    }
+    for (const key of directKeys) {
+      if (typeof resource[key] === "boolean") return resource[key];
+    }
+
+    const allowed = [];
+    for (const key of allowedKeys) {
+      allowed.push(...catalogCompatibilityValues(compatibility[key]));
+      allowed.push(...catalogCompatibilityValues(resource[key]));
+    }
+    if (allowed.length === 0) return null;
+    const selected = kind === "tenant" ? tenant : kind === "workspace" ? workspace : environment;
+    return selected ? allowed.some((value) => value.toLowerCase() === selected.toLowerCase()) : null;
+  }
+
+  const tenantCompatible = dimensionStatus(
+    "tenant",
+    ["tenantCompatible", "tenant"],
+    ["tenantIds", "tenants", "tenantId", "tenant"],
+  );
+  const workspaceCompatible = dimensionStatus(
+    "workspace",
+    ["workspaceCompatible", "workspace"],
+    ["workspaceIds", "workspaces", "workspaceId", "workspace"],
+  );
+  const environmentCompatible = dimensionStatus(
+    "environment",
+    ["environmentCompatible", "environment"],
+    ["environmentIds", "environments", "environmentId", "environment"],
+  );
+
+  let compatible = null;
+  if (typeof compatibility.compatible === "boolean") compatible = compatibility.compatible;
+  else if (typeof compatibility.isCompatible === "boolean") compatible = compatibility.isCompatible;
+  else if (typeof resource.compatible === "boolean") compatible = resource.compatible;
+  else if (typeof resource.isCompatible === "boolean") compatible = resource.isCompatible;
+
+  if (compatible === null) {
+    const dimensions = [tenantCompatible, workspaceCompatible, environmentCompatible];
+    if (dimensions.includes(false)) compatible = false;
+    else if (dimensions.every((value) => value === true)) compatible = true;
+  } else if ([tenantCompatible, workspaceCompatible, environmentCompatible].includes(false)) {
+    compatible = false;
+  }
+
+  return {
+    compatible,
+    tenantCompatible,
+    workspaceCompatible,
+    environmentCompatible,
+    tenant,
+    workspace,
+    environment,
+  };
+}
+
+function catalogEvidenceText(resource) {
+  const evidence = [
+    resource.evidence,
+    resource.evidenceText,
+    resource.evidenceSummary,
+  ].filter((value) => typeof value === "string");
+  if (Array.isArray(resource.evidenceItems)) {
+    evidence.push(...resource.evidenceItems.filter((value) => typeof value === "string"));
+  }
+  if (resource.evidence && typeof resource.evidence === "object") {
+    evidence.push(...Object.values(resource.evidence).filter((value) => typeof value === "string"));
+  }
+  return evidence.join(" ").toLowerCase();
+}
+
+function boundedCatalogDiscovery(resources, query = "", topK = CATALOG_DISCOVERY_TOP_K, discoveryContext = {}) {
+  if (!Array.isArray(resources)) return [];
+  if (typeof topK === "object" && topK !== null) {
+    discoveryContext = topK;
+    topK = CATALOG_DISCOVERY_TOP_K;
+  }
+  if (query && typeof query === "object") {
+    discoveryContext = query;
+    query = typeof query.query === "string" ? query.query : "";
+  }
+  if (discoveryContext && typeof discoveryContext !== "object") discoveryContext = {};
+  const limit = normalizeCatalogDiscoveryTopK(topK);
+  const normalizedQuery = typeof query === "string"
+    ? query.trim().toLowerCase()
+    : "";
+  const ranked = resources
+    .filter((resource) => resource && typeof resource === "object")
+    .map((resource, index) => {
+      const capabilities = Array.isArray(resource.capabilities)
+        ? resource.capabilities.filter((value) => typeof value === "string")
+        : [];
+      const tags = Array.isArray(resource.tags)
+        ? resource.tags.filter((value) => typeof value === "string")
+        : [];
+      const searchable = [
+        resource.id,
+        resource.name,
+        resource.description,
+        ...capabilities,
+        ...tags,
+      ].filter((value) => typeof value === "string").join(" ").toLowerCase();
+      const capabilityText = capabilities.join(" ").toLowerCase();
+      const evidenceText = catalogEvidenceText(resource);
+      const nameText = typeof resource.name === "string"
+        ? resource.name.toLowerCase()
+        : typeof resource.id === "string"
+          ? resource.id.toLowerCase()
+          : "";
+      const terms = normalizedQuery.split(/\s+/).filter(Boolean);
+      const capabilityScore = terms.reduce((total, term) => total + (capabilityText.includes(term) ? 1 : 0), 0);
+      const evidenceScore = terms.reduce((total, term) => total + (evidenceText.includes(term) ? 1 : 0), 0);
+      const nameScore = terms.reduce((total, term) => total + (nameText.includes(term) ? 1 : 0), 0);
+      const queryScore = terms.reduce((total, term) => total + (searchable.includes(term) ? 1 : 0), 0);
+      const compatibility = catalogCompatibilityStatus(resource, discoveryContext);
+      const compatibilityRank = compatibility.compatible === true ? 1 : compatibility.compatible === false ? -1 : 0;
+      return {
+        resource,
+        index,
+        compatibility,
+        relevance: [capabilityScore, evidenceScore, nameScore, queryScore],
+        compatibilityRank,
+      };
+    })
+    .filter(({ relevance }) => !normalizedQuery || relevance[3] > 0)
+    .sort((left, right) => {
+      const compatibilityDimensions = [
+        "tenantCompatible",
+        "workspaceCompatible",
+        "environmentCompatible",
+      ];
+      for (const dimension of compatibilityDimensions) {
+        const leftValue = left.compatibility[dimension];
+        const rightValue = right.compatibility[dimension];
+        const leftRank = leftValue === true ? 1 : leftValue === false ? -1 : 0;
+        const rightRank = rightValue === true ? 1 : rightValue === false ? -1 : 0;
+        if (rightRank !== leftRank) return rightRank - leftRank;
+      }
+      if (right.compatibilityRank !== left.compatibilityRank) {
+        return right.compatibilityRank - left.compatibilityRank;
+      }
+      for (let position = 0; position < 4; position += 1) {
+        if (right.relevance[position] !== left.relevance[position]) {
+          return right.relevance[position] - left.relevance[position];
+        }
+      }
+      return left.index - right.index;
+    })
+    .slice(0, limit)
+    .map(({ resource, compatibility }) => ({
+      id: resource.id,
+      name: resource.name ?? resource.id,
+      description: resource.description ?? "",
+      version: resource.version ?? null,
+      capabilities: Array.isArray(resource.capabilities) ? [...resource.capabilities] : [],
+      tags: Array.isArray(resource.tags) ? [...resource.tags] : [],
+      definitionUri: resource.definitionUri ?? null,
+      compatibility: { ...compatibility },
+    }));
+  return ranked;
+}
+
+function loadSelectedCatalogResource(resources, selection) {
+  if (!Array.isArray(resources) || !selection || typeof selection !== "object") return null;
+  const id = typeof selection.id === "string" ? selection.id : "";
+  const uri = typeof selection.definitionUri === "string" ? selection.definitionUri : "";
+  const selected = resources.find((resource) =>
+    resource?.id === id
+    && (!uri || resource.definitionUri === uri)
+  );
+  if (!selected) return null;
+  return {
+    ...selected,
+    capabilities: Array.isArray(selected.capabilities) ? [...selected.capabilities] : [],
+    tags: Array.isArray(selected.tags) ? [...selected.tags] : [],
+  };
+}
+
 function discoverCopilotPluginAgents(agentsById, disabledAgentIds, copilotHome) {
   const disabled = new Set(disabledAgentIds);
   const installedPluginsDirectory = path.join(copilotHome, "installed-plugins");
@@ -3532,6 +3752,10 @@ module.exports = {
   NO_RIGHT_FIT_TARGET_REPOSITORY,
   MISSING_AGENT_REQUEST_STATES,
   DIFFICULTIES,
+  CATALOG_DISCOVERY_TOP_K,
+  normalizeCatalogDiscoveryTopK,
+  boundedCatalogDiscovery,
+  loadSelectedCatalogResource,
   getAgentId,
   migrateAgentIds,
   migrateAgentCatalog,

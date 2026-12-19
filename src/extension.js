@@ -236,13 +236,9 @@ async function activate(context, {
   modelPolicyInventoryTimeoutMs = MODEL_POLICY_INVENTORY_TIMEOUT_MS,
 } = {}) {
   const output = vscode.window.createOutputChannel("Aro Management");
-  try {
-    await ensureMarketplaceRegistered(vscode);
-  } catch (error) {
-    const message = `Could not register the Aro marketplace: ${error.message}`;
-    output.appendLine?.(`[Aro Management] ${message}`);
-    void vscode.window.showErrorMessage?.(message);
-  }
+  // Marketplace registration is an explicit configuration mutation. Do not
+  // perform it during extension activation: VS Code plugin/marketplace refresh
+  // can race active chat sessions and clear custom-agent selection.
   void showMarketplaceNotification(vscode, context);
   async function selectModelsForDisplay() {
     return vscode.lm.selectChatModels();

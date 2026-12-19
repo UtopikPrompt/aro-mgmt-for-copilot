@@ -199,6 +199,9 @@ const {
   AGENT_CATALOG_KEY,
   getAgentDisplayName,
   getAgents,
+  CATALOG_DISCOVERY_TOP_K,
+  boundedCatalogDiscovery,
+  loadSelectedCatalogResource,
   getDisabledContextKey,
   AGENT_CATALOG_SHOW_ARO_KEY,
   getAgentDomain,
@@ -1879,7 +1882,7 @@ test("Aro plugin installs target the Aro marketplace without extra prompts", asy
   }
 });
 
-test("activation registers and preserves entries; Browse Marketplace opens without duplicate updates", async () => {
+test("startup does not mutate marketplace entries; Browse Marketplace registers explicitly", async () => {
   const operations = [];
   const existing = [
     "other/marketplace",
@@ -1898,7 +1901,7 @@ test("activation registers and preserves entries; Browse Marketplace opens witho
   });
 
   try {
-    assert.deepEqual(operations, ["registered"]);
+    assert.deepEqual(operations, []);
     await harness.commands.get("aro-mgmt.openMarketplace")();
     assert.deepEqual(operations, [
       "registered",
@@ -1922,8 +1925,7 @@ test("activation registers and preserves entries; Browse Marketplace opens witho
   }
 });
 
-test("activation registers the Aro marketplace and activation continues after errors", async () => {
-  const errorsBeforeActivationComplete = [];
+test("startup does not register the marketplace or report marketplace errors", async () => {
   const harness = await openModelSettingsHarness({
     openSettings: false,
     isolateAgentDiscovery: true,
@@ -1937,15 +1939,9 @@ test("activation registers the Aro marketplace and activation continues after er
   });
 
   try {
-    errorsBeforeActivationComplete.push(...harness.errors);
-    assert.deepEqual(errorsBeforeActivationComplete, [
-      "Could not register the Aro marketplace: settings are locked",
-    ]);
+    assert.deepEqual(harness.errors, []);
+    assert.deepEqual(harness.configurationUpdates, []);
     assert.ok(harness.commands.has("aro-mgmt.openMarketplace"));
-    assert.match(
-      harness.timingLogs.join("\n"),
-      /Could not register the Aro marketplace: settings are locked/,
-    );
   } finally {
     await harness.dispose();
   }
@@ -1994,7 +1990,6 @@ test("Browse Marketplace reports registration errors without opening", async () 
     await harness.commands.get("aro-mgmt.openMarketplace")();
     assert.deepEqual(executedCommands, []);
     assert.deepEqual(harness.errors, [
-      "Could not register the Aro marketplace: settings are locked",
       "Could not register the Aro marketplace: settings are locked",
     ]);
   } finally {
@@ -8204,6 +8199,90 @@ test("getAgents discovers Copilot Native plugin agents", () => {
   } finally {
     fs.rmSync(copilotHome, { recursive: true, force: true });
   }
+});
+
+test("bounded discovery keeps 3000-resource catalogs out of model context", () => {
+  const agents = Array.from({ length: 3000 }, (_, index) => ({
+    id: `Agent-${index}`,
+    name: `Agent ${index}`,
+    description: index === 2999 ? "security identity authorization specialist" : "worker",
+    version: "1.0.0",
+    capabilities: ["routing"],
+    tags: ["specialist"],
+    definitionUri: `catalog://agent/Agent-${index}`,
+    compatibility: index === 2998
+      ? { compatible: false, tenantCompatible: false, environmentCompatible: false }
+      : { compatible: true, tenantCompatible: true, environmentCompatible: true },
+  }));
+  const skills = Array.from({ length: 3000 }, (_, index) => ({
+    id: `skill-${index}`,
+    name: `Skill ${index}`,
+    description: index === 2999 ? "security isolation evidence skill" : "workflow",
+    version: "1.0.0",
+    capabilities: ["validation"],
+    tags: ["skill"],
+    definitionUri: `catalog://skill/skill-${index}`,
+  }));
+
+  assert.equal(CATALOG_DISCOVERY_TOP_K, 10);
+  const agentResults = boundedCatalogDiscovery(agents, "security authorization", 100);
+  const skillResults = boundedCatalogDiscovery(skills, "security isolation", 100);
+  assert.equal(agentResults.length, 1);
+  assert.equal(skillResults.length, 1);
+  assert.ok(Object.keys(agentResults[0]).every((key) =>
+    ["id", "name", "description", "version", "capabilities", "tags", "definitionUri", "compatibility"].includes(key)
+  ));
+  assert.equal(agentResults[0].id, "Agent-2999");
+  assert.equal(agentResults[0].compatibility.compatible, true);
+  const loaded = loadSelectedCatalogResource(agents, agentResults[0]);
+  assert.equal(loaded.definitionUri, "catalog://agent/Agent-2999");
+  assert.equal(loadSelectedCatalogResource(agents, { id: "missing", definitionUri: "catalog://missing" }), null);
+});
+
+test("bounded discovery ranks compatible resources before relevance and reports compatibility", () => {
+  const resources = [
+    {
+      id: "incompatible-security",
+      name: "Security Specialist",
+      description: "security evidence",
+      capabilities: ["security"],
+      evidence: "security authorization",
+      compatibility: {
+        compatible: false,
+        tenantIds: ["tenant-b"],
+        workspaceIds: ["workspace-b"],
+        environmentIds: ["production"],
+      },
+      definitionUri: "catalog://agent/incompatible",
+    },
+    {
+      id: "compatible-security",
+      name: "General Worker",
+      description: "worker",
+      capabilities: ["routing"],
+      compatibility: {
+        compatible: true,
+        tenantIds: ["tenant-a"],
+        workspaceIds: ["workspace-a"],
+        environmentIds: ["development"],
+      },
+      definitionUri: "catalog://agent/compatible",
+    },
+  ];
+
+  const results = boundedCatalogDiscovery(resources, "security", 10, {
+    tenantId: "tenant-a",
+    workspaceId: "workspace-a",
+    environmentId: "development",
+  });
+
+  assert.equal(results[0].id, "compatible-security");
+  assert.equal(results[0].compatibility.compatible, true);
+  assert.equal(results[0].compatibility.tenantCompatible, true);
+  assert.equal(results[0].compatibility.workspaceCompatible, true);
+  assert.equal(results[0].compatibility.environmentCompatible, true);
+  assert.equal(results[1].id, "incompatible-security");
+  assert.equal(results[1].compatibility.compatible, false);
 });
 
 test("discoverCopilotPluginAgents handles _direct marketplace", () => {
