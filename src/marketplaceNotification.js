@@ -17,9 +17,14 @@ const CANONICAL_ARO_AGENT_IDS = new Set([
 // Try to import checkMarketplaceRegistered for test compatibility
 let checkMarketplaceRegistered;
 let getAgentsMock;
+let marketplaceRegisteredKey = "aro-mgmt.marketplaceRegistered";
 try {
   checkMarketplaceRegistered = require("./marketplaceDetection").checkMarketplaceRegistered;
-  getAgentsMock = require("./agentManager").getAgents;
+  const agentManager = require("./agentManager");
+  getAgentsMock = agentManager.getAgents;
+  if (typeof agentManager.MARKETPLACE_REGISTERED_KEY === "string") {
+    marketplaceRegisteredKey = agentManager.MARKETPLACE_REGISTERED_KEY;
+  }
 } catch {
   checkMarketplaceRegistered = null;
   getAgentsMock = null;
@@ -54,16 +59,19 @@ function hasAroAgentsPresentSync(agents) {
  * @param {vscode.ExtensionContext} context - Extension context
  */
 async function showMarketplaceNotification(vscode, context) {
-  const MARKETPLACE_REGISTERED_KEY = "marketplaceRegistered";
   const MARKETPLACE_DISMISSED_KEY = "marketplaceNotificationDismissed";
 
   try {
     // Check if marketplace is already registered
     let marketplaceRegistered;
     if (checkMarketplaceRegistered) {
-      marketplaceRegistered = await checkMarketplaceRegistered();
+      marketplaceRegistered = await checkMarketplaceRegistered(
+        vscode,
+        context,
+        marketplaceRegisteredKey,
+      );
     } else {
-      marketplaceRegistered = await context.globalState.get(MARKETPLACE_REGISTERED_KEY);
+      marketplaceRegistered = await context.globalState.get(marketplaceRegisteredKey);
     }
     if (marketplaceRegistered) {
       return;

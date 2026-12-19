@@ -11,7 +11,12 @@ routing, research model capabilities, and review routing outcomes.
 
 ## How Aro works
 
-Aro coordinates specialist agents to execute tasks efficiently. It selects the right routing and model policy for each request, breaks work into bounded tasks, and reconciles results. For high-stakes or complex tasks, Aro invokes **AroJudge** for independent review to ensure accuracy and rigor.
+Aro coordinates specialist agents to execute tasks efficiently. It selects the right routing and model policy for each request, breaks work into bounded tasks, and reconciles results. For high-stakes or complex tasks, Aro invokes the phase-specific **Aro · Preflight Judge** before execution and **Aro · Quality Judge** after execution.
+
+Execution never treats an unexpected file/worktree change as proof of agent
+error. Aro requires workers to re-inspect status and diffs, reassess scope, and
+preserve unrelated or newly appearing work; a genuine overlap stops with a
+focused request for the smallest needed decision.
 
 ## What you can do
 
@@ -19,6 +24,7 @@ Aro coordinates specialist agents to execute tasks efficiently. It selects the r
 - **Model routing** — Organize model candidates for different kinds of work.
 - **Model capabilities** — Declare model strengths or research all providers or one selected provider with the Model Capability Researcher.
 - **Routing Insights** — Review routing outcomes and optional user feedback under Operations.
+- **Requests** — Review privacy-safe `NO_RIGHT_FIT` and missing-agent requests. GitHub actions are click-gated, and nothing is created, submitted, or commented on automatically. See [Missing-agent requests](docs/technical-overview.md#missing-agent-requests).
 - **Built-in diagnostics** — Check extension setup and quickly share diagnostic information.
 - **Marketplace** — Install Aro plugins directly from the Agents view. The "Install Aro plugins" action installs both Aro agents and Aro skills sequentially from the repository `UtopikPrompt/aro-marketplace`. For backward compatibility, the legacy alias `UtopikPrompt/aro-marketplace` is also supported.
 
@@ -36,3 +42,4 @@ use the selected Chat model and existing matrix settings are retained.
 
 - [Technical overview](docs/technical-overview.md) — routing, model policy, capability research, and runtime boundaries.
 - [Aro execution flow](docs/approved-execution-flow.md) — request classes, approval gates, and review process.
+- [Aro Evolution roadmap](docs/self-improvement-roadmap.md) — complete implementation plan for governed agent evolution, memory, MCP, knowledge sharing, fine-tuning, and rollback.

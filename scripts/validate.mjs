@@ -21,6 +21,8 @@ const requiredCommands = [
   "aro-mgmt.openAgentCatalog",
   "aro-mgmt.openRoutingHealth",
   "aro-mgmt.openRoutingInsights",
+  "aro-mgmt.openRequests",
+  "aro-mgmt.openMissingAgentRequests",
   "aro-mgmt.openModelLearning",
 ];
 const requiredTools = [
@@ -29,12 +31,14 @@ const requiredTools = [
   "aroUpdateAgentCatalog",
   "aroRecordRoutingOutcome",
   "aroRecordUserFeedback",
+  "aroRecordMissingAgentRequest",
   "aroGetModelCapabilityResearchContext",
   "aroApplyModelCapabilityResearch",
 ];
 const requiredAgents = [
   { path: "./agents/Aro.agent.md", when: undefined },
-  { path: "./agents/AroJudge.agent.md", when: "!aroMgmt.agentDisabled.AroJudge" },
+  { path: "./agents/PreflightJudge.agent.md", when: "!aroMgmt.agentDisabled.PreflightJudge" },
+  { path: "./agents/QualityJudge.agent.md", when: "!aroMgmt.agentDisabled.QualityJudge" },
   {
     path: "./agents/ModelCapabilityResearcher.agent.md",
     when: "!aroMgmt.agentDisabled.ModelCapabilityResearcher",
@@ -45,6 +49,25 @@ const agents = manifest.contributes?.chatAgents ?? [];
 const agentCatalogTool = tools.find((entry) => entry.name === "aroGetAgentCatalog");
 const modelPolicyTool = tools.find((entry) => entry.name === "aroGetModelPolicy");
 const aroAgent = fs.readFileSync("./agents/Aro.agent.md", "utf8");
+const preflightJudgeAgent = fs.readFileSync("./agents/PreflightJudge.agent.md", "utf8");
+const qualityJudgeAgent = fs.readFileSync("./agents/QualityJudge.agent.md", "utf8");
+if (
+  !/^name:\s*"Aro · Preflight Judge"/m.test(preflightJudgeAgent)
+  || !/^name:\s*"Aro · Quality Judge"/m.test(qualityJudgeAgent)
+  || !preflightJudgeAgent.includes("ONLY PREFLIGHT")
+  || !qualityJudgeAgent.includes("ONLY FINAL")
+  || /aroBeginJudgeContext/.test(preflightJudgeAgent)
+  || /aroRecordJudgeVerdict/.test(preflightJudgeAgent)
+  || /aroBeginJudgeContext/.test(qualityJudgeAgent)
+  || /aroRecordJudgeVerdict/.test(qualityJudgeAgent)
+  || !aroAgent.includes("aroBeginJudgeContext")
+  || !aroAgent.includes("aroRecordJudgeVerdict")
+  || /tools:\s*\[[^\]]*(?:edit|execute|delegate)/i.test(preflightJudgeAgent)
+  || /tools:\s*\[[^\]]*(?:edit|execute|delegate)/i.test(qualityJudgeAgent)
+) {
+  console.error("Judge agents must split PREFLIGHT/FINAL phases.");
+  process.exit(1);
+}
 const catalogDomainEnum = tools.find((entry) => entry.name === "aroUpdateAgentCatalog")
   ?.inputSchema?.properties?.entries?.items?.properties?.modelPolicyDomain?.enum;
 const policyDomainEnum = modelPolicyTool?.inputSchema?.properties?.domain?.enum;
@@ -65,10 +88,11 @@ if (
 }
 const catalogIdsSchema = agentCatalogTool?.inputSchema?.properties?.ids;
 const catalogNameSchema = agentCatalogTool?.inputSchema?.properties?.name;
-const catalogSelectorExclusion = agentCatalogTool?.inputSchema?.not?.required;
+const catalogFlexibleSelectorSchema = agentCatalogTool?.inputSchema?.properties?.selector;
+const catalogSelectorExclusion = agentCatalogTool?.inputSchema?.not?.anyOf;
 if (
   agentCatalogTool?.inputSchema?.additionalProperties !== false
-  || Object.keys(agentCatalogTool?.inputSchema?.properties ?? {}).length !== 2
+  || Object.keys(agentCatalogTool?.inputSchema?.properties ?? {}).length !== 3
   || !catalogIdsSchema
   || catalogIdsSchema.type !== "array"
   || catalogIdsSchema.maxItems !== 100
@@ -81,25 +105,31 @@ if (
   || catalogNameSchema.minLength !== 1
   || catalogNameSchema.maxLength !== 300
   || (agentCatalogTool.inputSchema.required ?? []).includes("name")
-  || JSON.stringify(catalogSelectorExclusion) !== JSON.stringify(["ids", "name"])
-  || !agentCatalogTool.modelDescription?.includes("Omit both selectors for the legacy full result")
+  || !catalogFlexibleSelectorSchema
+  || catalogFlexibleSelectorSchema.type !== "string"
+  || catalogFlexibleSelectorSchema.minLength !== 1
+  || catalogFlexibleSelectorSchema.maxLength !== 300
+  || (agentCatalogTool.inputSchema.required ?? []).includes("selector")
+  || catalogSelectorExclusion?.length !== 3
+  || !agentCatalogTool.modelDescription?.includes("Omit all selectors for the legacy full result")
   || !agentCatalogTool.modelDescription?.includes(
-    "provide ids to get only matching {id, modelPolicyDomain, tools} entries, in discovered-agent order",
+    "ids selector returns matching {id, modelPolicyDomain, tools} entries in discovered-agent order",
   )
-  || !agentCatalogTool.modelDescription?.includes("exact, case-sensitive name match")
+  || !agentCatalogTool.modelDescription?.includes("exact, case-sensitive display-name match")
+  || !agentCatalogTool.modelDescription?.includes(
+    "flexible exact lookup by runtime/file ID first, then exact frontmatter display name",
+  )
   || !agentCatalogTool.modelDescription?.includes("Duplicate exact names are explicitly marked ambiguous")
-  || !agentCatalogTool.modelDescription?.includes("Do not provide both ids and name")
+  || !agentCatalogTool.modelDescription?.includes("Provide at most one selector")
   || !agentCatalogTool.modelDescription?.includes(
     "Declared tools and catalog membership do not prove current Copilot runtime exposure",
   )
-  || !agentCatalogTool.modelDescription?.includes(
-    "Unknown IDs or names never trigger a full result",
-  )
+  || !agentCatalogTool.modelDescription?.includes("Unknown selectors never trigger a full result")
   || !agentCatalogTool.modelDescription?.includes(
     "an empty array means explicitly tool-free, while null means its declaration is unavailable",
   )
 ) {
-  console.error("aroGetAgentCatalog must preserve its optional full/IDs contracts and bound exact-name filtering.");
+  console.error("aroGetAgentCatalog must preserve legacy selectors and bound flexible exact lookup.");
   process.exit(1);
 }
 const feedbackTool = tools.find((entry) => entry.name === "aroRecordUserFeedback");
@@ -166,6 +196,8 @@ for (const command of requiredCommands) {
 for (const activationEvent of [
   "onCommand:aro-mgmt.openRoutingHealth",
   "onCommand:aro-mgmt.openRoutingInsights",
+  "onCommand:aro-mgmt.openRequests",
+  "onLanguageModelTool:aroRecordMissingAgentRequest",
   "onCommand:aro-mgmt.researchModelCapabilities",
   "onCommand:aro-mgmt.openModelCapabilityResearcherSettings",
   "onLanguageModelTool:aroRecordUserFeedback",
@@ -204,7 +236,8 @@ for (const path of [
   "src/diagnostics.js",
   "src/agentManager.js",
   "agents/Aro.agent.md",
-  "agents/AroJudge.agent.md",
+  "agents/PreflightJudge.agent.md",
+  "agents/QualityJudge.agent.md",
   "agents/ModelCapabilityResearcher.agent.md",
   "resources/aro-wireframe.svg",
 ]) {

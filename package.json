@@ -30,6 +30,7 @@
     "onLanguageModelTool:aroUpdateAgentCatalog",
     "onLanguageModelTool:aroRecordRoutingOutcome",
     "onLanguageModelTool:aroRecordUserFeedback",
+    "onLanguageModelTool:aroRecordMissingAgentRequest",
     "onLanguageModelTool:aroBeginJudgeContext",
     "onLanguageModelTool:aroRecordJudgeVerdict",
     "onCommand:aro-mgmt.openDiagnostics",
@@ -41,8 +42,11 @@
     "onCommand:aro-mgmt.openModelCapabilityResearcherSettings",
     "onCommand:aro-mgmt.openAgentCatalog",
     "onCommand:aro-mgmt.openAgentInventory",
+    "onCommand:aro-mgmt.openMarketplace",
     "onCommand:aro-mgmt.openRoutingHealth",
     "onCommand:aro-mgmt.openRoutingInsights",
+    "onCommand:aro-mgmt.openRequests",
+    "onCommand:aro-mgmt.openMissingAgentRequests",
     "onCommand:aro-mgmt.openJudgeMetrics",
     "onCommand:aro-mgmt.openModelLearning"
   ],
@@ -63,8 +67,12 @@
         "path": "./agents/Aro.agent.md"
       },
       {
-        "path": "./agents/AroJudge.agent.md",
-        "when": "!aroMgmt.agentDisabled.AroJudge"
+        "path": "./agents/PreflightJudge.agent.md",
+        "when": "!aroMgmt.agentDisabled.PreflightJudge"
+      },
+      {
+        "path": "./agents/QualityJudge.agent.md",
+        "when": "!aroMgmt.agentDisabled.QualityJudge"
       },
       {
         "path": "./agents/ModelCapabilityResearcher.agent.md",
@@ -98,6 +106,11 @@
         "command": "aro-mgmt.installAroSkills",
         "title": "Aro Management: Install Aro Skills Plugin",
         "icon": "$(extensions)"
+      },
+      {
+        "command": "aro-mgmt.openMarketplace",
+        "title": "Aro Management: Browse Marketplace",
+        "icon": "$(globe)"
       },
       {
         "command": "aro-mgmt.openModelSettings",
@@ -148,6 +161,16 @@
         "command": "aro-mgmt.openRoutingInsights",
         "title": "Aro Management: Open Routing Insights",
         "icon": "$(graph)"
+      },
+      {
+        "command": "aro-mgmt.openRequests",
+        "title": "Aro Management: Open Requests",
+        "icon": "$(issue-opened)"
+      },
+      {
+        "command": "aro-mgmt.openMissingAgentRequests",
+        "title": "Aro Management: Open Missing-Agent Requests",
+        "icon": "$(issue-opened)"
       },
       {
         "command": "aro-mgmt.openJudgeMetrics",
@@ -295,6 +318,113 @@
         }
       },
       {
+        "name": "aroRecordMissingAgentRequest",
+        "displayName": "Record NO_RIGHT_FIT request for review",
+        "toolReferenceName": "aroRecordMissingAgentRequest",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Store a privacy-safe NO_RIGHT_FIT missing-agent request for user review.",
+        "modelDescription": "Record a bounded NO_RIGHT_FIT missing-agent request in the workspace after a post-work fallback. Store only sanitized requested_task, attempted/searched specialists, required_tools, reason, suggested_role, evidence, dedup_key, privacy redactions, and target_repository. privacy.redactions must contain only SECRET, PERSON, PATH, CONTENT, or the corresponding bracketed marker values. Never infer the target repository or silently approve filing; do not create or comment on a GitHub issue. The only valid target_repository is UtopikPrompt/aro-agents-for-copilot. Deduplicate by dedup_key and show a review, edit, defer, suppress, or explicit issue-draft routing state. Read outcome, duplicate, panelOpened, focusRequested, and message from the result; say the panel opened and refreshed and focus was requested, never that focus was acknowledged. Explicitly report duplicates or actionable validation errors.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "event": {
+              "type": "string",
+              "enum": [
+                "NO_RIGHT_FIT"
+              ]
+            },
+            "requested_task": {
+              "type": "string",
+              "maxLength": 500
+            },
+            "attempted_specialists": {
+              "type": "array",
+              "maxItems": 30,
+              "items": {
+                "type": "string",
+                "maxLength": 100
+              }
+            },
+            "searched_specialists": {
+              "type": "array",
+              "maxItems": 30,
+              "items": {
+                "type": "string",
+                "maxLength": 100
+              }
+            },
+            "required_tools": {
+              "type": "array",
+              "maxItems": 100,
+              "items": {
+                "type": "string",
+                "maxLength": 100
+              }
+            },
+            "reason": {
+              "type": "string",
+              "maxLength": 1000
+            },
+            "suggested_role": {
+              "type": "string",
+              "maxLength": 300
+            },
+            "evidence": {
+              "type": "string",
+              "maxLength": 1500
+            },
+            "dedup_key": {
+              "type": "string",
+              "maxLength": 300
+            },
+            "target_repository": {
+              "type": "string",
+              "const": "UtopikPrompt/aro-agents-for-copilot"
+            },
+            "privacy": {
+              "type": "object",
+              "properties": {
+                "redactions": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "SECRET",
+                      "PERSON",
+                      "PATH",
+                      "CONTENT",
+                      "[REDACTED:SECRET]",
+                      "[REDACTED:PERSON]",
+                      "[REDACTED:PATH]",
+                      "[REDACTED:CONTENT]"
+                    ]
+                  }
+                },
+                "raw_sensitive_values_included": {
+                  "type": "boolean",
+                  "enum": [
+                    false
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "event",
+            "requested_task",
+            "attempted_specialists",
+            "searched_specialists",
+            "reason",
+            "suggested_role",
+            "evidence",
+            "dedup_key",
+            "target_repository"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
         "name": "aroBeginJudgeContext",
         "displayName": "Begin Aro Judge context",
         "toolReferenceName": "aroBeginJudgeContext",
@@ -368,7 +498,7 @@
         "toolReferenceName": "aroRecordJudgeVerdict",
         "canBeReferencedInPrompt": true,
         "userDescription": "Record a bounded Aro Judge verdict for workspace-level metrics.",
-        "modelDescription": "Store a bounded judge verdict with metadata for workspace-level Judge Metrics panel. Do not store prompt, response, source code, or secrets. Only the specified bounded fields are recorded.",
+        "modelDescription": "Aro-only write tool for bounded judge verdict metadata used by the workspace-level Judge Metrics panel. Repeated requestId plus reviewPhase submissions are idempotent. Do not store prompt, response, source code, or secrets. Only the specified bounded fields are recorded.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -529,7 +659,7 @@
         "toolReferenceName": "aroGetAgentCatalog",
         "canBeReferencedInPrompt": true,
         "userDescription": "Read display groups and canonical model-policy domains for discovered agents.",
-        "modelDescription": "Read the management catalog of extension, workspace, and user agents. Results include each agent's declared tools: an empty array means explicitly tool-free, while null means its declaration is unavailable. Omit both selectors for the legacy full result; provide ids to get only matching {id, modelPolicyDomain, tools} entries, in discovered-agent order, or provide name for compact metadata from an exact, case-sensitive name match. Unknown IDs or names never trigger a full result. Duplicate exact names are explicitly marked ambiguous. Do not provide both ids and name. Use modelPolicyDomain for routing policy; domain is only a human-readable display group. Declared tools and catalog membership do not prove current Copilot runtime exposure.",
+        "modelDescription": "Read the management catalog of extension, workspace, and user agents. Results include each agent's declared tools: an empty array means explicitly tool-free, while null means its declaration is unavailable. Omit all selectors for the legacy full result. The legacy ids selector returns matching {id, modelPolicyDomain, tools} entries in discovered-agent order, and the legacy name selector performs an exact, case-sensitive display-name match. Use selector for flexible exact lookup by runtime/file ID first, then exact frontmatter display name. Unknown selectors never trigger a full result. Duplicate exact names are explicitly marked ambiguous. Provide at most one selector. Use modelPolicyDomain for routing policy; domain is only a human-readable display group. Declared tools and catalog membership do not prove current Copilot runtime exposure.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -546,12 +676,33 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 300
+            },
+            "selector": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 300
             }
           },
           "not": {
-            "required": [
-              "ids",
-              "name"
+            "anyOf": [
+              {
+                "required": [
+                  "ids",
+                  "name"
+                ]
+              },
+              {
+                "required": [
+                  "ids",
+                  "selector"
+                ]
+              },
+              {
+                "required": [
+                  "name",
+                  "selector"
+                ]
+              }
             ]
           },
           "additionalProperties": false
@@ -621,7 +772,7 @@
         "toolReferenceName": "aroGetModelPolicy",
         "canBeReferencedInPrompt": true,
         "userDescription": "Read the highest-ranked eligible model for a canonical task domain and difficulty, or an explicit disabled result.",
-        "modelDescription": "Read the highest-ranked eligible Routing Matrix candidate for a canonical task domain and difficulty. The lookup is required even when the matrix is disabled. A disabled result has disabled=true and no candidates; dispatch the selected worker without a model parameter using the selected Chat model. Policy read or validation errors still block dispatch. Supply the task's canonical domain; policy resolution does not use agent names or catalog aliases. Workspace candidate lists replace Global lists for the same cell; an unset Workspace cell inherits Global, while an explicitly empty cell offers no candidates. Only candidates in that pool that are enabled, declared capable for the task, available, and supported by the current agent-routing restriction are eligible. Runtime availability is rechecked on every enabled lookup and may differ from the Routing Matrix's last inventory snapshot. If no candidate is eligible, inspect reason and candidateDiagnostics; inventoryStatus is unavailable when the runtime inventory check fails. This call returns only the highest-ranked candidate. To retrieve the next candidate, repeat the lookup with excludeModels containing every previously attempted exact {vendor,id} pair. moreCandidatesAvailable indicates whether another eligible candidate exists. This supports ordered fallback selection but does not detect failures or execute retries. Aro may automatically try the next candidate only when the host provides a typed failure confirming that no worker tools were executed; do not infer this from free-text errors. For customendpoint models, use the provider name shown in Capabilities as the middle segment of the modelArgument: customendpoint/<provider-name>/<model-id>. The customendpoint provider name is editable in Capabilities; other provider labels are display-only. Verified outcomes rank candidates; limited evidence uses a deterministic default with low confidence. A confirmed user downrank changes rank only, never eligibility or outcome evidence. All detected models are Enabled by default; Workspace can disable additional models but cannot re-enable models disabled Globally. Quarantine uses closed typed synthetic observations only and is not connected to live runtime failures. Returned model arguments do not prove host resolution. If no eligible candidate exists, omit the model argument and use the selected Chat model.",
+        "modelDescription": "Read the highest-ranked eligible Routing Matrix candidate for a canonical task domain and difficulty. The lookup is required even when the matrix is disabled. A disabled result has disabled=true and no candidates; dispatch the selected worker without a model parameter using the selected Chat model. Policy read or validation errors still block dispatch. Supply the task's canonical domain; policy resolution does not use agent names or catalog aliases. If no candidate is eligible at the requested difficulty, resolution falls through each lower difficulty in order: complex to standard to easy. Workspace candidate lists replace Global lists for the same cell; an unset Workspace cell inherits Global, while an explicitly empty cell offers no candidates. Only candidates in each pool that are enabled, declared capable for the task, present in a fresh workspace inventory snapshot, and supported by the current agent-routing restriction are eligible. Availability is read only from the identity-only snapshot refreshed asynchronously on extension activation and Model Settings inventory refresh; this tool never launches a live VS Code model selection. A fresh result has inventoryStatus=cached-fresh plus inventoryAgeMs and inventoryCheckedAt. Missing, expired, or malformed snapshots return inventoryStatus=unavailable immediately. If no candidate is eligible, inspect reason and candidateDiagnostics. This call returns only the highest-ranked candidate. To retrieve the next candidate, repeat the lookup with excludeModels containing every previously attempted exact {vendor,id} pair. moreCandidatesAvailable indicates whether another eligible candidate exists. This supports ordered fallback selection but does not detect failures or execute retries. Aro may automatically try the next candidate only when the host provides a typed failure confirming that no worker tools were executed; do not infer this from free-text errors. For customendpoint models, use the provider name shown in Capabilities as the middle segment of the modelArgument: customendpoint/<provider-name>/<model-id>. The customendpoint provider name is editable in Capabilities; other provider labels are display-only. Verified outcomes rank candidates; limited evidence uses a deterministic default with low confidence. A confirmed user downrank changes rank only, never eligibility or outcome evidence. All detected models are Enabled by default; Workspace can disable additional models but cannot re-enable models disabled Globally. Quarantine uses closed typed synthetic observations only and is not connected to live runtime failures. Returned model arguments do not prove host resolution. If no eligible candidate exists after lower-difficulty fallback, omit the model argument and use the selected Chat model.",
         "inputSchema": {
           "type": "object",
           "properties": {

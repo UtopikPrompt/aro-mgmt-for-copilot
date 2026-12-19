@@ -7,7 +7,8 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 const aroAgent = fs.readFileSync(path.join(root, "agents", "Aro.agent.md"), "utf8");
-const judgeAgent = fs.readFileSync(path.join(root, "agents", "AroJudge.agent.md"), "utf8");
+const preflightJudgeAgent = fs.readFileSync(path.join(root, "agents", "PreflightJudge.agent.md"), "utf8");
+const qualityJudgeAgent = fs.readFileSync(path.join(root, "agents", "QualityJudge.agent.md"), "utf8");
 const executionFlow = fs.readFileSync(path.join(root, "docs", "approved-execution-flow.md"), "utf8");
 const frontmatter = aroAgent.match(/^---\r?\n([\s\S]*?)\r?\n---/m)?.[1];
 const researcherAgent = fs.readFileSync(
@@ -21,12 +22,28 @@ test("Aro leaves its Chat model to the current VS Code selection", () => {
   assert.ok(frontmatter, "Aro agent frontmatter must be present");
   assert.doesNotMatch(frontmatter, /^model(?:-policy)?:/m);
   assert.match(aroAgent, /Aro must never delegate work to itself/);
+  assert.match(aroAgent, /Aro · Generalist/);
 });
 
-test("Aro and AroJudge can record bounded Judge metrics", () => {
+test("Aro is the sole owner of Judge context and verdict recording", () => {
   assert.match(frontmatter, /aroRecordJudgeVerdict/);
-  assert.match(judgeAgent, /tools:\s*\[[^\]]*aroRecordJudgeVerdict/);
-  assert.match(judgeAgent, /Do not store prompt text, response text, source code, secrets, or free-text\s+defects/);
+  assert.match(frontmatter, /aroBeginJudgeContext/);
+  assert.doesNotMatch(preflightJudgeAgent, /aroBeginJudgeContext|aroRecordJudgeVerdict/);
+  assert.doesNotMatch(qualityJudgeAgent, /aroBeginJudgeContext|aroRecordJudgeVerdict/);
+  assert.match(aroAgent, /Aro is the sole owner of Judge-context writes and verdict recording/);
+  assert.equal(
+    manifest.contributes.chatAgents.filter((agent) => /Judge/i.test(agent.path)).length,
+    2,
+  );
+});
+
+test("phase-specific judges are split by exact review phase", () => {
+  assert.match(preflightJudgeAgent, /ONLY PREFLIGHT/);
+  assert.doesNotMatch(preflightJudgeAgent, /Review phase: FINAL/);
+  assert.match(qualityJudgeAgent, /ONLY FINAL/);
+  assert.doesNotMatch(qualityJudgeAgent, /Review phase: PREFLIGHT/);
+  assert.match(aroAgent, /Route PREFLIGHT work to `Aro · Preflight Judge`/);
+  assert.match(aroAgent, /FINAL work to `Aro · Quality Judge`/);
 });
 
 test("Aro requires dispatched workers to verify and follow project precedent", () => {
@@ -45,10 +62,33 @@ test("Aro requires dispatched workers to verify and follow project precedent", (
   );
 });
 
-test("AroJudge grounds rejections in evidence and Aro explains them to the user", () => {
+test("Aro prevents host memory mutations and invalid read ranges during delegation", () => {
   assert.match(
-    judgeAgent,
-    /For `REJECTED`, identify the specific defect in `Defects or gaps`, explain why it\s+warrants rejection against the acceptance criteria or safety and scope constraints,\s+and cite the supporting facts in `Evidence`\./,
+    aroAgent,
+    /Never call host memory, preference, or voting tools during ordinary routing,/,
+  );
+  assert.match(
+    aroAgent,
+    /A worker dispatch is not authorization\s+for memory maintenance/,
+  );
+  assert.match(
+    aroAgent,
+    /Use a memory mutation or vote only when the user explicitly requests that\s+maintenance/,
+  );
+  assert.match(
+    aroAgent,
+    /If either bound is unknown, the worker must omit the range and use the\s+read\/view tool's whole-file\/default read/,
+  );
+  assert.match(
+    aroAgent,
+    /never send a negative line value or\s+`-1` sentinel/,
+  );
+});
+
+test("Judge grounds rejections in evidence and Aro explains them to the user", () => {
+  assert.match(
+    qualityJudgeAgent,
+    /For REJECTED, identify the specific defect and cite supporting evidence/,
   );
   assert.match(
     aroAgent,
@@ -66,7 +106,7 @@ test("AroJudge grounds rejections in evidence and Aro explains them to the user"
 
 test("Aro and Judge distinguish direct authorization from proposals and missing scope", () => {
   const aro = aroAgent.replace(/\s+/g, " ");
-  const judge = judgeAgent.replace(/\s+/g, " ");
+  const judge = preflightJudgeAgent.replace(/\s+/g, " ");
   assert.match(aro, /A direct instruction to perform bounded work is authorization for that work and its necessary routine steps; do not request it again/);
   assert.match(aro, /For work requiring preflight, execute only after an `APPROVED` preflight and all applicable gates/);
   assert.match(aro, /retain required preflight and final review where applicable, and honor mandatory platform consent/);
@@ -82,9 +122,32 @@ test("Aro and Judge distinguish direct authorization from proposals and missing 
   assert.match(judge, /do not demand another confirmation when the direct request already supplies the required authorization/);
 });
 
+test("Aro and Judges preserve and reassess unexpected worktree changes", () => {
+  const aro = aroAgent.replace(/\s+/g, " ");
+  const preflight = preflightJudgeAgent.replace(/\s+/g, " ");
+  const quality = qualityJudgeAgent.replace(/\s+/g, " ");
+
+  assert.match(aro, /Treat unexpected file\/worktree changes.*manual user changes or parallel-session changes/i);
+  assert.match(aro, /never infer agent error/i);
+  assert.match(aro, /re-inspect current status and diffs and reassess the intended scope/i);
+  assert.match(aro, /Preserve unrelated work.*never overwrite, revert, reset, restore, clean/i);
+  assert.match(aro, /Continue only where intended edits remain non-overlapping and unambiguous/i);
+  assert.match(aro, /stop and report the affected files plus the smallest decision needed/i);
+
+  assert.match(preflight, /Require every execution plan to treat unexpected file\/worktree changes/i);
+  assert.match(preflight, /possibly manual user changes or parallel-session changes/i);
+  assert.match(preflight, /re-inspect current status and diffs before continuing/i);
+  assert.match(preflight, /A plan missing this requirement has a preflight gap/i);
+
+  assert.match(quality, /Verify this rule against actual diffs, side effects, and final worktree state/i);
+  assert.match(quality, /unexpected file\/worktree changes may be manual user changes or parallel-session changes/i);
+  assert.match(quality, /Continued edits must be non-overlapping and unambiguous/i);
+  assert.match(quality, /Missing evidence for this criterion is not approval/i);
+});
+
 test("Aro separates authorized execution from the read-only preflight plan", () => {
   const aro = aroAgent.replace(/\s+/g, " ");
-  assert.match(aro, /For work requiring preflight, the initial specialist invocation is read-only and plan-only: prohibit execution and mutation until AroJudge approves the preflight/);
+  assert.match(aro, /For work requiring preflight, the initial specialist invocation is read-only and plan-only: prohibit execution and mutation until Judge approves the preflight/);
   assert.match(aro, /Communicate that the user has authorized the exact scoped execution, when applicable, but that authorization does not permit acting before preflight approval/);
   assert.match(aro, /Keep preflight plan revisions read-only and plan-only as well/);
   assert.match(aro, /After an `APPROVED` preflight, dispatch execution of the exact authorized scope without asking the user again; preserve mandatory external permissions and resolve any needed scope decisions/);
@@ -93,11 +156,11 @@ test("Aro separates authorized execution from the read-only preflight plan", () 
 
 test("Aro uses both Judge gates for complex work and consequential mutations", () => {
   const aro = aroAgent.replace(/\s+/g, " ");
-  assert.match(aro, /Complex requests: use AroJudge for both plan preflight and final review\. For non-mutating complex requests only, the user may explicitly authorize bypassing a gate unless a task-specific gate is mandatory/);
-  assert.match(aro, /Consequential mutations, including destructive, security-sensitive, or externally impactful operations, require AroJudge plan preflight, user authorization, specialist execution, and AroJudge final review\. Neither direct authorization nor an explicit request to bypass a gate waives either Judge gate/);
+  assert.match(aro, /Complex requests: use Judge for both plan preflight and final review\. For non-mutating complex requests only, the user may explicitly authorize bypassing a gate unless a task-specific gate is mandatory/);
+  assert.match(aro, /Consequential mutations, including destructive, security-sensitive, or externally impactful operations, require Judge plan preflight, user authorization, specialist execution, and Judge final review\. Neither direct authorization nor an explicit request to bypass a gate waives either Judge gate/);
   assert.match(aro, /For work requiring preflight, execute only after an `APPROVED` preflight and all applicable gates/);
-  assert.match(aro, /Aro must invoke AroJudge for complex, correctness-sensitive, or consequential plan\/final gates when exposed/);
-  assert.doesNotMatch(aro, /Mutating requests: always require AroJudge plan preflight/);
+  assert.match(aro, /Aro must invoke Judge for complex, correctness-sensitive, or consequential plan\/final gates when exposed/);
+  assert.doesNotMatch(aro, /Mutating requests: always require Judge plan preflight/);
   assert.doesNotMatch(aro, /when any work is mutating/);
 });
 
@@ -122,7 +185,7 @@ test("Aro escalates risky changes and stops for missing authority or changed evi
   assert.match(aro, /Reassess the flow when new evidence changes these factors, and stop before proceeding if a newly required gate or authorization is missing/);
   assert.match(aro, /worker to stop and report evidence that changes the risk, scope, or required authorization/);
   assert.match(flow, /A small consequential code change still requires the higher gates/);
-  assert.match(aro, /When neither specialist nor AroJudge is available, report the blocker and uncertainty; do not fabricate an approved result/);
+  assert.match(aro, /When neither specialist nor Judge is available, report the blocker and uncertainty; do not fabricate an approved result/);
   assert.match(flow, /A proposal-only request does not authorize execution/);
 });
 
@@ -176,7 +239,7 @@ test("Aro and its management workers avoid redundant handoff and report content"
   const text = aroAgent.replace(/\s+/g, " ");
   assert.match(text, /For dependent handoffs, send only the required new results and context, except where complete records or artifacts are required/);
   assert.match(text, /without omitting required evidence, uncertainty, checks, or requested artifacts/);
-  assert.match(judgeAgent.replace(/\s+/g, " "), /without repeating the same evidence in each field; retain all material facts, uncertainty, defects and required follow-up/);
+  assert.match(preflightJudgeAgent.replace(/\s+/g, " "), /one bounded plan revision/);
   assert.match(researcherAgent.replace(/\s+/g, " "), /retain the required counts, tuple identities, findings, source support and gaps/);
 });
 
@@ -184,7 +247,10 @@ test("Aro resolves the Routing Matrix before every worker invocation", () => {
   assert.match(aroAgent, /Before each worker invocation, resolve the applicable Routing Matrix selection/);
   assert.match(aroAgent, /mandatory for every task, including easy or read-only work/);
   assert.match(aroAgent, /do not dispatch without Routing\s+Matrix resolution/);
-  assert.match(aroAgent, /`disabled: true`, still dispatch the selected worker without a `model`\s+parameter/);
+  assert.match(
+    aroAgent.replace(/\s+/g, " "),
+    /If no eligible model remains[\s\S]*omit the `model` argument[\s\S]*same omission applies when the policy result has `disabled: true`/,
+  );
   assert.match(aroAgent, /If the policy tool is unavailable or errors,\s+stop that dispatch/);
   const text = aroAgent.replace(/\s+/g, " ");
   assert.match(text, /Explicit pools preserve their manual order after eligibility filtering; verified outcomes and confirmed user downranks do not reorder them/);
@@ -234,15 +300,15 @@ test("Aro exhausts safe partial routes before reporting a blocker", () => {
   assert.match(normalizedAroAgent, /Ask for the smallest missing source or action only after that partial work is complete/);
 });
 
-test("Aro gates project assessments on evidence specialists and AroJudge", () => {
+test("Aro gates project assessments on evidence specialists and Judge", () => {
   assert.match(aroAgent, /For any request to assess a project, including a general "assess this project"\s+request/);
   assert.match(aroAgent, /do not inspect the workspace, collect source evidence, or draft\s+assessment findings yourself/);
   assert.match(aroAgent, /First invoke the exposed read-only evidence\s+specialist or specialists/);
   assert.match(aroAgent, /Project\s+Assessment Expert\. It analyzes supplied evidence but is tool-free/);
   assert.match(aroAgent, /Forward the specialist's complete evidence records unchanged/);
   assert.match(aroAgent, /successful listing of the exact authorized scope for\s+an EMPTY status/);
-  assert.match(aroAgent, /submit the assessment and its evidence package to AroJudge for a final\s+gate/);
-  assert.match(aroAgent, /only after AroJudge returns\s+`APPROVED`/);
+  assert.match(aroAgent, /submit the assessment and its evidence package to Judge for a final\s+gate/);
+  assert.match(aroAgent, /only after Judge returns\s+`APPROVED`/);
   assert.match(aroAgent, /This gate is mandatory for\s+project assessments, including easy and read-only assessments/);
 });
 
@@ -275,14 +341,14 @@ test("Aro selects one policy model and gates fallback on verified pre-start fail
   assert.match(aroAgent, /If the exposed `agent`\s+tool does not accept a `model`\s+parameter, stop and report/);
   assert.match(aroAgent, /do not\s+invoke the worker without it or substitute\s+another model/);
   assert.match(aroAgent, /do not\s+reconstruct the argument from\s+identity fields/i);
-  assert.match(aroAgent, /Use the policy result's\s+canonical\s+`domain` when recording a routing outcome/);
+  assert.match(aroAgent.replace(/\s+/g, " "), /Use the policy result's canonical `domain` when recording a routing outcome/);
   assert.match(
     aroAgent,
-    /If `explicitAssignmentUnavailable` is true, treat the result as terminal:[\s\S]*?do\s+not invoke the worker without a model or substitute another candidate/,
+    /falls back through the\s+next lower complexity \(`complex` to `standard` to `easy`\)[\s\S]*?When fallback occurs, use the returned candidate and\s+`resolvedDifficulty`/,
   );
   assert.match(
     aroAgent,
-    /If policy returns no\s+eligible model for an ordinary reason, omit the `model` argument and let VS Code\s+use the currently selected Chat model/,
+    /If no eligible model remains after all lower\s+complexities are checked, omit the `model` argument so VS Code uses the\s+currently selected Chat model/,
   );
   assert.match(
     aroAgent.replace(/\s+/g, " "),
@@ -320,7 +386,7 @@ test("Aro selects one policy model and gates fallback on verified pre-start fail
   assert.ok(catalogTool);
   assert.equal(catalogTool.inputSchema.additionalProperties, false);
   assert.deepEqual(catalogTool.inputSchema.required ?? [], []);
-  assert.deepEqual(Object.keys(catalogTool.inputSchema.properties), ["ids", "name"]);
+  assert.deepEqual(Object.keys(catalogTool.inputSchema.properties), ["ids", "name", "selector"]);
   assert.deepEqual(catalogTool.inputSchema.properties.ids, {
     type: "array",
     maxItems: 100,
@@ -331,13 +397,19 @@ test("Aro selects one policy model and gates fallback on verified pre-start fail
     minLength: 1,
     maxLength: 300,
   });
-  assert.deepEqual(catalogTool.inputSchema.not, { required: ["ids", "name"] });
-  assert.match(catalogTool.modelDescription, /Omit both selectors for the legacy full result/);
-  assert.match(catalogTool.modelDescription, /provide ids to get only matching \{id, modelPolicyDomain, tools\} entries, in discovered-agent order/);
-  assert.match(catalogTool.modelDescription, /Unknown IDs or names never trigger a full result/);
-  assert.match(catalogTool.modelDescription, /exact, case-sensitive name match/);
+  assert.deepEqual(catalogTool.inputSchema.properties.selector, {
+    type: "string",
+    minLength: 1,
+    maxLength: 300,
+  });
+  assert.equal(catalogTool.inputSchema.not.anyOf.length, 3);
+  assert.match(catalogTool.modelDescription, /Omit all selectors for the legacy full result/);
+  assert.match(catalogTool.modelDescription, /ids selector returns matching \{id, modelPolicyDomain, tools\} entries in discovered-agent order/);
+  assert.match(catalogTool.modelDescription, /Unknown selectors never trigger a full result/);
+  assert.match(catalogTool.modelDescription, /exact, case-sensitive display-name match/);
+  assert.match(catalogTool.modelDescription, /flexible exact lookup by runtime\/file ID first, then exact frontmatter display name/);
   assert.match(catalogTool.modelDescription, /Duplicate exact names are explicitly marked ambiguous/);
-  assert.match(catalogTool.modelDescription, /Do not provide both ids and name/);
+  assert.match(catalogTool.modelDescription, /Provide at most one selector/);
   assert.match(catalogTool.modelDescription, /Declared tools and catalog membership do not prove current Copilot runtime exposure/);
   assert.match(catalogTool.modelDescription, /an empty array means explicitly tool-free, while null means its declaration is unavailable/);
 });
@@ -363,7 +435,7 @@ test("Model Capability Researcher uses public research and the scoped automatic 
 
   assert.ok(manifest.contributes.chatAgents.some((agent) =>
     agent.path === "./agents/ModelCapabilityResearcher.agent.md"
-      && agent.when === "!aroMgmt.agentDisabled.ModelCapabilityResearcher",
+    && agent.when === "!aroMgmt.agentDisabled.ModelCapabilityResearcher",
   ));
   assert.ok(manifest.contributes.languageModelTools.some((tool) =>
     tool.name === "aroGetModelCapabilityResearchContext",
@@ -393,10 +465,10 @@ test("Model Capability Researcher uses public research and the scoped automatic 
   assert.equal(contextTool.inputSchema.properties.vendor.maxLength, 300);
 });
 
-test("Aro and AroJudge implement attribution handoff with requestId routing", () => {
+test("Aro and Judge implement attribution handoff with requestId routing", () => {
   const aro = aroAgent.replace(/\s+/g, " ");
-  const judge = judgeAgent.replace(/\s+/g, " ");
-  
+  const judge = preflightJudgeAgent.replace(/\s+/g, " ");
+
   // Check Aro has attribution handoff requirement
   assert.match(aro, /Attribution Handoff \(MANDATORY\)/);
   assert.match(aro, /aroBeginJudgeContext/);
@@ -409,19 +481,17 @@ test("Aro and AroJudge implement attribution handoff with requestId routing", ()
   assert.match(aro, /requestedModelId/);
   assert.match(aro, /Never infer or guess/i);
   assert.match(aro, /Unknown remains Unknown/);
-  
-  // Check AroJudge has attribution handoff requirement
+
+  // Check Judge has attribution handoff requirement
   assert.match(judge, /Attribution Handoff \(MANDATORY\)/);
   assert.match(judge, /judgeId/);
   assert.match(judge, /judgeName/);
   assert.match(judge, /judgedAgentId/);
   assert.match(judge, /judgedAgentName/);
   assert.match(judge, /via `requestId` routing context/);
-  assert.match(judge, /aroBeginJudgeContext/);
-  assert.match(judge, /aroRecordJudgeVerdict/);
   assert.match(judge, /Unknown remains Unknown/);
   assert.match(judge, /never infer or guess/i);
-  
+
   // Check schema has aroBeginJudgeContext
   const beginJudgeContextTool = manifest.contributes.languageModelTools.find(
     (tool) => tool.name === "aroBeginJudgeContext",
@@ -441,20 +511,20 @@ test("Aro and AroJudge implement attribution handoff with requestId routing", ()
 
 test("Aro implements attribution chain before every worker dispatch", () => {
   const aro = aroAgent.replace(/\s+/g, " ");
-  
+
   // Check that Aro creates requestId and calls aroBeginJudgeContext before every worker dispatch
   assert.match(aroAgent, /Attribution Chain \(MANDATORY\)/);
   assert.match(aroAgent, /Before every worker dispatch, create a unique `requestId`/);
   assert.match(aroAgent, /call `UtopikPrompt\.aro-mgmt-for-copilot\/aroBeginJudgeContext`/);
   assert.match(aroAgent, /Pass the `requestId` in the worker's context/);
   assert.match(aroAgent, /include the same `requestId` so the Judge can retrieve the enriched context/);
-  
+
   // Check that all required fields are mentioned
   assert.match(aroAgent, /judgedAgentId.*judgedAgentName/);
   assert.match(aroAgent, /resolvedModelId.*resolvedModelVendor.*resolvedModelVerified/);
   assert.match(aroAgent, /requestedModelId.*requestedModelVerifiedId/);
   assert.match(aroAgent, /domain.*difficulty/);
-  
+
   // Check that the attribution handoff references the attribution chain
   assert.match(aroAgent, /use the `requestId` created during the worker dispatch/);
   assert.match(aroAgent, /via `getJudgeContextByRequestId`/);

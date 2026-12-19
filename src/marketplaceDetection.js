@@ -15,18 +15,54 @@ function normalizeMarketplaceRef(ref) {
     return normalized;
   }
   if (typeof ref === "object" && ref !== null) {
-    if (ref.source && ref.source === "github" && ref.repo) {
+    if (ref.source === "github" && typeof ref.repo === "string") {
       const normalized = ref.repo.trim().toLowerCase();
       if (MARKETPLACE_ALIASES.has(normalized)) return MARKETPLACE_TARGET;
       return normalized;
     }
-    if (ref.owner && ref.repo) {
+    if (typeof ref.owner === "string" && typeof ref.repo === "string") {
       const normalized = `${ref.owner}/${ref.repo}`.trim().toLowerCase();
       if (MARKETPLACE_ALIASES.has(normalized)) return MARKETPLACE_TARGET;
       return normalized;
     }
   }
   return null;
+}
+
+async function ensureMarketplaceRegistered(vscode) {
+  const configuration = vscode.workspace.getConfiguration("chat");
+  const inspection = configuration.inspect("plugins.marketplaces");
+  const configuredValue = inspection
+    ? inspection.globalValue
+    : configuration.get("plugins.marketplaces");
+  const marketplaces = configuredValue === undefined
+    ? []
+    : configuredValue;
+
+  if (!Array.isArray(marketplaces)) {
+    throw new Error("The chat.plugins.marketplaces setting must be an array.");
+  }
+
+  const configuredValues = inspection
+    ? [
+      inspection.globalValue,
+      inspection.workspaceValue,
+      inspection.workspaceFolderValue,
+    ]
+    : [configuration.get("plugins.marketplaces")];
+  const alreadyRegistered = configuredValues.some(
+    (value) => Array.isArray(value) && value.some(
+      (marketplace) => normalizeMarketplaceRef(marketplace) === MARKETPLACE_TARGET,
+    ),
+  );
+  if (alreadyRegistered) return false;
+
+  await configuration.update(
+    "plugins.marketplaces",
+    [...marketplaces, MARKETPLACE_TARGET],
+    vscode.ConfigurationTarget.Global,
+  );
+  return true;
 }
 
 async function checkMarketplaceRegistered(vscode, context, marketplaceKey, options = {}) {
@@ -81,6 +117,7 @@ async function checkMarketplaceRegistered(vscode, context, marketplaceKey, optio
 
 module.exports = {
   normalizeMarketplaceRef,
+  ensureMarketplaceRegistered,
   checkMarketplaceRegistered,
   MARKETPLACE_TARGET,
   MARKETPLACE_ALIASES,
