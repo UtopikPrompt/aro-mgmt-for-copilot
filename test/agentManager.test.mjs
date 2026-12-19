@@ -1518,10 +1518,10 @@ test("Model Settings ignores a stale overlapping inventory failure", async () =>
   try {
     const panel = harness.settingsPanel;
     await harness.commands.get("aro-mgmt.openModelCapabilities")();
-    assert.equal(selectionCount, 2);
+    assert.equal(selectionCount, 1);
     const refresh = panel.webview.receiveMessage({ type: "refreshModels" });
     await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(selectionCount, 3);
+    assert.equal(selectionCount, 2);
     resolveRefresh([freshModel]);
     await refresh;
     assert.match(panel.webview.html, /data-model-id="fresh-model"/);
@@ -5509,6 +5509,28 @@ test("model policy waits for a deferred activation inventory refresh", async () 
   }
 });
 
+test("default inventory timeout permits slow VS Code model-provider initialization", async () => {
+  const model = { id: "slow-model", vendor: "copilot", name: "Slow Model" };
+  const harness = await openModelSettingsHarness({
+    openSettings: false,
+    modelSelectionPromise: new Promise((resolve) => {
+      setTimeout(() => resolve([model]), 1100);
+    }),
+  });
+  try {
+    const policy = await invokeTool(harness, "aroGetModelPolicy", {
+      input: { domain: "Code", difficulty: "easy" },
+    });
+    assert.equal(policy.inventoryStatus, "cached-fresh");
+    assert.deepEqual(
+      harness.workspaceValues.get(MODEL_INVENTORY_SNAPSHOT_KEY).models,
+      [{ vendor: model.vendor, id: model.id }],
+    );
+  } finally {
+    await harness.dispose();
+  }
+});
+
 test("model policy bounds a never-settling activation inventory refresh", async () => {
   const harness = await openModelSettingsHarness({
     openSettings: false,
@@ -5667,11 +5689,176 @@ test("failed Model Settings refresh preserves the previous inventory snapshot", 
     },
   });
   try {
-    assert.match(harness.settingsPanel.webview.html, /Could not load detected models: offline/);
+    await harness.commands.get("aro-mgmt.openModelCapabilities")();
+    assert.match(
+      harness.settingsPanel.webview.html,
+      /Could not refresh detected models: offline.*Showing the last saved inventory/s,
+    );
+    assert.match(harness.settingsPanel.webview.html, /data-model-id="previous"/);
     assert.deepEqual(
       harness.workspaceValues.get(MODEL_INVENTORY_SNAPSHOT_KEY),
       previous,
     );
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("configured identities remain editable without a snapshot and yield to live refresh", async () => {
+  const named = { vendor: "copilot", id: "configured", name: "Configured by name" };
+  const ranked = { vendor: "copilot", id: "ranked" };
+  const disabled = { vendor: "copilot", id: "disabled" };
+  const preferred = { vendor: "other", id: "preferred" };
+  const live = { vendor: "copilot", id: "live", name: "Live model" };
+  let calls = 0;
+  const harness = await openModelSettingsHarness({
+    modelPolicyInventoryTimeoutMs: 10,
+    globalEntries: [
+      [MODEL_CAPABILITIES_KEY, [
+        { ...named, domain: "Code", difficulty: "easy" },
+        { vendor: "copilot", id: "capability-only", domain: "Code", difficulty: "standard" },
+      ]],
+      [MODEL_CAPABILITY_RANKINGS_KEY, [{
+        ...ranked,
+        domain: "Code",
+        difficulty: "easy",
+        benchmark: "bench",
+        version: "1",
+        metric: "score",
+        scale: "points",
+        direction: "higher",
+        score: 10,
+        evidence: "verified",
+        sources: [
+          { title: "Official", url: "https://official.example/rank", type: "official" },
+          { title: "Independent", url: "https://independent.example/rank", type: "independent" },
+        ],
+      }]],
+      [MODEL_POLICY_KEY, {
+        domains: { Code: { easy: [named] } },
+        disabledModels: [disabled],
+      }],
+      [MODEL_PREFERENCES_KEY, [{
+        ...preferred,
+        domain: "Code",
+        difficulty: "standard",
+        preference: "downrank",
+      }]],
+    ],
+    modelSelectionFactory: () => {
+      calls += 1;
+      return calls === 1 ? new Promise(() => {}) : [live];
+    },
+  });
+  try {
+    await harness.commands.get("aro-mgmt.openModelCapabilities")();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const panel = harness.settingsPanel;
+    assert.match(
+      panel.webview.html,
+      /Live provider inventory unavailable — showing configured models for editing only\. Routing availability is unverified\./,
+    );
+    assert.match(panel.webview.html, /class="inventory-state notice info" role="status"/);
+    assert.doesNotMatch(panel.webview.html, /Could not load detected models/);
+    assert.match(panel.webview.html, /id="refresh-models"/);
+    assert.match(panel.webview.html, /Configured by name/);
+    assert.match(panel.webview.html, /Configured\/saved/);
+    for (const identity of [
+      named.id, ranked.id, disabled.id, preferred.id, "capability-only",
+    ]) {
+      const rows = panel.webview.html.match(
+        new RegExp(`data-enabled-model[^>]*data-model-id="${identity}"`, "g"),
+      ) ?? [];
+      assert.equal(rows.length, 1, `${identity} should appear once`);
+    }
+
+    await panel.webview.receiveMessage({
+      type: "setModelEnabled",
+      id: named.id,
+      vendor: named.vendor,
+      enabled: false,
+    });
+    await panel.webview.receiveMessage({
+      type: "updateCandidatePool",
+      domain: "Code",
+      difficulty: "standard",
+      action: "add",
+      model: { vendor: "copilot", id: "capability-only" },
+    });
+    assert.doesNotMatch(panel.webview.html, /id="save" disabled/);
+    await panel.webview.receiveMessage({ type: "save" });
+    const savedPolicy = normalizeModelPolicy(harness.globalValues.get(MODEL_POLICY_KEY));
+    assert.deepEqual(
+      savedPolicy.disabledModels,
+      [
+        { vendor: disabled.vendor, id: disabled.id },
+        { vendor: named.vendor, id: named.id },
+      ],
+    );
+    assert.equal(savedPolicy.domains.Code.standard[0].id, "capability-only");
+
+    const policyBeforeRefresh = await invokeTool(harness, "aroGetModelPolicy", {
+      input: { domain: "Code", difficulty: "easy" },
+    });
+    assert.equal(policyBeforeRefresh.inventoryStatus, "unavailable");
+    assert.equal(policyBeforeRefresh.eligible, false);
+
+    await panel.webview.receiveMessage({ type: "refreshModels" });
+    assert.equal(calls, 2);
+    assert.match(panel.webview.html, /Live model/);
+    assert.doesNotMatch(panel.webview.html, /Configured by name/);
+    assert.doesNotMatch(
+      panel.webview.html,
+      /Live provider inventory unavailable/,
+    );
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("never-settling inventory keeps stale saved models editable and retry recovers", async () => {
+  const previous = createModelInventorySnapshot(
+    [{ vendor: "copilot", id: "previous" }],
+    Date.now() - MODEL_INVENTORY_SNAPSHOT_TTL_MS - 1000,
+  );
+  const recovered = { vendor: "copilot", id: "recovered", name: "Recovered" };
+  let calls = 0;
+  const harness = await openModelSettingsHarness({
+    workspaceEntries: [[MODEL_INVENTORY_SNAPSHOT_KEY, previous]],
+    modelPolicyInventoryTimeoutMs: 10,
+    modelSelectionFactory: () => {
+      calls += 1;
+      return calls === 1 ? new Promise(() => {}) : [recovered];
+    },
+  });
+  try {
+    await harness.commands.get("aro-mgmt.openModelCapabilities")();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const panel = harness.settingsPanel;
+    assert.match(panel.webview.html, /Could not refresh detected models/);
+    assert.match(panel.webview.html, /data-model-id="previous"/);
+    assert.match(
+      panel.webview.html,
+      /data-model-id="previous"[^>]*checked[^>]*>/,
+    );
+
+    await panel.webview.receiveMessage({
+      type: "setModelEnabled",
+      id: "previous",
+      vendor: "copilot",
+      enabled: false,
+    });
+    assert.doesNotMatch(panel.webview.html, /id="save" disabled/);
+    await panel.webview.receiveMessage({ type: "save" });
+    assert.deepEqual(
+      normalizeModelPolicy(harness.globalValues.get(MODEL_POLICY_KEY)).disabledModels,
+      [{ vendor: "copilot", id: "previous" }],
+    );
+
+    await panel.webview.receiveMessage({ type: "refreshModels" });
+    assert.equal(calls, 2);
+    assert.match(panel.webview.html, /data-model-id="recovered"/);
+    assert.doesNotMatch(panel.webview.html, /Could not refresh detected models/);
   } finally {
     await harness.dispose();
   }

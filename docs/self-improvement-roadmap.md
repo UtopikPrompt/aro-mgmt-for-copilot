@@ -257,6 +257,9 @@ Dependencies: none.
 
 Deliver routing metadata, no-self-delegation, per-worker model policy, Preflight
 contracts, Quality contracts, capability health, and safe fallback behavior.
+Keep a small native set of universal, high-frequency agents. Large agent
+catalogs must support lazy discovery without placing every agent definition,
+description, model policy, or tool declaration in Aro's first prompt.
 
 Dependencies: WS-1.
 
@@ -264,7 +267,9 @@ Dependencies: WS-1.
 
 Deliver the specialist manifest, capability metadata, tool requirements,
 independent skill package versions, compatibility metadata, and activation
-contracts.
+contracts. Keep a small native set of universal, stable skills. Large or
+tenant-specific skill collections must support lazy discovery without placing
+every skill name and description in a new session's context.
 
 Dependencies: WS-1 and WS-2.
 
@@ -286,6 +291,82 @@ MCP minimum invariants:
 - Complete call and outcome audit.
 - Signed, approved, reversible activation.
 - MCP failure may not bypass Aro or safety gates.
+
+#### Lazy MCP skill discovery
+
+For large skill catalogs, the MCP broker must expose discovery and content as
+separate operations:
+
+1. The selected worker searches an approved, scoped catalog with a task query,
+   agent type or domain, environment, and a strict result limit.
+2. The broker returns a small ranked set of metadata records containing the
+   skill name, description, version, applicability, and resource URI.
+3. The worker reads only the selected skill resource.
+4. Skill content remains in the worker context and is not copied into Aro's
+   parent context unless the worker explicitly needs to return evidence.
+
+The initial catalog response must be bounded and exclude full skill bodies. A
+default query should return no more than five candidates, and clients must not
+have a model-facing `list all skills` operation. Search indexes, rankings, and
+metadata caches may live outside model context.
+
+At catalog scale, this design keeps the Aro first prompt proportional to the
+routing metadata and two compact MCP tool schemas rather than the number of
+skills. Full skill instructions enter context only after routing and task
+matching. For small, stable skill sets, native Agent Plugin discovery remains
+the simpler option; this lazy MCP path is the preferred default for large or
+frequently changing catalogs.
+
+Skill discovery must enforce the same authorization and isolation boundaries as
+other MCP operations:
+
+- Search is limited to approved workspace, tenant, agent, and environment
+  scopes.
+- Discovery does not imply activation or permission to read a resource.
+- Resource URIs are opaque, versioned, expiring where practical, and validated
+  before access.
+- The broker records search and read calls, selected version, outcome, and
+  applicable policy without recording skill secrets.
+- A failed or partial catalog operation must not fall back to loading unrelated
+  skills or bypassing Aro routing.
+
+#### Lazy agent discovery
+
+For a large agent catalog, the MCP broker or an equivalently scoped registry
+must separate routing metadata from full agent definitions:
+
+1. Aro searches the approved catalog with the task, required capabilities, and
+   required tool families.
+2. The registry returns a small ranked set of candidates containing the agent
+   identifier, display name, description, capabilities, required tool families,
+   confidence score, and opaque definition URI.
+3. Aro selects one candidate and validates its policy and tool availability.
+4. Only the selected agent definition and applicable model policy are loaded.
+5. The selected worker performs lazy skill discovery without returning the
+   loaded skill body to Aro's parent context.
+
+The initial agent-catalog response must be bounded, with no more than five
+candidates by default and no model-facing `list all agents` operation. Full
+definitions, tool schemas, and skill contents enter model context only after
+candidate selection. Indexes, search rankings, and catalog metadata may remain
+outside model context.
+
+This keeps first-prompt context approximately proportional to routing rules,
+the compact discovery schema, and the universal-agent subset rather than the
+number of registered agents. The trade-off is additional registry latency and
+ranking risk, which must be measured and bounded.
+
+Agent discovery and skill discovery must preserve the same safety boundaries:
+
+- Discovery is scoped by workspace, tenant, agent, environment, and policy.
+- Returning a candidate does not authorize its tools or its execution.
+- Tool availability and required approvals are validated before dispatch.
+- Definition URIs are opaque, versioned, expiring where practical, and verified
+  before loading.
+- Search and definition-read calls are audited with selection, version, and
+  outcome.
+- A failed search must use an approved fallback subset or return a precise
+  blocker; it must not expand permissions or enumerate the full catalog.
 
 ### WS-5: Proposal engine
 
@@ -364,7 +445,12 @@ The platform is not ready for activation until all workstreams pass:
 
 - All proposal, approval, and release state transitions are tested.
 - Aro routing and Judge contracts remain compatible with specialists and skills.
-- MCP credentials, network access, tool allowlists, and audits pass isolation tests.
+- MCP credentials, network access, tool allowlists, and audits pass isolation
+  tests.
+- A 3,000-agent and 3,000-skill catalog does not enter the model context as an
+  unbounded list; bounded discovery returns at most the configured top-k
+  metadata records, Aro loads only the selected agent definition, and that
+  worker loads only the selected versioned skill resource.
 - Workspace memory passes consent, retention, export, deletion, and provenance tests.
 - Sanitized knowledge is free of raw source, identifiers, secrets, and prohibited tenant data.
 - Fine-tuning candidates pass baseline and held-out evaluations.
@@ -573,6 +659,11 @@ Required test categories:
 - Secret and source redaction tests.
 - Memory export, deletion, and cache-removal tests.
 - MCP authorization, network, timeout, and audit tests.
+- Large-catalog skill tests for bounded top-k discovery, lazy resource loading,
+  scope enforcement, version selection, and first-prompt context growth.
+- Large-catalog agent tests for bounded ranking, tool-availability validation,
+  selected-definition loading, dispatch authorization, and first-prompt
+  context growth.
 - Fine-tuning dataset, evaluation, and lineage tests.
 - Shadow, canary, and rollback tests.
 - Kill-switch tests.

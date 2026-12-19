@@ -14,6 +14,7 @@ const {
   MODEL_INVENTORY_SNAPSHOT_KEY,
   normalizeModelInventorySelection,
   createModelInventorySnapshot,
+  readModelInventorySnapshot,
   readFreshModelInventorySnapshot,
 } = require("./modelInventorySnapshot");
 const {
@@ -138,7 +139,7 @@ const MODEL_CAPABILITY_RESEARCH_PROMPT_KEY = "aro-mgmt.modelCapabilityResearchPr
 const MODEL_CAPABILITY_RESEARCH_RUN_KEY = "aro-mgmt.modelCapabilityResearchRun.v1";
 const MODEL_CAPABILITY_RESEARCH_BATCH_SIZE = 10;
 const MODEL_CAPABILITY_RESEARCH_MAX_BATCH_ATTEMPTS = 3;
-const MODEL_POLICY_INVENTORY_TIMEOUT_MS = 1000;
+const MODEL_POLICY_INVENTORY_TIMEOUT_MS = 10_000;
 const DEFAULT_MODEL_CAPABILITY_RESEARCH_PROMPT = [
   "Use reputable model and benchmark registries as discovery sources, then verify exact model versions and task relevance against fetched official and independent public sources.",
   "Treat easy, standard, and complex as task-complexity labels, not model size or provider marketing; do not infer them from an overall leaderboard rank.",
@@ -246,10 +247,23 @@ async function activate(context, {
   async function selectModelsForDisplay() {
     return vscode.lm.selectChatModels();
   }
+  async function selectModelsForCapabilityResearch() {
+    const models = await selectModelPolicyInventory({
+      selectModels: selectModelsForDisplay,
+      timeoutMs: modelPolicyInventoryTimeoutMs,
+    });
+    if (!Array.isArray(models)) {
+      throw new Error("The VS Code Chat model inventory response was not a list.");
+    }
+    return models.filter((model) =>
+      typeof model?.id === "string" && model.id
+      && typeof model?.vendor === "string" && model.vendor.trim());
+  }
   let modelInventoryRefreshSequence = 0;
   let modelInventorySnapshotWriteQueue = Promise.resolve();
   let activationModelInventoryRefreshPromise = null;
-  async function refreshModelInventorySnapshot({ token } = {}) {
+  let sharedModelInventoryRefreshPromise = null;
+  async function performModelInventoryRefresh({ token } = {}) {
     const requestId = ++modelInventoryRefreshSequence;
     const selectedModels = await selectModelPolicyInventory({
       selectModels: selectModelsForDisplay,
@@ -266,6 +280,22 @@ async function activate(context, {
         return requestId === modelInventoryRefreshSequence;
       }));
     return { models: uniqueModels, snapshot, committed };
+  }
+  function refreshModelInventorySnapshot({ token, force = false } = {}) {
+    if (!token && !force && sharedModelInventoryRefreshPromise) {
+      return sharedModelInventoryRefreshPromise;
+    }
+    const refresh = performModelInventoryRefresh({ token });
+    if (!token) {
+      sharedModelInventoryRefreshPromise = refresh;
+      const clearSharedRefresh = () => {
+        if (sharedModelInventoryRefreshPromise === refresh) {
+          sharedModelInventoryRefreshPromise = null;
+        }
+      };
+      void refresh.then(clearSharedRefresh, clearSharedRefresh);
+    }
+    return refresh;
   }
   const activationStartedAt = performance.now();
   const timingEnabled = Boolean(vscode.ExtensionMode)
@@ -682,7 +712,7 @@ async function activate(context, {
     modelInventory,
     scopedVendor,
   ) {
-    const models = modelInventory ?? await vscode.lm.selectChatModels();
+    const models = modelInventory ?? (await refreshModelInventorySnapshot()).models;
     const validModels = models.filter((model) =>
       typeof model?.id === "string" && model.id
       && typeof model?.vendor === "string" && model.vendor.trim(),
@@ -755,7 +785,7 @@ async function activate(context, {
   }
 
   async function startNextModelCapabilityResearchBatch(run) {
-    const models = await vscode.lm.selectChatModels();
+    const { models } = await refreshModelInventorySnapshot();
     const scopedModels = models.filter((model) =>
       typeof model?.id === "string" && model.id
       && typeof model?.vendor === "string" && model.vendor.trim()
@@ -1207,7 +1237,7 @@ async function activate(context, {
     if (!Array.isArray(agentTargets) || agentTargets.length === 0) {
       throw new Error("No agents selected for classification.");
     }
-    const models = await vscode.lm.selectChatModels();
+    const { models } = await refreshModelInventorySnapshot();
     const model = models.find((item) => item.id === modelId) ?? models[0];
     if (!model) {
       throw new Error("No language model is available.");
@@ -2017,7 +2047,7 @@ async function activate(context, {
           throw new Error("Model preference domain must exactly match the canonical registry.");
         }
         if (input.action === "downrank") {
-          const models = await vscode.lm.selectChatModels();
+          const { models } = await refreshModelInventorySnapshot();
           if (!Array.isArray(models) || !models.some((model) =>
             model?.id === input.id && model?.vendor === input.vendor,
           )) {
@@ -2067,7 +2097,7 @@ async function activate(context, {
   function registerModelCapabilityResearchTools() {
     const readContext = vscode.lm.registerTool("aroGetModelCapabilityResearchContext", {
       async invoke({ input } = {}) {
-        const detectedModels = await vscode.lm.selectChatModels();
+        const detectedModels = await selectModelsForCapabilityResearch();
         const allValidModels = detectedModels
           .filter((model) => typeof model?.id === "string" && model.id
             && typeof model?.vendor === "string" && model.vendor.trim())
@@ -2241,7 +2271,7 @@ async function activate(context, {
             );
           }
         }
-        const models = await vscode.lm.selectChatModels();
+        const models = await selectModelsForCapabilityResearch();
         const current = getModelCapabilities();
         const next = [...current];
         const currentRankings = getModelCapabilityRankings();
@@ -3071,7 +3101,7 @@ async function activate(context, {
     render();
     void (async () => {
       try {
-        availableModels = await selectModelsForDisplay();
+        availableModels = (await refreshModelInventorySnapshot()).models;
         if (!classifierModelId && availableModels.length > 0) {
           classifierModelId = availableModels[0].id;
         }
@@ -3322,7 +3352,7 @@ async function activate(context, {
       const fallback = createMissingAgentLocalIssueDraft(record);
       let cancellation;
       try {
-        const models = await vscode.lm.selectChatModels();
+        const { models } = await refreshModelInventorySnapshot();
         const model = models[0];
         if (!model) throw new Error("No VS Code Chat model is available.");
         cancellation = new vscode.CancellationTokenSource();
@@ -4928,7 +4958,7 @@ async function activate(context, {
     render();
     void (async () => {
       try {
-        const models = await selectModelsForDisplay();
+        const { models } = await refreshModelInventorySnapshot();
         if (!Array.isArray(models)) {
           throw new Error("The Chat model inventory response was not a list.");
         }
@@ -5372,7 +5402,14 @@ async function activate(context, {
     } finally {
       endModelSettingsTiming(panelCreationTimer);
     }
-    let available = [];
+    const savedInventory = readModelInventorySnapshot(
+      context.workspaceState.get(MODEL_INVENTORY_SNAPSHOT_KEY),
+    );
+    let available = savedInventory.models?.map(({ vendor, id }) => ({
+      vendor,
+      id,
+      name: id,
+    })) ?? [];
     const workspaceFileTimer = startModelSettingsTiming(
       openId,
       "workspace policy file load/migration",
@@ -5420,9 +5457,56 @@ async function activate(context, {
 
     let allModelOptions = [];
     let modelOptions = [];
-    let modelInventoryStatus = "loading";
+    let modelInventoryStatus = available.length ? "loaded" : "loading";
     let modelInventoryError = null;
+    let modelInventorySource = available.length
+      ? (savedInventory.inventoryStatus === "cached-fresh" ? "saved" : "stale")
+      : "live";
     let modelInventoryRequest = 0;
+    function configuredModelInventory() {
+      const models = new Map();
+      const add = (candidate) => {
+        if (typeof candidate?.vendor !== "string" || !candidate.vendor.trim()
+          || typeof candidate?.id !== "string" || !candidate.id.trim()) return;
+        const vendor = candidate.vendor.trim();
+        const id = candidate.id.trim();
+        const key = `${vendor}\u0000${id}`;
+        const existing = models.get(key);
+        const name = typeof candidate.name === "string" && candidate.name.trim()
+          ? candidate.name.trim()
+          : id;
+        if (!existing || existing.name === id) models.set(key, { vendor, id, name });
+      };
+      const rawCapabilities = context.globalState.get(MODEL_CAPABILITIES_KEY, []);
+      const rawRankings = context.globalState.get(MODEL_CAPABILITY_RANKINGS_KEY, []);
+      const rawGlobalPreferences = context.globalState.get(MODEL_PREFERENCES_KEY, []);
+      const rawWorkspacePreferences = context.workspaceState.get(MODEL_PREFERENCES_KEY, []);
+      for (const candidate of Array.isArray(rawCapabilities) ? rawCapabilities : []) add(candidate);
+      for (const candidate of Array.isArray(rawRankings) ? rawRankings : []) add(candidate);
+      for (const candidate of Array.isArray(rawGlobalPreferences) ? rawGlobalPreferences : []) {
+        add(candidate);
+      }
+      for (const candidate of Array.isArray(rawWorkspacePreferences) ? rawWorkspacePreferences : []) {
+        add(candidate);
+      }
+      for (const candidate of getModelCapabilities()) add(candidate);
+      for (const candidate of getModelCapabilityRankings()) add(candidate);
+      const policies = [
+        context.globalState.get(MODEL_POLICY_KEY),
+        workspaceFileState.document,
+        normalizeModelPolicy(context.globalState.get(MODEL_POLICY_KEY)),
+        normalizeWorkspaceModelPolicy(workspaceFileState.document),
+      ];
+      for (const currentPolicy of policies) {
+        for (const candidate of currentPolicy?.disabledModels ?? []) add(candidate);
+        for (const assignments of Object.values(currentPolicy?.domains ?? {})) {
+          for (const candidates of Object.values(assignments ?? {})) {
+            for (const candidate of candidates ?? []) add(candidate);
+          }
+        }
+      }
+      return [...models.values()];
+    }
     function refreshModelOptions() {
       allModelOptions = available
         .slice()
@@ -5442,6 +5526,7 @@ async function activate(context, {
       );
     }
     function autoRoutableModelOptions() {
+      if (modelInventoryStatus !== "loaded" || modelInventorySource !== "live") return [];
       const availabilityState = normalizeModelAvailabilityState(
         context.workspaceState.get(MODEL_AVAILABILITY_KEY, {}),
       );
@@ -5647,8 +5732,9 @@ async function activate(context, {
               ? []
               : inheritedAssignments[difficulty] ?? [];
           for (const model of candidates) {
-            const detected = modelInventoryStatus !== "loaded"
-              || allModelOptions.some((candidate) =>
+            const detected = modelInventoryStatus === "loaded"
+              && modelInventorySource === "live"
+              && allModelOptions.some((candidate) =>
                 candidate.id === model.id && candidate.vendor === model.vendor,
               );
             if (!isModelEnabled(model, disabledModels) || !detected) {
@@ -5694,7 +5780,7 @@ async function activate(context, {
       const isDirty = scopeHasUnsavedChanges(activeTargetType);
       const hasWorkspaceFile = Boolean(workspaceFileState.filePath);
       const conflicts = assignmentConflicts(activeDraft);
-      const hasInventory = modelInventoryStatus === "loaded";
+      const hasInventory = available.length > 0;
       const effectiveDisabled = effectiveDraftDisabledModels(activeTargetType, activeDraft);
       const inheritsGlobalEligibility = isWorkspace
         && !Array.isArray(activeDraft.disabledModels);
@@ -5828,6 +5914,8 @@ async function activate(context, {
               if (isRanked) eligibleRank += 1;
               const status = isRanked
                 ? "Eligible in last inventory check"
+                : modelInventorySource === "configured"
+                  ? "Configured only · live availability unverified"
                 : modelInventoryStatus === "loading"
                   ? "Checking availability"
                   : modelInventoryStatus === "error"
@@ -5919,9 +6007,17 @@ async function activate(context, {
         ? `<p class="file-path">Workspace file: ${escapeHtml(workspaceFileState.filePath ?? "Unavailable")}</p>`
         : "";
       const inventoryMessage = modelInventoryStatus === "loading"
-        ? `<p class="inventory-state" role="status">Loading detected Copilot chat models…</p>`
+        ? hasInventory
+          ? `<p class="inventory-state" role="status">Refreshing detected Copilot chat models. The saved model inventory remains editable.</p>`
+          : `<p class="inventory-state" role="status">Loading detected Copilot chat models…</p>`
         : modelInventoryStatus === "error"
-          ? `<p class="inventory-state error" role="alert">Could not load detected models: ${escapeHtml(modelInventoryError ?? "Unknown error")}. Model enablement cannot be changed until the inventory loads.</p>`
+          ? hasInventory
+            ? modelInventorySource === "configured"
+              ? `<p class="inventory-state notice info" role="status">Live provider inventory unavailable — showing configured models for editing only. Routing availability is unverified. Use Refresh to retry.</p>`
+              : `<p class="inventory-state error" role="alert">Could not refresh detected models: ${escapeHtml((modelInventoryError ?? "Unknown error").replace(/\.+$/, ""))}. Showing the last saved inventory; model enablement remains editable. Use Refresh to retry.</p>`
+            : `<p class="inventory-state error" role="alert">Could not load detected models: ${escapeHtml((modelInventoryError ?? "Unknown error").replace(/\.+$/, ""))}. No inventory snapshot or configured identities are available. Use Refresh to retry.</p>`
+          : modelInventorySource === "stale" && hasInventory
+            ? `<p class="inventory-state" role="status">Showing the last saved model inventory. Refresh to check for provider changes.</p>`
           : allModelOptions.length === 0
             ? `<p class="inventory-state" role="status">No detected chat models. An empty inventory does not imply access or permission; there are currently no models to offer for routing.</p>`
             : "";
@@ -5949,7 +6045,7 @@ async function activate(context, {
         ? `<fieldset class="eligibility-mode" aria-describedby="workspace-enablement-help"><legend>Workspace model enablement</legend><label><input type="radio" name="eligibility-mode" data-eligibility-mode="inherit" ${inheritsGlobalEligibility ? "checked" : ""}> Use Global enabled models</label><label><input type="radio" name="eligibility-mode" data-eligibility-mode="restrict" ${inheritsGlobalEligibility ? "" : "checked"}> Restrict further</label><p id="workspace-enablement-help">Inherited controls are disabled because they follow Global. Choose <strong>Restrict further</strong> to stage additional Workspace disablements. Global disabled models remain unavailable; Workspace may disable additional models.</p></fieldset>`
         : "";
       let totalMatchingModels = 0;
-      const capabilityGroups = modelInventoryStatus === "loaded"
+      const capabilityGroups = hasInventory
         ? groupModelsByProvider(allModelOptions).map((group, groupIndex) => {
           let providerMatchingCount = 0;
           const enabledCount = group.members.filter((model) =>
@@ -6026,7 +6122,11 @@ async function activate(context, {
               const difficulty = `${capability.difficulty[0].toUpperCase()}${capability.difficulty.slice(1)}`;
               return `<span class="pill capability" data-difficulty="${difficulty}">${escapeHtml(capability.domain)} · ${difficulty}</span>`;
             }).join("");
-            const enabledStatus = enabled
+            const enabledStatus = modelInventorySource === "configured"
+              ? enabled
+                ? "Enabled in Chat policy · configured identity, live detection unverified"
+                : "Disabled in Chat policy · configured identity"
+              : enabled
               ? "Enabled in Chat policy · agent routability is unverified"
               : "Disabled in Chat policy · excluded from policy candidates";
             const costProfile = resolveModelCostProfile(model);
@@ -6049,7 +6149,7 @@ async function activate(context, {
             ));
             return `<tr data-provider-model data-capabilities="${capabilitiesPayload}"${matchesFilter ? "" : " hidden"}>
               <td><span class="model-name">${escapeHtml(model.name)}</span><br><span class="model-meta">${modelHasProvider
-                ? `${escapeHtml(model.vendor)} · ${escapeHtml(model.id)}`
+                ? `${escapeHtml(model.vendor)} · ${escapeHtml(model.id)}${modelInventorySource === "configured" ? " · Configured/saved" : ""}`
                 : `Provider metadata unavailable · ${escapeHtml(model.id)}`}</span></td>
               <td><label class="model-enabled"><input type="checkbox" data-enabled-model data-model-id="${escapeHtml(model.id)}" data-model-vendor="${escapeHtml(model.vendor ?? "")}" aria-label="Enable ${escapeHtml(model.name)} in Chat policy" ${enabled ? "checked" : ""} ${canEditEnabled ? "" : "disabled"} ${isWorkspace && inheritsGlobalEligibility ? 'title="Inherited from Global. Choose Restrict further to stage model changes." data-inherited-control="true"' : isWorkspace && !isModelEnabled(model, savedScopeDraft("global").disabledModels) ? 'title="Globally disabled and cannot be re-enabled in Workspace." data-globally-disabled-control="true"' : ""}>Enabled</label></td>
               <td>${declarationSummary || `<span class="unknown-capability">Unknown · no capabilities declared.</span>`}<br><small class="model-enabled-status">${escapeHtml(enabledStatus)}</small><details class="capability-editor" data-capability-editor="${escapeHtml(`${model.vendor ?? ""}/${model.id}`)}"><summary>Edit declarations</summary><article class="capability-model">
@@ -6108,7 +6208,7 @@ async function activate(context, {
         <p class="notice" id="capability-filter-empty"${totalMatchingModels === 0 && (selectedCapabilityDomainFilter || selectedCapabilityDifficultyFilter) ? "" : " hidden"}>No models match the selected domain and difficulty filter.</p>
         ${capabilityGroups}
         <div class="actions">
-          <button class="action primary" id="save" ${isDirty && hasInventory && !(isWorkspace && (!hasWorkspaceFile || workspaceFileState.error)) ? "" : "disabled"}>Save</button>
+          <button class="action primary" id="save" ${isDirty && !(isWorkspace && (!hasWorkspaceFile || workspaceFileState.error)) ? "" : "disabled"}>Save</button>
           <button class="action" id="discard" ${isDirty ? "" : "disabled"}>Discard</button>
           <span class="muted small">${isDirty ? "Unsaved enablement changes" : "No unsaved changes"}</span>
         </div>
@@ -6139,7 +6239,7 @@ async function activate(context, {
         ${inventoryMessage}
         <div class="difficulty-stack">${difficultyCards}</div>
         <div class="actions">
-          <button class="action primary" id="save" ${isDirty && hasInventory && !(isWorkspace && (!hasWorkspaceFile || workspaceFileState.error)) ? "" : "disabled"}>Save</button>
+          <button class="action primary" id="save" ${isDirty && !(isWorkspace && (!hasWorkspaceFile || workspaceFileState.error)) ? "" : "disabled"}>Save</button>
           <button class="action" id="discard" ${isDirty ? "" : "disabled"}>Discard</button>
           <button class="action" id="reset">Reset</button>
           <span class="muted small">${isDirty ? "Unsaved changes" : "No unsaved changes"}</span>
@@ -6649,7 +6749,7 @@ async function activate(context, {
         return;
       }
       if (message.type === "refreshModels") {
-        await refreshModelInventory();
+        await refreshModelInventory({ force: true });
         return;
       }
       if (message.type === "selectDomain") {
@@ -6789,8 +6889,7 @@ async function activate(context, {
         return;
       }
       if (message.type === "setModelEnabled") {
-        if (modelInventoryStatus !== "loaded"
-          || typeof message.enabled !== "boolean") return;
+        if (!available.length || typeof message.enabled !== "boolean") return;
         const model = allModelOptions.find((candidate) =>
           candidate.id === message.id && candidate.vendor === message.vendor,
         );
@@ -6814,7 +6913,7 @@ async function activate(context, {
         return;
       }
       if (message.type === "setProviderEnabled") {
-        if (modelInventoryStatus !== "loaded"
+        if (!available.length
           || typeof message.provider !== "string"
           || !message.provider.trim()
           || typeof message.enabled !== "boolean") return;
@@ -6924,9 +7023,6 @@ async function activate(context, {
       if (message.type === "save") {
         const draft = currentDraft();
         try {
-          if (modelInventoryStatus !== "loaded") {
-            throw new Error("Wait for the detected model inventory to load before saving model settings.");
-          }
           if (activeTargetType === "workspace") {
             workspaceFileState = readWorkspaceModelPolicyFile();
             if (!workspaceFileState.filePath || workspaceFileState.error) {
@@ -6998,7 +7094,7 @@ async function activate(context, {
     const readinessLogged = new Set();
     let firstVisibleHandshakeLogged = false;
     renderWithTiming("initial");
-    async function refreshModelInventory({ renderLoading = true } = {}) {
+    async function refreshModelInventory({ renderLoading = true, force = false } = {}) {
       const requestId = ++modelInventoryRequest;
       modelInventoryStatus = "loading";
       modelInventoryError = null;
@@ -7011,7 +7107,7 @@ async function activate(context, {
       let selectedModels;
       let inventoryError = null;
       try {
-        const refreshed = await refreshModelInventorySnapshot();
+        const refreshed = await refreshModelInventorySnapshot({ force });
         selectedModels = refreshed.models;
       } catch (error) {
         inventoryError = error?.message ?? String(error);
@@ -7023,6 +7119,7 @@ async function activate(context, {
         available = selectedModels;
         modelInventoryStatus = "loaded";
         modelInventoryError = null;
+        modelInventorySource = "live";
         if (activeSection === "capabilities") {
           try {
             await seedDefaultModelCapabilities(selectedModels);
@@ -7033,7 +7130,12 @@ async function activate(context, {
           }
         }
       } else {
-        available = [];
+        if (available.length === 0) {
+          available = configuredModelInventory();
+          modelInventorySource = available.length ? "configured" : "unavailable";
+        } else if (modelInventorySource !== "configured") {
+          modelInventorySource = "saved";
+        }
         modelInventoryStatus = "error";
         modelInventoryError = inventoryError;
       }

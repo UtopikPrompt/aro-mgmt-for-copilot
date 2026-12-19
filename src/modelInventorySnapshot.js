@@ -38,7 +38,7 @@ function createModelInventorySnapshot(identities, now = Date.now()) {
   };
 }
 
-function readFreshModelInventorySnapshot(value, now = Date.now(), ttlMs =
+function readModelInventorySnapshot(value, now = Date.now(), ttlMs =
   MODEL_INVENTORY_SNAPSHOT_TTL_MS) {
   if (value === undefined || value === null) {
     return {
@@ -85,21 +85,35 @@ function readFreshModelInventorySnapshot(value, now = Date.now(), ttlMs =
     };
   }
   const ageMs = Math.max(0, now - checkedAtMs);
-  if (checkedAtMs > now || ageMs >= ttlMs) {
+  if (checkedAtMs > now) {
     return {
       inventoryStatus: "unavailable",
       inventoryCheckedAt: value.checkedAt,
       inventoryAgeMs: ageMs,
-      reason: checkedAtMs > now
-        ? "The saved VS Code Chat model inventory snapshot is malformed."
-        : "The saved VS Code Chat model inventory snapshot has expired.",
+      reason: "The saved VS Code Chat model inventory snapshot is malformed.",
     };
   }
   return {
-    inventoryStatus: "cached-fresh",
+    inventoryStatus: ageMs >= ttlMs ? "cached-stale" : "cached-fresh",
     inventoryCheckedAt: value.checkedAt,
     inventoryAgeMs: ageMs,
     models: normalized.identities,
+    ...(ageMs >= ttlMs
+      ? { reason: "The saved VS Code Chat model inventory snapshot is stale." }
+      : {}),
+  };
+}
+
+function readFreshModelInventorySnapshot(value, now = Date.now(), ttlMs =
+  MODEL_INVENTORY_SNAPSHOT_TTL_MS) {
+  const inventory = readModelInventorySnapshot(value, now, ttlMs);
+  if (inventory.inventoryStatus === "cached-fresh") return inventory;
+  if (inventory.inventoryStatus !== "cached-stale") return inventory;
+  return {
+    inventoryStatus: "unavailable",
+    inventoryCheckedAt: inventory.inventoryCheckedAt,
+    inventoryAgeMs: inventory.inventoryAgeMs,
+    reason: "The saved VS Code Chat model inventory snapshot has expired.",
   };
 }
 
@@ -109,5 +123,6 @@ module.exports = {
   MODEL_INVENTORY_SNAPSHOT_TTL_MS,
   normalizeModelInventorySelection,
   createModelInventorySnapshot,
+  readModelInventorySnapshot,
   readFreshModelInventorySnapshot,
 };
