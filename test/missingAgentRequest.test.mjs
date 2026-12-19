@@ -149,7 +149,14 @@ test("Aro contract and Requests UI include the post-work review states", () => {
   assert.match(aroAgent, /Review.*File report.*Edit.*Suppress.*Defer/s);
   assert.match(aroAgent, /Suppressed and deferred records remain local/);
   assert.match(extensionSource, /aro-mgmt\.requests/);
-  assert.match(extensionSource, /Open issue draft/);
+  assert.match(extensionSource, /Draft opened for review/);
+  assert.match(extensionSource, />Open draft<\/button>/);
+  assert.doesNotMatch(extensionSource, /Open issue draft/);
+  assert.match(extensionSource, /class="button-icon" aria-hidden="true"/);
+  assert.match(
+    extensionSource,
+    /class="destructive-actions"[\s\S]*data-action="delete"/,
+  );
   assert.match(extensionSource, /No issue was created|No issue is created automatically/);
   assert.match(extensionSource, /reviewMissingAgentRequest/);
   assert.match(extensionSource, /deferMissingAgentRequest/);

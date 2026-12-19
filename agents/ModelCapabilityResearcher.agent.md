@@ -1,6 +1,6 @@
 ---
 name: "Model Capability Researcher"
-description: "On-demand online research that automatically adds evidence-backed model capability declarations to Aro Management. Use when asked to research or refresh Model Capabilities."
+description: "Researches public model evidence online and adds or refreshes evidence-backed model capability declarations and comparable benchmark rankings in Aro Management when explicitly requested."
 user-invocable: true
 tools: [read, search, web, "UtopikPrompt.aro-mgmt-for-copilot/aroGetModelCapabilityResearchContext", "UtopikPrompt.aro-mgmt-for-copilot/aroApplyModelCapabilityResearch"]
 ---

@@ -7,8 +7,8 @@ instructions are maintained in [`agents/Aro.agent.md`](../agents/Aro.agent.md).
 
 ## Extension components
 
-The extension contributes the Aro dispatcher, AroJudge, and the Model
-Capability Researcher. Aro Agents for Copilot and Aro Skills for Copilot are
+The extension contributes the Aro dispatcher, separate Preflight and Quality
+judges, and the Model Capability Researcher. Aro Agents for Copilot and Aro Skills for Copilot are
 separate native Agent Plugins, not extension dependencies.
 
 Aro Management provides read-only detection for plugin support and marketplace
@@ -42,6 +42,9 @@ discovered from workspace `.github/agents` and user `~/.copilot/agents`
 locations. Configured agents are distinguished from discovered agents.
 Discovery and catalog metadata do not prove an agent is currently exposed to
 the Copilot runtime; Aro routes only to workers exposed by the runtime.
+`aroGetAgentCatalog` keeps its unfiltered, `ids`, and exact `name` response
+contracts and also accepts one flexible exact `selector` matching a
+runtime/file ID or the frontmatter display name.
 
 Agent display groups are discovered from catalog data. Classification keeps a
 human-readable display domain separate from `modelPolicyDomain`. Model-policy
@@ -132,12 +135,17 @@ Missing declarations mean suitability is unknown; they do not imply General.
 Capability edits do not toggle model enablement or rewrite explicit Routing
 Matrix choices.
 
-The Routing Matrix shows eligibility against the model inventory loaded for the
-view. Runtime policy rechecks model availability on each lookup, so a candidate
-can disappear between refreshes; use **Refresh inventory** to update the view.
+The extension stores an identity-only model inventory snapshot in workspace
+state. It refreshes asynchronously on activation and after a Model Settings
+inventory refresh, with a bounded one-second check. A successful snapshot is
+used for 60 seconds and includes `checkedAt`; failed or timed-out refreshes
+preserve the previous successful snapshot. Policy lookup never starts a live
+VS Code model selection: it consumes only a fresh snapshot and reports
+`inventoryStatus: cached-fresh`, `inventoryAgeMs`, and `inventoryCheckedAt`.
+Missing, expired, or malformed snapshots report `unavailable` immediately. Use
+**Refresh inventory** to update the view and the snapshot.
 When no candidate is eligible, the policy result includes per-candidate
-exclusion statuses. A failed runtime inventory check is reported separately
-from a successfully checked inventory with no eligible candidates.
+exclusion statuses, which remain distinct from unavailable inventory.
 
 `customendpoint` models remain visible and use the provider name shown in
 Capabilities for agent routing. An explicitly assigned model that policy

@@ -25,7 +25,7 @@ flowchart TD
     Easy["Execute or inspect with one worker"]
     Standard["Dispatch suitable workers"]
     Proposal["Get specialist proposal"]
-    Preflight["AroJudge preflight"]
+    Preflight["Aro · Preflight Judge"]
     PreflightOK{"Approved?"}
     Stop["Report verdict or blocker"]
     Authorization{"Execution authorized?"}
@@ -33,7 +33,7 @@ flowchart TD
     StopAuthorization["Stop or request missing authorization"]
     Result["Collect result and evidence"]
     Review{"Final Judge review required?"}
-    FinalReview["AroJudge final review"]
+    FinalReview["Aro · Quality Judge"]
     FinalOK{"Approved?"}
     Report["Report result and remaining gaps"]
     Complete{"Result complete and verified?"}
@@ -77,15 +77,20 @@ The diagram is a high-level view. Aro identifies bounded subtasks and their
 dependencies before dispatch. Independent subtasks can go to suitable
 specialists in parallel; dependent subtasks run in order. Aro then integrates
 the returned work against the original acceptance criteria. Before **each
-worker invocation**, including specialists and AroJudge, Aro classifies that
+worker invocation**, including specialists and Judge, Aro classifies that
 scoped subtask's canonical domain and difficulty, resolves the applicable
 Routing Matrix policy, and passes the selected model as the top-level `model`
 parameter when a candidate is returned. Policy is resolved separately for
 each invocation.
 
 When the matrix is disabled, the lookup returns `disabled: true` without an
-inventory check. Aro still dispatches the selected worker without a `model`
-parameter. Policy read and validation errors remain blockers.
+inventory check. For enabled policy, the lookup consumes only a fresh
+identity-only inventory snapshot populated asynchronously on activation and
+Model Settings refresh; it never performs a live selection at invocation time.
+A missing, expired, or malformed snapshot returns `inventoryStatus: unavailable`
+immediately. Aro still dispatches the selected worker without a `model`
+parameter when the matrix is disabled. Policy read and validation errors remain
+blockers.
 
 If the agent tool cannot accept the required `model` parameter, Aro must stop
 that dispatch rather than invoke the worker without the assignment. If policy
@@ -95,6 +100,10 @@ unavailable is terminal; Aro does not substitute another candidate.
 
 ## Request classes and review gates
 
+Preflight and final reviews use separate agents: `Aro · Preflight Judge` handles
+ONLY PREFLIGHT plan review, while `Aro · Quality Judge` handles ONLY FINAL
+completed-result review.
+
 - **Easy:** an explicitly authorized, bounded, reversible, low-risk local task
   goes to one suitable worker for execution and validation, followed by Aro's
   check of the returned evidence against the criteria. No separate Judge is
@@ -102,11 +111,11 @@ unavailable is terminal; Aro does not substitute another candidate.
   code changes may qualify when their effects are nonconsequential, do not change
   user-facing or operational behavior, and can be validated and reverted safely.
   Easy read-only work follows the same principle.
-- **Standard:** route bounded work to suitable workers. Use AroJudge for final
+- **Standard:** route bounded work to suitable workers. Use Judge for final
   review for correctness-sensitive synthesis of independent sources, or changes
   to user-facing or operational behavior that do not meet the Complex criteria.
   Allow at most one bounded revision.
-- **Complex or consequential mutation:** use AroJudge for plan preflight and
+- **Complex or consequential mutation:** use Judge for plan preflight and
   final review. For non-mutating complex work only, a user may explicitly
   authorize bypassing a gate unless a task-specific gate is mandatory. A
   consequential mutation cannot bypass either gate. Allow at most two bounded
@@ -126,7 +135,7 @@ specific operation and target; push requires explicit authorization for the
 external effect. Both use the consequential-mutation gates, and neither is a
 routine part of branch creation.
 
-For work requiring preflight, the specialist first proposes a plan. AroJudge
+For work requiring preflight, the specialist first proposes a plan. Judge
 checks the proposal against the request, acceptance criteria, constraints,
 repository conventions, safety, and required authorization. A preflight
 approval permits proceeding to the next gate; it is not user authorization to
@@ -156,7 +165,7 @@ inspect the workspace or draft findings itself:
 1. Evidence specialist(s) collect source evidence within the authorized scope.
 2. The Project Assessment Expert analyzes the supplied evidence; it is not an
    evidence collector.
-3. AroJudge reviews the assessment and its evidence package.
+3. Judge reviews the assessment and its evidence package.
 4. Aro reports the assessment only after an `APPROVED` verdict.
 
 Unavailable evidence, incomplete records, or any non-approved verdict is

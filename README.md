@@ -11,7 +11,7 @@ routing, research model capabilities, and review routing outcomes.
 
 ## How Aro works
 
-Aro coordinates specialist agents to execute tasks efficiently. It selects the right routing and model policy for each request, breaks work into bounded tasks, and reconciles results. For high-stakes or complex tasks, Aro invokes **AroJudge** for independent review to ensure accuracy and rigor.
+Aro coordinates specialist agents to execute tasks efficiently. It selects the right routing and model policy for each request, breaks work into bounded tasks, and reconciles results. For high-stakes or complex tasks, Aro invokes the phase-specific **Aro · Preflight Judge** before execution and **Aro · Quality Judge** after execution.
 
 ## What you can do
 

@@ -8,6 +8,11 @@ import vm from "node:vm";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
+const {
+  MODEL_INVENTORY_SNAPSHOT_KEY,
+  MODEL_INVENTORY_SNAPSHOT_TTL_MS,
+  createModelInventorySnapshot,
+} = require("../src/modelInventorySnapshot.js");
 class LanguageModelTextPart {
   constructor(value) {
     this.value = value;
@@ -34,6 +39,36 @@ async function invokeTool(harness, name, invocation = {}) {
   const tool = harness.tools.get(name);
   assert.ok(tool, `${name} tool is registered`);
   return parseLanguageModelToolResult(await tool.invoke(invocation));
+}
+
+function createTestCancellationToken() {
+  let cancelled = false;
+  let listener;
+  let listenerDisposals = 0;
+  return {
+    token: {
+      get isCancellationRequested() {
+        return cancelled;
+      },
+      onCancellationRequested(callback) {
+        listener = callback;
+        return {
+          dispose() {
+            listenerDisposals += 1;
+            listener = undefined;
+          },
+        };
+      },
+    },
+    cancel() {
+      if (cancelled) return;
+      cancelled = true;
+      listener?.();
+    },
+    get listenerDisposals() {
+      return listenerDisposals;
+    },
+  };
 }
 
 function getRoutingDifficultyCard(html, domain, difficulty) {
@@ -186,6 +221,7 @@ async function openModelSettingsHarness({
   warningConfirmation,
   warningUiAvailable = true,
   installConfirmation = "Continue",
+  modelPolicyInventoryTimeoutMs,
 } = {}) {
   const globalValues = new Map(globalEntries);
   const workspaceValues = new Map(workspaceEntries);
@@ -195,6 +231,7 @@ async function openModelSettingsHarness({
   const messages = [];
   const warningMessages = [];
   const timingLogs = [];
+  let modelSelectionCalls = 0;
   const panels = [];
   const openedDocuments = [];
   const externalUris = [];
@@ -245,9 +282,12 @@ async function openModelSettingsHarness({
       },
     },
     lm: {
-      selectChatModels: async () => modelSelectionFactory
-        ? modelSelectionFactory()
-        : modelSelectionPromise ?? models,
+      selectChatModels: async () => {
+        modelSelectionCalls += 1;
+        return modelSelectionFactory
+          ? modelSelectionFactory()
+          : modelSelectionPromise ?? models;
+      },
       registerTool(name, provider) {
         tools.set(name, provider);
         return disposable;
@@ -380,7 +420,10 @@ async function openModelSettingsHarness({
   } finally {
     Module._load = originalLoad;
   }
-  await extension.activate(context);
+  await extension.activate(context, {
+    modelPolicyInventoryTimeoutMs,
+  });
+  await new Promise((resolve) => setImmediate(resolve));
   if (openSettings) {
     await commands.get("aro-mgmt.openModelSettings")();
     await new Promise((resolve) => setImmediate(resolve));
@@ -403,6 +446,9 @@ async function openModelSettingsHarness({
     openedDocuments,
     externalUris,
     shownDocuments,
+    get modelSelectionCalls() {
+      return modelSelectionCalls;
+    },
     rootPath: workspaceFolders[0]?.uri?.fsPath,
     async dispose() {
       delete require.cache[extensionPath];
@@ -528,9 +574,10 @@ test("Model Settings ignores a stale overlapping inventory failure", async () =>
   try {
     const panel = harness.settingsPanel;
     await harness.commands.get("aro-mgmt.openModelCapabilities")();
-    assert.equal(selectionCount, 1);
-    const refresh = panel.webview.receiveMessage({ type: "refreshModels" });
     assert.equal(selectionCount, 2);
+    const refresh = panel.webview.receiveMessage({ type: "refreshModels" });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(selectionCount, 3);
     resolveRefresh([freshModel]);
     await refresh;
     assert.match(panel.webview.html, /data-model-id="fresh-model"/);
@@ -1040,6 +1087,7 @@ test("agent catalog keeps the legacy full result and bounds filtered metadata re
     discoveredAgents: [
       {
         id: "worker-a",
+        runtimeId: "runtime-worker-a",
         name: "Worker A",
         domain: "Miscellaneous",
         source: "---\ndescription: Worker A description\ntools: [read, 'mcp/*']\n---\nInstructions",
@@ -1127,6 +1175,48 @@ test("agent catalog keeps the legacy full result and bounds filtered metadata re
       ],
       ambiguous: true,
     }, "duplicate exact names must be explicitly ambiguous");
+    assert.deepEqual(await invokeTool(harness, "aroGetAgentCatalog", {
+      input: { selector: "worker-a" },
+    }), {
+      agents: [{
+        id: "worker-a",
+        name: "Worker A",
+        modelPolicyDomain: "Code",
+        tools: ["read", "mcp/*"],
+      }],
+    }, "selector must match a runtime/file ID");
+    assert.deepEqual(await invokeTool(harness, "aroGetAgentCatalog", {
+      input: { selector: "runtime-worker-a" },
+    }), {
+      agents: [{
+        id: "worker-a",
+        name: "Worker A",
+        modelPolicyDomain: "Code",
+        tools: ["read", "mcp/*"],
+      }],
+    }, "selector must match an exposed runtime ID");
+    assert.deepEqual(await invokeTool(harness, "aroGetAgentCatalog", {
+      input: { selector: "Worker A" },
+    }), {
+      agents: [{
+        id: "worker-a",
+        name: "Worker A",
+        modelPolicyDomain: "Code",
+        tools: ["read", "mcp/*"],
+      }],
+    }, "selector must match an exact frontmatter display name");
+    assert.deepEqual(await invokeTool(harness, "aroGetAgentCatalog", {
+      input: { selector: "worker a" },
+    }), { agents: [] }, "flexible selector matching remains exact and case-sensitive");
+    assert.deepEqual(await invokeTool(harness, "aroGetAgentCatalog", {
+      input: { selector: "Worker B" },
+    }), {
+      agents: [
+        { id: "worker-b", name: "Worker B", modelPolicyDomain: null, tools: [] },
+        { id: "worker-b-duplicate", name: "Worker B", modelPolicyDomain: null, tools: null },
+      ],
+      ambiguous: true,
+    });
     await assert.rejects(invokeTool(harness, "aroGetAgentCatalog", {
       input: { ids: null },
     }), /Invalid agent catalog IDs/);
@@ -1143,8 +1233,14 @@ test("agent catalog keeps the legacy full result and bounds filtered metadata re
       input: { name: "x".repeat(301) },
     }), /Invalid agent catalog name/);
     await assert.rejects(invokeTool(harness, "aroGetAgentCatalog", {
-      input: { ids: [], name: "Worker A" },
-    }), /either agent catalog IDs or a name, not both/);
+      input: { ids: [], selector: "Worker A" },
+    }), /only one agent catalog selector/);
+    await assert.rejects(invokeTool(harness, "aroGetAgentCatalog", {
+      input: { selector: "" },
+    }), /Invalid agent catalog selector/);
+    await assert.rejects(invokeTool(harness, "aroGetAgentCatalog", {
+      input: { selector: "x".repeat(301) },
+    }), /Invalid agent catalog selector/);
   } finally {
     await harness.dispose();
   }
@@ -3393,27 +3489,19 @@ test("provider header displays and edits aliases while keeping the vendor ID vis
   }
 });
 
-test("whitespace-only provider metadata stays unknown and cannot use transfer webview messages", async () => {
+test("whitespace-only provider identity is rejected as malformed inventory", async () => {
   const model = { id: "unknown-model", vendor: " \t ", name: "Unknown Provider Model" };
   const harness = await openModelSettingsHarness({ models: [model] });
   try {
     await harness.commands.get("aro-mgmt.openModelCapabilities")();
     assert.match(
       harness.settingsPanel.webview.html,
-      /<summary class="provider-disclosure"[^>]*>[\s\S]*?Other \/ Unknown provider/,
+      /Could not load detected models: The VS Code Chat model inventory contains a malformed model identity/,
     );
-    assert.doesNotMatch(harness.settingsPanel.webview.html, /data-capability-(?:export|import)=/);
-
-    const errorsBeforeMessages = harness.errors.length;
-    await harness.settingsPanel.webview.receiveMessage({
-      type: "exportCapabilities",
-      provider: model.vendor,
-    });
-    await harness.settingsPanel.webview.receiveMessage({
-      type: "importCapabilities",
-      provider: model.vendor,
-    });
-    assert.equal(harness.errors.length, errorsBeforeMessages);
+    assert.equal(
+      harness.workspaceValues.has(MODEL_INVENTORY_SNAPSHOT_KEY),
+      false,
+    );
     assert.equal(harness.globalValues.has(MODEL_CAPABILITIES_KEY), false);
   } finally {
     await harness.dispose();
@@ -4239,9 +4327,8 @@ test("model policy tool enforces effective Global and Workspace opt-outs for exp
   }
 });
 
-test("model policy explains when a Matrix candidate is missing from the runtime inventory", async () => {
+test("model policy uses a fresh inventory snapshot without a tool-time API call", async () => {
   const model = { id: "mai-code-2-flash", vendor: "copilot", name: "MAI Code 2 Flash" };
-  let inventoryReads = 0;
   const harness = await openModelSettingsHarness({
     globalEntries: [
       [MODEL_POLICY_KEY, { domains: { Code: { easy: [model] } } }],
@@ -4252,15 +4339,17 @@ test("model policy explains when a Matrix candidate is missing from the runtime 
         difficulty: "easy",
       }]],
     ],
-    modelSelectionFactory: () => {
-      inventoryReads += 1;
-      return inventoryReads === 1 ? [model] : [];
-    },
+    models: [],
   });
   try {
+    const inventoryReads = harness.modelSelectionCalls;
     const policy = await invokeTool(harness, "aroGetModelPolicy", {
       input: { domain: "Code", difficulty: "easy" },
     });
+    assert.equal(harness.modelSelectionCalls, inventoryReads);
+    assert.equal(policy.inventoryStatus, "cached-fresh");
+    assert.equal(typeof policy.inventoryCheckedAt, "string");
+    assert.equal(policy.inventoryAgeMs >= 0, true);
     assert.equal(policy.eligible, false);
     assert.match(policy.reason, /copilot\/mai-code-2-flash: not-detected/);
     assert.deepEqual(policy.candidateDiagnostics, [{
@@ -4274,7 +4363,7 @@ test("model policy explains when a Matrix candidate is missing from the runtime 
       "Code",
       "easy",
     );
-    assert.match(easyCell, /Eligible in last inventory check/);
+    assert.match(easyCell, /Not detected/);
     assertRoutingHeader(harness.settingsPanel.webview.html, "Global default");
     assert.match(harness.settingsPanel.webview.html, /id="refresh-routing-models"/);
   } finally {
@@ -4282,19 +4371,264 @@ test("model policy explains when a Matrix candidate is missing from the runtime 
   }
 });
 
-test("model policy reports errors when the runtime model inventory cannot be checked", async () => {
+test("model policy waits for a deferred activation inventory refresh", async () => {
+  const model = { id: "fresh-model", vendor: "copilot", name: "Fresh Model" };
+  let resolveModels;
   const harness = await openModelSettingsHarness({
-    modelSelectionFactory: () => {
-      throw new Error("inventory unavailable");
-    },
+    openSettings: false,
+    modelSelectionPromise: new Promise((resolve) => {
+      resolveModels = resolve;
+    }),
+  });
+  try {
+    let settled = false;
+    const invocation = invokeTool(harness, "aroGetModelPolicy", {
+      input: { domain: "Code", difficulty: "easy" },
+    }).finally(() => {
+      settled = true;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(settled, false);
+    assert.equal(harness.modelSelectionCalls, 1);
+
+    resolveModels([model]);
+    const policy = await invocation;
+    assert.equal(harness.modelSelectionCalls, 1);
+    assert.equal(policy.inventoryStatus, "cached-fresh");
+    assert.deepEqual(
+      harness.workspaceValues.get(MODEL_INVENTORY_SNAPSHOT_KEY).models,
+      [{ vendor: model.vendor, id: model.id }],
+    );
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("model policy bounds a never-settling activation inventory refresh", async () => {
+  const harness = await openModelSettingsHarness({
+    openSettings: false,
+    modelPolicyInventoryTimeoutMs: 10,
+    modelSelectionPromise: new Promise(() => {}),
   });
   try {
     const policy = await invokeTool(harness, "aroGetModelPolicy", {
       input: { domain: "Code", difficulty: "easy" },
     });
+    assert.equal(harness.modelSelectionCalls, 1);
     assert.equal(policy.inventoryStatus, "unavailable");
-    assert.match(policy.reason, /inventory unavailable/);
+    assert.match(policy.reason, /snapshot is available/);
     assert.equal(policy.eligible, false);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("timed-out activation refresh preserves a previous successful snapshot", async () => {
+  const previous = createModelInventorySnapshot(
+    [{ vendor: "copilot", id: "previous" }],
+    Date.now() - 100,
+  );
+  const harness = await openModelSettingsHarness({
+    openSettings: false,
+    modelPolicyInventoryTimeoutMs: 10,
+    workspaceEntries: [[MODEL_INVENTORY_SNAPSHOT_KEY, previous]],
+    modelSelectionPromise: new Promise(() => {}),
+  });
+  try {
+    const policy = await invokeTool(harness, "aroGetModelPolicy", {
+      input: { domain: "Code", difficulty: "easy" },
+    });
+    assert.deepEqual(
+      harness.workspaceValues.get(MODEL_INVENTORY_SNAPSHOT_KEY),
+      previous,
+    );
+    assert.equal(harness.modelSelectionCalls, 1);
+    assert.equal(policy.inventoryStatus, "cached-fresh");
+    assert.equal(policy.eligible, false);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("model policy invocation ignores cancellation of unrelated inventory refresh", async () => {
+  const cancellation = createTestCancellationToken();
+  const harness = await openModelSettingsHarness({
+    openSettings: false,
+    modelPolicyInventoryTimeoutMs: 1000,
+    modelSelectionPromise: new Promise(() => {}),
+  });
+  try {
+    const reads = harness.modelSelectionCalls;
+    const policy = await invokeTool(harness, "aroGetModelPolicy", {
+      input: { domain: "Code", difficulty: "easy" },
+      token: cancellation.token,
+    });
+    cancellation.cancel();
+    assert.equal(policy.inventoryStatus, "unavailable");
+    assert.equal(harness.modelSelectionCalls, reads);
+    assert.equal(cancellation.listenerDisposals, 0);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("late inventory resolution cannot overwrite a successful snapshot after timeout", async () => {
+  let resolveInventory;
+  let inventoryReads = 0;
+  const previous = createModelInventorySnapshot(
+    [{ vendor: "copilot", id: "previous" }],
+    Date.now() - 100,
+  );
+  const model = {};
+  Object.defineProperties(model, {
+    id: {
+      get() {
+        inventoryReads += 1;
+        return "late-model";
+      },
+    },
+    vendor: {
+      get() {
+        inventoryReads += 1;
+        return "copilot";
+      },
+    },
+  });
+  const harness = await openModelSettingsHarness({
+    openSettings: false,
+    modelPolicyInventoryTimeoutMs: 10,
+    workspaceEntries: [[MODEL_INVENTORY_SNAPSHOT_KEY, previous]],
+    modelSelectionPromise: new Promise((resolve) => {
+      resolveInventory = resolve;
+    }),
+  });
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    resolveInventory([model]);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(inventoryReads, 0);
+    assert.deepEqual(
+      harness.workspaceValues.get(MODEL_INVENTORY_SNAPSHOT_KEY),
+      previous,
+    );
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("activation and Model Settings persist normalized identity-only snapshots", async () => {
+  const first = { vendor: " copilot ", id: " same ", name: "First" };
+  const duplicate = { vendor: "copilot", id: "same", name: "Duplicate" };
+  const activationHarness = await openModelSettingsHarness({
+    openSettings: false,
+    models: [first, duplicate],
+  });
+  try {
+    assert.deepEqual(
+      activationHarness.workspaceValues.get(MODEL_INVENTORY_SNAPSHOT_KEY).models,
+      [{ vendor: "copilot", id: "same" }],
+    );
+  } finally {
+    await activationHarness.dispose();
+  }
+
+  let calls = 0;
+  const refreshed = { vendor: "customendpoint", id: "refreshed", name: "Refreshed" };
+  const settingsHarness = await openModelSettingsHarness({
+    modelSelectionFactory: () => ++calls === 1 ? [first] : [refreshed],
+  });
+  try {
+    const snapshot = settingsHarness.workspaceValues.get(MODEL_INVENTORY_SNAPSHOT_KEY);
+    assert.equal(snapshot.schema, 1);
+    assert.deepEqual(snapshot.models, [{ vendor: refreshed.vendor, id: refreshed.id }]);
+    assert.equal(typeof snapshot.checkedAt, "string");
+    assert.equal(
+      Object.keys(snapshot.models[0]).sort().join(","),
+      "id,vendor",
+    );
+  } finally {
+    await settingsHarness.dispose();
+  }
+});
+
+test("failed Model Settings refresh preserves the previous inventory snapshot", async () => {
+  const previous = createModelInventorySnapshot(
+    [{ vendor: "copilot", id: "previous" }],
+  );
+  const harness = await openModelSettingsHarness({
+    workspaceEntries: [[MODEL_INVENTORY_SNAPSHOT_KEY, previous]],
+    modelSelectionFactory: () => {
+      throw new Error("offline");
+    },
+  });
+  try {
+    assert.match(harness.settingsPanel.webview.html, /Could not load detected models: offline/);
+    assert.deepEqual(
+      harness.workspaceValues.get(MODEL_INVENTORY_SNAPSHOT_KEY),
+      previous,
+    );
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("expired and malformed inventory snapshots are unavailable without live selection", async () => {
+  const snapshotCases = [
+    {
+      name: "expired",
+      value: createModelInventorySnapshot(
+        [{ vendor: "copilot", id: "old" }],
+        Date.now() - MODEL_INVENTORY_SNAPSHOT_TTL_MS - 1000,
+      ),
+      reason: /expired/,
+    },
+    {
+      name: "malformed",
+      value: {
+        schema: 1,
+        checkedAt: new Date().toISOString(),
+        models: [{ vendor: "copilot", id: "bad", name: "not identity-only" }],
+      },
+      reason: /malformed/,
+    },
+  ];
+
+  for (const snapshotCase of snapshotCases) {
+    await test(snapshotCase.name, async () => {
+      const harness = await openModelSettingsHarness({
+        openSettings: false,
+        workspaceEntries: [[MODEL_INVENTORY_SNAPSHOT_KEY, snapshotCase.value]],
+        modelSelectionPromise: new Promise(() => {}),
+      });
+      try {
+        const reads = harness.modelSelectionCalls;
+        const policy = await invokeTool(harness, "aroGetModelPolicy", {
+          input: { domain: "Code", difficulty: "easy" },
+        });
+        assert.equal(policy.inventoryStatus, "unavailable");
+        assert.match(policy.reason, snapshotCase.reason);
+        assert.equal(harness.modelSelectionCalls, reads);
+      } finally {
+        await harness.dispose();
+      }
+    });
+  }
+});
+
+test("disabled matrix bypasses missing inventory and tool-time selection", async () => {
+  const harness = await openModelSettingsHarness({
+    openSettings: false,
+    globalEntries: [[MODEL_POLICY_KEY, { enabled: false }]],
+    modelSelectionPromise: new Promise(() => {}),
+  });
+  try {
+    const reads = harness.modelSelectionCalls;
+    const policy = await invokeTool(harness, "aroGetModelPolicy", {
+      input: { domain: "Code", difficulty: "easy" },
+    });
+    assert.equal(policy.disabled, true);
+    assert.equal(policy.inventoryStatus, undefined);
+    assert.equal(harness.modelSelectionCalls, reads);
   } finally {
     await harness.dispose();
   }
@@ -4393,7 +4727,6 @@ test("custom endpoint models are routable to agents like other vendors", () => {
   });
   assert.equal(resolved.eligible, true);
   assert.equal(resolved.id, customEndpointModel.id);
-  assert.notEqual(resolved.explicitAssignmentUnavailable, true);
 });
 
 test("custom endpoint policy uses its Capabilities provider name as the model group", async () => {
@@ -4416,7 +4749,6 @@ test("custom endpoint policy uses its Capabilities provider name as the model gr
     assert.equal(policy.eligible, true);
     assert.equal(policy.modelArgument, "customendpoint/Mistral DC/codestral-2508");
     assert.equal(policy.candidates[0].modelArgument, policy.modelArgument);
-    assert.notEqual(policy.explicitAssignmentUnavailable, true);
   } finally {
     await harness.dispose();
   }
@@ -4484,10 +4816,135 @@ test("Auto derives an unconfigured candidate pool from declared capabilities", a
     });
     assert.equal(automatic.configured, true);
     assert.equal(automatic.eligible, true);
-    assert.notEqual(automatic.explicitAssignmentUnavailable, true);
     assert.equal(automatic.modelArgument, model.id);
     assert.deepEqual(automatic.candidates.map((candidate) => candidate.id), [model.id]);
     assert.deepEqual(harness.globalValues.get(MODEL_CAPABILITIES_KEY), capabilities);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("model policy keeps an eligible exact-complexity assignment", async () => {
+  const complex = { id: "complex-model", vendor: "copilot", name: "Complex" };
+  const standard = { id: "standard-model", vendor: "copilot", name: "Standard" };
+  const harness = await openModelSettingsHarness({
+    globalEntries: [
+      [MODEL_POLICY_KEY, {
+        domains: { Code: { complex: [complex], standard: [standard] } },
+      }],
+      [MODEL_CAPABILITIES_KEY, [
+        { id: complex.id, vendor: complex.vendor, domain: "Code", difficulty: "complex" },
+        { id: standard.id, vendor: standard.vendor, domain: "Code", difficulty: "standard" },
+      ]],
+    ],
+    models: [standard, complex],
+  });
+
+  try {
+    const policy = await invokeTool(harness, "aroGetModelPolicy", {
+      input: { domain: "Code", difficulty: "complex" },
+    });
+    assert.equal(policy.eligible, true);
+    assert.equal(policy.difficulty, "complex");
+    assert.equal(policy.resolvedDifficulty, "complex");
+    assert.equal(policy.modelId, complex.id);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("model policy falls back one complexity level when exact is unavailable", async () => {
+  const standard = { id: "standard-model", vendor: "copilot", name: "Standard" };
+  const harness = await openModelSettingsHarness({
+    globalEntries: [[MODEL_CAPABILITIES_KEY, [{
+      id: standard.id,
+      vendor: standard.vendor,
+      domain: "Code",
+      difficulty: "standard",
+    }]]],
+    models: [standard],
+  });
+
+  try {
+    const policy = await invokeTool(harness, "aroGetModelPolicy", {
+      input: { domain: "Code", difficulty: "complex" },
+    });
+    assert.equal(policy.eligible, true);
+    assert.equal(policy.difficulty, "complex");
+    assert.equal(policy.resolvedDifficulty, "standard");
+    assert.equal(policy.fallbackFromDifficulty, "complex");
+    assert.equal(policy.modelId, standard.id);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("model policy falls back when an explicit exact-complexity assignment is unavailable", async () => {
+  const complex = { id: "complex-model", vendor: "copilot", name: "Complex" };
+  const standard = { id: "standard-model", vendor: "copilot", name: "Standard" };
+  const harness = await openModelSettingsHarness({
+    globalEntries: [
+      [MODEL_POLICY_KEY, {
+        domains: { Code: { complex: [complex], standard: [standard] } },
+      }],
+      [MODEL_CAPABILITIES_KEY, [
+        { id: standard.id, vendor: standard.vendor, domain: "Code", difficulty: "standard" },
+      ]],
+    ],
+    models: [standard],
+  });
+
+  try {
+    const policy = await invokeTool(harness, "aroGetModelPolicy", {
+      input: { domain: "Code", difficulty: "complex" },
+    });
+    assert.equal(policy.eligible, true);
+    assert.equal(policy.difficulty, "complex");
+    assert.equal(policy.resolvedDifficulty, "standard");
+    assert.equal(policy.fallbackFromDifficulty, "complex");
+    assert.equal(policy.modelId, standard.id);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("model policy falls back multiple complexity levels until eligible", async () => {
+  const easy = { id: "easy-model", vendor: "copilot", name: "Easy" };
+  const harness = await openModelSettingsHarness({
+    globalEntries: [[MODEL_CAPABILITIES_KEY, [{
+      id: easy.id,
+      vendor: easy.vendor,
+      domain: "Code",
+      difficulty: "easy",
+    }]]],
+    models: [easy],
+  });
+
+  try {
+    const policy = await invokeTool(harness, "aroGetModelPolicy", {
+      input: { domain: "Code", difficulty: "complex" },
+    });
+    assert.equal(policy.eligible, true);
+    assert.equal(policy.resolvedDifficulty, "easy");
+    assert.equal(policy.modelId, easy.id);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("model policy omits the model when no lower-complexity fallback is eligible", async () => {
+  const model = { id: "undeclared-model", vendor: "copilot", name: "Undeclared" };
+  const harness = await openModelSettingsHarness({
+    models: [model],
+  });
+
+  try {
+    const policy = await invokeTool(harness, "aroGetModelPolicy", {
+      input: { domain: "Code", difficulty: "complex" },
+    });
+    assert.equal(policy.eligible, false);
+    assert.equal(policy.modelId, undefined);
+    assert.equal(policy.modelArgument, undefined);
   } finally {
     await harness.dispose();
   }
@@ -5048,6 +5505,7 @@ test("Routing Matrix enablement persists independent of inventory and preserves 
     assert.equal((await invokeTool(harness, "aroGetModelPolicy", { input })).disabled, true);
     await panel.receiveMessage({ type: "setRoutingEnabled", value: "inherit" });
     failInventory = false;
+    await panel.receiveMessage({ type: "refreshModels" });
     result = await invokeTool(harness, "aroGetModelPolicy", { input });
     assert.equal(result.eligible, true);
     assert.equal(result.modelId, "m");
@@ -6326,7 +6784,7 @@ test("getAgents combines Management agents with workers and keeps Aro enabled", 
     fs.mkdirSync(path.join(managementDir, "agents"));
     fs.mkdirSync(path.join(thirdPartyDir, "agents"));
     fs.writeFileSync(path.join(managementDir, "agents", "Aro.agent.md"), "---\nname: Aro\n---\n");
-    fs.writeFileSync(path.join(managementDir, "agents", "AroJudge.agent.md"), "---\nname: AroJudge\n---\n");
+    fs.writeFileSync(path.join(managementDir, "agents", "QualityJudge.agent.md"), "---\nname: Aro · Quality Judge\n---\n");
     fs.writeFileSync(
       path.join(agentsDir, "agents", "GeneralCodingSpecialist.agent.md"),
       "---\nname: Aro · General Coding Specialist\n---\n",
@@ -6369,7 +6827,7 @@ test("getAgents combines Management agents with workers and keeps Aro enabled", 
           if (id === MANAGEMENT_EXTENSION_ID) {
             return makeExtension(managementDir, [
               { path: "./agents/Aro.agent.md" },
-              { path: "./agents/AroJudge.agent.md" },
+              { path: "./agents/QualityJudge.agent.md" },
             ], "Aro Management for Copilot");
           }
           return undefined;
@@ -6377,9 +6835,9 @@ test("getAgents combines Management agents with workers and keeps Aro enabled", 
       },
     };
 
-    const agents = getAgents(vscode, ["Aro", "AroJudge", "GeneralCodingSpecialist"]);
+    const agents = getAgents(vscode, ["Aro", "QualityJudge", "GeneralCodingSpecialist"]);
     const aro = agents.find((agent) => agent.id === "Aro");
-    const judge = agents.find((agent) => agent.id === "AroJudge");
+    const judge = agents.find((agent) => agent.id === "QualityJudge");
     const worker = agents.find((agent) => agent.id === "GeneralCodingSpecialist");
     const thirdParty = agents.find((agent) => agent.id === "ThirdParty");
     assert.equal(aro.enabled, true);
@@ -6595,7 +7053,7 @@ test("Model Settings surfaces empty and failed model inventory without treating 
     models: [],
   });
 
-  test("Model Capabilities render missing provider metadata in a non-editable Other group", async () => {
+  test("Model Capabilities reject missing provider identity as malformed inventory", async () => {
     const modelWithoutProvider = {
       id: "providerless-id",
       name: "OpenAI GPT by name only",
@@ -6606,16 +7064,11 @@ test("Model Settings surfaces empty and failed model inventory without treating 
     });
     try {
       await harness.commands.get("aro-mgmt.openModelCapabilities")();
-      assert.match(harness.settingsPanel.webview.html, /<summary class="provider-disclosure"[^>]*>[\s\S]*?Other \/ Unknown provider[\s\S]*?<\/summary>/);
-      assert.match(harness.settingsPanel.webview.html, /Provider metadata unavailable/);
       assert.match(
         harness.settingsPanel.webview.html,
-        /data-model-id="providerless-id"[^>]*disabled/,
+        /Could not load detected models: The VS Code Chat model inventory contains a malformed model identity/,
       );
-      assert.match(
-        harness.settingsPanel.webview.html,
-        /Enabled in Chat policy · agent routability is unverified/i,
-      );
+      assert.equal(harness.workspaceValues.has(MODEL_INVENTORY_SNAPSHOT_KEY), false);
     } finally {
       await harness.dispose();
     }
@@ -6899,7 +7352,7 @@ test("Judge verdict normalization and summarization", () => {
   const validRecord = {
     verdict: "approved",
     reviewPhase: "preflight",
-    agentId: "AroJudge",
+    agentId: "QualityJudge",
     workerName: "TestWorker",
     domain: "Code",
     difficulty: "standard",
@@ -6911,7 +7364,7 @@ test("Judge verdict normalization and summarization", () => {
   assert.ok(normalized);
   assert.equal(normalized.verdict, "approved");
   assert.equal(normalized.reviewPhase, "preflight");
-  assert.equal(normalized.agentId, "AroJudge");
+  assert.equal(normalized.agentId, "PreflightJudge");
   assert.equal(normalized.workerName, "TestWorker");
   assert.equal(normalized.domain, "Code");
   assert.equal(normalized.difficulty, "standard");
@@ -6961,11 +7414,11 @@ test("Judge verdict normalization and summarization", () => {
 
 test("Judge Metrics panel displays verdict distribution and recent verdicts", async () => {
   const verdicts = [
-    { verdict: "approved", reviewPhase: "preflight", judgeId: "AroJudge", judgeName: "AroJudge", judgedAgentId: "worker-001", judgedAgentName: "Worker1", domain: "Code", difficulty: "standard", timestamp: "2026-12-15T10:00:00.000Z" },
-    { verdict: "rejected", reviewPhase: "final", judgeId: "AroJudge", judgeName: "AroJudge", judgedAgentId: "worker-002", judgedAgentName: "Worker2", domain: "Code", difficulty: "complex", timestamp: "2026-12-15T11:00:00.000Z" },
-    { verdict: "needs_revision", reviewPhase: "preflight", judgeId: "AroJudge", judgeName: "AroJudge", judgedAgentId: "worker-003", judgedAgentName: "Worker3", domain: "Research", difficulty: "standard", timestamp: "2026-12-15T12:00:00.000Z" },
-    { verdict: "needs_input", reviewPhase: "final", judgeId: "AroJudge", judgeName: "AroJudge", judgedAgentId: "worker-004", judgedAgentName: "Worker4", domain: "Data", difficulty: "easy", timestamp: "2026-12-15T13:00:00.000Z" },
-    { verdict: "approved", reviewPhase: "final", judgeId: "AroJudge", judgeName: "AroJudge", judgedAgentId: "worker-005", judgedAgentName: "Worker5", domain: "Code", difficulty: "complex", timestamp: "2026-12-15T14:00:00.000Z" },
+    { verdict: "approved", reviewPhase: "preflight", judgeId: "PreflightJudge", judgeName: "Aro · Preflight Judge", judgedAgentId: "worker-001", judgedAgentName: "Worker1", domain: "Code", difficulty: "standard", timestamp: "2026-12-15T10:00:00.000Z" },
+    { verdict: "rejected", reviewPhase: "final", judgeId: "QualityJudge", judgeName: "Aro · Quality Judge", judgedAgentId: "worker-002", judgedAgentName: "Worker2", domain: "Code", difficulty: "complex", timestamp: "2026-12-15T11:00:00.000Z" },
+    { verdict: "needs_revision", reviewPhase: "preflight", judgeId: "PreflightJudge", judgeName: "Aro · Preflight Judge", judgedAgentId: "worker-003", judgedAgentName: "Worker3", domain: "Research", difficulty: "standard", timestamp: "2026-12-15T12:00:00.000Z" },
+    { verdict: "needs_input", reviewPhase: "final", judgeId: "QualityJudge", judgeName: "Aro · Quality Judge", judgedAgentId: "worker-004", judgedAgentName: "Worker4", domain: "Data", difficulty: "easy", timestamp: "2026-12-15T13:00:00.000Z" },
+    { verdict: "approved", reviewPhase: "final", judgeId: "QualityJudge", judgeName: "Aro · Quality Judge", judgedAgentId: "worker-005", judgedAgentName: "Worker5", domain: "Code", difficulty: "complex", timestamp: "2026-12-15T14:00:00.000Z" },
   ];
 
   const harness = await openModelSettingsHarness({
@@ -7011,8 +7464,8 @@ test("Judge Metrics panel displays verdict distribution and recent verdicts", as
 
 test("Judge Metrics reset clears all verdicts", async () => {
   const verdicts = [
-    { verdict: "approved", reviewPhase: "preflight", agentId: "AroJudge", workerName: "Worker1", domain: "Code", difficulty: "standard", timestamp: "2026-12-15T10:00:00.000Z" },
-    { verdict: "rejected", reviewPhase: "final", agentId: "AroJudge", workerName: "Worker2", domain: "Code", difficulty: "complex", timestamp: "2026-12-15T11:00:00.000Z" },
+    { verdict: "approved", reviewPhase: "preflight", agentId: "PreflightJudge", workerName: "Worker1", domain: "Code", difficulty: "standard", timestamp: "2026-12-15T10:00:00.000Z" },
+    { verdict: "rejected", reviewPhase: "final", agentId: "QualityJudge", workerName: "Worker2", domain: "Code", difficulty: "complex", timestamp: "2026-12-15T11:00:00.000Z" },
   ];
 
   const harness = await openModelSettingsHarness({
@@ -7071,15 +7524,15 @@ test("Judge verdicts are recorded and retained", async () => {
     await invokeTool(harness, "aroRecordJudgeVerdict", {
       input: {
         verdict: "approved",
-        agentId: "AroJudge",
-        workerName: "AroJudge",
+        agentId: "QualityJudge",
+        workerName: "Aro · Quality Judge",
       },
     });
     await invokeTool(harness, "aroRecordJudgeVerdict", {
       input: {
         verdict: "rejected",
-        agentId: "AroJudge",
-        workerName: "AroJudge",
+        agentId: "QualityJudge",
+        workerName: "Aro · Quality Judge",
       },
     });
     const verdicts = harness.workspaceValues.get(JUDGE_VERDICTS_KEY) || [];
@@ -7096,8 +7549,8 @@ test("Judge verdict tool creates a Judge Metrics record", async () => {
     await invokeTool(harness, "aroRecordJudgeVerdict", {
       input: {
         verdict: "approved",
-        agentId: "AroJudge",
-        workerName: "AroJudge",
+        agentId: "QualityJudge",
+        workerName: "Aro · Quality Judge",
         reviewPhase: "final",
         domain: "Code",
         difficulty: "complex",
@@ -7124,7 +7577,7 @@ test("aroRecordJudgeVerdict tool records verdicts correctly", async () => {
       input: {
         verdict: "approved",
         reviewPhase: "preflight",
-        agentId: "AroJudge",
+        agentId: "QualityJudge",
         workerName: "TestWorker",
         domain: "Code",
         difficulty: "standard",
@@ -7149,7 +7602,7 @@ test("aroRecordJudgeVerdict tool records verdicts correctly", async () => {
     const lastVerdict = verdicts[verdicts.length - 1];
     assert.equal(lastVerdict.verdict, "approved");
     assert.equal(lastVerdict.reviewPhase, "preflight");
-    assert.equal(lastVerdict.agentId, "AroJudge");
+    assert.equal(lastVerdict.agentId, "PreflightJudge");
     assert.equal(lastVerdict.workerName, "TestWorker");
     assert.equal(lastVerdict.domain, "Code");
     assert.equal(lastVerdict.difficulty, "standard");
@@ -7164,6 +7617,74 @@ test("aroRecordJudgeVerdict tool records verdicts correctly", async () => {
     assert.deepEqual(lastVerdict.scopeViolations, ["read_only_violation"]);
     assert.equal(lastVerdict.consistencyScore, 90);
     assert.equal(lastVerdict.acceptanceCriteriaMet, true);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("aroRecordJudgeVerdict is idempotent by requestId and review phase", async () => {
+  const harness = await openModelSettingsHarness({});
+  try {
+    const verdict = {
+      verdict: "approved",
+      reviewPhase: "preflight",
+      requestId: "dedup-request",
+      domain: "Code",
+      difficulty: "standard",
+    };
+
+    assert.deepEqual(
+      await invokeTool(harness, "aroRecordJudgeVerdict", { input: verdict }),
+      { recorded: true, total: 1 },
+    );
+    assert.deepEqual(
+      await invokeTool(harness, "aroRecordJudgeVerdict", {
+        input: { ...verdict, confidence: "high" },
+      }),
+      { recorded: true, duplicate: true, total: 1 },
+    );
+    assert.equal(harness.workspaceValues.get(JUDGE_VERDICTS_KEY).length, 1);
+    assert.equal(harness.globalValues.get(JUDGE_VERDICTS_GLOBAL_KEY).length, 1);
+
+    await invokeTool(harness, "aroRecordJudgeVerdict", {
+      input: { ...verdict, reviewPhase: "final" },
+    });
+    assert.equal(
+      harness.workspaceValues.get(JUDGE_VERDICTS_KEY).length,
+      2,
+      "the same request may have one verdict per review phase",
+    );
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("aroRecordJudgeVerdict deduplicates unsupported review phases after normalization", async () => {
+  const harness = await openModelSettingsHarness({});
+  try {
+    const verdict = {
+      verdict: "approved",
+      reviewPhase: "dev-host-management-check",
+      requestId: "unsupported-phase-dedup-request",
+      domain: "Code",
+      difficulty: "standard",
+    };
+
+    assert.deepEqual(
+      await invokeTool(harness, "aroRecordJudgeVerdict", { input: verdict }),
+      { recorded: true, total: 1 },
+    );
+    assert.deepEqual(
+      await invokeTool(harness, "aroRecordJudgeVerdict", { input: verdict }),
+      { recorded: true, duplicate: true, total: 1 },
+    );
+
+    const workspaceVerdicts = harness.workspaceValues.get(JUDGE_VERDICTS_KEY);
+    const globalVerdicts = harness.globalValues.get(JUDGE_VERDICTS_GLOBAL_KEY);
+    assert.equal(workspaceVerdicts.length, 1);
+    assert.equal(globalVerdicts.length, 1);
+    assert.equal(workspaceVerdicts[0].reviewPhase, "unknown");
+    assert.equal(globalVerdicts[0].reviewPhase, "unknown");
   } finally {
     await harness.dispose();
   }
@@ -7216,8 +7737,8 @@ test("aroBeginJudgeContext tool records context correctly", async () => {
         requestedModelVerifiedId: "gpt-4",
         judgedAgentId: "TestWorker",
         judgedAgentName: "Test Worker",
-        judgeId: "AroJudge",
-        judgeName: "Aro Judge",
+        judgeId: "PreflightJudge",
+        judgeName: "Aro · Preflight Judge",
         domain: "Code",
         difficulty: "complex",
       },
@@ -7270,8 +7791,8 @@ test("aroRecordJudgeVerdict enriches record with context from requestId", async 
         requestedModelVerifiedId: "gpt-4",
         judgedAgentId: "TestWorker",
         judgedAgentName: "Test Worker",
-        judgeId: "AroJudge",
-        judgeName: "Aro Judge",
+        judgeId: "PreflightJudge",
+        judgeName: "Aro · Preflight Judge",
         domain: "Code",
         difficulty: "complex",
       },
@@ -7283,8 +7804,8 @@ test("aroRecordJudgeVerdict enriches record with context from requestId", async 
         verdict: "approved",
         reviewPhase: "final",
         requestId: "test-request-456",
-        agentId: "AroJudge",
-        workerName: "AroJudge",
+        agentId: "QualityJudge",
+        workerName: "Aro · Quality Judge",
       },
     });
 
@@ -7309,7 +7830,7 @@ test("Judge Metrics panel displays Slice 2 metrics sections", async () => {
     {
       verdict: "approved",
       reviewPhase: "preflight",
-      agentId: "AroJudge",
+      agentId: "PreflightJudge",
       workerName: "Worker1",
       domain: "Code",
       difficulty: "standard",
@@ -7326,7 +7847,7 @@ test("Judge Metrics panel displays Slice 2 metrics sections", async () => {
     {
       verdict: "rejected",
       reviewPhase: "final",
-      agentId: "AroJudge",
+      agentId: "QualityJudge",
       workerName: "Worker2",
       domain: "Code",
       difficulty: "complex",
@@ -7384,12 +7905,12 @@ test("Judge Metrics panel displays Slice 2 metrics sections", async () => {
   }
 });
 
-// AroJudge Metrics Slice 2 Tests
+// Judge Metrics Slice 2 Tests
 test("normalizeJudgeVerdictRecord handles Slice 2 fields correctly", () => {
   const record = {
     verdict: "approved",
     reviewPhase: "preflight",
-    agentId: "AroJudge",
+    agentId: "PreflightJudge",
     workerName: "TestWorker",
     domain: "Code",
     difficulty: "standard",
@@ -7449,7 +7970,7 @@ test("normalizeJudgeVerdictRecord handles new model and worker fields correctly"
   const record = {
     verdict: "approved",
     reviewPhase: "preflight",
-    agentId: "AroJudge",
+    agentId: "PreflightJudge",
     workerName: "TestWorker",
     domain: "Code",
     difficulty: "standard",
@@ -7491,7 +8012,7 @@ test("normalizeJudgeVerdictRecord never falls back to agentId and workerName for
   assert.equal(normalized.judgedAgentName, undefined);
 });
 
-test("normalizeJudgeVerdictRecord defaults judgeId and judgeName to AroJudge", () => {
+test("normalizeJudgeVerdictRecord defaults judgeId and judgeName to Judge", () => {
   const record = {
     verdict: "approved",
     domain: "Code",
@@ -7500,8 +8021,8 @@ test("normalizeJudgeVerdictRecord defaults judgeId and judgeName to AroJudge", (
 
   const normalized = normalizeJudgeVerdictRecord(record);
   assert.ok(normalized);
-  assert.equal(normalized.judgeId, "AroJudge");
-  assert.equal(normalized.judgeName, "AroJudge");
+  assert.equal(normalized.judgeId, "QualityJudge");
+  assert.equal(normalized.judgeName, "Aro · Quality Judge");
 });
 
 test("normalizeJudgeVerdictRecord uses explicit judgeId and judgeName when provided", () => {
@@ -7519,19 +8040,20 @@ test("normalizeJudgeVerdictRecord uses explicit judgeId and judgeName when provi
   assert.equal(normalized.judgeName, "Custom Judge Name");
 });
 
-test("normalizeJudgeVerdictRecord migration: legacy record with agentId=AroJudge has no judged fields", () => {
+test("normalizeJudgeVerdictRecord migration: judge identities have no judged fields", () => {
   const record = {
     verdict: "approved",
-    agentId: "AroJudge",
-    workerName: "AroJudge",
+    reviewPhase: "final",
+    agentId: "QualityJudge",
+    workerName: "Aro · Quality Judge",
     domain: "Code",
     difficulty: "standard"
   };
 
   const normalized = normalizeJudgeVerdictRecord(record);
   assert.ok(normalized);
-  assert.equal(normalized.judgeId, "AroJudge");
-  assert.equal(normalized.judgeName, "AroJudge");
+  assert.equal(normalized.judgeId, "QualityJudge");
+  assert.equal(normalized.judgeName, "Aro · Quality Judge");
   assert.equal(normalized.judgedAgentId, undefined);
   assert.equal(normalized.judgedAgentName, undefined);
 });
@@ -7547,8 +8069,8 @@ test("normalizeJudgeVerdictRecord never uses agentId as judgedAgentId fallback",
 
   const normalized = normalizeJudgeVerdictRecord(record);
   assert.ok(normalized);
-  assert.equal(normalized.judgeId, "AroJudge");
-  assert.equal(normalized.judgeName, "AroJudge");
+  assert.equal(normalized.judgeId, "QualityJudge");
+  assert.equal(normalized.judgeName, "Aro · Quality Judge");
   assert.equal(normalized.judgedAgentId, undefined);
   assert.equal(normalized.judgedAgentName, undefined);
 });
@@ -7594,10 +8116,10 @@ test("normalizeJudgeVerdictRecord model display fallback: requestedModelVerified
   assert.equal(normalized4.requestedModelId, undefined);
 });
 
-test("normalizeJudgeVerdictRecord rejects resolvedModelId='AroJudge'", () => {
+test("normalizeJudgeVerdictRecord rejects resolvedModelId='Judge'", () => {
   const record = {
     verdict: "approved",
-    resolvedModelId: "AroJudge",
+    resolvedModelId: "QualityJudge",
     domain: "Code",
     difficulty: "standard"
   };
@@ -7606,10 +8128,10 @@ test("normalizeJudgeVerdictRecord rejects resolvedModelId='AroJudge'", () => {
   assert.equal(normalized.resolvedModelId, undefined);
 });
 
-test("normalizeJudgeVerdictRecord fallback when resolvedModelId='AroJudge' with requestedModelVerifiedId", () => {
+test("normalizeJudgeVerdictRecord fallback when resolvedModelId='Judge' with requestedModelVerifiedId", () => {
   const record = {
     verdict: "approved",
-    resolvedModelId: "AroJudge",
+    resolvedModelId: "QualityJudge",
     requestedModelVerifiedId: "model-verified",
     domain: "Code",
     difficulty: "standard"
@@ -7620,12 +8142,12 @@ test("normalizeJudgeVerdictRecord fallback when resolvedModelId='AroJudge' with 
   assert.equal(normalized.requestedModelVerifiedId, "model-verified");
 });
 
-test("migrateJudgeVerdictsFromRoutingHistory does not set judged worker to AroJudge", () => {
+test("migrateJudgeVerdictsFromRoutingHistory does not set judged worker to Judge", () => {
   const routingHistory = [
     {
       timestamp: "2026-12-15T10:00:00.000Z",
-      agentId: "AroJudge",
-      workerName: "AroJudge",
+      agentId: "QualityJudge",
+      workerName: "Aro · Quality Judge",
       judgeVerdict: "approved",
       domain: "Code",
       difficulty: "standard",
@@ -7640,7 +8162,7 @@ test("migrateJudgeVerdictsFromRoutingHistory does not set judged worker to AroJu
   assert.equal(judgeRecords[0].resolvedModelId, "model-verified");
 });
 
-test("migrateJudgeVerdictsFromRoutingHistory uses requestedModelId when requestedModelVerifiedId='AroJudge'", () => {
+test("migrateJudgeVerdictsFromRoutingHistory uses requestedModelId when requestedModelVerifiedId='Judge'", () => {
   const routingHistory = [
     {
       timestamp: "2026-12-15T10:00:00.000Z",
@@ -7649,7 +8171,7 @@ test("migrateJudgeVerdictsFromRoutingHistory uses requestedModelId when requeste
       judgeVerdict: "approved",
       domain: "Code",
       difficulty: "standard",
-      requestedModelVerifiedId: "AroJudge",
+      requestedModelVerifiedId: "QualityJudge",
       requestedModelId: "model-requested",
       resolvedModelVerified: true
     }
@@ -7718,11 +8240,11 @@ test("normalizeJudgeVerdictRecord rejects resolvedModelId equal to judgeId", () 
 test("normalizeJudgeVerdictRecord never places judge in model fields", () => {
   const record = {
     verdict: "approved",
-    resolvedModelId: "AroJudge",
-    requestedModelVerifiedId: "AroJudge",
-    requestedModelId: "AroJudge",
-    judgeId: "AroJudge",
-    judgeName: "AroJudge",
+    resolvedModelId: "QualityJudge",
+    requestedModelVerifiedId: "QualityJudge",
+    requestedModelId: "QualityJudge",
+    judgeId: "QualityJudge",
+    judgeName: "Aro · Quality Judge",
     domain: "Code",
     difficulty: "standard"
   };
@@ -7731,27 +8253,27 @@ test("normalizeJudgeVerdictRecord never places judge in model fields", () => {
   assert.equal(normalized.resolvedModelId, undefined);
   assert.equal(normalized.requestedModelVerifiedId, undefined);
   assert.equal(normalized.requestedModelId, undefined);
-  assert.equal(normalized.judgeId, "AroJudge");
-  assert.equal(normalized.judgeName, "AroJudge");
+  assert.equal(normalized.judgeId, "QualityJudge");
+  assert.equal(normalized.judgeName, "Aro · Quality Judge");
 });
 
-test("normalizeJudgeVerdictRecord never defaults Agent judged to AroJudge", () => {
+test("normalizeJudgeVerdictRecord never defaults Agent judged to Judge", () => {
   const record = {
     verdict: "approved",
-    judgeId: "AroJudge",
-    judgeName: "AroJudge",
+    judgeId: "QualityJudge",
+    judgeName: "Aro · Quality Judge",
     domain: "Code",
     difficulty: "standard"
   };
   const normalized = normalizeJudgeVerdictRecord(record);
   assert.ok(normalized);
-  assert.equal(normalized.judgeId, "AroJudge");
-  assert.equal(normalized.judgeName, "AroJudge");
+  assert.equal(normalized.judgeId, "QualityJudge");
+  assert.equal(normalized.judgeName, "Aro · Quality Judge");
   assert.equal(normalized.judgedAgentId, undefined);
   assert.equal(normalized.judgedAgentName, undefined);
 });
 
-test("migrateJudgeVerdictsFromRoutingHistory only sets judgedAgent from workerName when distinct from AroJudge", () => {
+test("migrateJudgeVerdictsFromRoutingHistory only sets judgedAgent from workerName when distinct from Judge", () => {
   const routingHistory = [
     {
       timestamp: "2026-12-15T10:00:00.000Z",
@@ -7771,7 +8293,7 @@ test("migrateJudgeVerdictsFromRoutingHistory only sets judgedAgent from workerNa
   assert.equal(judgeRecords[0].resolvedModelId, "model-verified");
 });
 
-test("migrateJudgeVerdictsFromRoutingHistory rejects resolvedModelId=AroJudge in migration", () => {
+test("migrateJudgeVerdictsFromRoutingHistory rejects resolvedModelId=Judge in migration", () => {
   const routingHistory = [
     {
       timestamp: "2026-12-15T10:00:00.000Z",
@@ -7780,8 +8302,8 @@ test("migrateJudgeVerdictsFromRoutingHistory rejects resolvedModelId=AroJudge in
       judgeVerdict: "approved",
       domain: "Code",
       difficulty: "standard",
-      requestedModelVerifiedId: "AroJudge",
-      requestedModelId: "AroJudge",
+      requestedModelVerifiedId: "QualityJudge",
+      requestedModelId: "QualityJudge",
       resolvedModelVerified: true
     }
   ];
@@ -7808,8 +8330,8 @@ test("migrateJudgeVerdictsFromRoutingHistory handles workerName=unknown conserva
   assert.equal(judgeRecords.length, 1);
   assert.equal(judgeRecords[0].judgedAgentId, undefined);
   assert.equal(judgeRecords[0].judgedAgentName, undefined);
-  assert.equal(judgeRecords[0].judgeId, "AroJudge");
-  assert.equal(judgeRecords[0].judgeName, "AroJudge");
+  assert.equal(judgeRecords[0].judgeId, "QualityJudge");
+  assert.equal(judgeRecords[0].judgeName, "Aro · Quality Judge");
 });
 
 test("normalizeJudgeVerdictRecord handles workerName=unknown conservatively", () => {
@@ -7824,8 +8346,8 @@ test("normalizeJudgeVerdictRecord handles workerName=unknown conservatively", ()
   assert.ok(normalized);
   assert.equal(normalized.judgedAgentId, undefined);
   assert.equal(normalized.judgedAgentName, undefined);
-  assert.equal(normalized.judgeId, "AroJudge");
-  assert.equal(normalized.judgeName, "AroJudge");
+  assert.equal(normalized.judgeId, "QualityJudge");
+  assert.equal(normalized.judgeName, "Aro · Quality Judge");
 });
 
 test("normalizeJudgeVerdictRecord rejects unknown in model fields", () => {
@@ -7849,8 +8371,8 @@ test("normalizeJudgeVerdictRecord handles complete attribution handoff correctly
   const record = {
     verdict: "approved",
     reviewPhase: "final",
-    judgeId: "AroJudge",
-    judgeName: "Aro Judge",
+    judgeId: "QualityJudge",
+    judgeName: "Aro · Quality Judge",
     judgedAgentId: "aro-agents:BackendApiSpecialist",
     judgedAgentName: "Backend API Specialist",
     resolvedModelId: "gpt-4",
@@ -7864,8 +8386,8 @@ test("normalizeJudgeVerdictRecord handles complete attribution handoff correctly
 
   const normalized = normalizeJudgeVerdictRecord(record);
   assert.ok(normalized);
-  assert.equal(normalized.judgeId, "AroJudge");
-  assert.equal(normalized.judgeName, "Aro Judge");
+  assert.equal(normalized.judgeId, "QualityJudge");
+  assert.equal(normalized.judgeName, "Aro · Quality Judge");
   assert.equal(normalized.judgedAgentId, "aro-agents:BackendApiSpecialist");
   assert.equal(normalized.judgedAgentName, "Backend API Specialist");
   assert.equal(normalized.resolvedModelId, "gpt-4");
@@ -7875,11 +8397,11 @@ test("normalizeJudgeVerdictRecord handles complete attribution handoff correctly
   assert.equal(normalized.requestedModelVerifiedId, "gpt-4-verified");
 });
 
-test("normalizeJudgeVerdictRecord rejects AroJudge in judgedAgent fields", () => {
+test("normalizeJudgeVerdictRecord rejects Judge in judgedAgent fields", () => {
   const record = {
     verdict: "approved",
-    judgedAgentId: "AroJudge",
-    judgedAgentName: "AroJudge",
+    judgedAgentId: "QualityJudge",
+    judgedAgentName: "Aro · Quality Judge",
     judgeId: "CustomJudge",
     judgeName: "Custom Judge",
     domain: "Code",
@@ -7894,14 +8416,14 @@ test("normalizeJudgeVerdictRecord rejects AroJudge in judgedAgent fields", () =>
   assert.equal(normalized.judgeName, "Custom Judge");
 });
 
-test("normalizeJudgeVerdictRecord rejects AroJudge in all model fields", () => {
+test("normalizeJudgeVerdictRecord rejects Judge in all model fields", () => {
   const record = {
     verdict: "approved",
-    resolvedModelId: "AroJudge",
-    requestedModelId: "AroJudge",
-    requestedModelVerifiedId: "AroJudge",
-    judgeId: "AroJudge",
-    judgeName: "Aro Judge",
+    resolvedModelId: "QualityJudge",
+    requestedModelId: "QualityJudge",
+    requestedModelVerifiedId: "QualityJudge",
+    judgeId: "QualityJudge",
+    judgeName: "Aro · Quality Judge",
     judgedAgentId: "TestWorker",
     judgedAgentName: "Test Worker",
     domain: "Code",
@@ -7913,8 +8435,8 @@ test("normalizeJudgeVerdictRecord rejects AroJudge in all model fields", () => {
   assert.equal(normalized.resolvedModelId, undefined);
   assert.equal(normalized.requestedModelId, undefined);
   assert.equal(normalized.requestedModelVerifiedId, undefined);
-  assert.equal(normalized.judgeId, "AroJudge");
-  assert.equal(normalized.judgeName, "Aro Judge");
+  assert.equal(normalized.judgeId, "QualityJudge");
+  assert.equal(normalized.judgeName, "Aro · Quality Judge");
   assert.equal(normalized.judgedAgentId, "TestWorker");
   assert.equal(normalized.judgedAgentName, "Test Worker");
 });
@@ -7926,8 +8448,8 @@ test("normalizeJudgeVerdictRecord rejects agentId in model fields", () => {
     resolvedModelId: "TestWorker",
     requestedModelId: "TestWorker",
     requestedModelVerifiedId: "TestWorker",
-    judgeId: "AroJudge",
-    judgeName: "Aro Judge",
+    judgeId: "QualityJudge",
+    judgeName: "Aro · Quality Judge",
     judgedAgentId: "TestWorker",
     judgedAgentName: "Test Worker",
     domain: "Code",
@@ -7978,8 +8500,8 @@ test("normalizeJudgeVerdictRecord enriches from context with requestId", () => {
     resolvedModelVerified: true,
     requestedModelId: "gpt-4",
     requestedModelVerifiedId: "gpt-4-verified",
-    judgeId: "AroJudge",
-    judgeName: "Aro Judge",
+    judgeId: "QualityJudge",
+    judgeName: "Aro · Quality Judge",
     domain: "Code",
     difficulty: "standard"
   };
@@ -7999,8 +8521,8 @@ test("normalizeJudgeVerdictRecord enriches from context with requestId", () => {
   assert.equal(normalized.resolvedModelVerified, true);
   assert.equal(normalized.requestedModelId, "gpt-4");
   assert.equal(normalized.requestedModelVerifiedId, "gpt-4-verified");
-  assert.equal(normalized.judgeId, "AroJudge");
-  assert.equal(normalized.judgeName, "Aro Judge");
+  assert.equal(normalized.judgeId, "QualityJudge");
+  assert.equal(normalized.judgeName, "Aro · Quality Judge");
   assert.equal(normalized.domain, "Code");
   assert.equal(normalized.difficulty, "standard");
 });
@@ -8050,8 +8572,8 @@ test("normalizeJudgeContextRecord stores all attribution fields", () => {
     requestId: "req-456",
     judgedAgentId: "aro-agents:BackendApiSpecialist",
     judgedAgentName: "Backend API Specialist",
-    judgeId: "AroJudge",
-    judgeName: "Aro Judge",
+    judgeId: "QualityJudge",
+    judgeName: "Aro · Quality Judge",
     domain: "Code",
     difficulty: "standard",
     resolvedModelId: "gpt-4",
@@ -8066,8 +8588,8 @@ test("normalizeJudgeContextRecord stores all attribution fields", () => {
   assert.equal(normalized.requestId, "req-456");
   assert.equal(normalized.judgedAgentId, "aro-agents:BackendApiSpecialist");
   assert.equal(normalized.judgedAgentName, "Backend API Specialist");
-  assert.equal(normalized.judgeId, "AroJudge");
-  assert.equal(normalized.judgeName, "Aro Judge");
+  assert.equal(normalized.judgeId, "QualityJudge");
+  assert.equal(normalized.judgeName, "Aro · Quality Judge");
   assert.equal(normalized.domain, "Code");
   assert.equal(normalized.difficulty, "standard");
   assert.equal(normalized.resolvedModelId, "gpt-4");
@@ -8462,8 +8984,8 @@ test("migrateJudgeVerdictsFromRoutingHistory extracts judge verdicts from routin
       timestamp: "2026-12-15T10:00:00.000Z",
       domain: "Code",
       difficulty: "standard",
-      agentId: "AroJudge",
-      workerName: "AroJudge",
+      agentId: "QualityJudge",
+      workerName: "Aro · Quality Judge",
       judgeVerdict: "APPROVED",
       outcome: "approved",
       requestedModelVerifiedId: "model-a",
@@ -8473,8 +8995,8 @@ test("migrateJudgeVerdictsFromRoutingHistory extracts judge verdicts from routin
       timestamp: "2026-12-15T11:00:00.000Z",
       domain: "Code",
       difficulty: "complex",
-      agentId: "AroJudge",
-      workerName: "AroJudge",
+      agentId: "QualityJudge",
+      workerName: "Aro · Quality Judge",
       judgeVerdict: "REJECTED",
       outcome: "rejected",
       requestedModelVerifiedId: "model-b",
@@ -8484,8 +9006,8 @@ test("migrateJudgeVerdictsFromRoutingHistory extracts judge verdicts from routin
       timestamp: "2026-12-15T12:00:00.000Z",
       domain: "Code",
       difficulty: "standard",
-      agentId: "AroJudge",
-      workerName: "AroJudge",
+      agentId: "QualityJudge",
+      workerName: "Aro · Quality Judge",
       outcome: "approved",
     },
   ];
@@ -8508,8 +9030,8 @@ test("migrateJudgeVerdictsFromRoutingHistory handles invalid judge verdicts", ()
       timestamp: "2026-12-15T10:00:00.000Z",
       domain: "Code",
       difficulty: "standard",
-      agentId: "AroJudge",
-      workerName: "AroJudge",
+      agentId: "QualityJudge",
+      workerName: "Aro · Quality Judge",
       judgeVerdict: "INVALID",
       outcome: "approved",
     },
@@ -8517,8 +9039,8 @@ test("migrateJudgeVerdictsFromRoutingHistory handles invalid judge verdicts", ()
       timestamp: "2026-12-15T11:00:00.000Z",
       domain: "Code",
       difficulty: "standard",
-      agentId: "AroJudge",
-      workerName: "AroJudge",
+      agentId: "QualityJudge",
+      workerName: "Aro · Quality Judge",
       judgeVerdict: "",
       outcome: "approved",
     },
@@ -8526,8 +9048,8 @@ test("migrateJudgeVerdictsFromRoutingHistory handles invalid judge verdicts", ()
       timestamp: "2026-12-15T12:00:00.000Z",
       domain: "Code",
       difficulty: "standard",
-      agentId: "AroJudge",
-      workerName: "AroJudge",
+      agentId: "QualityJudge",
+      workerName: "Aro · Quality Judge",
       outcome: "approved",
     },
   ];
@@ -8542,8 +9064,8 @@ test("migrateJudgeVerdictsFromRoutingHistory handles case-insensitive verdicts",
       timestamp: "2026-12-15T10:00:00.000Z",
       domain: "Code",
       difficulty: "standard",
-      agentId: "AroJudge",
-      workerName: "AroJudge",
+      agentId: "QualityJudge",
+      workerName: "Aro · Quality Judge",
       judgeVerdict: "approved",
       outcome: "approved",
     },
@@ -8551,8 +9073,8 @@ test("migrateJudgeVerdictsFromRoutingHistory handles case-insensitive verdicts",
       timestamp: "2026-12-15T11:00:00.000Z",
       domain: "Code",
       difficulty: "standard",
-      agentId: "AroJudge",
-      workerName: "AroJudge",
+      agentId: "QualityJudge",
+      workerName: "Aro · Quality Judge",
       judgeVerdict: "NEEDS_REVISION",
       outcome: "needs_revision",
     },
@@ -8560,8 +9082,8 @@ test("migrateJudgeVerdictsFromRoutingHistory handles case-insensitive verdicts",
       timestamp: "2026-12-15T12:00:00.000Z",
       domain: "Code",
       difficulty: "standard",
-      agentId: "AroJudge",
-      workerName: "AroJudge",
+      agentId: "QualityJudge",
+      workerName: "Aro · Quality Judge",
       judgeVerdict: "Rejected",
       outcome: "rejected",
     },
@@ -8569,8 +9091,8 @@ test("migrateJudgeVerdictsFromRoutingHistory handles case-insensitive verdicts",
       timestamp: "2026-12-15T13:00:00.000Z",
       domain: "Code",
       difficulty: "standard",
-      agentId: "AroJudge",
-      workerName: "AroJudge",
+      agentId: "QualityJudge",
+      workerName: "Aro · Quality Judge",
       judgeVerdict: "NEEDS_INPUT",
       outcome: "needs_input",
     },

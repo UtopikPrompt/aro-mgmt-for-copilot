@@ -10,6 +10,12 @@ const {
   handleCapabilityTransferMessage,
 } = require("./capabilityTransfer");
 const {
+  MODEL_INVENTORY_SNAPSHOT_KEY,
+  normalizeModelInventorySelection,
+  createModelInventorySnapshot,
+  readFreshModelInventorySnapshot,
+} = require("./modelInventorySnapshot");
+const {
   PROVIDER_DISPLAY_NAMES_KEY,
   getProviderDisplayName,
   editProviderDisplayName,
@@ -113,6 +119,7 @@ const MODEL_CAPABILITY_RESEARCH_PROMPT_KEY = "aro-mgmt.modelCapabilityResearchPr
 const MODEL_CAPABILITY_RESEARCH_RUN_KEY = "aro-mgmt.modelCapabilityResearchRun.v1";
 const MODEL_CAPABILITY_RESEARCH_BATCH_SIZE = 10;
 const MODEL_CAPABILITY_RESEARCH_MAX_BATCH_ATTEMPTS = 3;
+const MODEL_POLICY_INVENTORY_TIMEOUT_MS = 1000;
 const DEFAULT_MODEL_CAPABILITY_RESEARCH_PROMPT = [
   "Use reputable model and benchmark registries as discovery sources, then verify exact model versions and task relevance against fetched official and independent public sources.",
   "Treat easy, standard, and complex as task-complexity labels, not model size or provider marketing; do not infer them from an overall leaderboard rank.",
@@ -123,6 +130,44 @@ const DEFAULT_MODEL_CAPABILITY_RESEARCH_PROMPT = [
   "Routing uses comparable benchmark order only as a default; verified routing outcomes and user preferences take precedence, and incomparable results stay tied.",
 ].join("\n");
 const MAX_MODEL_CAPABILITY_RESEARCH_PROMPT_LENGTH = 8000;
+
+function createModelPolicyInventoryCancellationError() {
+  const error = new Error("Model inventory request was cancelled.");
+  error.name = "CancellationError";
+  return error;
+}
+
+async function selectModelPolicyInventory({ selectModels, token, timeoutMs }) {
+  if (token?.isCancellationRequested) {
+    throw createModelPolicyInventoryCancellationError();
+  }
+  let timer;
+  let cancellationListener;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`Model inventory request timed out after ${timeoutMs} ms.`));
+    }, timeoutMs);
+  });
+  const cancellation = new Promise((_, reject) => {
+    if (!token) return;
+    const cancel = () => reject(createModelPolicyInventoryCancellationError());
+    if (token.isCancellationRequested) {
+      cancel();
+      return;
+    }
+    cancellationListener = token.onCancellationRequested?.(cancel);
+  });
+  try {
+    return await Promise.race([
+      Promise.resolve().then(selectModels),
+      timeout,
+      cancellation,
+    ]);
+  } finally {
+    clearTimeout(timer);
+    cancellationListener?.dispose?.();
+  }
+}
 
 function validatePublicResearchSources(sources) {
   if (!Array.isArray(sources) || sources.length < 2 || sources.length > 4) {
@@ -167,11 +212,34 @@ function validatePublicResearchSources(sources) {
     : { valid: false };
 }
 
-async function activate(context) {
+async function activate(context, {
+  modelPolicyInventoryTimeoutMs = MODEL_POLICY_INVENTORY_TIMEOUT_MS,
+} = {}) {
   const output = vscode.window.createOutputChannel("Aro Management");
   void showMarketplaceNotification(vscode, context);
   async function selectModelsForDisplay() {
     return vscode.lm.selectChatModels();
+  }
+  let modelInventoryRefreshSequence = 0;
+  let modelInventorySnapshotWriteQueue = Promise.resolve();
+  let activationModelInventoryRefreshPromise = null;
+  async function refreshModelInventorySnapshot({ token } = {}) {
+    const requestId = ++modelInventoryRefreshSequence;
+    const selectedModels = await selectModelPolicyInventory({
+      selectModels: selectModelsForDisplay,
+      token,
+      timeoutMs: modelPolicyInventoryTimeoutMs,
+    });
+    const { identities, uniqueModels } =
+      normalizeModelInventorySelection(selectedModels);
+    const snapshot = createModelInventorySnapshot(identities);
+    const committed = await (modelInventorySnapshotWriteQueue =
+      modelInventorySnapshotWriteQueue.catch(() => {}).then(async () => {
+        if (requestId !== modelInventoryRefreshSequence) return false;
+        await context.workspaceState.update(MODEL_INVENTORY_SNAPSHOT_KEY, snapshot);
+        return requestId === modelInventoryRefreshSequence;
+      }));
+    return { models: uniqueModels, snapshot, committed };
   }
   const activationStartedAt = performance.now();
   const timingEnabled = Boolean(vscode.ExtensionMode)
@@ -1203,7 +1271,7 @@ async function activate(context) {
         return createLanguageModelToolResult({ recorded: true, total: next.length });
       },
     });
-    
+
     const judgeVerdictTool = vscode.lm.registerTool("aroRecordJudgeVerdict", {
       async invoke({ input }) {
         const contextRecords = context.workspaceState.get(JUDGE_CONTEXT_KEY, []);
@@ -1211,17 +1279,31 @@ async function activate(context) {
         const contextRecord = requestId ? getJudgeContextByRequestId(contextRecords, requestId) : null;
         const record = normalizeJudgeVerdictRecord({ ...input }, contextRecord);
         if (!record) throw new Error("Invalid judge verdict");
-        
-        // Save to workspace state
+
         const currentWorkspace = context.workspaceState.get(JUDGE_VERDICTS_KEY, []);
-        const nextWorkspace = [...currentWorkspace, record].slice(-100);
-        await context.workspaceState.update(JUDGE_VERDICTS_KEY, nextWorkspace);
-        
-        // Save to global state for judge metrics
         const currentGlobal = context.globalState.get(JUDGE_VERDICTS_GLOBAL_KEY, []);
+        const hasIdentity = Boolean(record.requestId && record.reviewPhase);
+        const sameVerdict = (candidate) => (
+          hasIdentity
+          && candidate?.requestId === record.requestId
+          && candidate?.reviewPhase === record.reviewPhase
+        );
+        const existing = currentWorkspace.find(sameVerdict)
+          || currentGlobal.find(sameVerdict);
+        if (existing) {
+          judgeMetricsState?.refresh?.();
+          return createLanguageModelToolResult({
+            recorded: true,
+            duplicate: true,
+            total: currentWorkspace.length,
+          });
+        }
+
+        const nextWorkspace = [...currentWorkspace, record].slice(-100);
         const nextGlobal = [...currentGlobal, record].slice(-100);
+        await context.workspaceState.update(JUDGE_VERDICTS_KEY, nextWorkspace);
         await context.globalState.update(JUDGE_VERDICTS_GLOBAL_KEY, nextGlobal);
-        
+
         judgeMetricsState?.refresh?.();
         return createLanguageModelToolResult({ recorded: true, total: nextWorkspace.length });
       },
@@ -1284,8 +1366,9 @@ async function activate(context) {
           }
           const hasIds = input !== undefined && Object.hasOwn(input, "ids");
           const hasName = input !== undefined && Object.hasOwn(input, "name");
-          if (hasIds && hasName) {
-            throw new Error("Provide either agent catalog IDs or a name, not both.");
+          const hasSelector = input !== undefined && Object.hasOwn(input, "selector");
+          if ([hasIds, hasName, hasSelector].filter(Boolean).length > 1) {
+            throw new Error("Provide only one agent catalog selector.");
           }
           const ids = hasIds ? input.ids : undefined;
           if (
@@ -1309,6 +1392,17 @@ async function activate(context) {
             )
           ) {
             throw new Error("Invalid agent catalog name.");
+          }
+          const selector = hasSelector ? input.selector : undefined;
+          if (
+            hasSelector
+            && (
+              typeof selector !== "string"
+              || selector.trim().length === 0
+              || selector.length > 300
+            )
+          ) {
+            throw new Error("Invalid agent catalog selector.");
           }
           const agents = applyAgentCatalog(
             getAgents(vscode, context.globalState.get(DISABLED_AGENTS_KEY, [])),
@@ -1336,6 +1430,27 @@ async function activate(context) {
               }));
             return createLanguageModelToolResult({
               agents: matches,
+              ...(matches.length > 1 ? { ambiguous: true } : {}),
+            });
+          }
+          if (hasSelector) {
+            const idMatch = agents.find((agent) => (
+              agent.id === selector
+              || agent.runtimeId === selector
+              || agent.fileId === selector
+              || (typeof agent.filePath === "string"
+                && path.basename(agent.filePath).replace(/\.agent\.md$/i, "") === selector)
+            ));
+            const matches = idMatch
+              ? [idMatch]
+              : agents.filter((agent) => agent.name === selector);
+            return createLanguageModelToolResult({
+              agents: matches.map((agent) => ({
+                id: agent.id,
+                name: agent.name,
+                modelPolicyDomain: agent.modelPolicyDomain,
+                tools: readAgentSourceTools(agent.source),
+              })),
               ...(matches.length > 1 ? { ambiguous: true } : {}),
             });
           }
@@ -1457,22 +1572,38 @@ async function activate(context) {
             moreCandidatesAvailable: false,
           });
         }
-        let available = [];
-        try {
-          available = await vscode.lm.selectChatModels();
-        } catch (error) {
-          const inventoryError = error instanceof Error ? error.message : String(error);
+        if (activationModelInventoryRefreshPromise) {
+          try {
+            await activationModelInventoryRefreshPromise;
+          } catch {
+            // The activation refresh is best-effort; retain and read any prior snapshot.
+          }
+        }
+        const inventory = readFreshModelInventorySnapshot(
+          context.workspaceState.get(MODEL_INVENTORY_SNAPSHOT_KEY),
+        );
+        if (inventory.inventoryStatus !== "cached-fresh") {
           return createLanguageModelToolResult({
             domain: resolvePolicyDomain(input.domain),
             difficulty: input.difficulty,
             configured: false,
             eligible: false,
-            inventoryStatus: "unavailable",
-            reason: `Could not check current VS Code Chat model availability: ${inventoryError}`,
+            inventoryStatus: inventory.inventoryStatus,
+            inventoryAgeMs: inventory.inventoryAgeMs,
+            ...(inventory.inventoryCheckedAt
+              ? { inventoryCheckedAt: inventory.inventoryCheckedAt }
+              : {}),
+            reason: inventory.reason,
             candidates: [],
             moreCandidatesAvailable: false,
           });
         }
+        const available = inventory.models;
+        const inventoryMetadata = {
+          inventoryStatus: inventory.inventoryStatus,
+          inventoryCheckedAt: inventory.inventoryCheckedAt,
+          inventoryAgeMs: inventory.inventoryAgeMs,
+        };
         const eligibleModels = resolveEffectiveEligibleModels({
           policy,
           detectedModels: available,
@@ -1483,51 +1614,11 @@ async function activate(context) {
         );
         const now = Date.now();
         const domain = resolvePolicyDomain(input.domain);
-        const effectiveAssignment = resolveModelCandidatePool(policy, {
-          ...input,
-          domain,
-        }, capabilities);
-        const applicableCandidates = effectiveAssignment.candidates ?? [];
-        const applicableIdentities = new Set(applicableCandidates.map((candidate) =>
-          `${candidate.vendor}\u0000${candidate.id}`,
-        ));
         const excludedIdentities = new Set(excludeModels.map((model) =>
           `${model.vendor}\u0000${model.id}`,
         ));
         const disabledModels = effectiveDisabledModels(policy);
-        const candidateDiagnostics = applicableCandidates.map((candidate) => {
-          const identity = `${candidate.vendor}\u0000${candidate.id}`;
-          const detectedModel = available.find((model) =>
-            model.id === candidate.id && model.vendor === candidate.vendor,
-          );
-          const capabilityDeclared = normalizeModelCapabilities(capabilities).some((entry) =>
-            entry.id === candidate.id
-            && entry.vendor === candidate.vendor
-            && entry.domain === domain
-            && entry.difficulty === input.difficulty,
-          );
-          const status = !isModelEnabled(candidate, disabledModels)
-            ? "disabled-by-policy"
-            : !detectedModel
-              ? "not-detected"
-              : !capabilityDeclared
-                ? "capability-not-declared"
-                : isModelQuarantined(availabilityState, candidate, now)
-                  ? "quarantined"
-                  : excludedIdentities.has(identity)
-                    ? "excluded-by-previous-lookup"
-                    : !getAgentModelArgument(detectedModel)
-                      ? "unsupported-for-agent-routing"
-                      : "not-eligible";
-          return { vendor: candidate.vendor, id: candidate.id, status };
-        });
-        const candidateExclusionReason = candidateDiagnostics.length
-          ? ` Candidate status: ${candidateDiagnostics.map(({ vendor, id, status }) =>
-            `${vendor}/${id}: ${status}`,
-          ).join("; ")}.`
-          : "";
         const routableModels = eligibleModels.filter((model) => {
-          if (!applicableIdentities.has(`${model.vendor}\u0000${model.id}`)) return false;
           if (excludedIdentities.has(`${model.vendor}\u0000${model.id}`)) return false;
           if (!getAgentModelArgument(model)) return false;
           if (isModelQuarantined(availabilityState, model, now)) return false;
@@ -1537,26 +1628,16 @@ async function activate(context) {
         });
         const preferences = getEffectiveModelPreferences("workspace");
         const capabilityRankings = getModelCapabilityRankings();
-        const adaptive = adaptiveModelRecommendation({
-          history: normalizeRoutingHistory(
-            context.workspaceState.get(ROUTING_HISTORY_KEY, []),
-          ),
-          eligibleModels: routableModels,
-          capabilities,
-          capabilityRankings,
-          preferences,
-          domain,
-          difficulty: input.difficulty,
-        });
+        const history = normalizeRoutingHistory(
+          context.workspaceState.get(ROUTING_HISTORY_KEY, []),
+        );
         const resolved = resolveEffectiveModelAssignment({
           policy,
           target: {
             ...input,
             domain,
           },
-          history: normalizeRoutingHistory(
-            context.workspaceState.get(ROUTING_HISTORY_KEY, []),
-          ),
+          history,
           capabilities,
           capabilityRankings,
           preferences,
@@ -1564,8 +1645,67 @@ async function activate(context) {
           availabilityState,
           now,
         });
+        const resolvedDifficulty = resolved?.difficulty ?? input.difficulty;
+        const difficultyOrder = ["complex", "standard", "easy"];
+        const diagnosticDifficulties = difficultyOrder.slice(
+          difficultyOrder.indexOf(input.difficulty),
+          resolved?.eligible
+            ? difficultyOrder.indexOf(resolvedDifficulty) + 1
+            : difficultyOrder.length,
+        );
+        const diagnosticIdentities = new Set();
+        const candidateDiagnostics = diagnosticDifficulties.flatMap((difficulty) => {
+          const assignment = resolveModelCandidatePool(policy, {
+            ...input,
+            domain,
+            difficulty,
+          }, capabilities);
+          return (assignment.candidates ?? []).flatMap((candidate) => {
+            const identity = `${candidate.vendor}\u0000${candidate.id}`;
+            if (diagnosticIdentities.has(identity)) return [];
+            diagnosticIdentities.add(identity);
+            const detectedModel = available.find((model) =>
+              model.id === candidate.id && model.vendor === candidate.vendor,
+            );
+            const capabilityDeclared = normalizeModelCapabilities(capabilities).some((entry) =>
+              entry.id === candidate.id
+              && entry.vendor === candidate.vendor
+              && entry.domain === domain
+              && entry.difficulty === difficulty,
+            );
+            const status = !isModelEnabled(candidate, disabledModels)
+              ? "disabled-by-policy"
+              : !detectedModel
+                ? "not-detected"
+                : !capabilityDeclared
+                  ? "capability-not-declared"
+                  : isModelQuarantined(availabilityState, candidate, now)
+                    ? "quarantined"
+                    : excludedIdentities.has(identity)
+                      ? "excluded-by-previous-lookup"
+                      : !getAgentModelArgument(detectedModel)
+                        ? "unsupported-for-agent-routing"
+                        : "not-eligible";
+            return [{ vendor: candidate.vendor, id: candidate.id, status }];
+          });
+        });
+        const candidateExclusionReason = candidateDiagnostics.length
+          ? ` Candidate status: ${candidateDiagnostics.map(({ vendor, id, status }) =>
+            `${vendor}/${id}: ${status}`,
+          ).join("; ")}.`
+          : "";
+        const adaptive = adaptiveModelRecommendation({
+          history,
+          eligibleModels: routableModels,
+          capabilities,
+          capabilityRankings,
+          preferences,
+          domain,
+          difficulty: resolvedDifficulty,
+        });
         if (!resolved || resolved.source === "none") {
           return createLanguageModelToolResult({
+            ...inventoryMetadata,
             domain,
             difficulty: input.difficulty,
             configured: false,
@@ -1585,6 +1725,7 @@ async function activate(context) {
         );
         if (!match) {
           return createLanguageModelToolResult({
+            ...inventoryMetadata,
             domain,
             difficulty: input.difficulty,
             configured: false,
@@ -1609,8 +1750,10 @@ async function activate(context) {
           throw new Error("The selected model's quarantine probe was already claimed.");
         }
         return createLanguageModelToolResult({
+          ...inventoryMetadata,
           domain,
           difficulty: input.difficulty,
+          resolvedDifficulty,
           source: resolved.source,
           configured: true,
           eligible: true,
@@ -1629,6 +1772,9 @@ async function activate(context) {
           exactSamples: adaptive.exactSamples,
           pooledSamples: adaptive.pooledSamples,
           learningScore: adaptive.score,
+          ...(resolved.requestedDifficulty !== resolved.difficulty
+            ? { fallbackFromDifficulty: resolved.requestedDifficulty }
+            : {}),
         });
       },
     });
@@ -2415,11 +2561,10 @@ async function activate(context) {
                 <p>Configure how agents are classified into display and model-policy domains.</p>
               </header>
               <label class="visibility-setting">
-                <input id="show-aro" type="checkbox" ${
-                  context.globalState.get(AGENT_CATALOG_SHOW_ARO_KEY, false) === true
-                    ? "checked"
-                    : ""
-                }>
+                <input id="show-aro" type="checkbox" ${context.globalState.get(AGENT_CATALOG_SHOW_ARO_KEY, false) === true
+          ? "checked"
+          : ""
+        }>
                 Show Aro in Agent Catalog
               </label>
               <section class="settings">
@@ -2850,7 +2995,7 @@ async function activate(context) {
         reviewed: "Reviewed",
         deferred: "Deferred",
         suppressed: "Suppressed",
-        routed: "Routed for dedup / filing",
+        routed: "Draft opened for review",
         duplicate: "Existing issue",
         dismissed: "No action",
       };
@@ -2869,21 +3014,23 @@ async function activate(context) {
           ? record.existingIssue.url
           : `https://github.com/${NO_RIGHT_FIT_TARGET_REPOSITORY}/issues?q=${encodeURIComponent(`is:issue ${record.dedupKey}`)}`;
         const canFile = !["suppressed", "deferred", "duplicate", "dismissed"].includes(record.status);
-        const actions = [
+        const workflowActions = [
           record.status === "review"
-            ? `<button class="action" data-action="review" data-id="${escapeHtml(record.id)}">Review</button>`
-            : `<button class="action" data-action="restore" data-id="${escapeHtml(record.id)}">Restore to review</button>`,
+            ? `<button class="action primary" data-action="review" data-id="${escapeHtml(record.id)}"><span class="button-icon" aria-hidden="true">✓</span>Review</button>`
+            : `<button class="action${!canFile && (record.status !== "duplicate" || !record.existingIssue) ? " primary" : ""}" data-action="restore" data-id="${escapeHtml(record.id)}"><span class="button-icon" aria-hidden="true">↶</span>Restore to review</button>`,
           canFile
-            ? `<button class="action primary" data-action="file" data-id="${escapeHtml(record.id)}">File report</button>`
+            ? `<button class="action${record.status !== "review" && record.status !== "routed" ? " primary" : ""}" data-action="file" data-id="${escapeHtml(record.id)}"><span class="button-icon" aria-hidden="true">↗</span>File report</button>`
             : "",
-          `<button class="action" data-action="defer" data-id="${escapeHtml(record.id)}">Defer</button>`,
-          `<button class="action" data-action="suppress" data-id="${escapeHtml(record.id)}">Suppress</button>`,
-          `<button class="action danger" data-action="delete" data-id="${escapeHtml(record.id)}">Delete</button>`,
+          record.status === "routed"
+            ? `<button class="action primary" data-action="open-draft" data-id="${escapeHtml(record.id)}"><span class="button-icon" aria-hidden="true">↗</span>Open draft</button>`
+            : "",
+          `<button class="action" data-action="defer" data-id="${escapeHtml(record.id)}"><span class="button-icon" aria-hidden="true">◷</span>Defer</button>`,
+          `<button class="action" data-action="suppress" data-id="${escapeHtml(record.id)}"><span class="button-icon" aria-hidden="true">⊘</span>Suppress</button>`,
         ].join("");
         const existingActions = record.existingIssue
-          ? `<button class="action" data-action="open-existing" data-id="${escapeHtml(record.id)}" data-url="${escapeHtml(record.existingIssue.url)}">Open existing</button>
-             <button class="action" data-action="no-action" data-id="${escapeHtml(record.id)}">No action</button>
-             <button class="action" data-action="append-comment" data-id="${escapeHtml(record.id)}" data-url="${escapeHtml(record.existingIssue.url)}">Append via issue specialist</button>`
+          ? `<button class="action${record.status === "duplicate" ? " primary" : ""}" data-action="open-existing" data-id="${escapeHtml(record.id)}" data-url="${escapeHtml(record.existingIssue.url)}"><span class="button-icon" aria-hidden="true">↗</span>Open existing</button>
+             <button class="action" data-action="no-action" data-id="${escapeHtml(record.id)}"><span class="button-icon" aria-hidden="true">—</span>No action</button>
+             <button class="action" data-action="append-comment" data-id="${escapeHtml(record.id)}" data-url="${escapeHtml(record.existingIssue.url)}"><span class="button-icon" aria-hidden="true">+</span>Append via issue specialist</button>`
           : "";
         return `
           <details class="request ${isFocus ? "focus" : ""}" data-request-id="${escapeHtml(record.id)}" ${isFocus ? "open" : ""}>
@@ -2906,8 +3053,8 @@ async function activate(context) {
                 <label>Required tools
                   <details class="tool-picker">
                     <summary>${record.requiredTools.length
-                      ? `${record.requiredTools.length} selected`
-                      : "Choose tools"}</summary>
+            ? `${record.requiredTools.length} selected`
+            : "Choose tools"}</summary>
                     <div class="tool-options">
                       ${toolOptions}
                     </div>
@@ -2934,12 +3081,17 @@ async function activate(context) {
                   <div><dt>Duplicate status</dt><dd>${escapeHtml(record.duplicateStatus)}</dd></div>
                 </dl>
               </details>
-              <div class="request-actions">
-                ${actions}
-                ${existingActions}
-                ${record.status === "routed"
-                  ? `<button class="action primary" data-action="open-draft" data-id="${escapeHtml(record.id)}">Open issue draft</button>`
-                  : ""}
+              <div class="request-action-area">
+                <div class="action-heading"><strong>Actions</strong><span>Choose the next step, then review the result.</span></div>
+                <div class="request-actions">
+                  <div class="action-group">
+                    ${workflowActions}
+                    ${existingActions}
+                  </div>
+                  <div class="destructive-actions">
+                    <button class="action danger" data-action="delete" data-id="${escapeHtml(record.id)}"><span class="button-icon" aria-hidden="true">×</span>Delete</button>
+                  </div>
+                </div>
               </div>
             </div>
           </details>`;
@@ -2988,13 +3140,21 @@ async function activate(context) {
               .tool-option input { width: auto; min-height: auto; margin: 0; }
               .technical-details { margin-top: 10px; color: var(--muted); }
               .technical-details summary { cursor: pointer; }
-              .request-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-              .action { min-height: 30px; padding: 6px 12px; border: 0; border-radius: 4px; cursor: pointer; background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); }
+              .request-action-area { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
+              .action-heading { display: flex; align-items: baseline; gap: 8px; margin-bottom: 7px; }
+              .action-heading span { color: var(--muted); font-size: 11px; }
+              .request-actions, .action-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+              .request-actions { justify-content: space-between; }
+              .action-group { min-width: 0; }
+              .destructive-actions { margin-left: auto; padding-left: 10px; border-left: 1px solid var(--border); }
+              .action { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 6px 12px; border: 0; border-radius: 4px; cursor: pointer; background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); }
               .action.primary { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
+              .action.danger { background: transparent; color: var(--vscode-errorForeground); border: 1px solid var(--vscode-inputValidation-errorBorder, var(--vscode-errorForeground)); }
+              .button-icon { display: inline-flex; width: 13px; justify-content: center; font-size: 14px; line-height: 1; }
               .edit { margin-top: 10px; } .edit label { display: grid; gap: 4px; margin: 8px 0; }
               input, textarea { width: 100%; min-height: 30px; padding: 7px 8px; border: 1px solid var(--vscode-input-border); border-radius: 3px; background: var(--vscode-input-background); color: var(--vscode-input-foreground); font: inherit; }
               textarea { min-height: 72px; resize: vertical; }
-              @media (max-width: 760px) { .page { padding: 17px 14px; } .summary { grid-template-columns: repeat(2, minmax(100px, 1fr)); } .preview, .edit-form { grid-template-columns: 1fr; } .tool-options { grid-template-columns: 1fr; } .edit-form label:nth-last-of-type(2), .edit-form label:nth-last-of-type(1), .edit-form .action { grid-column: 1; } .page-head { display: block; } .request > summary { grid-template-columns: 18px minmax(0, 1fr); } .request > summary .status { grid-column: 2; justify-self: start; } }
+              @media (max-width: 760px) { .page { padding: 17px 14px; } .summary { grid-template-columns: repeat(2, minmax(100px, 1fr)); } .preview, .edit-form { grid-template-columns: 1fr; } .tool-options { grid-template-columns: 1fr; } .edit-form label:nth-last-of-type(2), .edit-form label:nth-last-of-type(1), .edit-form .action { grid-column: 1; } .page-head { display: block; } .request > summary { grid-template-columns: 18px minmax(0, 1fr); } .request > summary .status { grid-column: 2; justify-self: start; } .request-actions { align-items: stretch; } .destructive-actions { width: 100%; margin-left: 0; padding: 8px 0 0; border-left: 0; border-top: 1px solid var(--border); } }
             </style>
           </head>
           <body>
@@ -3333,8 +3493,8 @@ async function activate(context) {
             <td>${record.ignoredAt ? "Ignored / misattributed" : "For review"}</td>
             <td>
               ${record.ignoredAt
-                ? `<button class="action" data-action="restore" data-id="${escapeHtml(record.id)}">Restore</button>`
-                : `<button class="action" data-action="ignore" data-id="${escapeHtml(record.id)}">Mark ignored</button>`}
+            ? `<button class="action" data-action="restore" data-id="${escapeHtml(record.id)}">Restore</button>`
+            : `<button class="action" data-action="ignore" data-id="${escapeHtml(record.id)}">Mark ignored</button>`}
               <button class="action" data-action="delete" data-id="${escapeHtml(record.id)}">Clear</button>
             </td>
           </tr>`;
@@ -3742,8 +3902,8 @@ async function activate(context) {
               <section class="section panel" aria-labelledby="recent-heading">
                 <div class="section-head"><div><h2 id="recent-heading">Recent verified events</h2><p class="muted small">Only events with verified model resolution are shown.</p></div></div>
                 ${recentOutcomes
-                  ? `<ol class="outcomes">${recentOutcomes}</ol>`
-                  : '<p class="empty">No verified dispatch events to show.</p>'}
+          ? `<ol class="outcomes">${recentOutcomes}</ol>`
+          : '<p class="empty">No verified dispatch events to show.</p>'}
               </section>
             </main>
             <script>
@@ -3817,14 +3977,24 @@ async function activate(context) {
       }
 
       function getJudgeDisplay(record) {
-        const judgeName = record.judgeName || "AroJudge";
-        const judgeId = record.judgeId || "AroJudge";
+        const phaseJudgeName = record.reviewPhase === "preflight"
+          ? "Aro · Preflight Judge"
+          : record.reviewPhase === "final" || record.reviewPhase === "review"
+            ? "Aro · Quality Judge"
+            : "Unknown";
+        const phaseJudgeId = record.reviewPhase === "preflight"
+          ? "PreflightJudge"
+          : record.reviewPhase === "final" || record.reviewPhase === "review"
+            ? "QualityJudge"
+            : "Unknown";
+        const judgeName = record.judgeName || phaseJudgeName;
+        const judgeId = record.judgeId || phaseJudgeId;
         if (judgeName && judgeId && judgeName !== judgeId) {
           return escapeHtml(judgeName) + `<br><small>` + escapeHtml(judgeId) + `</small>`;
         } else if (judgeName) {
           return escapeHtml(judgeName);
         }
-        return "AroJudge";
+        return "Unknown";
       }
 
       function getAgentJudgedDisplay(record) {
@@ -3841,7 +4011,7 @@ async function activate(context) {
       }
 
       const verdictRows = allVerdicts.length === 0
-        ? `<tr><td colspan="8" class="muted">No Judge verdicts recorded yet. Run a worker review through AroJudge to populate this view.</td></tr>`
+        ? `<tr><td colspan="8" class="muted">No Judge verdicts recorded yet. Run a worker review through Judge to populate this view.</td></tr>`
         : allVerdicts.map((record) => {
           const judge = getJudgeDisplay(record);
           const agentJudged = getAgentJudgedDisplay(record);
@@ -3911,15 +4081,15 @@ async function activate(context) {
             <div class="metric"><span>Total Defects</span><strong>${metrics.defectMetrics.totalDefects == null ? "—" : `${metrics.defectMetrics.totalDefects}`}</strong></div>
           </div>
           ${metrics.defectMetrics.categories && metrics.defectMetrics.categories.length > 0
-            ? `<table><thead><tr><th>Category</th><th>Count</th></tr></thead><tbody>${metrics.defectMetrics.categories.map(([category, count]) => `<tr><td>${escapeHtml(category)}</td><td>${count}</td></tr>`).join("")}</tbody></table>`
-            : ""}
+          ? `<table><thead><tr><th>Category</th><th>Count</th></tr></thead><tbody>${metrics.defectMetrics.categories.map(([category, count]) => `<tr><td>${escapeHtml(category)}</td><td>${count}</td></tr>`).join("")}</tbody></table>`
+          : ""}
           <h2>Scope Violations</h2>
           <div class="grid">
             <div class="metric"><span>Total Violations</span><strong>${metrics.scopeMetrics.totalViolations == null ? "—" : `${metrics.scopeMetrics.totalViolations}`}</strong></div>
           </div>
           ${metrics.scopeMetrics.violationTypes && metrics.scopeMetrics.violationTypes.length > 0
-            ? `<table><thead><tr><th>Violation Type</th><th>Count</th></tr></thead><tbody>${metrics.scopeMetrics.violationTypes.map(([violation, count]) => `<tr><td>${escapeHtml(violation)}</td><td>${count}</td></tr>`).join("")}</tbody></table>`
-            : ""}
+          ? `<table><thead><tr><th>Violation Type</th><th>Count</th></tr></thead><tbody>${metrics.scopeMetrics.violationTypes.map(([violation, count]) => `<tr><td>${escapeHtml(violation)}</td><td>${count}</td></tr>`).join("")}</tbody></table>`
+          : ""}
           <h2>Consistency</h2>
           <div class="grid">
             <div class="metric"><span>Avg Consistency Score</span><strong>${metrics.consistencyMetrics.average == null ? "—" : `${metrics.consistencyMetrics.average.toFixed(2)}%`}</strong></div>
@@ -4376,97 +4546,97 @@ async function activate(context) {
       ).join("");
       const difficultyCards = selectedDomainId
         ? ["easy", "standard", "complex"].map((difficulty) => {
-            const domain = selectedDomainId;
-            const target = {
-              domain,
-              difficulty,
-              ...(isWorkspace ? { workspaceId: getWorkspaceKey() } : {}),
-            };
-            const pool = resolveModelCandidatePool(effectivePolicy, target, modelCapabilities);
-            const poolCandidates = (pool.candidates ?? []).map((candidate) => ({
-              ...candidate,
-              name: allModelOptions.find((model) =>
-                model.id === candidate.id && model.vendor === candidate.vendor,
-              )?.name ?? candidate.name ?? candidate.id,
-            }));
-            const adaptive = adaptiveModelRecommendation({
-              history: routingHistory,
-              eligibleModels: poolCandidates.filter((candidate) =>
-                routableModelIdentities.has(`${candidate.vendor}\u0000${candidate.id}`),
-              ),
-              capabilities: modelCapabilities,
-              capabilityRankings: getModelCapabilityRankings(),
-              preferences: activePreferences,
-              domain,
-              difficulty,
-            });
-            const selectedIdentities = new Set(poolCandidates.map((candidate) =>
-              `${candidate.vendor}\u0000${candidate.id}`,
-            ));
-            const options = modelOptions
-              .filter((model) =>
-                !selectedIdentities.has(`${model.vendor}\u0000${model.id}`),
-              )
-              .map((model) =>
-                `<option value="${escapeHtml(JSON.stringify([model.vendor, model.id]))}">${escapeHtml(model.name)} (${escapeHtml(model.vendor)})</option>`,
-              ).join("");
-            const manualPool = pool.configured === true;
-            const learningLabel = manualPool
-              ? "Manual pool rank"
-              : adaptive.rankBasis === "learned"
+          const domain = selectedDomainId;
+          const target = {
+            domain,
+            difficulty,
+            ...(isWorkspace ? { workspaceId: getWorkspaceKey() } : {}),
+          };
+          const pool = resolveModelCandidatePool(effectivePolicy, target, modelCapabilities);
+          const poolCandidates = (pool.candidates ?? []).map((candidate) => ({
+            ...candidate,
+            name: allModelOptions.find((model) =>
+              model.id === candidate.id && model.vendor === candidate.vendor,
+            )?.name ?? candidate.name ?? candidate.id,
+          }));
+          const adaptive = adaptiveModelRecommendation({
+            history: routingHistory,
+            eligibleModels: poolCandidates.filter((candidate) =>
+              routableModelIdentities.has(`${candidate.vendor}\u0000${candidate.id}`),
+            ),
+            capabilities: modelCapabilities,
+            capabilityRankings: getModelCapabilityRankings(),
+            preferences: activePreferences,
+            domain,
+            difficulty,
+          });
+          const selectedIdentities = new Set(poolCandidates.map((candidate) =>
+            `${candidate.vendor}\u0000${candidate.id}`,
+          ));
+          const options = modelOptions
+            .filter((model) =>
+              !selectedIdentities.has(`${model.vendor}\u0000${model.id}`),
+            )
+            .map((model) =>
+              `<option value="${escapeHtml(JSON.stringify([model.vendor, model.id]))}">${escapeHtml(model.name)} (${escapeHtml(model.vendor)})</option>`,
+            ).join("");
+          const manualPool = pool.configured === true;
+          const learningLabel = manualPool
+            ? "Manual pool rank"
+            : adaptive.rankBasis === "learned"
               ? `Learned order · ${adaptive.exactSamples} exact outcomes`
               : adaptive.rankBasis === "preference"
                 ? "User preference changes rank only"
                 : adaptive.rankBasis === "benchmark"
                   ? "Comparable benchmark rank · default order"
-                : adaptive.recommended
-                  ? "Default order · Low confidence"
-                  : modelInventoryStatus === "loading"
-                    ? "Checking candidate availability"
-                    : modelInventoryStatus === "error"
-                      ? "Candidate availability unavailable"
-                      : modelInventoryStatus === "loaded"
-                    ? "No eligible candidates"
-                    : "Candidate availability unavailable";
-            const rankedCandidates = manualPool
-              ? poolCandidates.filter((candidate) =>
-                routableModelIdentities.has(`${candidate.vendor}\u0000${candidate.id}`)
-                && isModelEnabled(candidate, effectiveDisabled)
-                && !isModelQuarantined(modelAvailabilityState, candidate)
-                && normalizeModelCapabilities(modelCapabilities).some((entry) =>
-                  entry.id === candidate.id
-                  && entry.vendor === candidate.vendor
-                  && entry.domain === domain
-                  && entry.difficulty === difficulty,
-                ),
-              )
-              : adaptive.candidates;
-            const displayedIdentities = new Set(rankedCandidates.map((candidate) =>
-              `${candidate.vendor}\u0000${candidate.id}`,
-            ));
-            const inactiveConfiguredCandidates = poolCandidates.filter((candidate) =>
-              !displayedIdentities.has(`${candidate.vendor}\u0000${candidate.id}`),
-            );
-            const candidateStats = new Map(adaptive.candidates.map((candidate) => [
-              `${candidate.vendor}\u0000${candidate.id}`,
-              candidate,
-            ]));
-            const rowCandidates = manualPool
-              ? poolCandidates
-              : [...rankedCandidates, ...inactiveConfiguredCandidates];
-            let eligibleRank = 0;
-            const candidateRows = rowCandidates
-              .map((candidate) => {
-                const identityKey = `${candidate.vendor}\u0000${candidate.id}`;
-                const stats = candidateStats.get(identityKey);
-                const isRanked = displayedIdentities.has(identityKey);
-                if (isRanked) eligibleRank += 1;
-                const status = isRanked
-                  ? "Eligible in last inventory check"
-                  : modelInventoryStatus === "loading"
-                    ? "Checking availability"
-                    : modelInventoryStatus === "error"
-                      ? "Inventory unavailable"
+                  : adaptive.recommended
+                    ? "Default order · Low confidence"
+                    : modelInventoryStatus === "loading"
+                      ? "Checking candidate availability"
+                      : modelInventoryStatus === "error"
+                        ? "Candidate availability unavailable"
+                        : modelInventoryStatus === "loaded"
+                          ? "No eligible candidates"
+                          : "Candidate availability unavailable";
+          const rankedCandidates = manualPool
+            ? poolCandidates.filter((candidate) =>
+              routableModelIdentities.has(`${candidate.vendor}\u0000${candidate.id}`)
+              && isModelEnabled(candidate, effectiveDisabled)
+              && !isModelQuarantined(modelAvailabilityState, candidate)
+              && normalizeModelCapabilities(modelCapabilities).some((entry) =>
+                entry.id === candidate.id
+                && entry.vendor === candidate.vendor
+                && entry.domain === domain
+                && entry.difficulty === difficulty,
+              ),
+            )
+            : adaptive.candidates;
+          const displayedIdentities = new Set(rankedCandidates.map((candidate) =>
+            `${candidate.vendor}\u0000${candidate.id}`,
+          ));
+          const inactiveConfiguredCandidates = poolCandidates.filter((candidate) =>
+            !displayedIdentities.has(`${candidate.vendor}\u0000${candidate.id}`),
+          );
+          const candidateStats = new Map(adaptive.candidates.map((candidate) => [
+            `${candidate.vendor}\u0000${candidate.id}`,
+            candidate,
+          ]));
+          const rowCandidates = manualPool
+            ? poolCandidates
+            : [...rankedCandidates, ...inactiveConfiguredCandidates];
+          let eligibleRank = 0;
+          const candidateRows = rowCandidates
+            .map((candidate) => {
+              const identityKey = `${candidate.vendor}\u0000${candidate.id}`;
+              const stats = candidateStats.get(identityKey);
+              const isRanked = displayedIdentities.has(identityKey);
+              if (isRanked) eligibleRank += 1;
+              const status = isRanked
+                ? "Eligible in last inventory check"
+                : modelInventoryStatus === "loading"
+                  ? "Checking availability"
+                  : modelInventoryStatus === "error"
+                    ? "Inventory unavailable"
                     : !allModelOptions.some((model) =>
                       model.id === candidate.id && model.vendor === candidate.vendor,
                     )
@@ -4479,58 +4649,58 @@ async function activate(context) {
                         )
                           ? "Quarantined · synthetic status"
                           : "Capability not declared";
-                const evidence = stats?.capabilityBenchmarkRank
-                  ? `Benchmark #${stats.capabilityBenchmarkRank} · ${stats.capabilityBenchmark} ${stats.capabilityBenchmarkVersion} · ${stats.capabilityBenchmarkMetric} ${stats.capabilityBenchmarkScore} ${stats.capabilityBenchmarkScale}`
-                  : stats?.exactSamples > 0
+              const evidence = stats?.capabilityBenchmarkRank
+                ? `Benchmark #${stats.capabilityBenchmarkRank} · ${stats.capabilityBenchmark} ${stats.capabilityBenchmarkVersion} · ${stats.capabilityBenchmarkMetric} ${stats.capabilityBenchmarkScore} ${stats.capabilityBenchmarkScale}`
+                : stats?.exactSamples > 0
                   ? `${stats.exactSamples} exact · ${stats.pooledSamples} related`
                   : isRanked ? "Default · Low confidence" : status;
-                const downranked = isModelDownranked(
-                  activePreferences,
-                  candidate,
-                  domain,
-                  difficulty,
-                );
-                const globalDownranked = isModelDownranked(
-                  globalScopedPreferences,
-                  candidate,
-                  domain,
-                  difficulty,
-                );
-                const workspaceDownranked = isModelDownranked(
-                  workspaceScopedPreferences,
-                  candidate,
-                  domain,
-                  difficulty,
-                );
-                const identity = escapeHtml(JSON.stringify([candidate.vendor, candidate.id]));
-                const poolIndex = poolCandidates.findIndex((item) =>
-                  item.vendor === candidate.vendor && item.id === candidate.id,
-                );
-                const globalPreferenceControl = globalDownranked
-                  ? `<button class="action rank-preference" data-preference-action="restore" data-preference-scope="global" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}">Global Restore</button>`
-                  : `<button class="action rank-preference" data-preference-action="downrank" data-preference-scope="global" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}">Global Downrank</button>`;
-                const workspacePreferenceControl = workspaceDownranked
-                  ? `<button class="action rank-preference" data-preference-action="restore" data-preference-scope="workspace" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}">Workspace Restore</button>`
-                  : `<button class="action rank-preference" data-preference-action="downrank" data-preference-scope="workspace" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}" ${getWorkspaceKey() ? "" : "disabled"}>Workspace Downrank</button>`;
-                return `<li class="priority-item ${isRanked ? "" : "ineligible"}" draggable="${manualPool ? "true" : "false"}" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}" data-pool-index="${poolIndex}"><span class="priority-number">${isRanked ? eligibleRank : "—"}</span><span class="candidate-info"><strong>${escapeHtml(candidate.name ?? candidate.id)}</strong><span>${escapeHtml(candidate.vendor)} · ${escapeHtml(status)} · ${escapeHtml(evidence)}${downranked ? " · Downranked" : ""}</span></span><span class="priority-actions">${globalPreferenceControl}${workspacePreferenceControl}<button class="candidate-move" data-direction="-1" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}" data-pool-index="${poolIndex}" ${poolIndex <= 0 ? "disabled" : ""} aria-label="Move ${escapeHtml(candidate.name ?? candidate.id)} up" title="Move up">↑</button><button class="candidate-move" data-direction="1" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}" data-pool-index="${poolIndex}" ${poolIndex >= poolCandidates.length - 1 ? "disabled" : ""} aria-label="Move ${escapeHtml(candidate.name ?? candidate.id)} down" title="Move down">↓</button><button class="exclude-button candidate-remove" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}" aria-label="Remove ${escapeHtml(candidate.name ?? candidate.id)} from this candidate pool" title="Remove from candidate pool"><span class="exclude-icon" aria-hidden="true"></span></button></span></li>`;
-              }).join("");
-            const emptyPoolMessage = poolCandidates.length === 0
-              ? `<p class="empty-pool">No candidates. Aro will use the selected Chat model.</p>`
-              : modelInventoryStatus === "loading"
-                ? `<p class="empty-pool">Checking candidate availability…</p>`
-                : modelInventoryStatus === "error"
-                  ? `<p class="empty-pool">Candidate availability could not be checked. Refresh the detected model inventory.</p>`
-                  : rankedCandidates.length === 0
-                    ? `<p class="empty-pool">No eligible candidates. Aro will use the selected Chat model.</p>`
-                    : "";
-            const poolSource = pool.source === "capability"
-              ? "Derived from Model Capabilities"
-              : pool.source === "workspace"
+              const downranked = isModelDownranked(
+                activePreferences,
+                candidate,
+                domain,
+                difficulty,
+              );
+              const globalDownranked = isModelDownranked(
+                globalScopedPreferences,
+                candidate,
+                domain,
+                difficulty,
+              );
+              const workspaceDownranked = isModelDownranked(
+                workspaceScopedPreferences,
+                candidate,
+                domain,
+                difficulty,
+              );
+              const identity = escapeHtml(JSON.stringify([candidate.vendor, candidate.id]));
+              const poolIndex = poolCandidates.findIndex((item) =>
+                item.vendor === candidate.vendor && item.id === candidate.id,
+              );
+              const globalPreferenceControl = globalDownranked
+                ? `<button class="action rank-preference" data-preference-action="restore" data-preference-scope="global" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}">Global Restore</button>`
+                : `<button class="action rank-preference" data-preference-action="downrank" data-preference-scope="global" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}">Global Downrank</button>`;
+              const workspacePreferenceControl = workspaceDownranked
+                ? `<button class="action rank-preference" data-preference-action="restore" data-preference-scope="workspace" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}">Workspace Restore</button>`
+                : `<button class="action rank-preference" data-preference-action="downrank" data-preference-scope="workspace" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}" ${getWorkspaceKey() ? "" : "disabled"}>Workspace Downrank</button>`;
+              return `<li class="priority-item ${isRanked ? "" : "ineligible"}" draggable="${manualPool ? "true" : "false"}" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}" data-pool-index="${poolIndex}"><span class="priority-number">${isRanked ? eligibleRank : "—"}</span><span class="candidate-info"><strong>${escapeHtml(candidate.name ?? candidate.id)}</strong><span>${escapeHtml(candidate.vendor)} · ${escapeHtml(status)} · ${escapeHtml(evidence)}${downranked ? " · Downranked" : ""}</span></span><span class="priority-actions">${globalPreferenceControl}${workspacePreferenceControl}<button class="candidate-move" data-direction="-1" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}" data-pool-index="${poolIndex}" ${poolIndex <= 0 ? "disabled" : ""} aria-label="Move ${escapeHtml(candidate.name ?? candidate.id)} up" title="Move up">↑</button><button class="candidate-move" data-direction="1" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}" data-pool-index="${poolIndex}" ${poolIndex >= poolCandidates.length - 1 ? "disabled" : ""} aria-label="Move ${escapeHtml(candidate.name ?? candidate.id)} down" title="Move down">↓</button><button class="exclude-button candidate-remove" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}" aria-label="Remove ${escapeHtml(candidate.name ?? candidate.id)} from this candidate pool" title="Remove from candidate pool"><span class="exclude-icon" aria-hidden="true"></span></button></span></li>`;
+            }).join("");
+          const emptyPoolMessage = poolCandidates.length === 0
+            ? `<p class="empty-pool">No candidates. Aro will use the selected Chat model.</p>`
+            : modelInventoryStatus === "loading"
+              ? `<p class="empty-pool">Checking candidate availability…</p>`
+              : modelInventoryStatus === "error"
+                ? `<p class="empty-pool">Candidate availability could not be checked. Refresh the detected model inventory.</p>`
+                : rankedCandidates.length === 0
+                  ? `<p class="empty-pool">No eligible candidates. Aro will use the selected Chat model.</p>`
+                  : "";
+          const poolSource = pool.source === "capability"
+            ? "Derived from Model Capabilities"
+            : pool.source === "workspace"
               ? "Workspace pool"
               : pool.source === "domain"
                 ? isWorkspace ? "Inherited Global pool" : "Global pool"
                 : "No pool configured";
-            return `<section class="difficulty-card" data-domain="${escapeHtml(domain)}" data-difficulty-card="${difficulty}">
+          return `<section class="difficulty-card" data-domain="${escapeHtml(domain)}" data-difficulty-card="${difficulty}">
               <div class="difficulty-title"><h2>${difficulty[0].toUpperCase()}${difficulty.slice(1)}</h2><span class="muted small">${escapeHtml(poolSource)}</span></div>
               <div class="section">
                 <div class="section-head"><h3>Candidate ranking</h3><span class="muted small">${escapeHtml(learningLabel)}</span></div>
@@ -4545,7 +4715,7 @@ async function activate(context) {
                 </select>
               </div>
             </section>`;
-          }).join("")
+        }).join("")
         : `<p class="notice">No model-policy domains are available.</p>`;
       const fileError = workspaceFileState.error
         ? `<p class="error" role="alert">${escapeHtml(workspaceFileState.error)}</p>`
@@ -4646,13 +4816,13 @@ async function activate(context) {
                 <span>Good at</span>
                 <select data-cap-domain="${index}" aria-label="Capability domain for ${escapeHtml(model.name)}">
                   ${[...capabilityDomainNames].sort((a, b) => a.localeCompare(b)).map((domain) =>
-                    `<option value="${escapeHtml(domain)}" ${domain === capability.domain ? "selected" : ""}>${escapeHtml(domain)}</option>`,
-                  ).join("")}
+              `<option value="${escapeHtml(domain)}" ${domain === capability.domain ? "selected" : ""}>${escapeHtml(domain)}</option>`,
+            ).join("")}
                 </select>
                 <select data-cap-difficulty="${index}" aria-label="Capability difficulty for ${escapeHtml(model.name)}">
                   ${["easy", "standard", "complex"].map((difficulty) =>
-                    `<option value="${difficulty}" ${difficulty === capability.difficulty ? "selected" : ""}>${difficulty[0].toUpperCase()}${difficulty.slice(1)}</option>`,
-                  ).join("")}
+              `<option value="${difficulty}" ${difficulty === capability.difficulty ? "selected" : ""}>${difficulty[0].toUpperCase()}${difficulty.slice(1)}</option>`,
+            ).join("")}
                 </select>
                 <button class="action capability-update" data-index="${index}">Update</button>
                 <button class="action capability-delete" data-index="${index}">Delete</button>
@@ -4664,8 +4834,8 @@ async function activate(context) {
             const enabledStatus = enabled
               ? "Enabled in Chat policy · agent routability is unverified"
               : "Disabled in Chat policy · excluded from policy candidates";
-              const costProfile = resolveModelCostProfile(model);
-              model.costProfile = costProfile;
+            const costProfile = resolveModelCostProfile(model);
+            model.costProfile = costProfile;
             const matchesFilter = (!selectedCapabilityDomainFilter && !selectedCapabilityDifficultyFilter)
               || declared.some(({ capability }) => {
                 const matchDomain = !selectedCapabilityDomainFilter || capability.domain === selectedCapabilityDomainFilter;
@@ -4762,8 +4932,8 @@ async function activate(context) {
           ? "Workspace override: " + (workspaceFileState.document.enabled === undefined ? "Inherit Global" : workspaceFileState.document.enabled ? "On" : "Off")
           : "Global default: " + (policy.enabled === false ? "Off" : "On")}
           ${isWorkspace ? " · Workspace effective: " + (workspaceFileState.document.enabled === undefined
-            ? (policy.enabled === false ? "Off" : "On")
-            : workspaceFileState.document.enabled ? "On" : "Off") : ""} · Saved immediately.</div>
+          ? (policy.enabled === false ? "Off" : "On")
+          : workspaceFileState.document.enabled ? "On" : "Off") : ""} · Saved immediately.</div>
         <div class="toolbar">
           <label class="field-label" for="domain">Domain</label>
           <select id="domain">${domainOptions}</select>
@@ -5461,8 +5631,8 @@ async function activate(context) {
         const draft = currentDraft();
         const globalDisabled = savedScopeDraft("global").disabledModels;
         if ((activeTargetType === "workspace"
-            && (!Array.isArray(draft.disabledModels)
-              || providerModels.some((model) => !isModelEnabled(model, globalDisabled))))) return;
+          && (!Array.isArray(draft.disabledModels)
+            || providerModels.some((model) => !isModelEnabled(model, globalDisabled))))) return;
         const disabled = (draft.disabledModels ?? []).map(({ id, vendor }) => ({ id, vendor }));
         for (const model of providerModels) {
           const existingIndex = disabled.findIndex((candidate) =>
@@ -5568,15 +5738,17 @@ async function activate(context) {
               throw new Error(workspaceFileState.error
                 ?? "The current workspace does not have a writable settings-file location.");
             }
-            const document = { ...workspaceFileState.rawDocument, ...normalizeWorkspaceModelPolicy({
-              version: 1,
-              ...(workspaceFileState.document.enabled !== undefined ? { enabled: workspaceFileState.document.enabled } : {}),
-              mode: draft.mode,
-              domains: draft.domains,
-              disabledModels: Array.isArray(draft.disabledModels)
-                ? draft.disabledModels
-                : null,
-            }) };
+            const document = {
+              ...workspaceFileState.rawDocument, ...normalizeWorkspaceModelPolicy({
+                version: 1,
+                ...(workspaceFileState.document.enabled !== undefined ? { enabled: workspaceFileState.document.enabled } : {}),
+                mode: draft.mode,
+                domains: draft.domains,
+                disabledModels: Array.isArray(draft.disabledModels)
+                  ? draft.disabledModels
+                  : null,
+              })
+            };
             fs.mkdirSync(path.dirname(workspaceFileState.filePath), { recursive: true });
             fs.writeFileSync(
               workspaceFileState.filePath,
@@ -5644,10 +5816,8 @@ async function activate(context) {
       let selectedModels;
       let inventoryError = null;
       try {
-        selectedModels = await selectModelsForDisplay();
-        if (!Array.isArray(selectedModels)) {
-          throw new Error("The Copilot model inventory response was not a list.");
-        }
+        const refreshed = await refreshModelInventorySnapshot();
+        selectedModels = refreshed.models;
       } catch (error) {
         inventoryError = error?.message ?? String(error);
       } finally {
@@ -5859,33 +6029,33 @@ async function activate(context) {
       );
 
       function buildProviderNode(provider) {
-            const groupCanBeDisabled = provider.members.some(
-              (agent) => agent.manageable !== false && !isAlwaysEnabled(agent.id),
-            );
-            const providerNode = sectionNode(
-              provider.name,
-              "extensions",
-              provider.members.map((agent) => toAgentNode(agent, {
-                checkable: agent.manageable !== false && !isAlwaysEnabled(agent.id),
-                description: [
-                  agent.manageable === false ? "External · discovered" : "",
-                  agent.domain && agent.domain !== "Miscellaneous" ? agent.domain : "",
-                ].filter(Boolean).join(" · "),
-              })),
-            );
-            if (groupCanBeDisabled) {
-              providerNode.provider = provider;
-              providerNode.checkboxState = disabledGroups.includes(provider.name)
-                ? vscode.TreeItemCheckboxState.Unchecked
-                : vscode.TreeItemCheckboxState.Checked;
-            }
-            providerNode.description = groupCanBeDisabled
-              ? `Enable group · ${provider.members.length}`
-              : String(provider.members.length);
-            if (groupCanBeDisabled) {
-              providerNode.tooltip = "Enable group. Disabling this provider temporarily disables its agents without changing their individual preferences.";
-            }
-            return providerNode;
+        const groupCanBeDisabled = provider.members.some(
+          (agent) => agent.manageable !== false && !isAlwaysEnabled(agent.id),
+        );
+        const providerNode = sectionNode(
+          provider.name,
+          "extensions",
+          provider.members.map((agent) => toAgentNode(agent, {
+            checkable: agent.manageable !== false && !isAlwaysEnabled(agent.id),
+            description: [
+              agent.manageable === false ? "External · discovered" : "",
+              agent.domain && agent.domain !== "Miscellaneous" ? agent.domain : "",
+            ].filter(Boolean).join(" · "),
+          })),
+        );
+        if (groupCanBeDisabled) {
+          providerNode.provider = provider;
+          providerNode.checkboxState = disabledGroups.includes(provider.name)
+            ? vscode.TreeItemCheckboxState.Unchecked
+            : vscode.TreeItemCheckboxState.Checked;
+        }
+        providerNode.description = groupCanBeDisabled
+          ? `Enable group · ${provider.members.length}`
+          : String(provider.members.length);
+        if (groupCanBeDisabled) {
+          providerNode.tooltip = "Enable group. Disabling this provider temporarily disables its agents without changing their individual preferences.";
+        }
+        return providerNode;
       }
       inventoryNode.command = {
         command: "aro-mgmt.openAgentInventory",
@@ -5960,7 +6130,7 @@ async function activate(context) {
     return [...workspaceVerdicts, ...globalVerdicts]
       .filter((record) => {
         const identity = record.requestId
-          ? `request:${record.requestId}`
+          ? `request:${record.requestId}:${record.reviewPhase || "unknown"}`
           : `${record.agentId || record.workerName}:${record.timestamp}`;
         return seen.has(identity) ? false : (seen.add(identity), true);
       })
@@ -6041,10 +6211,10 @@ async function activate(context) {
         ? promptOverride
         : typeof researchOptions.prompt === "string"
           ? researchOptions.prompt
-        : context.globalState.get(
-          MODEL_CAPABILITY_RESEARCH_PROMPT_KEY,
-          DEFAULT_MODEL_CAPABILITY_RESEARCH_PROMPT,
-        );
+          : context.globalState.get(
+            MODEL_CAPABILITY_RESEARCH_PROMPT_KEY,
+            DEFAULT_MODEL_CAPABILITY_RESEARCH_PROMPT,
+          );
       if (typeof prompt !== "string"
         || prompt.length > MAX_MODEL_CAPABILITY_RESEARCH_PROMPT_LENGTH) {
         void vscode.window.showErrorMessage(
@@ -6235,6 +6405,10 @@ async function activate(context) {
   endTiming("Tree provider and command registration", registrationStartedAt);
   logTiming("Activation complete");
 
+  activationModelInventoryRefreshPromise = refreshModelInventorySnapshot();
+  void activationModelInventoryRefreshPromise.catch(() => {
+    // Activation inventory refresh is best-effort; a previous successful snapshot is preserved.
+  });
   void applyAgentContextKeys();
 }
 
@@ -6334,6 +6508,6 @@ async function detectPluginSupport(vscode) {
   };
 }
 
-function deactivate() {}
+function deactivate() { }
 
 module.exports = { activate, deactivate };
