@@ -110,6 +110,32 @@ sandboxes, resolve secrets, register commands/settings/packages, access network
 or filesystem/process facilities, or mutate dependencies. They establish
 candidate evidence only; sandbox or MCP activation requires separate authority.
 
+## P6 persistence, knowledge, and training evidence
+
+Management P6 validation is pure and candidate-only. Memory adapter evidence
+requires explicit `realAdapter: false` and `durableStorage: false` controls plus
+unavailable persist, restore, and sync operations. Lifecycle tombstones require
+exact scope, consent, classification, retention, provenance, redaction, export,
+deletion, expiry, and invalidation references and cannot carry memory content.
+
+Knowledge evidence must remain same-scope and in-process. Live, cross-tenant,
+and shared-service policies fail closed. Raw content, URLs, transports,
+endpoints, callbacks, and providers are outside the strict schema. Withdrawal
+requires immutable withdrawal and invalidation evidence with completed
+cache removal.
+
+Fine-tuning evidence may contain governance, evaluation, and artifact lineage
+only. Manifest, baseline, held-out, evaluation, and artifact checksums and audit
+references must be exact. Compute, job, model-provider, storage, upload,
+training, and promotion capabilities must all be explicitly false; callbacks
+and external providers are rejected.
+
+`validateP6Evidence` combines these strict records and rejects unknown fields,
+raw or secret-bearing data, scope drift, missing groups, and omitted candidate
+controls. It performs no imports into or calls against Evolution, no package or
+runtime changes, and no network, filesystem, database, storage, upload, training,
+or provider operation.
+
 ## Separate runtime execution gate
 
 These exports are validators and pure state/decision producers. They do not

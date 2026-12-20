@@ -49,3 +49,22 @@ The focused Management contract test recomputes the checksum for `""`, `"   "`,
 Only the Phase 6 task-owned CRLF files receive exact `whitespace=cr-at-eol`
 attributes in `.gitattributes`; no unrelated file or repository-wide line-ending
 formatting is changed.
+
+## P6 persistence, knowledge, and training validators
+
+The Management release contracts now validate candidate-only P6 evidence for:
+
+- disabled, non-real, non-durable memory adapters and exact content-free
+  lifecycle tombstones;
+- same-scope, in-process knowledge policy and withdrawal invalidation;
+- fine-tuning governance, evaluation, artifact lineage, and disabled jobs; and
+- a strict `validateP6Evidence` aggregate.
+
+Unknown fields, raw secrets or content, URLs, transports, endpoints, callbacks,
+and service providers fail closed. Omitted real/durable and capability flags do
+not inherit permissive defaults. Every record remains
+`executionRequested: false`, `liveMutation: false`, and `activation: false`.
+
+This evidence layer is pure. It adds no Evolution import/call, package or
+extension/runtime wiring, dependency, network, filesystem, database, storage,
+upload, training, or promotion operation.

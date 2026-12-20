@@ -1328,6 +1328,366 @@ function validateP5SandboxEvidence(input = {}) {
   return valid();
 }
 
+function hasP6ForbiddenFieldOrTransport(value) {
+  if (Array.isArray(value)) {
+    return value.some(hasP6ForbiddenFieldOrTransport);
+  }
+  if (!isRecord(value)) {
+    return typeof value === "string"
+      && /https?:\/\/|wss?:\/\/|file:\/\//i.test(value);
+  }
+  return Object.entries(value).some(([key, child]) => {
+    const normalizedKey = key.replace(/[^a-z0-9]/gi, "").toLowerCase();
+    return /^(rawcontent|content|sourcecontent|url|uri|transport|endpoint|callback|callbacks|provider|providers)$/.test(
+      normalizedKey,
+    ) || hasP6ForbiddenFieldOrTransport(child);
+  });
+}
+
+function validateP6Record(record, allowedKeys, actorRole) {
+  if (!isRecord(record) || !hasOnlyKeys(record, allowedKeys)
+      || !validateScope(record)
+      || actorRole !== undefined && record.actorRole !== actorRole
+      || record.executionRequested !== false
+      || record.liveMutation !== false
+      || record.activation !== false) {
+    return invalid("P6 evidence must use the exact scope and candidate-only schema.");
+  }
+  if (hasSecretBearingField(record) || hasSecretBearingText(record)
+      || hasP6ForbiddenFieldOrTransport(record)) {
+    return invalid("P6 evidence contains raw, secret-bearing, transport, provider, or URL fields.");
+  }
+  return valid();
+}
+
+function validateMemoryAdapterEvidence(record) {
+  const allowedKeys = [
+    "contractVersion", "tenantId", "workspaceId", "environmentId", "actorId", "actorRole", "requestId",
+    "adapterId", "state", "realAdapter", "durableStorage",
+    "persist", "restore", "sync",
+    "executionRequested", "liveMutation", "activation",
+  ];
+  const base = validateP6Record(record, allowedKeys, "evolution-memory");
+  if (!base.valid) return base;
+  if (!nonBlank(record.adapterId)
+      || record.state !== "disabled"
+      || record.realAdapter !== false
+      || record.durableStorage !== false
+      || record.persist !== "unavailable"
+      || record.restore !== "unavailable"
+      || record.sync !== "unavailable") {
+    return invalid("Memory adapter must be disabled, non-real, non-durable, and unavailable for persist, restore, and sync.");
+  }
+  return valid();
+}
+
+function validateMemoryTombstoneEvidence(record) {
+  const allowedKeys = [
+    "contractVersion", "tenantId", "workspaceId", "environmentId", "actorId", "actorRole", "requestId",
+    "tombstoneId", "memoryId", "state", "reason",
+    "scopeRef", "consentRef", "classification", "retentionRef", "provenanceRef",
+    "redactionRef", "exportRef", "deleteRef", "expiryRef", "invalidationRef",
+    "contentExcluded", "executionRequested", "liveMutation", "activation",
+  ];
+  const base = validateP6Record(record, allowedKeys, "evolution-memory");
+  if (!base.valid) return base;
+  if (!nonBlank(record.tombstoneId) || !nonBlank(record.memoryId)
+      || record.state !== "tombstoned"
+      || !["withdrawn", "deleted", "expired"].includes(record.reason)
+      || !immutableAuditRef(record.scopeRef)
+      || !immutableAuditRef(record.consentRef)
+      || record.classification !== "private"
+      || !immutableAuditRef(record.retentionRef)
+      || !immutableAuditRef(record.provenanceRef)
+      || !immutableAuditRef(record.redactionRef)
+      || !immutableAuditRef(record.exportRef)
+      || !immutableAuditRef(record.deleteRef)
+      || !immutableAuditRef(record.expiryRef)
+      || !immutableAuditRef(record.invalidationRef)
+      || record.contentExcluded !== true) {
+    return invalid("Memory tombstone requires exact lifecycle evidence and no memory content.");
+  }
+  return valid();
+}
+
+function validateMemoryLifecycleAggregate(input) {
+  const allowedKeys = [
+    "contractVersion", "tenantId", "workspaceId", "environmentId", "actorId", "actorRole", "requestId",
+    "adapter", "tombstones",
+    "realAdapter", "durableStorage", "persist", "restore", "sync",
+    "contentExcluded", "executionRequested", "liveMutation", "activation",
+  ];
+  const base = validateP6Record(input, allowedKeys, "evolution-memory");
+  if (!base.valid) return base;
+  if (input.realAdapter !== false || input.durableStorage !== false
+      || input.persist !== "unavailable" || input.restore !== "unavailable"
+      || input.sync !== "unavailable" || input.contentExcluded !== true
+      || !Array.isArray(input.tombstones) || input.tombstones.length === 0) {
+    return invalid("Memory lifecycle aggregate must fail closed without real or durable persistence.");
+  }
+  const adapterResult = validateMemoryAdapterEvidence(input.adapter);
+  if (!adapterResult.valid) return adapterResult;
+  if (!sameScope(input.adapter, input) || input.adapter.requestId !== input.requestId
+      || input.adapter.actorId !== input.actorId || input.adapter.actorRole !== input.actorRole) {
+    return invalid("Memory adapter identity is not bound to the aggregate.");
+  }
+  if (input.adapter.realAdapter !== input.realAdapter
+      || input.adapter.durableStorage !== input.durableStorage
+      || input.adapter.persist !== input.persist
+      || input.adapter.restore !== input.restore
+      || input.adapter.sync !== input.sync) {
+    return invalid("Memory adapter and lifecycle aggregate durability controls disagree.");
+  }
+  const ids = new Set();
+  for (const tombstone of input.tombstones) {
+    const result = validateMemoryTombstoneEvidence(tombstone);
+    if (!result.valid) return result;
+    if (!sameScope(tombstone, input) || tombstone.requestId !== input.requestId
+        || tombstone.actorId !== input.actorId || tombstone.actorRole !== input.actorRole) {
+      return invalid("Memory tombstone identity is not bound to the aggregate.");
+    }
+    if (ids.has(tombstone.tombstoneId)) return invalid("Duplicate memory tombstone identity.");
+    ids.add(tombstone.tombstoneId);
+  }
+  return valid();
+}
+
+function validateKnowledgePolicyEvidence(record) {
+  const allowedKeys = [
+    "contractVersion", "tenantId", "workspaceId", "environmentId", "actorId", "actorRole", "requestId",
+    "policyId", "knowledgeId", "state", "policyRef", "provenanceRef", "consentRef",
+    "classification", "sameScope", "inProcess", "liveService", "crossTenant",
+    "sharedService", "rawContentExcluded", "redacted",
+    "executionRequested", "liveMutation", "activation",
+  ];
+  const base = validateP6Record(record, allowedKeys, "evolution-knowledge");
+  if (!base.valid) return base;
+  if (!nonBlank(record.policyId) || !nonBlank(record.knowledgeId)
+      || record.state !== "candidate"
+      || !immutableAuditRef(record.policyRef)
+      || !immutableAuditRef(record.provenanceRef)
+      || !immutableAuditRef(record.consentRef)
+      || record.classification !== "sanitized"
+      || record.sameScope !== true
+      || record.inProcess !== true
+      || record.liveService !== false
+      || record.crossTenant !== false
+      || record.sharedService !== false
+      || record.rawContentExcluded !== true
+      || record.redacted !== true) {
+    return invalid("Knowledge policy must be same-scope, in-process, sanitized, and non-service-backed.");
+  }
+  return valid();
+}
+
+function validateKnowledgeInvalidationEvidence(record) {
+  const allowedKeys = [
+    "contractVersion", "tenantId", "workspaceId", "environmentId", "actorId", "actorRole", "requestId",
+    "invalidationId", "knowledgeId", "state", "withdrawalRef", "invalidationRef",
+    "sameScope", "inProcess", "withdrawn", "cacheInvalidated", "rawContentExcluded",
+    "executionRequested", "liveMutation", "activation",
+  ];
+  const base = validateP6Record(record, allowedKeys, "evolution-knowledge");
+  if (!base.valid) return base;
+  if (!nonBlank(record.invalidationId) || !nonBlank(record.knowledgeId)
+      || record.state !== "withdrawn"
+      || !immutableAuditRef(record.withdrawalRef)
+      || !immutableAuditRef(record.invalidationRef)
+      || record.sameScope !== true
+      || record.inProcess !== true
+      || record.withdrawn !== true
+      || record.cacheInvalidated !== true
+      || record.rawContentExcluded !== true) {
+    return invalid("Knowledge invalidation requires same-scope withdrawal and in-process cache removal evidence.");
+  }
+  return valid();
+}
+
+function validateFineTuningGovernanceEvidence(record) {
+  const allowedKeys = [
+    "contractVersion", "tenantId", "workspaceId", "environmentId", "actorId", "actorRole", "requestId",
+    "candidateId", "state", "policyRef", "consentRef", "manifestRef", "manifestChecksum",
+    "datasetChecksum", "compute", "job", "modelProvider", "storage", "upload", "training",
+    "promotion", "executionRequested", "liveMutation", "activation",
+  ];
+  const base = validateP6Record(record, allowedKeys, "evolution-fine-tuning");
+  if (!base.valid) return base;
+  if (!nonBlank(record.candidateId) || record.state !== "disabled"
+      || !immutableAuditRef(record.policyRef)
+      || !immutableAuditRef(record.consentRef)
+      || !immutableAuditRef(record.manifestRef)
+      || !sha256(record.manifestChecksum)
+      || !sha256(record.datasetChecksum)
+      || record.compute !== false || record.job !== false
+      || record.modelProvider !== false || record.storage !== false
+      || record.upload !== false || record.training !== false
+      || record.promotion !== false) {
+    return invalid("Fine-tuning governance requires exact manifest checksums and every external or compute capability disabled.");
+  }
+  return valid();
+}
+
+function validateFineTuningEvaluationEvidence(record) {
+  const allowedKeys = [
+    "contractVersion", "tenantId", "workspaceId", "environmentId", "actorId", "actorRole", "requestId",
+    "candidateId", "evaluationId", "state", "manifestRef", "manifestChecksum",
+    "baselineRef", "baselineChecksum", "heldOutRef", "heldOutChecksum",
+    "baselinePassed", "heldOutPassed", "evaluationChecksum",
+    "executionRequested", "liveMutation", "activation",
+  ];
+  const base = validateP6Record(record, allowedKeys, "evolution-fine-tuning");
+  if (!base.valid) return base;
+  if (!nonBlank(record.candidateId) || !nonBlank(record.evaluationId)
+      || record.state !== "candidate"
+      || !immutableAuditRef(record.manifestRef)
+      || !sha256(record.manifestChecksum)
+      || !immutableAuditRef(record.baselineRef)
+      || !sha256(record.baselineChecksum)
+      || !immutableAuditRef(record.heldOutRef)
+      || !sha256(record.heldOutChecksum)
+      || record.baselinePassed !== true
+      || record.heldOutPassed !== true
+      || !sha256(record.evaluationChecksum)) {
+    return invalid("Fine-tuning evaluation requires exact manifest, baseline, and held-out references and checksums.");
+  }
+  return valid();
+}
+
+function validateFineTuningArtifactEvidence(record) {
+  const allowedKeys = [
+    "contractVersion", "tenantId", "workspaceId", "environmentId", "actorId", "actorRole", "requestId",
+    "candidateId", "artifactId", "state", "manifestRef", "manifestChecksum",
+    "evaluationRef", "evaluationChecksum", "artifactRef", "artifactChecksum",
+    "stored", "published", "uploaded", "executionRequested", "liveMutation", "activation",
+  ];
+  const base = validateP6Record(record, allowedKeys, "evolution-fine-tuning");
+  if (!base.valid) return base;
+  if (!nonBlank(record.candidateId) || !nonBlank(record.artifactId)
+      || record.state !== "candidate"
+      || !immutableAuditRef(record.manifestRef)
+      || !sha256(record.manifestChecksum)
+      || !immutableAuditRef(record.evaluationRef)
+      || !sha256(record.evaluationChecksum)
+      || !immutableAuditRef(record.artifactRef)
+      || !sha256(record.artifactChecksum)
+      || record.stored !== false || record.published !== false
+      || record.uploaded !== false) {
+    return invalid("Fine-tuning artifact must retain exact lineage references without storage, publication, or upload.");
+  }
+  return valid();
+}
+
+function validateDisabledFineTuningJobEvidence(record) {
+  const allowedKeys = [
+    "contractVersion", "tenantId", "workspaceId", "environmentId", "actorId", "actorRole", "requestId",
+    "jobId", "candidateId", "state", "governanceRef", "evaluationRef",
+    "compute", "job", "modelProvider", "storage", "upload", "training", "promotion",
+    "executionRequested", "liveMutation", "activation",
+  ];
+  const base = validateP6Record(record, allowedKeys, "evolution-fine-tuning");
+  if (!base.valid) return base;
+  if (!nonBlank(record.jobId) || !nonBlank(record.candidateId)
+      || record.state !== "disabled"
+      || !immutableAuditRef(record.governanceRef)
+      || !immutableAuditRef(record.evaluationRef)
+      || record.compute !== false || record.job !== false
+      || record.modelProvider !== false || record.storage !== false
+      || record.upload !== false || record.training !== false
+      || record.promotion !== false) {
+    return invalid("Fine-tuning job must remain disabled with no compute, provider, storage, upload, training, or promotion.");
+  }
+  return valid();
+}
+
+function validateP6Evidence(input) {
+  const allowedKeys = [
+    "contractVersion", "tenantId", "workspaceId", "environmentId", "actorId", "actorRole", "requestId",
+    "memoryLifecycle", "knowledgePolicies", "knowledgeInvalidations",
+    "fineTuningGovernance", "fineTuningEvaluations", "fineTuningArtifacts",
+    "disabledFineTuningJobs", "executionRequested", "liveMutation", "activation",
+  ];
+  const base = validateP6Record(input, allowedKeys);
+  if (!base.valid) return base;
+  const groups = [
+    [input.knowledgePolicies, "knowledge policy"],
+    [input.knowledgeInvalidations, "knowledge invalidation"],
+    [input.fineTuningGovernance, "fine-tuning governance"],
+    [input.fineTuningEvaluations, "fine-tuning evaluation"],
+    [input.fineTuningArtifacts, "fine-tuning artifact"],
+    [input.disabledFineTuningJobs, "disabled fine-tuning job"],
+  ];
+  if (groups.some(([records]) =>
+    !Array.isArray(records) || records.length === 0)) {
+    return invalid("P6 evidence requires every persistence, knowledge, and training evidence group.");
+  }
+  const memory = validateMemoryLifecycleAggregate(input.memoryLifecycle);
+  if (!memory.valid) return memory;
+  if (!sameScope(input.memoryLifecycle, input)
+      || input.memoryLifecycle.requestId !== input.requestId) {
+    return invalid("P6 memory lifecycle scope mismatch.");
+  }
+  const validators = [
+    [input.knowledgePolicies, validateKnowledgePolicyEvidence, "knowledge policy"],
+    [input.knowledgeInvalidations, validateKnowledgeInvalidationEvidence, "knowledge invalidation"],
+    [input.fineTuningGovernance, validateFineTuningGovernanceEvidence, "fine-tuning governance"],
+    [input.fineTuningEvaluations, validateFineTuningEvaluationEvidence, "fine-tuning evaluation"],
+    [input.fineTuningArtifacts, validateFineTuningArtifactEvidence, "fine-tuning artifact"],
+    [input.disabledFineTuningJobs, validateDisabledFineTuningJobEvidence, "disabled fine-tuning job"],
+  ];
+  for (const [records, validator, label] of validators) {
+    for (const record of records) {
+      if (!sameScope(record, input) || record.requestId !== input.requestId) {
+        return invalid(`P6 ${label} scope mismatch.`);
+      }
+      const result = validator(record);
+      if (!result.valid) return result;
+    }
+  }
+  const policyIds = new Set(input.knowledgePolicies.map((record) => record.knowledgeId));
+  const invalidationIds = new Set(input.knowledgeInvalidations.map((record) =>
+    record.knowledgeId));
+  if (policyIds.size !== input.knowledgePolicies.length
+      || invalidationIds.size !== input.knowledgeInvalidations.length
+      || [...policyIds].some((id) => !invalidationIds.has(id))
+      || [...invalidationIds].some((id) => !policyIds.has(id))) {
+    return invalid("P6 knowledge policy and invalidation identities must match exactly.");
+  }
+  const trainingGroups = [
+    input.fineTuningGovernance,
+    input.fineTuningEvaluations,
+    input.fineTuningArtifacts,
+    input.disabledFineTuningJobs,
+  ];
+  const candidateSets = trainingGroups.map((records) =>
+    new Set(records.map((record) => record.candidateId)));
+  if (candidateSets.some((ids, index) => ids.size !== trainingGroups[index].length)) {
+    return invalid("P6 fine-tuning candidate identities must be unique in each evidence group.");
+  }
+  const expectedCandidates = [...candidateSets[0]].sort();
+  if (candidateSets.slice(1).some((ids) =>
+    [...ids].sort().join("\0") !== expectedCandidates.join("\0"))) {
+    return invalid("P6 fine-tuning governance, evaluation, artifact, and job candidates must match exactly.");
+  }
+  for (const evaluation of input.fineTuningEvaluations) {
+    const governanceRecord = input.fineTuningGovernance.find((record) =>
+      record.candidateId === evaluation.candidateId);
+    if (evaluation.manifestRef !== governanceRecord.manifestRef
+        || evaluation.manifestChecksum !== governanceRecord.manifestChecksum) {
+      return invalid("Fine-tuning evaluation does not match the exact governed manifest.");
+    }
+  }
+  for (const artifactRecord of input.fineTuningArtifacts) {
+    const evaluationRecord = input.fineTuningEvaluations.find((record) =>
+      record.candidateId === artifactRecord.candidateId);
+    if (artifactRecord.manifestRef !== evaluationRecord.manifestRef
+        || artifactRecord.manifestChecksum !== evaluationRecord.manifestChecksum
+        || artifactRecord.evaluationChecksum !== evaluationRecord.evaluationChecksum) {
+      return invalid("Fine-tuning artifact does not match the exact evaluated manifest and checksum.");
+    }
+  }
+  return valid();
+}
+
 function validateSanitizedKnowledgeExchangeRecord(record) {
   const allowedKeys = [
     "contractVersion", "tenantId", "workspaceId", "environmentId", "actorId", "actorRole", "requestId",
@@ -1613,6 +1973,16 @@ module.exports = {
   validateMcpSandboxEvidence,
   validateMcpSecretResolutionEvidence,
   validateP5SandboxEvidence,
+  validateMemoryAdapterEvidence,
+  validateMemoryTombstoneEvidence,
+  validateMemoryLifecycleAggregate,
+  validateKnowledgePolicyEvidence,
+  validateKnowledgeInvalidationEvidence,
+  validateFineTuningGovernanceEvidence,
+  validateFineTuningEvaluationEvidence,
+  validateFineTuningArtifactEvidence,
+  validateDisabledFineTuningJobEvidence,
+  validateP6Evidence,
   validatePhase4Evidence,
   ...governance,
 };
