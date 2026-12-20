@@ -163,4 +163,18 @@ test("Management owns digest-bound application and restore evidence", () => {
     ...applied,
     actorRole: "evolution-producer",
   }).valid, false);
+  const recovered = {
+    ...applied,
+    actorId: "management-recovery-001",
+    actorRole: "management-recovery",
+    state: "recovered",
+    proposalDigest: "b".repeat(64),
+    decisionRef: "audit://decision/recovery",
+    evidenceRef: "audit://evidence/recovery",
+  };
+  assert.equal(validateProposalLiveEvidence(recovered).valid, true);
+  assert.equal(validateProposalLiveEvidence({
+    ...recovered,
+    actorRole: "management-rollback",
+  }).valid, false);
 });

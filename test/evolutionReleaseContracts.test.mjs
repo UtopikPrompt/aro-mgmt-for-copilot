@@ -5,6 +5,8 @@ import test from "node:test";
 
 const require = createRequire(import.meta.url);
 const contracts = require("../src/evolutionReleaseContracts.js");
+const { approvalDigest } = require("../src/evolutionApprovalTrust.js");
+const { createEvolutionBaselineSnapshot } = require("../src/evolutionBaselineSnapshot.js");
 
 function canonicalize(value) {
   if (Array.isArray(value)) return value.map(canonicalize);
@@ -294,6 +296,8 @@ function options(registry, expectedKillSwitchRevision = 0) {
           && signature === "fixture-human-approval-signature"
         || key.keyId === "kill-switch-key-v1"
           && signature === "fixture-kill-switch-signature"
+        || key.keyId === "recovery-approval-key-v1"
+          && signature === "fixture-recovery-approval-signature"
       ),
   };
 }
@@ -303,6 +307,115 @@ function setKillSwitchActivated(state, activated) {
   state.signature.payloadDigest = checksum(
     Object.fromEntries(Object.entries(state).filter(([key]) => key !== "signature")),
   );
+}
+
+function recoveryFixture() {
+  const records = candidateRecords();
+  const baselineResult = createEvolutionBaselineSnapshot({
+    snapshotId: "baseline-recovery-001",
+    scope: {
+      tenantId: scope.tenantId,
+      workspaceId: scope.workspaceId,
+      environmentId: scope.environmentId,
+    },
+    modelId: "model-alpha",
+    releaseId: records.release.releaseId,
+    generation: "generation-baseline-001",
+    payload: { feature: "verified-baseline" },
+    lineage: ["snapshot-root", "baseline-recovery-001"],
+    healthyEvidence: {
+      verified: true,
+      evidenceRef: "audit://health/baseline-recovery-001",
+      checks: { routing: true },
+    },
+    createdAt: "2026-12-19T20:00:00.000Z",
+  });
+  assert.equal(baselineResult.valid, true);
+  const baselineSnapshot = baselineResult.snapshot;
+  records.registry.keys.push({
+    keyId: "recovery-approval-key-v1",
+    purpose: "human-approval",
+    subjectId: "recovery-operator-001",
+    tenantId: scope.tenantId,
+    workspaceId: scope.workspaceId,
+    algorithm: "fixture-recovery-approval-v1",
+    state: "active",
+    validFrom: "2026-01-01T00:00:00.000Z",
+    validUntil: "2027-01-01T00:00:00.000Z",
+    successorKeyId: null,
+  });
+  setKillSwitchActivated(records.killSwitch, true);
+  const request = {
+    ...records.rollback,
+    operation: "recovery-to-verified-baseline",
+    releaseId: baselineSnapshot.releaseId,
+    snapshotId: baselineSnapshot.snapshotId,
+    checksum: baselineSnapshot.checksum,
+  };
+  const recoveryApproval = {
+    purpose: "recovery-to-verified-baseline",
+    scope: structuredClone(baselineSnapshot.scope),
+    actor: {
+      id: "recovery-operator-001",
+      role: "management-recovery",
+      authority: "Aro Management",
+    },
+    release: {
+      releaseId: baselineSnapshot.releaseId,
+      modelId: baselineSnapshot.modelId,
+      payloadChecksum: baselineSnapshot.payloadChecksum,
+    },
+    baseline: {
+      snapshotId: baselineSnapshot.snapshotId,
+      checksum: baselineSnapshot.checksum,
+      lineageChecksum: baselineSnapshot.lineageChecksum,
+    },
+    health: {
+      verified: true,
+      checksum: baselineSnapshot.healthChecksum,
+    },
+    issuedAt: "2026-12-19T23:59:00.000Z",
+    expiresAt: "2026-12-20T00:01:00.000Z",
+    nonce: "recovery-nonce-001",
+    idempotencyKey: "recovery-idempotency-001",
+  };
+  recoveryApproval.signature = {
+    keyId: "recovery-approval-key-v1",
+    algorithm: "fixture-recovery-approval-v1",
+    value: "fixture-recovery-approval-signature",
+    signedAt: recoveryApproval.issuedAt,
+    payloadDigest: approvalDigest(recoveryApproval),
+  };
+  const recoveryEvidence = {
+    tenantId: request.tenantId,
+    workspaceId: request.workspaceId,
+    environmentId: request.environmentId,
+    requestId: request.requestId,
+    actorId: recoveryApproval.actor.id,
+    actorRole: "management-recovery",
+    state: "recovered",
+    proposalDigest: baselineSnapshot.payloadChecksum,
+    scopeDigest: contracts.immutableDigest(baselineSnapshot.scope),
+    decisionRef: "audit://decision/recovery-001",
+    evidenceRef: "audit://evidence/recovery-001",
+  };
+  return {
+    request,
+    killSwitch: records.killSwitch,
+    options: {
+      ...options(records.registry),
+      clock: () => new Date("2026-12-20T00:00:00.000Z"),
+      recoveryActorId: recoveryApproval.actor.id,
+      recoveryApproval,
+      baselineSnapshot,
+      recoveryEvidence,
+    },
+  };
+}
+
+function resignRecoveryApproval(approval) {
+  const { signature, ...unsigned } = approval;
+  approval.signature.payloadDigest = approvalDigest(unsigned);
 }
 
 test("cryptographic signature uses injectable verifier and trust registry", () => {
@@ -573,6 +686,119 @@ test("kill switch blocks activation, canary, revalidation, and rollback paths", 
   ).reason, /Kill switch blocks rollback/);
   records.killSwitch.stops = records.killSwitch.stops.filter((item) => item !== "rollback");
   assert.match(contracts.validateKillSwitch(records.killSwitch).reason, /every required/);
+});
+
+test("kill switch has no broad rollback boolean bypass", () => {
+  const records = candidateRecords();
+  setKillSwitchActivated(records.killSwitch, true);
+  assert.match(contracts.validateRollback(
+    records.rollback,
+    records.killSwitch,
+    { ...options(records.registry), recoveryAllowed: true, recovery: true },
+  ).reason, /Kill switch blocks rollback/);
+  assert.equal(contracts.validateRecoveryException(
+    records.rollback,
+    records.killSwitch,
+    { ...options(records.registry), recoveryAllowed: true },
+  ).valid, false);
+});
+
+test("recovery exception requires an independently verified exact approval and baseline", () => {
+  const fixture = recoveryFixture();
+  const result = contracts.validateRecoveryException(
+    fixture.request,
+    fixture.killSwitch,
+    fixture.options,
+  );
+  assert.equal(result.valid, true);
+
+  const independentlyDenied = recoveryFixture();
+  assert.match(contracts.validateRecoveryException(
+    independentlyDenied.request,
+    independentlyDenied.killSwitch,
+    { ...independentlyDenied.options, verifier: () => false },
+  ).reason, /verification failed/);
+
+  const candidate = recoveryFixture();
+  candidate.options.recoveryApproval.candidate = {
+    generation: "generation-candidate-001",
+    payloadChecksum: "c".repeat(64),
+  };
+  resignRecoveryApproval(candidate.options.recoveryApproval);
+  assert.match(contracts.validateRecoveryException(
+    candidate.request,
+    candidate.killSwitch,
+    candidate.options,
+  ).reason, /cannot authorize a candidate/);
+
+  const authority = recoveryFixture();
+  authority.options.recoveryApproval.actor.authority = "Candidate Operator";
+  resignRecoveryApproval(authority.options.recoveryApproval);
+  assert.match(contracts.validateRecoveryException(
+    authority.request,
+    authority.killSwitch,
+    authority.options,
+  ).reason, /not authorized/);
+});
+
+test("recovery exception rejects scope baseline health and operation tampering", () => {
+  const cases = [
+    ["scope", (fixture) => {
+      fixture.options.recoveryApproval.scope.workspaceId = "workspace.other";
+    }, /exactly bind/],
+    ["baseline checksum", (fixture) => {
+      fixture.options.recoveryApproval.baseline.checksum = "d".repeat(64);
+    }, /exactly bind/],
+    ["baseline lineage", (fixture) => {
+      fixture.options.recoveryApproval.baseline.lineageChecksum = "e".repeat(64);
+    }, /exactly bind/],
+    ["health checksum", (fixture) => {
+      fixture.options.recoveryApproval.health.checksum = "f".repeat(64);
+    }, /exactly bind/],
+    ["health verification", (fixture) => {
+      fixture.options.recoveryApproval.health.verified = false;
+    }, /health/],
+    ["operation purpose", (fixture) => {
+      fixture.options.recoveryApproval.purpose = "rollback";
+      fixture.options.recoveryApproval.actor.role = "management-rollback";
+    }, /exactly bind/],
+    ["release", (fixture) => {
+      fixture.options.recoveryApproval.release.releaseId = "release-other";
+    }, /exactly bind/],
+    ["snapshot", (fixture) => {
+      fixture.options.recoveryApproval.baseline.snapshotId = "snapshot-other";
+    }, /exactly bind/],
+  ];
+  for (const [name, tamper, reason] of cases) {
+    const fixture = recoveryFixture();
+    tamper(fixture);
+    resignRecoveryApproval(fixture.options.recoveryApproval);
+    assert.match(
+      contracts.validateRecoveryException(
+        fixture.request,
+        fixture.killSwitch,
+        fixture.options,
+      ).reason,
+      reason,
+      name,
+    );
+  }
+
+  const requestChecksum = recoveryFixture();
+  requestChecksum.request.checksum = "a".repeat(64);
+  assert.match(contracts.validateRecoveryException(
+    requestChecksum.request,
+    requestChecksum.killSwitch,
+    requestChecksum.options,
+  ).reason, /exact verified baseline/);
+
+  const invalidOperation = recoveryFixture();
+  invalidOperation.request.operation = "rollback";
+  assert.match(contracts.validateRecoveryException(
+    invalidOperation.request,
+    invalidOperation.killSwitch,
+    invalidOperation.options,
+  ).reason, /separately constrained verified-baseline operation/);
 });
 
 test("activation decisions are immutable, replay-safe, and idempotent", () => {

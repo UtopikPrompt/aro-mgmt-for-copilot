@@ -1,5 +1,11 @@
 const { createHash } = require("node:crypto");
 const governance = require("./governanceContracts.js");
+const {
+  createEvolutionApprovalTrustValidator,
+} = require("./evolutionApprovalTrust.js");
+const {
+  validateEvolutionBaselineSnapshot,
+} = require("./evolutionBaselineSnapshot.js");
 
 const CONTRACT_VERSION = "1.0.0";
 const TRUST_MAX_DAYS = 180;
@@ -429,7 +435,15 @@ function validateRollback(request, killSwitch, options = {}) {
   if (request.atomicScope !== request.workspaceId) {
     return invalid("Rollback atomic scope must exactly equal the correlated workspace.");
   }
-  if (killSwitch.activated === true) return invalid("Kill switch blocks rollback.");
+  if (killSwitch.activated === true) {
+    const recovery = validateRecoveryException(request, killSwitch, options);
+    if (!recovery.valid) {
+      return invalid(recovery.reason === "Recovery approval is not present."
+        ? "Kill switch blocks rollback."
+        : `Kill switch blocks normal rollback; recovery exception failed: ${recovery.reason}`);
+    }
+    return valid();
+  }
   if (options.restoreEvidence !== undefined) {
     if (!isRecord(options.release)) {
       return invalid("Restore evidence requires authoritative approved release evidence.");
@@ -452,6 +466,81 @@ function validateRollback(request, killSwitch, options = {}) {
       || options.restoreEvidence.proposalDigest !== options.release.payloadDigest) {
       return invalid("Restore evidence is not bound to the rollback request.");
     }
+  }
+  return valid();
+}
+
+function validateRecoveryException(request, killSwitch, options = {}) {
+  if (!Object.hasOwn(options, "recoveryApproval")
+      || !Object.hasOwn(options, "baselineSnapshot")) {
+    return invalid("Recovery approval is not present.");
+  }
+  if (!isRecord(request)
+      || request.operation !== "recovery-to-verified-baseline"
+      || request.executionRequested !== false
+      || request.liveMutation !== false
+      || request.restoreOwner !== "Aro Management"
+      || !nonBlank(request.releaseId)
+      || !nonBlank(request.snapshotId)
+      || !sha256(request.checksum)) {
+    return invalid("Recovery operation is not the separately constrained verified-baseline operation.");
+  }
+  if (!nonBlank(options.recoveryActorId)) {
+    return invalid("Recovery requires an exact independently approved actor.");
+  }
+  const baselineResult = validateEvolutionBaselineSnapshot(options.baselineSnapshot);
+  if (!baselineResult.valid) return baselineResult;
+  const baseline = options.baselineSnapshot;
+  if (!sameScope(request, baseline.scope)
+      || request.releaseId !== baseline.releaseId
+      || request.snapshotId !== baseline.snapshotId
+      || request.checksum !== baseline.checksum) {
+    return invalid("Recovery approval does not identify the exact verified baseline.");
+  }
+  if (killSwitch.activated !== true || !sameScope(killSwitch, request)) {
+    return invalid("Recovery exception is valid only under the exact scoped active kill switch.");
+  }
+  let trust;
+  try {
+    trust = createEvolutionApprovalTrustValidator({
+      trustRegistry: options.trustRegistry,
+      verifier: options.verifier,
+      clock: options.clock,
+    });
+  } catch (error) {
+    return invalid(error.message);
+  }
+  const expected = {
+    purpose: "recovery-to-verified-baseline",
+    scope: {
+      tenantId: request.tenantId,
+      workspaceId: request.workspaceId,
+      environmentId: request.environmentId,
+    },
+    actorId: options.recoveryActorId,
+    release: {
+      releaseId: baseline.releaseId,
+      modelId: baseline.modelId,
+      payloadChecksum: baseline.payloadChecksum,
+    },
+    baseline: {
+      snapshotId: baseline.snapshotId,
+      checksum: baseline.checksum,
+      lineageChecksum: baseline.lineageChecksum,
+    },
+    health: { checksum: baseline.healthChecksum },
+  };
+  const approval = trust.validate(options.recoveryApproval, expected);
+  if (!approval.valid) return approval;
+  if (options.recoveryEvidence === undefined) {
+    return invalid("Recovery verification evidence is required.");
+  }
+  const evidence = governance.validateProposalLiveEvidence(options.recoveryEvidence, "recovery");
+  if (!evidence.valid) return evidence;
+  if (!sameScope(options.recoveryEvidence, request)
+      || options.recoveryEvidence.requestId !== request.requestId
+      || options.recoveryEvidence.proposalDigest !== baseline.payloadChecksum) {
+    return invalid("Recovery evidence does not bind the exact request and verified baseline.");
   }
   return valid();
 }
@@ -1305,6 +1394,7 @@ module.exports = {
   validateDrift,
   validateRevalidation,
   validateRollback,
+  validateRecoveryException,
   validateKillSwitch,
   createRollbackContract,
   createActivationRequest,

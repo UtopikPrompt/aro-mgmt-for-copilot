@@ -182,9 +182,23 @@ function transitionContractLifecycle(record, nextState, context = {}) {
   return { valid: true, reason: null, record: Object.freeze({ ...next, lifecycleDigest }) };
 }
 
+function evidenceOperationMapping(record, restore) {
+  if (restore === "recovery") {
+    return { role: "management-recovery", state: "recovered" };
+  }
+  if (restore === true) {
+    return { role: "management-rollback", state: "rolledBack" };
+  }
+  if (restore === false && record?.state === "recovered") {
+    return { role: "management-recovery", state: "recovered" };
+  }
+  return { role: "management-validator", state: "applied" };
+}
+
 function validateProposalLiveEvidence(record, restore = false) {
-  const expectedRole = restore ? "management-rollback" : "management-validator";
-  const expectedState = restore ? "rolledBack" : "applied";
+  const mapping = evidenceOperationMapping(record, restore);
+  const expectedRole = mapping.role;
+  const expectedState = mapping.state;
   const scope = validateCanonicalScope(record, { requestIdentity: true });
   if (!scope.valid) return scope;
   if (record.actorRole !== expectedRole
@@ -218,5 +232,6 @@ module.exports = {
   createModelBinding,
   validateContractLifecycle,
   transitionContractLifecycle,
+  evidenceOperationMapping,
   validateProposalLiveEvidence,
 };
