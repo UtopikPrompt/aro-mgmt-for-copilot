@@ -281,6 +281,7 @@ for (const path of [
   "src/providerDisplayNames.js",
   "src/diagnostics.js",
   "src/agentManager.js",
+  "src/evolutionCommandBoundary.js",
   "agents/Aro.agent.md",
   "agents/PreflightJudge.agent.md",
   "agents/QualityJudge.agent.md",
@@ -296,6 +297,19 @@ for (const path of [
     console.error(`Missing runtime file: ${path}`);
     process.exit(1);
   }
+}
+
+const evolutionBoundary = fs.readFileSync("src/evolutionCommandBoundary.js", "utf8");
+if (
+  !evolutionBoundary.includes("defaultEnabled: false")
+  || !evolutionBoundary.includes("autoCall: false")
+  || !evolutionBoundary.includes("INDEPENDENT_IDENTITY_REQUIRED")
+  || /require\(["'][^"']*Evolution|fetch\s*\(|child_process|memento\b|https?:\/\//.test(
+    evolutionBoundary,
+  )
+) {
+  console.error("Evolution command boundary must remain isolated, metadata-only, and default-disabled.");
+  process.exit(1);
 }
 
 const launch = JSON.parse(fs.readFileSync(".vscode/launch.json", "utf8"));
