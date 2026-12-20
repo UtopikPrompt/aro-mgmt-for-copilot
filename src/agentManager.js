@@ -547,6 +547,7 @@ function normalizeModelPolicy(value) {
     domains: normalizeDomainAssignments(policy.domains),
     mode: normalizeModelPolicyMode(policy.mode),
     disabledModels: normalizeDisabledModels(policy.disabledModels),
+    modes: normalizeModelPolicyModes(policy.modes),
     workspacePolicy: policy.workspacePolicy
       ? normalizeWorkspaceModelPolicy(policy.workspacePolicy)
       : null,
@@ -595,29 +596,21 @@ function resolveModelCandidatePool(policy, target, capabilities = []) {
 
   const normalized = normalizeModelPolicy(policy);
   const workspaceScope = target?.workspacePolicy ?? normalized.workspacePolicy;
-  const mode = normalizeModelPolicyMode(workspaceScope?.mode ?? normalized.mode);
   const domain = typeof target?.domain === "string" ? target.domain : "";
+  const globalModes = normalizeModelPolicyModes(
+    target?.modes ?? normalized.modes,
+  );
+  const domainMode = normalizeModelPolicyMode(globalModes.domains[domain]);
+  const mode = domainMode
+    ?? normalizeModelPolicyMode(workspaceScope?.mode)
+    ?? normalizeModelPolicyMode(globalModes.system)
+    ?? normalizeModelPolicyMode(normalized.mode)
+    ?? "auto";
   if (mode !== "auto" || !domain) return configured;
 
   const candidates = normalizeModelCapabilities(capabilities)
     .filter((entry) => entry.domain === domain && entry.difficulty === configured.difficulty)
     .map(({ id, vendor }) => ({ id, vendor }));
-
-  // General fallback: if no candidates found for the specific domain, try the "General" domain
-  if (candidates.length === 0 && domain !== "General") {
-    const generalCandidates = normalizeModelCapabilities(capabilities)
-      .filter((entry) => entry.domain === "General" && entry.difficulty === configured.difficulty)
-      .map(({ id, vendor }) => ({ id, vendor }));
-
-    if (generalCandidates.length > 0) {
-      return {
-        source: "capability",
-        difficulty: configured.difficulty,
-        candidates: generalCandidates,
-        configured: false,
-      };
-    }
-  }
 
   return {
     source: candidates.length ? "capability" : "none",

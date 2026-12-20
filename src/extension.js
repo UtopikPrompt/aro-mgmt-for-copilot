@@ -1017,6 +1017,7 @@ async function activate(context, {
       ...(globalPolicy.enabled !== undefined ? { enabled: globalPolicy.enabled } : {}),
       domains: globalPolicy.domains,
       mode: globalModes.system ?? "auto",
+      modes: globalModes,
       disabledModels: globalPolicy.disabledModels,
       workspacePolicy: workspaceDocument && workspaceKey
         ? normalizeWorkspaceModelPolicy(workspaceDocument)
@@ -5903,6 +5904,10 @@ async function activate(context, {
         domains: globalDraft.domains,
         disabledModels: globalDraft.disabledModels,
         mode: isWorkspace ? policy.mode : mode,
+        modes: {
+          ...policyModes,
+          system: mode,
+        },
         workspacePolicy: isWorkspace ? {
           version: 1,
           domains: activeDraft.domains,
@@ -7065,6 +7070,10 @@ async function activate(context, {
           const candidatePolicy = {
             domains: globalDraft.domains,
             mode: globalDraft.mode ?? "auto",
+            modes: {
+              ...policyModes,
+              system: globalDraft.mode ?? "auto",
+            },
             disabledModels: globalDraft.disabledModels,
             workspacePolicy: activeTargetType === "workspace" ? {
               domains: draft.domains,

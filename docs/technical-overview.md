@@ -354,3 +354,219 @@ Specialist` may be routed the approved payload and must target exactly
 separate filing authorization.
 
 ![Routing Health view](images/health.png)
+
+## End-to-end test strategy
+
+Status: **planned for future implementation.** This section adds no harness,
+dependency, script, test code, or CI job. Docker is unavailable and is neither
+used nor required. Local reproduction uses a VS Code Extension Development Host
+on Windows; CI uses native Linux runners under Xvfb.
+
+Current baseline:
+
+- `npm test` runs `node --test test/*.test.mjs` (CI job `test`, `ubuntu-latest`,
+  Node 22). The VS Code task **Aro Management: Test** runs the same command.
+- `npm run lint` runs `node scripts/validate.mjs`, which also checks the
+  Extension Host launch configuration.
+- **Debug Aro Management Extension** (F5, `.vscode/launch.json`) starts an
+  Extension Development Host with `--disable-extension=UtopikPrompt.agent-roster-for-copilot-chat`.
+  Any future E2E launch must keep that argument. F5 uses the developer's normal
+  profile and is not E2E evidence.
+
+Names marked *proposed* below do not exist yet.
+
+### 1. Goal and scope
+
+Show, inside an extension host, that the contributed feature families work
+together against deterministic fixtures, with no effect on real GitHub services,
+Marketplace, user settings, or live models, and leave reviewable evidence for
+each run.
+
+Non-goals: live model quality, benchmark accuracy, live GitHub writes, and
+real Marketplace installs.
+
+### 2. Environment isolation
+
+Each run creates a fresh temporary root (*proposed* layout):
+
+- `profile/`: `--user-data-dir`. Holds the host's `globalState` and
+  `workspaceState`.
+- `extensions/`: `--extensions-dir`. Contains only the extension under test; the
+  legacy extension is absent.
+- `workspace/`: fixture folder opened as the workspace, with `.github/agents`
+  and `.github/copilot/settings.json` fixtures.
+- `home/`: `HOME`/`USERPROFILE` (and `XDG_*` on Linux) so that
+  `~/.copilot/agents` and `~/.copilot/installed-plugins` resolve inside the tree.
+- `evidence/<run-id>/`: outputs (section 6).
+
+Rules:
+
+- The normal VS Code profile is never opened. The run fails if the user-data
+  directory resolves to the developer's default profile.
+- Assertions use only the temporary `globalState` and `workspaceState`. No test
+  reads or writes the developer's real stores.
+- Temporary roots are removed after a passing run; failing runs keep them for
+  diagnosis, with paths recorded as `<tmp>` in evidence.
+
+### 3. Test layers
+
+| Layer | Runner | Scope | Where it runs |
+| --- | --- | --- | --- |
+| Unit | `node --test test/*.test.mjs` (existing) | Pure modules and handlers; `vscode` API mocked in each test | Windows and Linux CI today |
+| Integration and contracts | Same runner plus `scripts/validate.mjs` (existing) | `package.json` contributions versus code registrations, agent definitions, launch configuration | Windows and Linux CI today, no host |
+| Extension-host E2E (*proposed* `test/e2e/`) | Runner entry to be chosen (section 10) | Activation, registrations, commands, LM tools, views, webviews, and workflows in a real host | Windows locally; Linux CI under `xvfb-run -a` |
+
+No runner is selected here. `@vscode/test-electron` is a common wrapper, but it
+is not a current dependency and needs separate approval.
+
+### 4. Feature families
+
+Surfaces are taken from `package.json` (`contributes`, `activationEvents`) and
+`src/extension.js`. Current counts: 21 commands, 12 language model tools, and 4
+chat agents.
+
+| Family | Surfaces | E2E assertions (*proposed*) |
+| --- | --- | --- |
+| Routing | `aroGetModelPolicy`, `aroSetModelPreference`, `aroRecordModelAvailabilityObservation`; Routing Matrix global and workspace controls; Routing Health | Eligible result carries the exact `modelArgument`; matrix off returns `disabled: true` without inventory; unavailable is terminal |
+| Catalog | `aroGetAgentCatalog` (unfiltered, `ids`, `name`, `selector`), `aroUpdateAgentCatalog`, Agents tree (`aro-mgmt.agentManagement`), `openAgentCatalog`, `openAgentInventory` | Workspace and user agents are read-only; group disablement keeps individual preferences |
+| Capabilities | Model Capabilities panel; `aro-model-capabilities` v1 import and export; `researchModelCapabilities`, `resumeModelCapabilityResearch`, `stopModelCapabilityResearch`; `aroGetModelCapabilityResearchContext`, `aroApplyModelCapabilityResearch` | Import preview changes nothing; cancel leaves state unchanged; research reads only mocked sources |
+| Settings | `openModelSettings`, `openModelCapabilityResearcherSettings`; `aroMgmt.agentDisabled.*` `when` clauses; Routing Matrix settings | Changes persist only in the temporary profile; disabling one chat agent leaves Aro enabled |
+| UI | Agents tree; webview panels (Requests, Routing Health, Routing Insights, Judge Metrics, Model Learning); Marketplace button | Views register; rows render; webview messages dispatch only to known handlers |
+| Commands | All 21 `contributes.commands` entries | Every contributed ID is registered in the host; each runs or has a recorded skip reason |
+| LM tools | All 12 `contributes.languageModelTools` entries | Manifest names equal registered names; each returns a JSON text envelope |
+| Chat agents | Aro, Preflight Judge, Quality Judge, Model Capability Researcher (`contributes.chatAgents`) | Each agent's `when` clause hides only its target |
+| Diagnostics | `openDiagnostics`, `runHealthCheck`, `copyDiagnostics`; `collectDiagnostics` | Report lists required extensions and workspace folders; copy uses a clipboard stub; no secrets |
+| Judge and Metrics | `aroBeginJudgeContext`, `aroRecordJudgeVerdict`, `openJudgeMetrics`, `openModelLearning`, `aroRecordRoutingOutcome`, `aroRecordUserFeedback`, `aroRecordMissingAgentRequest` | One verdict per context; feedback retains no free text; missing-agent records deduplicate |
+| External-service mocks | GitHub REST reads, `vscode.env.openExternal`, plugin deep links, Chat model inventory, research sources | Section 8 |
+
+### 5. Scenario registry fixture
+
+*Proposed* single source: `test/e2e/fixtures/scenarios.json`. Each entry has:
+
+- `id`: stable and unique, for example `routing.policy.matrix-off`.
+- `family`, `layer`, and `platforms` (`windows-local`, `linux-xvfb-ci`).
+- `preconditions`: workspace fixture, profile seed, inventory snapshot, and mock responses.
+- `steps`: a command ID, LM tool name, or webview message.
+- `expected`: state assertions, envelope fields, and evidence files.
+- `mocks`: allowlisted services used by the scenario.
+- `status`: `planned` or `active`.
+
+A coverage check (*proposed*) compares the registry with `package.json`. Every
+contributed command, LM tool, and chat agent must map to at least one scenario
+or to a declared `not-applicable` reason. Duplicate IDs and unknown families
+fail the check.
+
+### 6. Evidence format
+
+Per run, under `evidence/<run-id>/` (*proposed*):
+
+- `manifest.json`: run ID, UTC start and end, registry version, extension
+  version from `package.json`, commit and dirty flag (HEAD plus local changes;
+  do not imply the commit alone reproduces a dirty checkout), OS, VS Code and
+  Node versions, platform tag, isolation roots as `<tmp>`-relative paths, mock
+  request counts, and the denied-operation count.
+- `results/<scenario-id>.json`: each assertion with expected and actual values,
+  timings, and redacted log excerpts. Status is `PASS`, `FAIL`, or `SKIPPED`
+  with a reason.
+- `summary.md`: human-readable table of the same results.
+- Screenshots only on failure, optional.
+
+Redact tokens, raw prompts and responses, and absolute user paths. The evidence
+directory is git-ignored and uploaded as a CI artifact on failure.
+
+### 7. Local reproduction
+
+**Windows (local, no Docker, no Xvfb)**
+
+1. `npm ci`
+2. `npm test` and `npm run lint`: baseline, no host required.
+3. *Proposed:* `npm run test:e2e`, which launches an isolated Extension
+   Development Host with the section 2 layout and writes evidence.
+
+**Linux CI (native runner, no Docker)**
+
+- *Proposed* separate job on `ubuntu-latest` with Node 22 (matching `ci.yml`).
+  Install the Electron runtime libraries required by the selected VS Code
+  download, plus `xvfb` and `xauth`.
+- Run `xvfb-run -a npm run test:e2e`.
+- Keep the existing `test` and `lint` jobs unchanged so unit failures remain fast.
+- Upload `evidence/` on failure.
+
+### 8. External mutation deny policy and network mock policy
+
+**Deny policy (default deny; any violation fails the run)**
+
+- No GitHub write method (POST, PUT, PATCH, DELETE) to any host. No issue
+  creation, comment, label, or close.
+- `vscode.env.openExternal` is replaced by a recorder. Tests assert URL shape
+  only (GitHub draft URL, `vscode://chat-plugin/install` deep link). No browser
+  is launched.
+- No Marketplace or plugin installation, and no writes to real user or
+  workspace settings outside the temporary roots.
+- No credential-store or keyring access. GitHub sessions are fake.
+- `vscode.lm.selectChatModels` is replaced by fixture inventory. No prompt
+  reaches a real model.
+- No child processes except the VS Code host and Xvfb.
+- Filesystem writes are allowed only under the temporary roots. The default
+  user-data directory is snapshotted (file list and mtimes, not contents)
+  before and after the run.
+
+**Network mock policy**
+
+- Serve fixtures from `127.0.0.1` on an ephemeral port. Allowlist localhost
+  only.
+- Cover GitHub REST reads (issue by number, exact marker search) and research
+  source hosts with hand-authored, sanitized fixtures. Do not record against live
+  services in CI.
+- Model the documented sync states as fixtures: authentication failure, rate
+  limit, offline, and not found.
+- An unmatched request fails the scenario and records the URL in evidence.
+- Routing the extension's GitHub and research calls through the mock needs an
+  injectable base URL. Confirm whether such a seam exists before relying on it;
+  adding one is a separate production change.
+
+### 9. Minimal first slice (*proposed*)
+
+Single scenario on Windows and Linux Xvfb, no new dependency if the runner
+choice allows it:
+
+1. Launch the host with the section 2 isolation.
+2. Activate the extension and assert the 21 contributed command IDs and 12 LM
+   tool names are registered and match `package.json`.
+3. Call `aroGetModelPolicy` against a fixture inventory snapshot; assert one
+   eligible candidate with its `modelArgument`.
+4. Assert zero denied operations and zero unmatched requests.
+5. Write `manifest.json` and `summary.md`.
+
+### 10. Implementation backlog (later, each item separately approved)
+
+1. Choose the runner and approve any dependency (for example
+   `@vscode/test-electron`).
+2. Build the `test/e2e/` harness: isolation helper and evidence writer.
+3. Add the scenario registry and coverage check; decide whether it joins
+   `npm run lint`.
+4. Add injectable base-URL seams for GitHub and research fetches, if missing.
+5. Add network and filesystem guards.
+6. Create fixtures: workspace, inventory snapshot, profile seeds, sanitized mock
+   responses.
+7. Expand by family in this order: registration parity, routing, catalog,
+   capabilities, settings, UI, diagnostics, Judge and Metrics, missing-agent
+   requests.
+8. Add the Linux `e2e` CI job with `xvfb-run -a`, evidence upload on failure,
+   and a git-ignore entry for `evidence/`.
+9. Document `npm run test:e2e` in the README once it exists.
+
+### 11. Acceptance criteria
+
+- The first slice (section 9) passes locally on Windows and in the Linux CI job
+  under Xvfb, with no Docker.
+- The real default profile is unchanged after the run, per the snapshot.
+- Zero denied mutations and zero unmatched external requests. Any violation
+  fails the run.
+- Every contributed command, LM tool, and chat agent maps to a scenario or a
+  declared `not-applicable` reason.
+- `manifest.json` records the commit, dirty flag, versions, and platform, and
+  contains no secrets, raw prompts, or absolute user paths.
+- Re-running with the same registry and fixtures gives the same per-scenario
+  outcomes.
+- `npm test` and `npm run lint` keep their current commands and pass.

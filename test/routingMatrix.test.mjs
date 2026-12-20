@@ -13,6 +13,8 @@ import {
   DIFFICULTIES,
   resolveModelCandidatePool,
   APPROVED_PHASE2_CODE_EASY_FALLBACK,
+  effectiveDisabledModels,
+  isModelQuarantined,
 } from "../src/agentManager.js";
 
 test("approved Phase 2 Code/easy fallback is the MAI Flash identity", () => {
@@ -141,9 +143,9 @@ test.describe("Routing Matrix Constants", () => {
   });
 });
 
-// Test suite for General fallback in auto mode
-test.describe("General Fallback in Auto Mode", () => {
-  test("resolveModelCandidatePool falls back to General domain when no candidates found", () => {
+// Test suite for capability derivation and policy inheritance
+test.describe("Routing Candidate Pool Resolution", () => {
+  test("resolveModelCandidatePool does not fall back to the General domain", () => {
     const policy = {
       version: 1,
       enabled: true,
@@ -161,16 +163,13 @@ test.describe("General Fallback in Auto Mode", () => {
     assert.strictEqual(result.source, "none");
     assert.strictEqual(result.candidates.length, 0);
     
-    // Add General domain capabilities but no Code domain
     const capabilities = [
       { vendor: "Microsoft", id: "gpt-4o-mini", domain: "General", difficulty: "easy" },
     ];
     
     result = resolveModelCandidatePool(policy, target, capabilities);
-    assert.strictEqual(result.source, "capability");
-    assert.strictEqual(result.candidates.length, 1);
-    assert.strictEqual(result.candidates[0].vendor, "Microsoft");
-    assert.strictEqual(result.candidates[0].id, "gpt-4o-mini");
+    assert.strictEqual(result.source, "none");
+    assert.strictEqual(result.candidates.length, 0);
   });
 
   test("resolveModelCandidatePool does not fallback when domain is General", () => {
@@ -215,5 +214,96 @@ test.describe("General Fallback in Auto Mode", () => {
     const result = resolveModelCandidatePool(policy, target, capabilities);
     assert.strictEqual(result.source, "none");
     assert.ok(!result.candidates || result.candidates.length === 0);
+  });
+
+  test("per-domain mode overrides the system mode for candidate derivation", () => {
+    const capabilities = [
+      { vendor: "Microsoft", id: "code-model", domain: "Code", difficulty: "easy" },
+    ];
+    const target = { domain: "Code", difficulty: "easy" };
+
+    const autoPolicy = {
+      enabled: true,
+      mode: "manual",
+      modes: { system: "manual", domains: { Code: "auto" } },
+      domains: {},
+    };
+    const autoResult = resolveModelCandidatePool(autoPolicy, target, capabilities);
+    assert.strictEqual(autoResult.source, "capability");
+    assert.deepEqual(autoResult.candidates, [
+      { vendor: "Microsoft", id: "code-model" },
+    ]);
+
+    const manualPolicy = {
+      enabled: true,
+      mode: "auto",
+      modes: { system: "auto", domains: { Code: "manual" } },
+      domains: {},
+    };
+    const manualResult = resolveModelCandidatePool(manualPolicy, target, capabilities);
+    assert.strictEqual(manualResult.source, "none");
+    assert.deepEqual(manualResult.candidates ?? [], []);
+  });
+
+  test("workspace replacement and explicit [] preserve inheritance boundaries", () => {
+    const model = { vendor: "Microsoft", id: "workspace-model" };
+    const policy = {
+      enabled: true,
+      mode: "auto",
+      domains: { Code: { easy: [{ vendor: "Microsoft", id: "global-model" }] } },
+      workspacePolicy: {
+        mode: "auto",
+        domains: { Code: { easy: [model] } },
+      },
+    };
+    const target = { domain: "Code", difficulty: "easy" };
+    const replaced = resolveModelCandidatePool(policy, target, []);
+    assert.strictEqual(replaced.candidates[0].vendor, model.vendor);
+    assert.strictEqual(replaced.candidates[0].id, model.id);
+
+    policy.workspacePolicy.domains.Code.easy = [];
+    assert.strictEqual(
+      resolveModelCandidatePool(policy, target, []).source,
+      "workspace",
+    );
+    assert.deepEqual(
+      resolveModelCandidatePool(policy, target, []).candidates,
+      [],
+    );
+  });
+
+  test("workspace disable inheritance and quarantine state remain effective", () => {
+    const globalModel = { vendor: "Microsoft", id: "global-disabled" };
+    const workspaceModel = { vendor: "Microsoft", id: "workspace-disabled" };
+    assert.deepEqual(
+      effectiveDisabledModels(
+        { disabledModels: [globalModel] },
+        { disabledModels: [workspaceModel] },
+      ),
+      [globalModel, workspaceModel],
+    );
+    assert.deepEqual(
+      effectiveDisabledModels(
+        { disabledModels: [globalModel] },
+        { disabledModels: null },
+      ),
+      [globalModel],
+    );
+
+    const quarantinedModel = { vendor: "Microsoft", id: "quarantined" };
+    assert.strictEqual(isModelQuarantined({
+      "Microsoft\u0000quarantined": {
+        vendor: "Microsoft",
+        id: "quarantined",
+        quarantinedUntil: 2000,
+      },
+    }, quarantinedModel, 1000), true);
+    assert.strictEqual(isModelQuarantined({
+      "Microsoft\u0000quarantined": {
+        vendor: "Microsoft",
+        id: "quarantined",
+        quarantinedUntil: 1000,
+      },
+    }, quarantinedModel, 1000), false);
   });
 });
