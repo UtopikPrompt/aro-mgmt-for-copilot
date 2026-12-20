@@ -270,6 +270,19 @@ Evolution proposal records and state transitions are implemented as
 non-authoritative contract records, and 3,000-scale catalog tests pass. No live
 capability was activated.
 
+**Production-readiness revision:** Management exposes metadata-only
+`aroGetCatalogResources` discovery for specialists and skills with top-K capped
+at 10 and exact selected-resource loading. Agent and skill catalogs mark
+activation as `discovery-only` and preserve migration records that remove
+automatic/direct proposal application. Evolution exposes approval-request and
+external-approval-hook functions that permit implementation approval only;
+activation approval and live application remain prohibited.
+
+**Phase 3 evidence:** `/home/user/sources/github.com/UtopikPrompt/aro-mgmt-for-copilot/docs/phase-3-evidence.md`,
+`/home/user/sources/github.com/UtopikPrompt/aro-evolution-for-copilot/docs/phase-3-evidence.md`,
+`/home/user/sources/github.com/UtopikPrompt/aro-agents-for-copilot/docs/phase-3-evidence.md`,
+and `/home/user/sources/github.com/UtopikPrompt/aro-skills-for-copilot/docs/phase-3-evidence.md`.
+
 **Roadmap trace:** WS-3, WS-5, lazy skill discovery, lazy agent discovery,
 Complete activation contract, and Feature removals.
 
