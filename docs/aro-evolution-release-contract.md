@@ -89,6 +89,27 @@ expansion, fine-tuning promotion, MCP activation, cross-workspace retrieval,
 automatic and scheduled revalidation, and rollback. A mismatched or malformed
 kill-switch state fails closed.
 
+## P5 sandbox evidence
+
+P5 release validation may accept only pure sandbox, secret-resolution, and MCP
+call-audit evidence. Sandbox and secret-resolution records use strict schemas,
+exact correlated scope/actor/request identity, opaque credential/provider
+references, immutable audit references, and completed cleanup/termination
+categories. Call audit argument references are mandatory immutable references;
+unknown fields and raw arguments are rejected.
+
+The aggregate explicitly records no real filesystem, process, or network
+isolation and no production secret provider. Secret-value, release, and raw-secret
+exclusions must all be true. Every P5 record and aggregate remains
+`executionRequested: false`, `liveMutation: false`, and `activation: false`.
+Raw secret, error, output, credential payload, and secret-bearing text are not
+part of the accepted schema.
+
+Management validators do not import or call Evolution and do not execute
+sandboxes, resolve secrets, register commands/settings/packages, access network
+or filesystem/process facilities, or mutate dependencies. They establish
+candidate evidence only; sandbox or MCP activation requires separate authority.
+
 ## Separate runtime execution gate
 
 These exports are validators and pure state/decision producers. They do not

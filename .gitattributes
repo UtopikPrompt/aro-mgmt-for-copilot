@@ -1,3 +1,4 @@
 src/evolutionReleaseContracts.js whitespace=cr-at-eol
 test/evolutionReleaseContracts.test.mjs whitespace=cr-at-eol
 docs/self-improvement-implementation-plan.md whitespace=cr-at-eol
+docs/aro-evolution-release-contract.md whitespace=cr-at-eol

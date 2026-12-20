@@ -70,6 +70,28 @@ enable Evolution behavior.
 | **P6** | Persistence, knowledge, and training | Durable state, privacy-safe knowledge exchange, and candidate-only training interfaces satisfy consent, lineage, retention, and promotion controls. |
 | **P7** | Distribution and rehearsal | Packaging, release verification, compatibility rehearsal, rollback rehearsal, and controlled handoff are proven; publication and deployment remain separately authorized from activation. |
 
+### P5 sandbox evidence contract
+
+The Management P5 lane validates evidence only. It accepts exact
+tenant/workspace/environment, actor, and request correlation; opaque credential
+and provider references; immutable `audit://` allowlist, policy, resource,
+cleanup, termination, argument, and audit references; and categorical completed
+cleanup/termination states. Unknown fields and raw secrets, errors, arguments,
+outputs, or secret-bearing text fail closed.
+
+P5 evidence must state `realFilesystemIsolation: false`,
+`realProcessIsolation: false`, `realNetworkIsolation: false`, and
+`productionSecretProvider: false`. It must also retain
+`secretValueExcluded: true`, `secretReleased: true`,
+`rawSecretExcluded: true`, `executionRequested: false`,
+`liveMutation: false`, and `activation: false`. Nested sandbox, secret-resolution,
+and call-audit records must match the aggregate scope, actor, and request.
+
+These Management validators are pure. Management does not import or invoke
+Evolution, execute a sandbox, resolve a production secret, register extension
+settings/commands/packages, access the network, or add filesystem/process
+dependencies. Live sandbox activation remains outside this contract.
+
 ## Dependencies and parallel work
 
 - P1 establishes the package and interface baseline. No operational phase may

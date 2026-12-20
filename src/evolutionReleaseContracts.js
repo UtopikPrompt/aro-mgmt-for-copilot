@@ -37,6 +37,11 @@ function auditRef(value) {
   return nonBlank(value) && value.startsWith("audit://");
 }
 
+function immutableAuditRef(value) {
+  return nonBlank(value)
+    && /^audit:\/\/[A-Za-z0-9._~:/?%-]+$/.test(value);
+}
+
 function sha256(value) {
   return typeof value === "string" && /^[a-f0-9]{64}$/i.test(value);
 }
@@ -1161,17 +1166,164 @@ function validateWorkspaceMemoryLifecycleRecord(record, options = {}) {
 }
 
 function validateMcpCallAudit(record) {
-  if (!validateScope(record) || record.actorRole !== "evolution-mcp"
+  const allowedKeys = [
+    "contractVersion", "tenantId", "workspaceId", "environmentId", "actorId", "actorRole", "requestId",
+    "serverId", "toolName", "transport", "outcome", "argsRef", "liveMutation", "activation",
+  ];
+  if (hasSecretBearingField(record) || hasSecretBearingText(record)) {
+    return invalid("MCP call audit contains credential, raw argument, or secret-bearing fields/text.");
+  }
+  if (!isRecord(record) || !hasOnlyKeys(record, allowedKeys)
+      || !validateScope(record) || record.actorRole !== "evolution-mcp"
       || !nonBlank(record.serverId) || !nonBlank(record.toolName)
       || !["stdio", "loopback", "network"].includes(record.transport)
       || !["success", "failure", "denied", "retrying"].includes(record.outcome)
       || record.liveMutation !== false
       || record.activation !== false
-      || (record.argsRef !== null && !auditRef(record.argsRef))) {
+      || !immutableAuditRef(record.argsRef)) {
     return invalid("MCP call audit lacks complete exact-scope candidate-only evidence.");
   }
+  return valid();
+}
+
+function validateMcpSandboxEvidence(record) {
+  const allowedKeys = [
+    "contractVersion", "tenantId", "workspaceId", "environmentId", "actorId", "actorRole", "requestId",
+    "sandboxId", "serverId", "toolName", "transport",
+    "credentialRef", "allowlistRef", "policyRef", "resourcePolicyRef",
+    "terminationRef", "auditRef", "cleanupState", "terminationState",
+    "realFilesystemIsolation", "realProcessIsolation", "realNetworkIsolation",
+    "productionSecretProvider", "executionRequested", "liveMutation", "activation",
+  ];
+  if (!isRecord(record) || !hasOnlyKeys(record, allowedKeys)
+      || !validateScope(record) || record.actorRole !== "evolution-mcp"
+      || !nonBlank(record.sandboxId) || !nonBlank(record.serverId)
+      || !nonBlank(record.toolName)
+      || !["stdio", "loopback", "network"].includes(record.transport)
+      || !/^opaque:\/\/[A-Za-z0-9._~:/?%-]+$/.test(record.credentialRef ?? "")
+      || !immutableAuditRef(record.allowlistRef) || !immutableAuditRef(record.policyRef)
+      || !immutableAuditRef(record.resourcePolicyRef) || !immutableAuditRef(record.terminationRef)
+      || !immutableAuditRef(record.auditRef)
+      || record.cleanupState !== "completed"
+      || record.terminationState !== "terminated"
+      || record.realFilesystemIsolation !== false
+      || record.realProcessIsolation !== false
+      || record.realNetworkIsolation !== false
+      || record.productionSecretProvider !== false
+      || record.executionRequested !== false
+      || record.liveMutation !== false
+      || record.activation !== false) {
+    return invalid("MCP sandbox evidence lacks exact scope, opaque references, policy boundaries, termination evidence, or candidate-only controls.");
+  }
   if (hasSecretBearingField(record) || hasSecretBearingText(record)) {
-    return invalid("MCP call audit contains credential, raw argument, or secret-bearing fields/text.");
+    return invalid("MCP sandbox evidence contains secret-bearing fields or text.");
+  }
+  return valid();
+}
+
+function validateMcpSecretResolutionEvidence(record) {
+  const allowedKeys = [
+    "contractVersion", "tenantId", "workspaceId", "environmentId", "actorId", "actorRole", "requestId",
+    "resolutionId", "sandboxId", "credentialRef", "providerRef",
+    "policyRef", "cleanupRef", "terminationRef", "auditRef",
+    "cleanupState", "terminationState",
+    "secretValueExcluded", "secretReleased", "rawSecretExcluded",
+    "productionSecretProvider", "executionRequested", "liveMutation", "activation",
+  ];
+  if (!isRecord(record) || !hasOnlyKeys(record, allowedKeys)
+      || !validateScope(record) || record.actorRole !== "evolution-mcp"
+      || !nonBlank(record.resolutionId) || !nonBlank(record.sandboxId)
+      || !/^opaque:\/\/[A-Za-z0-9._~:/?%-]+$/.test(record.credentialRef ?? "")
+      || !/^opaque:\/\/[A-Za-z0-9._~:/?%-]+$/.test(record.providerRef ?? "")
+      || !immutableAuditRef(record.policyRef) || !immutableAuditRef(record.cleanupRef)
+      || !immutableAuditRef(record.terminationRef) || !immutableAuditRef(record.auditRef)
+      || record.cleanupState !== "completed"
+      || record.terminationState !== "terminated"
+      || record.secretValueExcluded !== true
+      || record.secretReleased !== true
+      || record.rawSecretExcluded !== true
+      || record.productionSecretProvider !== false
+      || record.executionRequested !== false
+      || record.liveMutation !== false
+      || record.activation !== false) {
+    return invalid("MCP secret-resolution evidence lacks exact scope, cleanup and termination evidence, or fail-closed exclusions.");
+  }
+  if (hasSecretBearingField(record) || hasSecretBearingText(record)) {
+    return invalid("MCP secret-resolution evidence contains a raw secret, error, output, credential, or secret-bearing field/text.");
+  }
+  return valid();
+}
+
+function validateP5SandboxEvidence(input = {}) {
+  const allowedKeys = [
+    "contractVersion", "tenantId", "workspaceId", "environmentId", "actorId", "actorRole", "requestId",
+    "mcpSandboxEvidence", "mcpSecretResolutionEvidence", "mcpCallAudits",
+    "realFilesystemIsolation", "realProcessIsolation", "realNetworkIsolation",
+    "productionSecretProvider", "secretValueExcluded", "secretReleased", "rawSecretExcluded",
+    "executionRequested", "liveMutation", "activation",
+  ];
+  if (!isRecord(input) || !hasOnlyKeys(input, allowedKeys)
+      || !validateScope(input)
+      || input.actorRole !== "evolution-mcp"
+      || input.realFilesystemIsolation !== false
+      || input.realProcessIsolation !== false
+      || input.realNetworkIsolation !== false
+      || input.productionSecretProvider !== false
+      || input.secretValueExcluded !== true
+      || input.secretReleased !== true
+      || input.rawSecretExcluded !== true
+      || input.executionRequested !== false
+      || input.liveMutation !== false
+      || input.activation !== false) {
+    return invalid("Phase 5 sandbox evidence requires an exact candidate-only scope and all real isolation/provider flags to be false.");
+  }
+  if (!Array.isArray(input.mcpSandboxEvidence)
+      || !Array.isArray(input.mcpSecretResolutionEvidence)
+      || !Array.isArray(input.mcpCallAudits)
+      || input.mcpSandboxEvidence.length === 0
+      || input.mcpSecretResolutionEvidence.length === 0
+      || input.mcpCallAudits.length === 0) {
+    return invalid("Phase 5 sandbox evidence requires non-empty sandbox, secret-resolution, and immutable call-audit arrays.");
+  }
+  const nestedRecords = [
+    ...input.mcpSandboxEvidence,
+    ...input.mcpSecretResolutionEvidence,
+    ...input.mcpCallAudits,
+  ];
+  for (const record of nestedRecords) {
+    if (!sameScope(record, input) || record.requestId !== input.requestId
+        || record.actorId !== input.actorId || record.actorRole !== input.actorRole) {
+      return invalid("Phase 5 sandbox record scope, actor, or request identity mismatch.");
+    }
+  }
+  for (const record of input.mcpSandboxEvidence) {
+    const result = validateMcpSandboxEvidence(record);
+    if (!result.valid) return result;
+  }
+  for (const record of input.mcpSecretResolutionEvidence) {
+    const result = validateMcpSecretResolutionEvidence(record);
+    if (!result.valid) return result;
+  }
+  for (const record of input.mcpCallAudits) {
+    const result = validateMcpCallAudit(record);
+    if (!result.valid) return result;
+  }
+  const sandboxIds = new Set(input.mcpSandboxEvidence.map((sandbox) => sandbox.sandboxId));
+  const resolutionIds = new Set(input.mcpSecretResolutionEvidence.map((record) =>
+    record.resolutionId));
+  if (sandboxIds.size !== input.mcpSandboxEvidence.length
+      || resolutionIds.size !== input.mcpSecretResolutionEvidence.length) {
+    return invalid("Phase 5 sandbox and secret-resolution identifiers must be unique.");
+  }
+  if (input.mcpSandboxEvidence.some((sandbox) =>
+    !input.mcpSecretResolutionEvidence.some((resolution) =>
+      resolution.sandboxId === sandbox.sandboxId))
+      || input.mcpSecretResolutionEvidence.some((resolution) =>
+        !sandboxIds.has(resolution.sandboxId))) {
+    return invalid("Every MCP sandbox requires correlated secret-resolution evidence.");
+  }
+  if (hasSecretBearingField(input) || hasSecretBearingText(input)) {
+    return invalid("Phase 5 sandbox evidence contains secret-bearing fields or text.");
   }
   return valid();
 }
@@ -1458,6 +1610,9 @@ module.exports = {
   validateMcpCredentialReference,
   validateWorkspaceMemoryLifecycleRecord,
   validateMcpCallAudit,
+  validateMcpSandboxEvidence,
+  validateMcpSecretResolutionEvidence,
+  validateP5SandboxEvidence,
   validatePhase4Evidence,
   ...governance,
 };

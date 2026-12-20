@@ -1294,3 +1294,13 @@ test("Phase 5 knowledge and fine-tuning evidence is isolated and non-promoting",
     fineTuningCandidates: [candidate, { ...candidate }],
   }).reason, /Duplicate candidate ID/);
 });
+
+test("P5 sandbox validators are exported as pure candidate-only Management contracts", () => {
+  assert.equal(typeof contracts.validateMcpSandboxEvidence, "function");
+  assert.equal(typeof contracts.validateMcpSecretResolutionEvidence, "function");
+  assert.equal(typeof contracts.validateP5SandboxEvidence, "function");
+  assert.equal(contracts.validateP5SandboxEvidence({
+    unsupported: true,
+    mcpSandboxEvidence: [],
+  }).valid, false);
+});
