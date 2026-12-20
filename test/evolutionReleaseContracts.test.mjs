@@ -977,6 +977,25 @@ test("Management owns candidate activation-request and rollback production", () 
   assert.equal(contracts.createActivationRequest(incompleteSnapshot).valid, false);
 });
 
+test("release contracts optionally fail closed through injected operational safety", () => {
+  const records = candidateRecords();
+  const blocked = contracts.validateActivationRequest(
+    records.request,
+    records.release,
+    records.snapshot,
+    records.killSwitch,
+    {
+      ...options(records.registry),
+      operationalSafety(operation, evidence) {
+        assert.equal(operation, "activate");
+        assert.equal(evidence.release.releaseId, records.release.releaseId);
+        return { valid: false, reason: "Operational safety blocked." };
+      },
+    },
+  );
+  assert.match(blocked.reason, /Operational safety blocked/);
+});
+
 test("telemetry and drift remain evidence-only", () => {
   const records = candidateRecords();
   const stateOptions = {

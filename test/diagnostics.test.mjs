@@ -56,3 +56,24 @@ test("diagnostics include bounded Phase 2 runtime counts", () => {
   assert.match(report, /Routing outcome records: 1/);
   assert.doesNotMatch(report, /req-1|approved/);
 });
+
+test("diagnostics safely summarize injected evolution safety evidence", () => {
+  const vscode = {
+    version: "1.111.0",
+    env: { appName: "Visual Studio Code", remoteName: "local" },
+    extensions: { getExtension() { return undefined; } },
+    workspace: { workspaceFolders: [] },
+  };
+  const report = collectDiagnostics(vscode, {
+    evolutionSafetyEvidence: [
+      { state: "blocked", secret: "must-not-render" },
+      { state: "expansion_evidence_eligible" },
+      "invalid",
+    ],
+  });
+
+  assert.match(report, /Evolution operational safety evidence:/);
+  assert.match(report, /Evidence records: 2/);
+  assert.match(report, /blocked=1, expansion_evidence_eligible=1/);
+  assert.doesNotMatch(report, /must-not-render/);
+});

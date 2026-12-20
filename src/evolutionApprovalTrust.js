@@ -148,7 +148,9 @@ function validateApprovalShape(approval) {
         || !/^[a-f0-9]{64}$/i.test(approval.candidate.payloadChecksum ?? ""))) {
     return invalid("Activation approval does not bind the exact candidate payload and generation.");
   }
-  if (approval.purpose !== "activate" && Object.hasOwn(approval, "candidate")) {
+  if (approval.purpose !== "activate"
+      && (Object.hasOwn(approval, "candidate")
+        || Object.hasOwn(approval, "alternate"))) {
     return invalid("Rollback and recovery approvals cannot authorize a candidate or alternate payload.");
   }
   return { valid: true, reason: null, replayed: false };

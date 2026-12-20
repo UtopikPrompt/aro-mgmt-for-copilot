@@ -19,7 +19,11 @@ function digest(value) {
     .digest("hex");
 }
 
-export function createFakeEvolutionAdapter({ baseline, health } = {}) {
+export function createFakeEvolutionAdapter({
+  baseline,
+  health,
+  killSwitch,
+} = {}) {
   const state = {
     baseline: clone(baseline),
     active: {
@@ -38,6 +42,7 @@ export function createFakeEvolutionAdapter({ baseline, health } = {}) {
     crashes: [],
     mutationCount: 0,
     nextFence: 1,
+    killSwitch: clone(killSwitch),
   };
 
   function mutation() {
@@ -49,6 +54,15 @@ export function createFakeEvolutionAdapter({ baseline, health } = {}) {
   }
 
   return {
+    async refreshKillSwitch(scope, expectedRevision) {
+      if (scopeKey(scope) !== scopeKey(state.baseline.scope)
+          || state.killSwitch === undefined
+          || scopeKey(state.killSwitch) !== scopeKey(scope)
+          || expectedRevision !== state.killSwitch.revision) {
+        return undefined;
+      }
+      return clone(state.killSwitch);
+    },
     async getOutcome(idempotencyKey, operation) {
       return clone(state.outcomes.get(`${operation}:${idempotencyKey}`));
     },
@@ -157,6 +171,9 @@ export function createFakeEvolutionAdapter({ baseline, health } = {}) {
     forceActive(active) {
       state.active = { ...clone(active), revision: state.active.revision + 1 };
       mutation();
+    },
+    setKillSwitch(nextKillSwitch) {
+      state.killSwitch = clone(nextKillSwitch);
     },
   };
 }

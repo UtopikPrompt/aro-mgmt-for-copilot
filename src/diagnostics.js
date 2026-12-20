@@ -18,6 +18,35 @@ function collectDiagnostics(vscode, runtime = {}) {
     `  Routing outcome records: ${Array.isArray(runtime.routingOutcomes) ? runtime.routingOutcomes.length : 0}`,
   );
 
+  const safetyEvidence = runtime.evolutionSafetyEvidence;
+  if (safetyEvidence !== undefined) {
+    const records = Array.isArray(safetyEvidence)
+      ? safetyEvidence.filter((record) => record !== null
+          && typeof record === "object" && !Array.isArray(record))
+      : [];
+    const byState = {};
+    for (const record of records) {
+      const knownStates = new Set([
+        "blocked",
+        "validated",
+        "expansion_evidence_eligible",
+        "scheduled",
+      ]);
+      const state = knownStates.has(record.state)
+        ? record.state
+        : "unknown";
+      byState[state] = (byState[state] ?? 0) + 1;
+    }
+    lines.push(
+      "Evolution operational safety evidence:",
+      `  Evidence records: ${records.length}`,
+      `  States: ${Object.entries(byState)
+        .sort(([left], [right]) => left.localeCompare(right))
+        .map(([state, count]) => `${state}=${count}`)
+        .join(", ") || "none"}`,
+    );
+  }
+
   for (const extensionId of REQUIRED_EXTENSIONS) {
     const extension = vscode.extensions.getExtension(extensionId);
     if (!extension) {

@@ -87,6 +87,7 @@ function createEvolutionActivationExecutor(options = {}) {
   }
   const trust = createEvolutionApprovalTrustValidator(options);
   const adapter = options.adapter;
+  const operationalSafety = options.operationalSafety;
   const clock = options.clock ?? (() => Date.now());
   const crashPoint = options.crashPoint ?? null;
 
@@ -131,7 +132,8 @@ function createEvolutionActivationExecutor(options = {}) {
           reason: "Candidate generation and payload checksum are invalid.",
         };
       }
-    } else if (Object.hasOwn(input, "candidate") && input.candidate != null) {
+    } else if ([input, input.approval].some((record) =>
+      Object.hasOwn(record, "candidate") || Object.hasOwn(record, "alternate"))) {
       return {
         valid: false,
         reason: `${purpose} cannot restore a candidate or alternate payload.`,
@@ -181,6 +183,8 @@ function createEvolutionActivationExecutor(options = {}) {
   async function runRestore(operation, input, recovery) {
     const validation = validateEnvelope(input, operation);
     if (!validation.valid) return blocked(operation, validation.reason);
+    const safetyResult = await enforceOperationalSafety(operation, input);
+    if (!safetyResult.valid) return blocked(operation, safetyResult.reason);
     let previousOutcome;
     try {
       previousOutcome = await adapter.getOutcome(input.idempotencyKey, operation);
@@ -268,6 +272,8 @@ function createEvolutionActivationExecutor(options = {}) {
     if (!enabled) return disabled("activate");
     const validation = validateEnvelope(input, "activate");
     if (!validation.valid) return blocked("activate", validation.reason);
+    const safetyResult = await enforceOperationalSafety("activate", input);
+    if (!safetyResult.valid) return blocked("activate", safetyResult.reason);
     const previousOutcome = await adapter.getOutcome(input?.idempotencyKey, "activate");
     if (previousOutcome?.state === "applied"
         && previousOutcome.releaseId === input?.releaseId) {
@@ -337,6 +343,48 @@ function createEvolutionActivationExecutor(options = {}) {
         mutation: true,
         interrupted: error?.code === "EVOLUTION_CRASH",
       });
+    }
+  }
+
+  async function enforceOperationalSafety(operation, input) {
+    if (operationalSafety === undefined) {
+      return operation === "recovery-to-verified-baseline"
+        ? {
+            valid: false,
+            reason: "Recovery requires independently injected operational safety.",
+          }
+        : { valid: true, reason: null };
+    }
+    try {
+      const evidence = {
+        operation,
+        input,
+        scope: input.scope,
+        expectedKillSwitchRevision: input.expectedKillSwitchRevision,
+        telemetry: input.telemetry,
+        drift: input.drift,
+        cohort: input.cohort,
+        revalidation: input.revalidation,
+        baselineSnapshot: input.baseline,
+      };
+      const result = typeof operationalSafety === "function"
+        ? await operationalSafety(operation, evidence)
+        : isRecord(operationalSafety)
+          && typeof operationalSafety.enforceOperation === "function"
+          ? await operationalSafety.enforceOperation(evidence)
+          : { valid: false, reason: "Operational safety interface is invalid." };
+      if (!isRecord(result) || result.valid !== true) {
+        return {
+          valid: false,
+          reason: result?.reason || "Operational safety enforcement blocked execution.",
+        };
+      }
+      return result;
+    } catch (error) {
+      return {
+        valid: false,
+        reason: failureReason(error, "Operational safety enforcement failed safely."),
+      };
     }
   }
 

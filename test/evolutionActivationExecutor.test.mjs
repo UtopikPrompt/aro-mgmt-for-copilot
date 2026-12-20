@@ -134,6 +134,13 @@ function executor(adapter, extra = {}) {
   });
 }
 
+function recoveryExecutor(adapter, extra = {}) {
+  return executor(adapter, {
+    operationalSafety: async () => ({ valid: true, reason: null }),
+    ...extra,
+  });
+}
+
 test("executor is disabled by default and performs zero adapter mutations", async () => {
   const adapter = createFakeEvolutionAdapter({ baseline });
   const disabled = createEvolutionActivationExecutor({
@@ -181,7 +188,7 @@ test("kill switch blocks activation and rollback but permits separately approved
     "recovery-001",
   );
   recovery.killSwitch.activated = true;
-  const recovered = await executor(adapter).recover(recovery);
+  const recovered = await recoveryExecutor(adapter).recover(recovery);
   assert.equal(recovered.state, "baseline_verified");
   assert.equal(adapter.snapshot().active.generation, baseline.generation);
   assert.ok(!Object.hasOwn(recovery, "candidate"));
@@ -212,7 +219,7 @@ test("activation crash points stop safely and a separate recovery restores the b
       `recovery-${point}`,
     );
     recovery.killSwitch.activated = true;
-    const recovered = await executor(adapter).recover(recovery);
+    const recovered = await recoveryExecutor(adapter).recover(recovery);
     assert.equal(recovered.state, "baseline_verified");
     assert.equal(adapter.snapshot().active.generation, baseline.generation);
   }
@@ -225,13 +232,13 @@ test("recovery is idempotent across interruptions and ends in only permitted ter
     "recovery-to-verified-baseline",
     "recovery-interrupted",
   );
-  const interrupted = await executor(adapter, {
+  const interrupted = await recoveryExecutor(adapter, {
     crashPoint: "after-restore-before-evidence",
   }).recover(firstInput);
   assert.equal(interrupted.state, "explicit_blocked");
 
-  const completed = await executor(adapter).recover(firstInput);
-  const repeated = await executor(adapter).recover(firstInput);
+  const completed = await recoveryExecutor(adapter).recover(firstInput);
+  const repeated = await recoveryExecutor(adapter).recover(firstInput);
   assert.equal(completed.state, "baseline_verified");
   assert.equal(repeated.state, "baseline_verified");
   assert.equal(repeated.replayed, true);
@@ -249,7 +256,7 @@ test("recovery converts outcome lookup failure into explicit_blocked without rej
     "recovery-outcome-failure",
   );
 
-  const result = await executor(adapter).recover(input);
+  const result = await recoveryExecutor(adapter).recover(input);
 
   assert.equal(result.state, "explicit_blocked");
   assert.ok(TERMINAL_RECOVERY_STATES.includes(result.state));
@@ -267,4 +274,87 @@ test("executor rejects missing mandatory dependencies and P2-shaped approvals", 
   const input = executionInput("rollback", "rollback-structural");
   delete input.approval.signature;
   assert.equal((await executor(adapter).rollback(input)).valid, false);
+});
+
+test("optional injected operational safety blocks before any adapter mutation", async () => {
+  const adapter = createFakeEvolutionAdapter({ baseline });
+  const value = candidate();
+  const guarded = executor(adapter, {
+    operationalSafety: async () => ({
+      valid: false,
+      reason: "Refreshed safety state is unavailable.",
+    }),
+  });
+  const result = await guarded.activate(
+    executionInput("activate", "activation-safety-blocked", value),
+  );
+
+  assert.equal(result.valid, false);
+  assert.match(result.reason, /safety state/);
+  assert.equal(adapter.snapshot().mutationCount, 0);
+});
+
+test("recovery rejects every present candidate or alternate payload before restore", async () => {
+  const payloads = [
+    ["candidate", null],
+    ["candidate", candidate()],
+    ["alternate", null],
+    ["alternate", {}],
+    ["candidate", undefined],
+    ["alternate", undefined],
+  ];
+
+  for (const [property, value] of payloads) {
+    const adapter = createFakeEvolutionAdapter({ baseline });
+    adapter.forceActive(candidate());
+    let restoreCalls = 0;
+    const restore = adapter.restore;
+    adapter.restore = async (...args) => {
+      restoreCalls += 1;
+      return restore(...args);
+    };
+    const input = executionInput(
+      "recovery-to-verified-baseline",
+      `recovery-reject-${property}-${String(value)}`,
+    );
+    Object.defineProperty(input, property, {
+      value,
+      enumerable: true,
+      configurable: true,
+    });
+
+    const result = await recoveryExecutor(adapter).recover(input);
+
+    assert.equal(result.valid, false, property);
+    assert.equal(result.state, "explicit_blocked", property);
+    assert.match(result.reason, /candidate|alternate/, property);
+    assert.equal(adapter.snapshot().mutationCount, 1, property);
+    assert.equal(restoreCalls, 0, property);
+    assert.equal(adapter.snapshot().active.generation, candidate().generation, property);
+  }
+});
+
+test("recovery fails closed when operational safety is absent before adapter restore", async () => {
+  const adapter = createFakeEvolutionAdapter({ baseline });
+  adapter.forceActive(candidate());
+  let restoreCalls = 0;
+  const restore = adapter.restore;
+  adapter.restore = async (...args) => {
+    restoreCalls += 1;
+    return restore(...args);
+  };
+  const before = adapter.snapshot().mutationCount;
+  const input = executionInput(
+    "recovery-to-verified-baseline",
+    "recovery-missing-safety",
+  );
+
+  const result = await executor(adapter).recover(input);
+
+  assert.equal(result.valid, false);
+  assert.equal(result.state, "explicit_blocked");
+  assert.match(result.reason, /operational safety/);
+  assert.equal(adapter.snapshot().mutationCount, before);
+  assert.equal(restoreCalls, 0);
+  assert.equal(adapter.snapshot().active.generation, candidate().generation);
 });

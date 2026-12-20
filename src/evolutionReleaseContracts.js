@@ -71,6 +71,29 @@ function valid() {
   return { valid: true, reason: null };
 }
 
+function validateInjectedOperationalSafety(operation, evidence, options = {}) {
+  const injected = options.operationalSafety;
+  if (injected === undefined) return valid();
+  let result;
+  try {
+    if (typeof injected === "function") {
+      result = injected(operation, evidence, options);
+    } else if (isRecord(injected)
+        && typeof injected.validateOperation === "function") {
+      result = injected.validateOperation(operation, evidence, options);
+    } else {
+      return invalid("Operational safety interface is invalid.");
+    }
+  } catch (error) {
+    return invalid(`Operational safety validation failed safely: ${error.message}`);
+  }
+  if (!isRecord(result) || typeof result.then === "function"
+      || result.valid !== true) {
+    return invalid(result?.reason || "Operational safety validation blocked the operation.");
+  }
+  return valid();
+}
+
 function validateScope(record) {
   return governance.isCompatibleContractVersion(record?.contractVersion)
     && governance.validateCanonicalScope(record, { requestIdentity: true }).valid;
@@ -726,6 +749,18 @@ function validateActivationRequest(request, release, snapshot, killSwitch, optio
       return invalid("Application evidence is not bound to the activation request.");
     }
   }
+  const safety = validateInjectedOperationalSafety("activate", {
+    scope: {
+      tenantId: request.tenantId,
+      workspaceId: request.workspaceId,
+      environmentId: request.environmentId,
+    },
+    request,
+    release,
+    snapshot,
+    killSwitch,
+  }, options);
+  if (!safety.valid) return safety;
   return valid();
 }
 
@@ -743,7 +778,15 @@ function validateCohort(cohort, killSwitch, options = {}) {
   if (!killResult.valid) return invalid("Current kill-switch state is required for canary validation.");
   if (!sameScope(cohort, killSwitch)) return invalid("Cohort and kill-switch scope mismatch.");
   if (killSwitch.activated === true) return invalid("Kill switch blocks canary expansion.");
-  return valid();
+  return validateInjectedOperationalSafety("canary", {
+    scope: {
+      tenantId: cohort.tenantId,
+      workspaceId: cohort.workspaceId,
+      environmentId: cohort.environmentId,
+    },
+    cohort,
+    killSwitch,
+  }, options);
 }
 
 function validateEvolutionStateAuthority(state, options) {
@@ -785,7 +828,9 @@ function validateTelemetry(telemetry, options = {}) {
       || telemetry.liveMutation !== false) {
     return invalid("Telemetry must be release-bound, privacy-minimized, complete, and non-mutating.");
   }
-  return validateEvolutionStateAuthority(telemetry, options);
+  const authority = validateEvolutionStateAuthority(telemetry, options);
+  if (!authority.valid) return authority;
+  return validateInjectedOperationalSafety("telemetry", telemetry, options);
 }
 
 function validateDrift(drift, options = {}) {
@@ -802,7 +847,9 @@ function validateDrift(drift, options = {}) {
       || drift.liveMutation !== false) {
     return invalid("Drift record lacks a complete immutable resource observation.");
   }
-  return validateEvolutionStateAuthority(drift, options);
+  const authority = validateEvolutionStateAuthority(drift, options);
+  if (!authority.valid) return authority;
+  return validateInjectedOperationalSafety("drift", drift, options);
 }
 
 function validateRevalidation(revalidation, killSwitch, options = {}) {
@@ -823,7 +870,10 @@ function validateRevalidation(revalidation, killSwitch, options = {}) {
     return invalid("Revalidation and kill-switch scope mismatch.");
   }
   if (killSwitch.activated === true) return invalid("Kill switch blocks revalidation.");
-  return valid();
+  return validateInjectedOperationalSafety("revalidation", {
+    revalidation,
+    killSwitch,
+  }, options);
 }
 
 function createRollbackContract(input = {}) {
@@ -1396,6 +1446,7 @@ module.exports = {
   validateRollback,
   validateRecoveryException,
   validateKillSwitch,
+  validateInjectedOperationalSafety,
   createRollbackContract,
   createActivationRequest,
   transitionActivationRequest,

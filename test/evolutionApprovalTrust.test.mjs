@@ -149,6 +149,68 @@ test("approval trust rejects expiry authority nonce replay and verifier failures
   assert.match(denied.validate(approval(), expected()).reason, /verification failed/);
 });
 
+test("non-activation approvals reject any own candidate or alternate before trust calls", () => {
+  const presentValues = [
+    ["undefined", undefined],
+    ["null", null],
+    ["empty", ""],
+    ["object", {}],
+  ];
+
+  for (const purpose of ["rollback", "recovery-to-verified-baseline"]) {
+    for (const property of ["candidate", "alternate"]) {
+      for (const [label, value] of presentValues) {
+        let verifierCalls = 0;
+        let trustLookupCalls = 0;
+        const keys = registry.keys.map((key) => ({ ...key }));
+        const find = keys.find.bind(keys);
+        keys.find = (...args) => {
+          trustLookupCalls += 1;
+          return find(...args);
+        };
+        const trust = createEvolutionApprovalTrustValidator({
+          trustRegistry: { keys },
+          clock: () => new Date(now),
+          verifier: () => {
+            verifierCalls += 1;
+            return true;
+          },
+        });
+        const valueToReject = approval(purpose);
+        Object.defineProperty(valueToReject, property, {
+          value,
+          enumerable: true,
+          configurable: true,
+        });
+
+        const result = trust.validate(valueToReject, expected(purpose));
+
+        assert.equal(result.valid, false, `${purpose} ${property} ${label}`);
+        assert.match(result.reason, /candidate or alternate/, `${purpose} ${property} ${label}`);
+        assert.equal(verifierCalls, 0, `${purpose} ${property} ${label} verifier`);
+        assert.equal(trustLookupCalls, 0, `${purpose} ${property} ${label} trust lookup`);
+      }
+    }
+  }
+});
+
+test("activation approvals retain their existing behavior for alternate properties", () => {
+  for (const value of [undefined, null, "", {}]) {
+    const activation = approval();
+    Object.defineProperty(activation, "alternate", {
+      value,
+      enumerable: true,
+      configurable: true,
+    });
+    activation.signature.payloadDigest = approvalDigest({
+      ...activation,
+      signature: undefined,
+    });
+
+    assert.equal(validator().validate(activation, expected()).valid, true);
+  }
+});
+
 test("structural actor records are insufficient without exact trusted signature", () => {
   const unsigned = approval();
   unsigned.signature.value = "not-trusted";
