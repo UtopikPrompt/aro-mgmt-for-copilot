@@ -44,3 +44,4 @@ use the selected Chat model and existing matrix settings are retained.
 - [Aro execution flow](docs/approved-execution-flow.md) — request classes, approval gates, and review process.
 - [Aro Evolution roadmap](docs/self-improvement-roadmap.md) — complete implementation plan for governed agent evolution, memory, MCP, knowledge sharing, fine-tuning, and rollback.
 - [Aro Evolution release validation contract](docs/aro-evolution-release-contract.md) — candidate-only signed release, trust, snapshot, activation, rollback, and kill-switch validation.
+- [Phase 7 candidate readiness package](docs/phase-7-readiness-package.md) — combined acceptance, migration, ownership, safe rehearsal, provenance, and controlled handoff. Candidate readiness has conversation-attributed release-package approval from `@SteeveGL`; live production activation remains separately unauthorized.

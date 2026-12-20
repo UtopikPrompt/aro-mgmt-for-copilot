@@ -1,7 +1,7 @@
 # Aro Evolution Implementation Plan
 
 **Source:** [Aro Evolution Roadmap](self-improvement-roadmap.md)
-**Status:** Phase 1 authority and integration contracts are complete, with the explicit human exit approval recorded for `@SteeveGL` below. The approval is implementation/contract-exit approval only; no cryptographic identity proof is claimed and no activation approval is implied. Phase 2 runtime dispatch and Judge foundations are complete in `aro-mgmt-for-copilot` and approved by the final Quality Judge. Phase 5 candidate-only implementation is explicitly authorized and complete in `aro-evolution-for-copilot` and `aro-mgmt-for-copilot`. Phase 6 is complete for candidate-only release foundations: Evolution owns immutable release, snapshot-lineage, cohort, telemetry/drift/revalidation, kill-switch state, and fixtures; Management owns activation-request and rollback authority, strict validation, injectable cryptographic verification, trust rotation/revocation, evidence and scope checks, replay/idempotency, and no-live-mutation enforcement. Verification passed with Evolution 22/22, Management 11/11, lint, diff, security, and Quality checks. Operational activation remains pending and disabled at 0%; Phase 7 preparation is next.
+**Status:** Phase 1 authority and integration contracts are complete, with the explicit human exit approval recorded for `@SteeveGL` below. The approval is implementation/contract-exit approval only; no cryptographic identity proof is claimed and no activation approval is implied. Phase 2 runtime dispatch and Judge foundations are complete in `aro-mgmt-for-copilot` and approved by the final Quality Judge. Phase 5 candidate-only implementation is explicitly authorized and complete in `aro-evolution-for-copilot` and `aro-mgmt-for-copilot`. Phase 6 is complete for candidate-only release foundations: Evolution owns immutable release, snapshot-lineage, cohort, telemetry/drift/revalidation, kill-switch state, and fixtures; Management owns activation-request and rollback authority, strict validation, injectable cryptographic verification, trust rotation/revocation, evidence and scope checks, replay/idempotency, and no-live-mutation enforcement. Verification passed with Evolution 22/22, Management 11/11, lint, diff, security, and Quality checks. Phase 7 candidate readiness is GO with explicit repeated conversation-attributed release attestation from `@SteeveGL` for the candidate scope only. Operational activation remains NO-GO and disabled at 0%; no independently verified identity or separate exact live activation approval is claimed or present.
 **Implementation authorization:** Phase 1 contracts are authorized in `aro-mgmt-for-copilot` and `aro-evolution-for-copilot`. Phase 2 runtime dispatch and Judge foundations are authorized in `aro-mgmt-for-copilot` only. Explicit user approval authorizes candidate-only Phase 5 and Phase 6 implementation in both repositories. It does not authorize fine-tuning execution, promotion, live routing, activation, rollback execution, publication, commit, push, MCP activation, memory promotion, external change, retro-compatibility, legacy shims, or abandoned code. Activation and rollback execution remain separately unauthorized.
 **Repository state:** At this update, `aro-mgmt-for-copilot` is on local branch `feature/phase-1-authority-contracts` at HEAD `152a331e1e5776ab28e6efda71cc6e18667ee87c`; `aro-evolution-for-copilot` is on the same feature branch at HEAD `a3ef85ce9790d084b3be8f1c7000fe252f92d85f`. The documented later-phase candidate-only work remains complete. The Phase 1 completion edits below are in the local worktrees and have not been committed. Operational activation remains pending and Evolution remains disabled at 0%. No activation, publication, commit, or push for this operational release occurred or was authorized.
 
@@ -510,10 +510,18 @@ occurred or was authorized.
 **Roadmap trace:** WS-10, Complete implementation scope, Complete acceptance
 gate, Deprecation lifecycle, and Success criteria.
 
-**Implementation status:** PREPARATION NEXT. Phase 6 is complete only for
-candidate-only foundations. Phase 7 preparation must preserve the fact that
-operational activation remains pending and disabled at 0%, and must not be
-treated as activation, publication, commit, or push authorization.
+**Implementation status:** CANDIDATE-READY / PRODUCTION NO-GO. Explicit repeated
+conversation-attributed release attestation is recorded for `@SteeveGL` for
+`Phase 1-7 candidate production-readiness release package only`;
+`identityProofStatus` is `conversation-attributed`, independently verified
+identity is not claimed, and `activationApproval`/`liveActivationApproval`
+remain false. Phase 6 remains
+complete only for candidate-only foundations. Phase 7 packages the combined
+acceptance, migration/retirement map, release evidence, named roles/ownership,
+safe rollback/kill-switch rehearsal, provenance/integrity, and controlled
+handoff. It preserves the fact that operational activation remains pending and
+disabled at 0%, and must not be treated as activation, publication, commit,
+push, signing, deployment, or rollback-execution authorization.
 
 **Scope**
 
