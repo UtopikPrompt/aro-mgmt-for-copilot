@@ -119,7 +119,10 @@ evolution-repository mutation.
 **Final implementation state:** Complete in `aro-mgmt-for-copilot` and approved
 by the final Quality Judge. A Phase 2 verification report records 3 focused tests
 and lint passed, but an immutable execution transcript was not preserved in this
-plan evidence set.
+plan evidence set. A 20-second lifecycle-managed inventory refresh was added to
+keep the snapshot within its 60-second freshness window; it reuses the existing
+coalesced refresh path and does not change `aroGetModelPolicy` snapshot-only
+lookup behavior. Focused periodic-refresh tests pass.
 
 **Implementation scope**
 
@@ -217,6 +220,17 @@ Complete activation contract, and Feature removals.
   hooks pass contract tests.
 
 ### Phase 4 — Isolated MCP and workspace memory services
+
+**Implementation status:** Foundations complete in `aro-evolution-for-copilot`;
+no MCP server or memory backend is activated. The broker starts with default-deny
+allowlists, opaque secret references, exact tenant/workspace scope, 30-second
+timeout, 2 retries, concurrency 4, stdio/loopback preference, TLS-only network
+entries, no inbound listener, and complete call audit. Workspace memory starts
+with no persistence, 30-day TTL, session-end transient behavior, consent,
+redaction, provenance, export, deletion, and cache invalidation. Cross-scope
+failures and MCP or memory failure do not bypass Aro authority. Activation,
+live routing, external network execution, publication, and later phases remain
+out of scope.
 
 **Roadmap trace:** WS-4, WS-6, MCP minimum invariants, Security and isolation,
 and Test strategy.

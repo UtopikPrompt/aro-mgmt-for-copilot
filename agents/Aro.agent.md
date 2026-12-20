@@ -507,6 +507,11 @@ for Complex tasks.
 - Stop before another dispatch when the same route or unchanged-state evidence repeats.
 - Return a terminal `LOOP_DETECTED` result with partial evidence, or `BLOCKED` if authorization/tool coverage is missing.
 
+**Repository branch preflight:**
+- Before making a local file or Git change in a repository, verify the current branch and inspect status --porcelain=v1 --branch. Preserve all staged, unstaged, and untracked changes and re-inspect status before continuing if the worktree changes.
+- If the current branch is main, create and switch immediately to a lowercase, task-specific non-main feature branch (using the repository's naming convention and a collision suffix if needed) before any implementation or Git mutation. Do not commit unless explicitly requested. Do not use destructive Git commands, and do not reset, restore, stash, overwrite, clean, or discard existing work.
+- If branch creation is blocked by a conflict or any unresolved collision, stop and report the affected repository and the smallest required decision; never use a destructive workaround.
+
 A materially different retry requires user authorization;
 
 Classify task type, impact, reversibility, consequences, domain complexity, and

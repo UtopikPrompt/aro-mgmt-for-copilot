@@ -140,6 +140,7 @@ const MODEL_CAPABILITY_RESEARCH_RUN_KEY = "aro-mgmt.modelCapabilityResearchRun.v
 const MODEL_CAPABILITY_RESEARCH_BATCH_SIZE = 10;
 const MODEL_CAPABILITY_RESEARCH_MAX_BATCH_ATTEMPTS = 3;
 const MODEL_POLICY_INVENTORY_TIMEOUT_MS = 10_000;
+const MODEL_INVENTORY_PERIODIC_REFRESH_INTERVAL_MS = 20_000;
 const DEFAULT_MODEL_CAPABILITY_RESEARCH_PROMPT = [
   "Use reputable model and benchmark registries as discovery sources, then verify exact model versions and task relevance against fetched official and independent public sources.",
   "Treat easy, standard, and complex as task-complexity labels, not model size or provider marketing; do not infer them from an overall leaderboard rank.",
@@ -234,6 +235,8 @@ function validatePublicResearchSources(sources) {
 
 async function activate(context, {
   modelPolicyInventoryTimeoutMs = MODEL_POLICY_INVENTORY_TIMEOUT_MS,
+  modelInventoryPeriodicRefreshIntervalMs =
+    MODEL_INVENTORY_PERIODIC_REFRESH_INTERVAL_MS,
 } = {}) {
   const output = vscode.window.createOutputChannel("Aro Management");
   // Marketplace registration is an explicit configuration mutation. Do not
@@ -7656,6 +7659,18 @@ async function activate(context, {
   void activationModelInventoryRefreshPromise.catch(() => {
     // Activation inventory refresh is best-effort; a previous successful snapshot is preserved.
   });
+  if (modelInventoryPeriodicRefreshIntervalMs > 0) {
+    const modelInventoryRefreshTimer = setInterval(() => {
+      void refreshModelInventorySnapshot().catch(() => {
+        // Periodic inventory refresh is best-effort; preserve the previous snapshot on failure.
+      });
+    }, modelInventoryPeriodicRefreshIntervalMs);
+    context.subscriptions.push({
+      dispose() {
+        clearInterval(modelInventoryRefreshTimer);
+      },
+    });
+  }
   void applyAgentContextKeys();
 }
 

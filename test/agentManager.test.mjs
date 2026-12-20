@@ -305,6 +305,7 @@ async function openModelSettingsHarness({
   warningUiAvailable = true,
   installConfirmation = "Continue",
   modelPolicyInventoryTimeoutMs,
+  modelInventoryPeriodicRefreshIntervalMs,
   marketplaceEntries = [],
   marketplaceUpdate,
   workspaceUpdate,
@@ -553,6 +554,7 @@ async function openModelSettingsHarness({
   }
   await extension.activate(context, {
     modelPolicyInventoryTimeoutMs,
+    modelInventoryPeriodicRefreshIntervalMs,
   });
   await new Promise((resolve) => setImmediate(resolve));
   if (openSettings) {
@@ -583,6 +585,9 @@ async function openModelSettingsHarness({
     },
     rootPath: workspaceFolders[0]?.uri?.fsPath,
     async dispose() {
+      for (const subscription of context.subscriptions) {
+        subscription.dispose?.();
+      }
       delete require.cache[extensionPath];
     },
   };
@@ -5637,6 +5642,61 @@ test("late inventory resolution cannot overwrite a successful snapshot after tim
       harness.workspaceValues.get(MODEL_INVENTORY_SNAPSHOT_KEY),
       previous,
     );
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("periodic model inventory refresh updates snapshot and disposes cleanly", async () => {
+  let callCount = 0;
+  const harness = await openModelSettingsHarness({
+    openSettings: false,
+    modelInventoryPeriodicRefreshIntervalMs: 20,
+    modelSelectionFactory: () => {
+      callCount += 1;
+      return callCount === 1
+        ? [{ vendor: "copilot", id: "initial" }]
+        : [{ vendor: "copilot", id: "refreshed" }];
+    },
+  });
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 45));
+    assert.equal(harness.modelSelectionCalls, 3);
+    assert.deepEqual(
+      harness.workspaceValues.get(MODEL_INVENTORY_SNAPSHOT_KEY).models,
+      [{ vendor: "copilot", id: "refreshed" }],
+    );
+    await harness.dispose();
+    const callsAfterDispose = harness.modelSelectionCalls;
+    await new Promise((resolve) => setTimeout(resolve, 35));
+    assert.equal(harness.modelSelectionCalls, callsAfterDispose);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("periodic model inventory refresh coalesces while activation is pending", async () => {
+  let resolveActivation;
+  let callCount = 0;
+  const activationPromise = new Promise((resolve) => {
+    resolveActivation = resolve;
+  });
+  const harness = await openModelSettingsHarness({
+    openSettings: false,
+    modelInventoryPeriodicRefreshIntervalMs: 20,
+    modelSelectionFactory: () => {
+      callCount += 1;
+      return callCount === 1
+        ? activationPromise
+        : [{ vendor: "copilot", id: "unexpected" }];
+    },
+  });
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.equal(harness.modelSelectionCalls, 1);
+    resolveActivation([{ vendor: "copilot", id: "activation" }]);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(harness.modelSelectionCalls, 1);
   } finally {
     await harness.dispose();
   }

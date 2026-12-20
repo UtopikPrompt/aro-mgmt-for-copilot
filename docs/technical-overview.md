@@ -148,11 +148,12 @@ Capability edits do not toggle model enablement or rewrite explicit Routing
 Matrix choices.
 
 The extension stores an identity-only model inventory snapshot in workspace
-state. It refreshes asynchronously on activation and after a Model Settings
-inventory refresh, with a bounded one-second check. A successful snapshot is
-used for 60 seconds and includes `checkedAt`; failed or timed-out refreshes
-preserve the previous successful snapshot. Policy lookup never starts a live
-VS Code model selection: it consumes only a fresh snapshot and reports
+state. It refreshes asynchronously on activation, every 20 seconds, and after a
+Model Settings inventory refresh, with a bounded 10-second check. A successful
+snapshot is used for 60 seconds and includes `checkedAt`; failed or timed-out
+refreshes preserve the previous successful snapshot. Periodic refreshes use the
+same coalesced refresh path and stop with extension disposal. Policy lookup never
+starts a live VS Code model selection: it consumes only a fresh snapshot and reports
 `inventoryStatus: cached-fresh`, `inventoryAgeMs`, and `inventoryCheckedAt`.
 Missing, expired, or malformed snapshots report `unavailable` immediately. Use
 **Refresh inventory** to update the view and the snapshot.

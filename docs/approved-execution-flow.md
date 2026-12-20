@@ -86,7 +86,8 @@ each invocation.
 When the matrix is disabled, the lookup returns `disabled: true` without an
 inventory check. For enabled policy, the lookup consumes only a fresh
 identity-only inventory snapshot populated asynchronously on activation and
-Model Settings refresh; it never performs a live selection at invocation time.
+the Model Settings refresh, plus a 20-second lifecycle-managed background
+refresh; it never performs a live selection at invocation time.
 A missing, expired, or malformed snapshot returns `inventoryStatus: unavailable`
 immediately. Aro still dispatches the selected worker without a `model`
 parameter when the matrix is disabled. Policy read and validation errors remain
