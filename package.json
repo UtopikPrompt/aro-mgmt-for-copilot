@@ -27,6 +27,7 @@
     "onLanguageModelTool:aroGetModelCapabilityResearchContext",
     "onLanguageModelTool:aroApplyModelCapabilityResearch",
     "onLanguageModelTool:aroGetAgentCatalog",
+    "onLanguageModelTool:aroGetCatalogResources",
     "onLanguageModelTool:aroUpdateAgentCatalog",
     "onLanguageModelTool:aroRecordRoutingOutcome",
     "onLanguageModelTool:aroRecordUserFeedback",
@@ -193,6 +194,11 @@
         "inputSchema": {
           "type": "object",
           "properties": {
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 300
+            },
             "difficulty": {
               "type": "string",
               "enum": [
@@ -236,6 +242,7 @@
             }
           },
           "required": [
+            "requestId",
             "difficulty",
             "outcome"
           ],
@@ -647,6 +654,8 @@
             }
           },
           "required": [
+            "requestId",
+            "reviewPhase",
             "verdict"
           ],
           "additionalProperties": false
@@ -704,6 +713,56 @@
               }
             ]
           },
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "aroGetCatalogResources",
+        "displayName": "Discover governed Aro catalog resources",
+        "toolReferenceName": "aroGetCatalogResources",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Discover bounded specialist or skill catalog metadata.",
+        "modelDescription": "Read only lazy top-k metadata for governed specialist or skill catalogs. Discovery never grants tools or execution permission. Return at most 10 compatible metadata records; use selectId only to load the exact selected versioned resource. Store no definition body, prompt, response, secret, or free-text evidence.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "resourceType": {
+              "type": "string",
+              "enum": [
+                "specialist",
+                "skill"
+              ]
+            },
+            "query": {
+              "type": "string",
+              "maxLength": 300
+            },
+            "topK": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10,
+              "default": 10
+            },
+            "tenantId": {
+              "type": "string",
+              "maxLength": 300
+            },
+            "workspaceId": {
+              "type": "string",
+              "maxLength": 300
+            },
+            "environmentId": {
+              "type": "string",
+              "maxLength": 300
+            },
+            "selectId": {
+              "type": "string",
+              "maxLength": 300
+            }
+          },
+          "required": [
+            "resourceType"
+          ],
           "additionalProperties": false
         }
       },

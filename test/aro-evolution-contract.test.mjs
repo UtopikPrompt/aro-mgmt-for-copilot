@@ -170,6 +170,12 @@ test("Phase 2 foundations preserve Evolution-disabled routing and consequential 
   const aro = await readFile(new URL("../agents/Aro.agent.md", docs), "utf8");
   const preflight = await readFile(new URL("../agents/PreflightJudge.agent.md", docs), "utf8");
   const quality = await readFile(new URL("../agents/QualityJudge.agent.md", docs), "utf8");
+  const packageJson = JSON.parse(await readFile(new URL("../package.json", docs), "utf8"));
+  const tools = packageJson.contributes.languageModelTools;
+  const routing = tools.find((tool) => tool.name === "aroRecordRoutingOutcome");
+  const judgeContext = tools.find((tool) => tool.name === "aroBeginJudgeContext");
+  const judgeVerdict = tools.find((tool) => tool.name === "aroRecordJudgeVerdict");
+  const catalogResources = tools.find((tool) => tool.name === "aroGetCatalogResources");
 
   assert.match(plan, /Evolution remains disabled and out of scope/);
   assert.match(aro, /Aro must never delegate work to itself/);
@@ -177,4 +183,19 @@ test("Phase 2 foundations preserve Evolution-disabled routing and consequential 
   assert.match(preflight, /Do not edit files, execute[\s\S]*state[\s\S]*delegate work/);
   assert.match(quality, /Do not edit files, execute[\s\S]*state[\s\S]*delegate work/);
   assert.match(aro, /When neither specialist nor the required phase-specific judge is available/);
+  assert.match(aro, /mai-code-2-flash/);
+  assert.match(aro, /A routing or Judge outcome recorded/);
+  assert.ok(routing);
+  assert.ok(routing.inputSchema.required.includes("requestId"));
+  assert.equal(routing.inputSchema.additionalProperties, false);
+  assert.ok(judgeContext);
+  assert.ok(judgeContext.inputSchema.required.includes("requestId"));
+  assert.ok(judgeVerdict);
+  assert.ok(["requestId", "reviewPhase", "verdict"].every((field) =>
+    judgeVerdict.inputSchema.required.includes(field)));
+  assert.equal(judgeVerdict.inputSchema.additionalProperties, false);
+  assert.ok(catalogResources);
+  assert.equal(catalogResources.inputSchema.additionalProperties, false);
+  assert.equal(catalogResources.inputSchema.properties.topK.maximum, 10);
+  assert.deepEqual(catalogResources.inputSchema.properties.resourceType.enum, ["specialist", "skill"]);
 });

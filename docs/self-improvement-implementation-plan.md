@@ -181,6 +181,11 @@ Judge foundations implementation in `aro-mgmt-for-copilot` only. Request ID:
 this record authorizes no activation, publication, push, commit, branch, or
 evolution-repository mutation.
 
+**Phase 2 approved fallback:** Code/easy fallback is
+`mai-code-2-flash` (`copilot/mai-code-2-flash`). It is selected only through
+`aroGetModelPolicy`; routing and Judge outcomes must retain the dispatch
+`requestId`. No fallback is allowed to bypass a required Judge or routing gate.
+
 **Final implementation state:** Complete in `aro-mgmt-for-copilot` and approved
 by the final Quality Judge. A Phase 2 verification report records 3 focused tests
 and lint passed, but an immutable execution transcript was not preserved in this
@@ -188,6 +193,23 @@ plan evidence set. A 20-second lifecycle-managed inventory refresh was added to
 keep the snapshot within its 60-second freshness window; it reuses the existing
 coalesced refresh path and does not change `aroGetModelPolicy` snapshot-only
 lookup behavior. Focused periodic-refresh tests pass.
+
+**Readiness completion:** The Phase 2 routing outcome and Judge verdict tool
+contracts now require correlated `requestId` values. Judge verdict recording
+requires `reviewPhase`; unsupported phases and routing/tenant correlation gaps
+fail closed. The approved Code/easy fallback is documented as
+`mai-code-2-flash` and must be resolved through the Routing Matrix.
+Permanent evidence is `docs/phase-2-evidence.md`; Evolution is unchanged.
+
+**Repository-scope revision:** Phase 2 implementation and evidence are confined
+to `aro-mgmt-for-copilot`. `aro-agents-for-copilot` and
+`aro-evolution-for-copilot` were re-inspected and had no task-created additions;
+no wrong-repository file was reverted.
+
+**Phase 2 verification:** Targeted contract, routing, diagnostics, and Aro
+dispatch/Judge tests pass; Management lint passes. The Phase 2 evidence record
+includes exact commands and outcomes, bounded worktree scope, and prohibited
+live-operation exclusions.
 
 **Implementation scope**
 

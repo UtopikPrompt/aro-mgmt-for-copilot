@@ -615,6 +615,13 @@ workspace snapshot reported as `inventoryStatus: cached-fresh` with
 immediately and is not replaced by a tool-time live model selection. Use the
 policy result's canonical `domain` when recording a routing outcome.
 
+For the approved Phase 2 Code/easy fallback route, `mai-code-2-flash` is the
+designated low-cost fallback model (`{ "vendor": "copilot", "id":
+"mai-code-2-flash" }`). Resolve it only through `aroGetModelPolicy`; do not
+infer availability, invent model identity, or bypass the Routing Matrix. Use
+the policy-returned exact `modelArgument`. A routing or Judge outcome recorded
+for this route must carry the same `requestId` used for the worker dispatch.
+
 When the `agent` tool invocation itself returns a failed result, automatically
 try the next eligible candidate without asking the user if the selected
 subagent is verified as side-effect-free: either it is explicitly tool-free

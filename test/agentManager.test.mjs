@@ -202,6 +202,7 @@ const {
   CATALOG_DISCOVERY_TOP_K,
   boundedCatalogDiscovery,
   loadSelectedCatalogResource,
+  discoverGovernedCatalogResources,
   getDisabledContextKey,
   AGENT_CATALOG_SHOW_ARO_KEY,
   getAgentDomain,
@@ -2045,8 +2046,8 @@ test("agent-row Open Source context action opens the selected agent file", async
 
 test("routing history is normalized and summarized", () => {
   const history = normalizeRoutingHistory([
-    { difficulty: "standard", outcome: "approved", workerName: "Worker", resolvedModelVerified: true },
-    { difficulty: "complex", outcome: "needs_revision", workerName: "Worker", resolvedModelVerified: false },
+    { requestId: "routing-history-approved", difficulty: "standard", outcome: "approved", workerName: "Worker", resolvedModelVerified: true },
+    { requestId: "routing-history-revision", difficulty: "complex", outcome: "needs_revision", workerName: "Worker", resolvedModelVerified: false },
   ]);
   assert.equal(history.length, 2);
   const summary = summarizeRoutingHistory(history);
@@ -2054,6 +2055,30 @@ test("routing history is normalized and summarized", () => {
   assert.equal(summary.approved, 1);
   assert.equal(summary.needs_revision, 1);
   assert.equal(summary.resolvedModelVerified, 1);
+});
+
+test("routing outcome tool requires request correlation and supported enums", async () => {
+  const harness = await openModelSettingsHarness({ openSettings: false });
+  try {
+    await assert.rejects(
+      invokeTool(harness, "aroRecordRoutingOutcome", {
+        input: { difficulty: "standard", outcome: "approved" },
+      }),
+      /Invalid routing outcome/,
+    );
+    await assert.rejects(
+      invokeTool(harness, "aroRecordRoutingOutcome", {
+        input: {
+          requestId: "unsupported-routing-request",
+          difficulty: "unsupported",
+          outcome: "approved",
+        },
+      }),
+      /Invalid routing outcome/,
+    );
+  } finally {
+    await harness.dispose();
+  }
 });
 
 test("user feedback validates category and explicit attribution states without retaining free text", () => {
@@ -2111,7 +2136,7 @@ test("all registered language-model tools return JSON text result envelopes", as
   });
   try {
     assert.deepEqual(await invokeTool(harness, "aroRecordRoutingOutcome", {
-      input: { difficulty: "standard", outcome: "approved" },
+      input: { requestId: "routing-outcome-request-1", difficulty: "standard", outcome: "approved" },
     }), { recorded: true, total: 1 });
     assert.deepEqual(await invokeTool(harness, "aroRecordUserFeedback", {
       input: {
@@ -3469,6 +3494,7 @@ test("Model pages follow the requested tree and Health retains its Routing Insig
 
     await invokeTool(harness, "aroRecordRoutingOutcome", {
       input: {
+        requestId: "routing-panel-request",
         domain: "Code",
         difficulty: "standard",
         outcome: "approved",
@@ -7552,6 +7578,7 @@ test("Routing Matrix ranks configured candidates in manual pool order", async ()
     for (let index = 0; index < 6; index++) {
       parseLanguageModelToolResult(await record.invoke({
         input: {
+          requestId: `routing-loop-request-${index}`,
           domain: "Code",
           difficulty: "easy",
           requestedModelId: modelB.id,
@@ -8299,6 +8326,62 @@ test("bounded discovery keeps 3000-resource catalogs out of model context", () =
   assert.equal(loadSelectedCatalogResource(agents, { id: "missing", definitionUri: "catalog://missing" }), null);
 });
 
+test("governed plugin catalog discovery is lazy, activation-bound, and selected-resource only", () => {
+  const copilotHome = fs.mkdtempSync(path.join(os.tmpdir(), "aro-governed-catalog-"));
+  const specialistRoot = path.join(copilotHome, "installed-plugins", "aro-plugins", "aro-agents");
+  const skillRoot = path.join(copilotHome, "installed-plugins", "aro-plugins", "aro-skills");
+  fs.mkdirSync(specialistRoot, { recursive: true });
+  fs.mkdirSync(skillRoot, { recursive: true });
+  fs.writeFileSync(path.join(specialistRoot, "aro.catalog.json"), JSON.stringify({
+    schemaVersion: "1.0.0",
+    resourceType: "specialist",
+    topK: 10,
+    lazyLoad: true,
+    activation: "discovery-only",
+    resources: [{
+      id: "SecurityAndIdentitySpecialist",
+      name: "Aro · Security and Identity Specialist",
+      description: "Security authorization evidence",
+      version: "0.0.12",
+      tools: ["read", "search"],
+      definitionUri: "./com.github.copilot/agents/SecurityAndIdentitySpecialist.agent.md",
+    }],
+  }));
+  fs.writeFileSync(path.join(skillRoot, "aro.catalog.json"), JSON.stringify({
+    schemaVersion: "1.0.0",
+    resourceType: "skill",
+    topK: 10,
+    lazyLoad: true,
+    activation: "discovery-only",
+    tools: [],
+    resources: [{
+      id: "identity-failure-isolation",
+      name: "identity-failure-isolation",
+      description: "Identity failure isolation",
+      version: "0.0.7",
+      definitionUri: "./skills/identity-failure-isolation/SKILL.md",
+    }],
+  }));
+
+  try {
+    const specialists = discoverGovernedCatalogResources("specialist", copilotHome);
+    const skills = discoverGovernedCatalogResources("skill", copilotHome);
+    assert.equal(specialists.length, 1);
+    assert.equal(specialists[0].activation, "discovery-only");
+    assert.deepEqual(specialists[0].tools, ["read", "search"]);
+    assert.equal(skills.length, 1);
+    assert.equal(skills[0].activation, "discovery-only");
+    assert.equal(skills[0].tools.length, 0);
+
+    const discovered = boundedCatalogDiscovery(specialists, "security authorization", 100);
+    assert.equal(discovered.length, 1);
+    assert.equal(Object.keys(discovered[0]).includes("definitionUri"), true);
+    assert.equal(loadSelectedCatalogResource(specialists, discovered[0]).id, "SecurityAndIdentitySpecialist");
+  } finally {
+    fs.rmSync(copilotHome, { recursive: true, force: true });
+  }
+});
+
 test("bounded discovery ranks compatible resources before relevance and reports compatibility", () => {
   const resources = [
     {
@@ -8965,6 +9048,8 @@ test("Judge verdicts are recorded and retained", async () => {
     await invokeTool(harness, "aroRecordJudgeVerdict", {
       input: {
         verdict: "approved",
+        requestId: "retained-approved-request",
+        reviewPhase: "preflight",
         agentId: "QualityJudge",
         workerName: "Aro · Quality Judge",
       },
@@ -8972,6 +9057,8 @@ test("Judge verdicts are recorded and retained", async () => {
     await invokeTool(harness, "aroRecordJudgeVerdict", {
       input: {
         verdict: "rejected",
+        requestId: "retained-rejected-request",
+        reviewPhase: "final",
         agentId: "QualityJudge",
         workerName: "Aro · Quality Judge",
       },
@@ -8990,6 +9077,7 @@ test("Judge verdict tool creates a Judge Metrics record", async () => {
     await invokeTool(harness, "aroRecordJudgeVerdict", {
       input: {
         verdict: "approved",
+        requestId: "judge-metrics-request",
         agentId: "QualityJudge",
         workerName: "Aro · Quality Judge",
         reviewPhase: "final",
@@ -9100,7 +9188,7 @@ test("aroRecordJudgeVerdict is idempotent by requestId and review phase", async 
   }
 });
 
-test("aroRecordJudgeVerdict deduplicates unsupported review phases after normalization", async () => {
+test("aroRecordJudgeVerdict rejects unsupported review phases", async () => {
   const harness = await openModelSettingsHarness({});
   try {
     const verdict = {
@@ -9111,21 +9199,15 @@ test("aroRecordJudgeVerdict deduplicates unsupported review phases after normali
       difficulty: "standard",
     };
 
-    assert.deepEqual(
-      await invokeTool(harness, "aroRecordJudgeVerdict", { input: verdict }),
-      { recorded: true, total: 1 },
-    );
-    assert.deepEqual(
-      await invokeTool(harness, "aroRecordJudgeVerdict", { input: verdict }),
-      { recorded: true, duplicate: true, total: 1 },
+    await assert.rejects(
+      invokeTool(harness, "aroRecordJudgeVerdict", { input: verdict }),
+      /Invalid judge verdict/,
     );
 
-    const workspaceVerdicts = harness.workspaceValues.get(JUDGE_VERDICTS_KEY);
-    const globalVerdicts = harness.globalValues.get(JUDGE_VERDICTS_GLOBAL_KEY);
-    assert.equal(workspaceVerdicts.length, 1);
-    assert.equal(globalVerdicts.length, 1);
-    assert.equal(workspaceVerdicts[0].reviewPhase, "unknown");
-    assert.equal(globalVerdicts[0].reviewPhase, "unknown");
+    const workspaceVerdicts = harness.workspaceValues.get(JUDGE_VERDICTS_KEY) ?? [];
+    const globalVerdicts = harness.globalValues.get(JUDGE_VERDICTS_GLOBAL_KEY) ?? [];
+    assert.equal(workspaceVerdicts.length, 0);
+    assert.equal(globalVerdicts.length, 0);
   } finally {
     await harness.dispose();
   }
@@ -9140,6 +9222,7 @@ test("aroRecordJudgeVerdict tool rejects invalid verdicts", async () => {
       invokeTool(harness, "aroRecordJudgeVerdict", {
         input: {
           verdict: "invalid",
+          requestId: "invalid-verdict-request",
           reviewPhase: "preflight"
         }
       }),
@@ -9151,11 +9234,23 @@ test("aroRecordJudgeVerdict tool rejects invalid verdicts", async () => {
     await assert.rejects(
       invokeTool(harness, "aroRecordJudgeVerdict", {
         input: {
+          requestId: "missing-verdict-request",
           reviewPhase: "preflight"
         }
       }),
       /Invalid judge verdict/,
       "Missing verdict should be rejected"
+    );
+
+    await assert.rejects(
+      invokeTool(harness, "aroRecordJudgeVerdict", {
+        input: {
+          verdict: "approved",
+          reviewPhase: "final"
+        }
+      }),
+      /Invalid judge verdict/,
+      "Missing requestId should be rejected"
     );
 
     // Verify no verdicts were recorded

@@ -2,6 +2,7 @@ const vscode = require("vscode");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
+const os = require("node:os");
 const { isDeepStrictEqual } = require("node:util");
 const { collectDiagnostics } = require("./diagnostics");
 const { ensureMarketplaceRegistered, checkMarketplaceRegistered: checkMarketplaceRegisteredImpl } = require("./marketplaceDetection");
@@ -133,6 +134,11 @@ const {
   verifiedRoutingHistory,
   routingInsightsEvidence,
   normalizeRoutingRecord,
+  CATALOG_DISCOVERY_TOP_K,
+  normalizeCatalogDiscoveryTopK,
+  boundedCatalogDiscovery,
+  loadSelectedCatalogResource,
+  discoverGovernedCatalogResources,
 } = require("./agentManager");
 
 const MODEL_CAPABILITY_RESEARCH_PROMPT_KEY = "aro-mgmt.modelCapabilityResearchPrompt.v1";
@@ -1360,8 +1366,19 @@ async function activate(context, {
   function registerRoutingTools() {
     const routingTool = vscode.lm.registerTool("aroRecordRoutingOutcome", {
       async invoke({ input }) {
+        const requestId = typeof input?.requestId === "string" && input.requestId.trim()
+          ? input.requestId.trim().slice(0, 300)
+          : "";
+        if (!requestId) throw new Error("Invalid routing outcome.");
+        if (!["easy", "standard", "complex"].includes(input?.difficulty)) {
+          throw new Error("Invalid routing outcome.");
+        }
+        if (!["approved", "needs_revision", "rejected", "needs_input"].includes(input?.outcome)) {
+          throw new Error("Invalid routing outcome.");
+        }
         const record = normalizeRoutingRecord({
           ...input,
+          requestId,
           timestamp: new Date().toISOString(),
         });
         if (!record) throw new Error("Invalid routing outcome.");
@@ -1535,8 +1552,17 @@ async function activate(context, {
 
     const judgeVerdictTool = vscode.lm.registerTool("aroRecordJudgeVerdict", {
       async invoke({ input }) {
+        const requestId = typeof input?.requestId === "string" && input.requestId.trim()
+          ? input.requestId.trim().slice(0, 300)
+          : "";
+        if (!requestId) throw new Error("Invalid judge verdict");
+        if (!["preflight", "implementation", "review", "final"].includes(input?.reviewPhase)) {
+          throw new Error("Invalid judge verdict");
+        }
+        if (!["approved", "needs_revision", "rejected", "needs_input"].includes(input?.verdict)) {
+          throw new Error("Invalid judge verdict");
+        }
         const contextRecords = context.workspaceState.get(JUDGE_CONTEXT_KEY, []);
-        const requestId = input?.requestId;
         const contextRecord = requestId ? getJudgeContextByRequestId(contextRecords, requestId) : null;
         const record = normalizeJudgeVerdictRecord({ ...input }, contextRecord);
         if (!record) throw new Error("Invalid judge verdict");
@@ -1616,6 +1642,72 @@ async function activate(context, {
 
   function registerAgentCatalogTools() {
     return [
+      vscode.lm.registerTool("aroGetCatalogResources", {
+        async invoke(invocation = {}) {
+          const input = invocation?.input;
+          if (!input || typeof input !== "object" || Array.isArray(input)) {
+            throw new Error("Invalid catalog resource input.");
+          }
+          if (!["specialist", "skill"].includes(input.resourceType)) {
+            throw new Error("Invalid catalog resource type.");
+          }
+          if (input.query !== undefined
+            && (typeof input.query !== "string" || input.query.length > 300)) {
+            throw new Error("Invalid catalog resource query.");
+          }
+          if (input.topK !== undefined
+            && (!Number.isInteger(input.topK) || input.topK < 1 || input.topK > 10)) {
+            throw new Error("Invalid catalog resource topK.");
+          }
+          for (const field of ["tenantId", "workspaceId", "environmentId", "selectId"]) {
+            if (input[field] !== undefined
+              && (typeof input[field] !== "string"
+                || input[field].trim().length === 0
+                || input[field].length > 300)) {
+              throw new Error(`Invalid catalog resource ${field}.`);
+            }
+          }
+
+          const copilotHome = path.join(os.homedir(), ".copilot");
+          let resources = discoverGovernedCatalogResources(input.resourceType, copilotHome);
+          if (input.resourceType === "specialist" && resources.length === 0) {
+            resources = getAgents(vscode, context.globalState.get(DISABLED_AGENTS_KEY, [])).map((agent) => ({
+              id: agent.id,
+              name: agent.name,
+              description: agent.sourceDescription || "",
+              version: null,
+              capabilities: [],
+              tags: [],
+              tools: readAgentSourceTools(agent.source),
+              definitionUri: agent.filePath ?? null,
+              compatibility: { compatible: null },
+              activation: "discovery-only",
+            }));
+          }
+          const discoveryContext = {
+            tenantId: input.tenantId,
+            workspaceId: input.workspaceId,
+            environmentId: input.environmentId,
+          };
+          let discovered = boundedCatalogDiscovery(
+            resources,
+            typeof input.query === "string" ? input.query : "",
+            normalizeCatalogDiscoveryTopK(input.topK),
+            discoveryContext,
+          );
+          if (typeof input.selectId === "string") {
+            const selected = discovered.find((resource) => resource.id === input.selectId);
+            discovered = selected ? [loadSelectedCatalogResource(resources, selected)] : [];
+          }
+          return createLanguageModelToolResult({
+            resourceType: input.resourceType,
+            topK: normalizeCatalogDiscoveryTopK(input.topK),
+            lazyLoad: true,
+            activation: "discovery-only",
+            resources: discovered.filter(Boolean),
+          });
+        },
+      }),
       vscode.lm.registerTool("aroGetAgentCatalog", {
         async invoke(invocation = {}) {
           const input = invocation?.input;

@@ -1062,6 +1062,11 @@ const DEFAULT_MODEL_RECOMMENDATIONS = {
   Orchestrator: { easy: "Claude Haiku 5.5", standard: "Claude Sonnet 5.5", complex: "Gemini 4 Neon" },
 };
 
+const APPROVED_PHASE2_CODE_EASY_FALLBACK = Object.freeze({
+  vendor: "copilot",
+  id: "mai-code-2-flash",
+});
+
 function canonicalModelName(value) {
   return String(value ?? "")
     .toLowerCase()
@@ -2589,7 +2594,9 @@ function normalizeJudgeVerdictRecord(record, contextRecord) {
     : new Date().toISOString();
   const requestId = typeof record.requestId === "string" && record.requestId.trim()
     ? record.requestId.trim().slice(0, JUDGE_REQUEST_MAX_LENGTH)
-    : undefined;
+    : contextRecord?.requestId && contextRecord.requestId.trim()
+      ? contextRecord.requestId.trim().slice(0, JUDGE_REQUEST_MAX_LENGTH)
+      : undefined;
   const judgeIdentityValues = new Set([
     "PreflightJudge",
     "QualityJudge",
@@ -3534,6 +3541,63 @@ function loadSelectedCatalogResource(resources, selection) {
   };
 }
 
+function discoverGovernedCatalogResources(resourceType, copilotHome = path.join(os.homedir(), ".copilot")) {
+  if (!["specialist", "skill"].includes(resourceType)) return [];
+  const roots = [];
+  const installedPluginsDirectory = path.join(copilotHome, "installed-plugins");
+  try {
+    for (const marketplaceEntry of fs.readdirSync(installedPluginsDirectory, { withFileTypes: true })) {
+      if (!marketplaceEntry.isDirectory()) continue;
+      const marketplaceDirectory = path.join(installedPluginsDirectory, marketplaceEntry.name);
+      for (const pluginEntry of fs.readdirSync(marketplaceDirectory, { withFileTypes: true })) {
+        if (pluginEntry.isDirectory()) roots.push(path.join(marketplaceDirectory, pluginEntry.name));
+      }
+    }
+  } catch (error) {
+    if (error?.code !== "ENOENT") return [];
+  }
+
+  const resources = [];
+  const seen = new Set();
+  for (const root of roots) {
+    const catalogPath = path.join(root, "aro.catalog.json");
+    try {
+      const catalog = JSON.parse(fs.readFileSync(catalogPath, "utf8"));
+      if (!catalog || typeof catalog !== "object"
+        || catalog.schemaVersion !== "1.0.0"
+        || catalog.resourceType !== resourceType
+        || catalog.topK !== CATALOG_DISCOVERY_TOP_K
+        || catalog.lazyLoad !== true
+        || catalog.activation !== "discovery-only"
+        || !Array.isArray(catalog.resources)) continue;
+      for (const resource of catalog.resources) {
+        if (!resource || typeof resource !== "object"
+          || typeof resource.id !== "string"
+          || typeof resource.version !== "string"
+          || typeof resource.definitionUri !== "string") continue;
+        const key = `${resourceType}\u0000${resource.id}\u0000${resource.version}\u0000${resource.definitionUri}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        resources.push({
+          id: resource.id,
+          name: typeof resource.name === "string" ? resource.name : resource.id,
+          description: typeof resource.description === "string" ? resource.description : "",
+          version: resource.version,
+          capabilities: Array.isArray(resource.capabilities) ? [...resource.capabilities] : [],
+          tags: Array.isArray(resource.tags) ? [...resource.tags] : [],
+          tools: Array.isArray(resource.tools) ? [...resource.tools] : [],
+          definitionUri: resource.definitionUri,
+          compatibility: resource.compatibility ?? "github-copilot-plugin-1.0",
+          activation: "discovery-only",
+        });
+      }
+    } catch (error) {
+      if (error?.code !== "ENOENT") continue;
+    }
+  }
+  return resources;
+}
+
 function discoverCopilotPluginAgents(agentsById, disabledAgentIds, copilotHome) {
   const disabled = new Set(disabledAgentIds);
   const installedPluginsDirectory = path.join(copilotHome, "installed-plugins");
@@ -3756,6 +3820,7 @@ module.exports = {
   normalizeCatalogDiscoveryTopK,
   boundedCatalogDiscovery,
   loadSelectedCatalogResource,
+  discoverGovernedCatalogResources,
   getAgentId,
   migrateAgentIds,
   migrateAgentCatalog,
@@ -3805,6 +3870,7 @@ module.exports = {
   resolveModelCostProfile,
   MODEL_POLICY_DOMAINS,
   resolveModelPolicyDomain,
+  APPROVED_PHASE2_CODE_EASY_FALLBACK,
   cleanModelPolicyDomainState,
   normalizeRoutingRecord,
   normalizeRoutingHistory,

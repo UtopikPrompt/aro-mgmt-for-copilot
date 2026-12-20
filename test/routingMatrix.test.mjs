@@ -12,7 +12,15 @@ import {
   MODEL_POLICY_DOMAINS,
   DIFFICULTIES,
   resolveModelCandidatePool,
+  APPROVED_PHASE2_CODE_EASY_FALLBACK,
 } from "../src/agentManager.js";
+
+test("approved Phase 2 Code/easy fallback is the MAI Flash identity", () => {
+  assert.deepEqual(APPROVED_PHASE2_CODE_EASY_FALLBACK, {
+    vendor: "copilot",
+    id: "mai-code-2-flash",
+  });
+});
 
 // Test suite for static Routing Matrix fixtures
 test.describe("Routing Matrix Fixtures", () => {

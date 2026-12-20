@@ -28,6 +28,7 @@ const requiredCommands = [
 const requiredTools = [
   "aroGetModelPolicy",
   "aroGetAgentCatalog",
+  "aroGetCatalogResources",
   "aroUpdateAgentCatalog",
   "aroRecordRoutingOutcome",
   "aroRecordUserFeedback",
@@ -48,6 +49,9 @@ const tools = manifest.contributes?.languageModelTools ?? [];
 const agents = manifest.contributes?.chatAgents ?? [];
 const agentCatalogTool = tools.find((entry) => entry.name === "aroGetAgentCatalog");
 const modelPolicyTool = tools.find((entry) => entry.name === "aroGetModelPolicy");
+const routingOutcomeTool = tools.find((entry) => entry.name === "aroRecordRoutingOutcome");
+const judgeContextTool = tools.find((entry) => entry.name === "aroBeginJudgeContext");
+const judgeVerdictTool = tools.find((entry) => entry.name === "aroRecordJudgeVerdict");
 const aroAgent = fs.readFileSync("./agents/Aro.agent.md", "utf8");
 const preflightJudgeAgent = fs.readFileSync("./agents/PreflightJudge.agent.md", "utf8");
 const qualityJudgeAgent = fs.readFileSync("./agents/QualityJudge.agent.md", "utf8");
@@ -179,6 +183,37 @@ for (const tool of requiredTools) {
   }
 }
 
+const catalogResourcesTool = tools.find((entry) => entry.name === "aroGetCatalogResources");
+if (
+  catalogResourcesTool?.inputSchema?.additionalProperties !== false
+  || catalogResourcesTool.inputSchema.required?.length !== 1
+  || !catalogResourcesTool.inputSchema.required?.includes("resourceType")
+  || JSON.stringify(catalogResourcesTool.inputSchema.properties?.resourceType?.enum)
+    !== JSON.stringify(["specialist", "skill"])
+  || catalogResourcesTool.inputSchema.properties?.topK?.maximum !== 10
+) {
+  console.error("Phase 3 catalog discovery must use a bounded, metadata-only specialist/skill contract.");
+  process.exit(1);
+}
+
+if (
+  routingOutcomeTool?.inputSchema?.additionalProperties !== false
+  || !routingOutcomeTool.inputSchema.required?.includes("requestId")
+  || routingOutcomeTool.inputSchema.required?.length !== 3
+  || !routingOutcomeTool.inputSchema.properties?.requestId
+  || judgeContextTool?.inputSchema?.required?.length !== 1
+  || !judgeContextTool.inputSchema.required?.includes("requestId")
+  || judgeVerdictTool?.inputSchema?.additionalProperties !== false
+  || judgeVerdictTool.inputSchema.required?.length !== 3
+  || !["requestId", "reviewPhase", "verdict"].every((field) =>
+    judgeVerdictTool.inputSchema.required?.includes(field))
+  || !aroAgent.includes("mai-code-2-flash")
+  || !aroAgent.includes("A routing or Judge outcome recorded")
+) {
+  console.error("Phase 2 routing/Judge contracts must require requestId and review gates with the approved Code/easy fallback.");
+  process.exit(1);
+}
+
 if (dependencies.some((id) =>
   /aro-(?:agents|skills)-for-copilot$/i.test(id))) {
   console.error("Native Agent Plugins must not be declared as extension dependencies.");
@@ -201,6 +236,7 @@ for (const activationEvent of [
   "onCommand:aro-mgmt.researchModelCapabilities",
   "onCommand:aro-mgmt.openModelCapabilityResearcherSettings",
   "onLanguageModelTool:aroRecordUserFeedback",
+  "onLanguageModelTool:aroGetCatalogResources",
   "onLanguageModelTool:aroGetModelCapabilityResearchContext",
   "onLanguageModelTool:aroApplyModelCapabilityResearch",
 ]) {
