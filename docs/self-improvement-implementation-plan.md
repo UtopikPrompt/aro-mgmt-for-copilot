@@ -1,9 +1,9 @@
 # Aro Evolution Implementation Plan
 
 **Source:** [Aro Evolution Roadmap](self-improvement-roadmap.md)
-**Status:** Phase 1 authority and integration contracts are complete; human exit approval is not confirmed. Phase 2 runtime dispatch and Judge foundations are complete in `aro-mgmt-for-copilot` and approved by the final Quality Judge. Phase 5 candidate-only implementation is explicitly authorized and complete in `aro-evolution-for-copilot` and `aro-mgmt-for-copilot`. Phase 6 is complete for candidate-only release foundations: Evolution owns immutable release, snapshot-lineage, cohort, telemetry/drift/revalidation, kill-switch state, and fixtures; Management owns activation-request and rollback authority, strict validation, injectable cryptographic verification, trust rotation/revocation, evidence and scope checks, replay/idempotency, and no-live-mutation enforcement. Verification passed with Evolution 22/22, Management 11/11, lint, diff, security, and Quality checks. Operational activation remains pending and disabled at 0%; Phase 7 preparation is next.
+**Status:** Phase 1 authority and integration contracts are complete, with the explicit human exit approval recorded for `@SteeveGL` below. The approval is implementation/contract-exit approval only; no cryptographic identity proof is claimed and no activation approval is implied. Phase 2 runtime dispatch and Judge foundations are complete in `aro-mgmt-for-copilot` and approved by the final Quality Judge. Phase 5 candidate-only implementation is explicitly authorized and complete in `aro-evolution-for-copilot` and `aro-mgmt-for-copilot`. Phase 6 is complete for candidate-only release foundations: Evolution owns immutable release, snapshot-lineage, cohort, telemetry/drift/revalidation, kill-switch state, and fixtures; Management owns activation-request and rollback authority, strict validation, injectable cryptographic verification, trust rotation/revocation, evidence and scope checks, replay/idempotency, and no-live-mutation enforcement. Verification passed with Evolution 22/22, Management 11/11, lint, diff, security, and Quality checks. Operational activation remains pending and disabled at 0%; Phase 7 preparation is next.
 **Implementation authorization:** Phase 1 contracts are authorized in `aro-mgmt-for-copilot` and `aro-evolution-for-copilot`. Phase 2 runtime dispatch and Judge foundations are authorized in `aro-mgmt-for-copilot` only. Explicit user approval authorizes candidate-only Phase 5 and Phase 6 implementation in both repositories. It does not authorize fine-tuning execution, promotion, live routing, activation, rollback execution, publication, commit, push, MCP activation, memory promotion, external change, retro-compatibility, legacy shims, or abandoned code. Activation and rollback execution remain separately unauthorized.
-**Repository state:** At this update, `aro-mgmt-for-copilot` is on local branch `feature/phase-1-authority-contracts` at HEAD `6d2bc45`; the documented Phase 6 candidate-only work is complete. Operational activation remains pending and Evolution remains disabled at 0%. No activation, publication, commit, or push for this operational release occurred or was authorized.
+**Repository state:** At this update, `aro-mgmt-for-copilot` is on local branch `feature/phase-1-authority-contracts` at HEAD `152a331e1e5776ab28e6efda71cc6e18667ee87c`; `aro-evolution-for-copilot` is on the same feature branch at HEAD `a3ef85ce9790d084b3be8f1c7000fe252f92d85f`. The documented later-phase candidate-only work remains complete. The Phase 1 completion edits below are in the local worktrees and have not been committed. Operational activation remains pending and Evolution remains disabled at 0%. No activation, publication, commit, or push for this operational release occurred or was authorized.
 
 ## Current state snapshot
 
@@ -20,8 +20,10 @@
 - No activation, publication, live promotion, MCP activation, memory promotion,
   fine-tuning execution, commit, or push for the operational release occurred
   or was authorized.
-- Phase 1 human exit approval is not confirmed; Judge approval alone does not
-  satisfy the required human contract exit gate.
+- Phase 1 human exit approval is recorded explicitly for `@SteeveGL`; it
+  authorizes the contract implementation exit only. No identity proof or
+  activation approval is claimed; Judge approval alone does not satisfy the
+  separate human contract exit gate.
 - Phase 2 runtime dispatch and Judge foundations implementation is complete in
   `aro-mgmt-for-copilot` and was approved by the final Quality Judge.
 - A Phase 2 verification report records 3 focused tests and lint passed, but an immutable execution transcript was not preserved in this plan evidence set.
@@ -77,10 +79,62 @@ parallel only after the dependencies and contracts named below are stable.
 - Completed evidence in `aro-mgmt-for-copilot`: authority, core, integration, and failure/compatibility contract documents; shared ownership and tenant-boundary invariants; and 6 declared contract-invariant tests in `test/aro-evolution-contract.test.mjs`.
 - Completed evidence in `aro-evolution-for-copilot`: authority, core, integration, and failure/compatibility contract documents; and 6 declared contract-invariant tests in `test/aro-evolution-contract.test.mjs`.
 - Quality Judge verdict: `APPROVED`.
-- Verified feature branch and HEAD: `feature/phase-1-authority-contracts`, with `326e02f3d3648c9aff1b254ce528a4c13ea3be86` in Management and `0883326aac39164cf4dd4cbf341181c59bae19a8` in Evolution.
-- The Phase 1 commits are verified in the local branch reflogs. No push is claimed because push/reflog/config evidence was not found.
-- Human exit approval is not confirmed.
+- Verified feature branches: `feature/phase-1-authority-contracts`; Management
+  HEAD is `152a331e1e5776ab28e6efda71cc6e18667ee87c` and Evolution HEAD is
+  `a3ef85ce9790d084b3be8f1c7000fe252f92d85f`.
+- Phase 1 completion edits are uncommitted local worktree changes; no push or
+  commit is claimed.
+- Human exit approval is explicitly recorded for `@SteeveGL` with
+  `identityProofStatus: "not-provided"` and `activationApproval: false`.
 - Runtime implementation and activation are not started. This phase establishes contracts only.
+
+**Explicit Phase 1 approval record**
+
+```json
+{
+  "contractVersion": "1.0.0",
+  "tenantId": "tenant.example",
+  "workspaceId": "workspace.phase-1",
+  "requestId": "phase1-human-exit-20261220",
+  "approvalId": "approval-phase1-20261220",
+  "actorId": "@SteeveGL",
+  "actorRole": "human-approver",
+  "scope": "aro-mgmt-for-copilot and aro-evolution-for-copilot Phase 1 boundary contracts",
+  "state": "approved",
+  "identityProofRef": null,
+  "identityProofStatus": "not-provided",
+  "implementationApproval": true,
+  "activationApproval": false,
+  "timestamp": "2026-12-20T13:19:06Z"
+}
+```
+
+This record records the handle supplied by explicit conversation attribution.
+It is not fabricated identity proof: no cryptographic or independently
+verified identity reference exists in this session. It authorizes Phase 1
+contract completion only; commit, push, publication, live routing, activation,
+and rollback remain unauthorized.
+
+**Evidence artifacts**
+
+- Management: `docs/phase-1-evidence.md`
+- Evolution: `docs/phase-1-evidence.md`
+- Temporary evidence is restricted to
+  `.task-temp/phase1-completion-20261220/` and is removed after validation.
+- Evidence records exact test/lint outcomes, branch/HEAD, worktree scope,
+  approval attribution, and explicit exclusion of activation.
+
+**Phase 1 completion verification**
+
+- Management focused contract tests: PASS, 8/8.
+- Management lint: PASS.
+- Evolution focused contract tests: PASS, 16/16.
+- Evolution full tests: PASS, 22/22.
+- Management full tests: TIMEOUT at the 300-second bound with exit 124; no final
+  suite summary was produced and no Phase 1 contract failure was observed.
+- Authority, integration, and failure contract documents match byte-for-byte
+  across Management and Evolution.
+- Permanent evidence artifacts are `docs/phase-1-evidence.md` in both repositories.
 
 **Roadmap trace:** Implementation handoff, Repository ownership, Ownership
 matrix, Integration contract, WS-1, and Core data model.
