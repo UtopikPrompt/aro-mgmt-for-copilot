@@ -89,3 +89,15 @@ human approval. MCP and memory failures never dispatch, approve, activate,
 restore, or mutate live routing. Evolution owns the isolated foundations;
 Management retains routing and activation authority.
 
+## Phase 5 candidate boundary
+
+Management rejects knowledge-exchange evidence that lacks exact scope,
+correlated actor/request identity, immutable allowlist/provenance/content
+references, redaction, raw-source exclusion, and `liveMutation: false` /
+`activation: false`. Management rejects fine-tuning candidates that lack exact
+isolation, tenant allowlisting, SHA-256 dataset lineage, consent, baseline and
+held-out pass evidence, and explicit non-promoting controls. Knowledge
+withdrawal and cache invalidation cannot widen scope. Fine-tuning execution,
+promotion, publication, signing, deployment, live routing, and activation remain
+separate and unauthorized.
+

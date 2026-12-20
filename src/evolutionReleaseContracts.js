@@ -1004,6 +1004,152 @@ function validateMcpCallAudit(record) {
   return valid();
 }
 
+function validateSanitizedKnowledgeExchangeRecord(record) {
+  const allowedKeys = [
+    "contractVersion", "tenantId", "workspaceId", "actorId", "actorRole", "requestId",
+    "knowledgeId", "recordId", "state", "sourceRef", "provenanceRef",
+    "tenantAllowlistRef", "contentRef", "classification", "withdrawalRef",
+    "rawSourceExcluded", "redacted", "liveMutation", "activation",
+    "withdrawn", "cacheInvalidated",
+  ];
+  if (!isRecord(record) || !hasOnlyKeys(record, allowedKeys)
+      || !validateScope(record) || record.contractVersion !== CONTRACT_VERSION
+      || record.actorRole !== "evolution-knowledge"
+      || !nonBlank(record.knowledgeId)
+      || !nonBlank(record.recordId)
+      || !["candidate", "contributed", "withdrawn", "rejected", "expired"].includes(record.state)
+      || !auditRef(record.sourceRef)
+      || !auditRef(record.provenanceRef)
+      || !auditRef(record.tenantAllowlistRef)
+      || !auditRef(record.contentRef)
+      || !["sanitized", "public", "internal"].includes(record.classification)
+      || record.rawSourceExcluded !== true
+      || record.redacted !== true
+      || record.liveMutation !== false
+      || record.activation !== false
+      || typeof record.withdrawn !== "boolean"
+      || typeof record.cacheInvalidated !== "boolean"
+      || (record.withdrawalRef != null && !auditRef(record.withdrawalRef))) {
+    return invalid("Sanitized knowledge record lacks exact scope, provenance, redaction, or allowlist evidence.");
+  }
+  if (record.withdrawn && !auditRef(record.withdrawalRef)) {
+    return invalid("Withdrawn knowledge requires an immutable withdrawal reference.");
+  }
+  if (record.state === "withdrawn") {
+    if (record.withdrawn !== true
+        || record.cacheInvalidated !== true
+        || !auditRef(record.withdrawalRef)) {
+      return invalid("Withdrawn knowledge requires cacheInvalidated=true and consistent withdrawal state.");
+    }
+  }
+  if (record.withdrawn === true
+      && (record.state !== "withdrawn"
+        || record.cacheInvalidated !== true
+        || !auditRef(record.withdrawalRef))) {
+    return invalid("Withdrawn knowledge state and cache lifecycle evidence disagree.");
+  }
+  if (record.withdrawalRef !== null && record.withdrawn !== true) {
+    return invalid("Non-withdrawn knowledge cannot carry withdrawal evidence.");
+  }
+  if (hasSecretBearingField(record) || hasSecretBearingText(record)) {
+    return invalid("Sanitized knowledge record contains secret-bearing fields or text.");
+  }
+  return valid();
+}
+
+function validateFineTuningCandidateRecord(record) {
+  const allowedKeys = [
+    "contractVersion", "tenantId", "workspaceId", "actorId", "actorRole", "requestId",
+    "candidateId", "state", "datasetManifestRef", "datasetChecksum",
+    "manifestChecksumRef", "consentRef", "baselineRef", "heldOutRef", "artifactRef",
+    "tenantAllowlist", "baselinePassed", "heldOutPassed", "isolated", "killSwitch",
+    "promotionAllowed", "executionRequested", "liveRoutingMutationAllowed",
+    "liveMutation", "activation", "selfPromotion",
+  ];
+  if (!isRecord(record) || !hasOnlyKeys(record, allowedKeys)
+      || !validateScope(record) || record.contractVersion !== CONTRACT_VERSION
+      || record.actorRole !== "evolution-fine-tuning"
+      || !nonBlank(record.candidateId)
+      || !sha256(record.datasetChecksum)
+      || !auditRef(record.datasetManifestRef)
+      || !auditRef(record.consentRef)
+      || !auditRef(record.baselineRef)
+      || !auditRef(record.heldOutRef)
+      || record.baselinePassed !== true
+      || record.heldOutPassed !== true
+      || record.isolated !== true
+      || !["inactive", "candidate", "evaluated"].includes(record.state)
+      || !["armed", "activated"].includes(record.killSwitch)
+      || record.promotionAllowed !== false
+      || record.executionRequested !== false
+      || record.liveRoutingMutationAllowed !== false
+      || record.liveMutation !== false
+      || record.activation !== false
+      || record.selfPromotion !== false
+      || (record.artifactRef != null && !auditRef(record.artifactRef))
+      || (record.manifestChecksumRef != null && !auditRef(record.manifestChecksumRef))) {
+    return invalid("Fine-tuning candidate lacks isolated lineage, passing evaluation, or candidate-only controls.");
+  }
+  if (!Array.isArray(record.tenantAllowlist)
+      || record.tenantAllowlist.length === 0
+      || !record.tenantAllowlist.includes(record.tenantId)) {
+    return invalid("Fine-tuning candidate tenant is not allowlisted.");
+  }
+  if (hasSecretBearingField(record) || hasSecretBearingText(record)) {
+    return invalid("Fine-tuning candidate contains secret-bearing fields or text.");
+  }
+  return valid();
+}
+
+function validatePhase5Evidence(input = {}) {
+  const allowedKeys = [
+    "contractVersion", "tenantId", "workspaceId", "actorId", "actorRole", "requestId",
+    "liveMutation", "activation", "knowledgeRecords", "fineTuningCandidates",
+  ];
+  if (!isRecord(input) || !hasOnlyKeys(input, allowedKeys) || !validateScope(input)
+      || input.contractVersion !== CONTRACT_VERSION
+      || input.liveMutation !== false
+      || input.activation !== false) {
+    return invalid("Phase 5 evidence requires a candidate-only correlated scope.");
+  }
+  if (!Array.isArray(input.knowledgeRecords)
+      || !Array.isArray(input.fineTuningCandidates)) {
+    return invalid("Phase 5 evidence requires knowledge and fine-tuning candidate arrays.");
+  }
+  if (input.knowledgeRecords.length === 0 && input.fineTuningCandidates.length === 0) {
+    return invalid("Phase 5 evidence requires at least one knowledge record or fine-tuning candidate.");
+  }
+  if (hasSecretBearingField(input) || hasSecretBearingText(input)) {
+    return invalid("Phase 5 evidence contains secret-bearing fields or text.");
+  }
+  const knowledgeIds = new Set();
+  for (const record of input.knowledgeRecords) {
+    if (!sameScope(record, input)) return invalid("Knowledge record scope mismatch.");
+    if (record.requestId !== input.requestId) return invalid("Knowledge record requestId mismatch.");
+    const result = validateSanitizedKnowledgeExchangeRecord(record);
+    if (!result.valid) return result;
+    if (record.knowledgeId !== record.recordId) {
+      return invalid("Knowledge knowledgeId must equal recordId.");
+    }
+    if (knowledgeIds.has(record.knowledgeId)) {
+      return invalid("Duplicate knowledge ID in Phase 5 evidence.");
+    }
+    knowledgeIds.add(record.knowledgeId);
+  }
+  const candidateIds = new Set();
+  for (const record of input.fineTuningCandidates) {
+    if (!sameScope(record, input)) return invalid("Fine-tuning candidate scope mismatch.");
+    if (record.requestId !== input.requestId) return invalid("Fine-tuning candidate requestId mismatch.");
+    const result = validateFineTuningCandidateRecord(record);
+    if (!result.valid) return result;
+    if (candidateIds.has(record.candidateId)) {
+      return invalid("Duplicate candidate ID in Phase 5 evidence.");
+    }
+    candidateIds.add(record.candidateId);
+  }
+  return valid();
+}
+
 function validatePhase4Evidence(input = {}, options = {}) {
   if (!isRecord(input) || !validateScope(input)
       || input.contractVersion !== CONTRACT_VERSION
@@ -1134,6 +1280,9 @@ module.exports = {
   transitionActivationRequest,
   createActivationDecision,
   activationFingerprint,
+  validateSanitizedKnowledgeExchangeRecord,
+  validateFineTuningCandidateRecord,
+  validatePhase5Evidence,
   validateMcpCredentialReference,
   validateWorkspaceMemoryLifecycleRecord,
   validateMcpCallAudit,

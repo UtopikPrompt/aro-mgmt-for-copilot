@@ -773,3 +773,146 @@ test("Phase 4 MCP and workspace-memory evidence remains scoped and non-activatin
     mcpCallAudits: [audit],
   }).valid, false);
 });
+
+test("Phase 5 knowledge and fine-tuning evidence is isolated and non-promoting", () => {
+  const scope = {
+    contractVersion: "1.0.0",
+    tenantId: "tenant.phase5",
+    workspaceId: "workspace.phase5",
+    actorId: "evolution-phase5",
+    actorRole: "evolution-knowledge",
+    requestId: "phase5-evidence-001",
+  };
+  const knowledge = {
+    ...scope,
+    knowledgeId: "knowledge-001",
+    recordId: "knowledge-001",
+    state: "contributed",
+    sourceRef: "audit://knowledge/source-001",
+    provenanceRef: "audit://knowledge/provenance-001",
+    tenantAllowlistRef: "audit://knowledge/allowlist-001",
+    contentRef: "audit://knowledge/content-001",
+    classification: "sanitized",
+    withdrawalRef: null,
+    withdrawn: false,
+    cacheInvalidated: false,
+    rawSourceExcluded: true,
+    redacted: true,
+    liveMutation: false,
+    activation: false,
+  };
+  const candidate = {
+    ...scope,
+    actorId: "evolution-training-001",
+    actorRole: "evolution-fine-tuning",
+    candidateId: "candidate-001",
+    state: "inactive",
+    datasetManifestRef: "audit://dataset/manifest-001",
+    datasetChecksum: "a".repeat(64),
+    manifestChecksumRef: "audit://dataset/checksum-001",
+    consentRef: "audit://dataset/consent-001",
+    baselineRef: "audit://evaluation/baseline-001",
+    heldOutRef: "audit://evaluation/held-out-001",
+    artifactRef: "audit://artifact/candidate-001",
+    tenantAllowlist: ["tenant.phase5"],
+    baselinePassed: true,
+    heldOutPassed: true,
+    isolated: true,
+    killSwitch: "armed",
+    promotionAllowed: false,
+    executionRequested: false,
+    liveRoutingMutationAllowed: false,
+    liveMutation: false,
+    activation: false,
+    selfPromotion: false,
+  };
+
+  assert.equal(contracts.validatePhase5Evidence({
+    ...scope,
+    liveMutation: false,
+    activation: false,
+    knowledgeRecords: [knowledge],
+    fineTuningCandidates: [candidate],
+  }).valid, true);
+  assert.match(contracts.validateSanitizedKnowledgeExchangeRecord({
+    ...knowledge,
+    rawSourceExcluded: false,
+  }).reason, /exact scope|provenance|redaction|allowlist/);
+  assert.match(contracts.validateFineTuningCandidateRecord({
+    ...candidate,
+    heldOutPassed: false,
+  }).reason, /isolated lineage|passing evaluation|candidate-only/);
+  assert.match(contracts.validateFineTuningCandidateRecord({
+    ...candidate,
+    liveRoutingMutationAllowed: true,
+  }).reason, /candidate-only|candidate|lineage/);
+  assert.match(contracts.validateFineTuningCandidateRecord({
+    ...candidate,
+    tenantAllowlist: [],
+  }).reason, /tenant|allowlist/);
+  assert.equal(contracts.validatePhase5Evidence({
+    ...scope,
+    liveMutation: false,
+    activation: false,
+    knowledgeRecords: [{ ...knowledge, tenantId: "tenant.other" }],
+    fineTuningCandidates: [candidate],
+  }).valid, false);
+  assert.match(contracts.validateSanitizedKnowledgeExchangeRecord({
+    ...knowledge,
+    secretValue: "do-not-store",
+  }).reason, /secret-bearing|secret|field|exact|scope|redaction|allowlist/);
+  assert.match(contracts.validateSanitizedKnowledgeExchangeRecord({
+    ...knowledge,
+    state: "withdrawn",
+    withdrawn: true,
+    cacheInvalidated: false,
+    withdrawalRef: "audit://knowledge/withdrawal-001",
+  }).reason, /cacheInvalidated|withdrawal|withdrawn|consistent/);
+  assert.match(contracts.validateSanitizedKnowledgeExchangeRecord({
+    ...knowledge,
+    state: "contributed",
+    withdrawn: true,
+    cacheInvalidated: true,
+    withdrawalRef: "audit://knowledge/withdrawal-001",
+  }).reason, /withdrawn|state|cache|disagree/);
+  assert.match(contracts.validateSanitizedKnowledgeExchangeRecord({
+    ...knowledge,
+    training: false,
+  }).reason, /unsupported|exact|field|schema/);
+  assert.match(contracts.validateFineTuningCandidateRecord({
+    ...candidate,
+    publish: false,
+  }).reason, /unsupported|exact|field|schema|lacks|candidate|isolated|lineage/);
+  assert.match(contracts.validateFineTuningCandidateRecord({
+    ...candidate,
+    baselineRef: "",
+  }).reason, /isolated lineage|passing evaluation|candidate-only/);
+  assert.equal(contracts.validatePhase5Evidence({
+    ...scope,
+    liveMutation: false,
+    activation: false,
+    knowledgeRecords: [],
+    fineTuningCandidates: [],
+  }).valid, false);
+  assert.match(contracts.validatePhase5Evidence({
+    ...scope,
+    liveMutation: false,
+    activation: false,
+    knowledgeRecords: [{ ...knowledge, knowledgeId: "knowledge-other", recordId: "knowledge-001" }],
+    fineTuningCandidates: [candidate],
+  }).reason, /knowledgeId|recordId|equal/);
+  assert.match(contracts.validatePhase5Evidence({
+    ...scope,
+    liveMutation: false,
+    activation: false,
+    knowledgeRecords: [knowledge, { ...knowledge }],
+    fineTuningCandidates: [candidate],
+  }).reason, /Duplicate knowledge ID/);
+  assert.match(contracts.validatePhase5Evidence({
+    ...scope,
+    liveMutation: false,
+    activation: false,
+    knowledgeRecords: [knowledge],
+    fineTuningCandidates: [candidate, { ...candidate }],
+  }).reason, /Duplicate candidate ID/);
+});

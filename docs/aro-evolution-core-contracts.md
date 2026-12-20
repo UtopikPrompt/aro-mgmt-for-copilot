@@ -234,6 +234,18 @@ audit consent/provenance, secret-free audit, and `liveMutation: false` /
 `activation: false`. Missing or mismatched evidence fails closed and cannot
 activate MCP, promote memory, dispatch workers, or mutate routing.
 
+## Phase 5 knowledge and fine-tuning evidence
+
+Management validates sanitized knowledge records and isolated fine-tuning
+candidates as candidate-only evidence. Knowledge records require audit
+source/provenance/content/allowlist references, redaction, raw-source exclusion,
+withdrawal/cache state, exact scope, and correlated actor/request identity.
+Fine-tuning candidates require tenant/workspace isolation, allowlisting,
+SHA-256 dataset lineage, consent, baseline and held-out pass evidence, and
+explicit false promotion, execution, live-mutation, and activation controls.
+Invalid evidence fails closed without fine-tuning, publication, or routing
+mutation.
+
 ## Memory, knowledge, fine-tuning, and MCP examples
 
 ```json
