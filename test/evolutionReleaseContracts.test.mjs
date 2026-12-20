@@ -24,6 +24,7 @@ const scope = {
   contractVersion: "1.0.0",
   tenantId: "tenant.alpha",
   workspaceId: "workspace.alpha",
+  environmentId: "environment.alpha",
   actorId: "evolution-producer-001",
   actorRole: "evolution-producer",
   requestId: "phase6-request-001",
@@ -124,7 +125,11 @@ function candidateRecords() {
     activationRequestId: "activation-001",
     state: "pending",
     releaseId: release.releaseId,
-    target: { tenantId: scope.tenantId, workspaceId: scope.workspaceId },
+    target: {
+      tenantId: scope.tenantId,
+      workspaceId: scope.workspaceId,
+      environmentId: scope.environmentId,
+    },
     diffRef: release.diffRef,
     evidence: {
       baselineMetrics: { passRate: 0.98 },
@@ -145,6 +150,7 @@ function candidateRecords() {
       identityProofRef: "audit://identity/human-approver-001",
       tenantId: scope.tenantId,
       workspaceId: scope.workspaceId,
+      environmentId: scope.environmentId,
       target: scope.workspaceId,
     },
     signature: { ...signature },
@@ -358,6 +364,104 @@ test("complete activation evidence is content-checked and exactly scope-bound", 
     records.request, records.release, records.snapshot, records.killSwitch,
     options(records.registry),
   ).valid, true);
+  const applicationEvidence = {
+    tenantId: records.request.tenantId,
+    workspaceId: records.request.workspaceId,
+    environmentId: records.request.environmentId,
+    requestId: records.request.requestId,
+    actorId: "management-validator-001",
+    actorRole: "management-validator",
+    state: "applied",
+    proposalDigest: records.release.payloadDigest,
+    scopeDigest: contracts.immutableDigest({
+      tenantId: records.request.tenantId,
+      workspaceId: records.request.workspaceId,
+      environmentId: records.request.environmentId,
+    }),
+    decisionRef: "audit://decision/application",
+    evidenceRef: "audit://evidence/application",
+  };
+  assert.equal(contracts.validateActivationRequest(
+    records.request,
+    records.release,
+    records.snapshot,
+    records.killSwitch,
+    { ...options(records.registry), applicationEvidence },
+  ).valid, true);
+  assert.match(contracts.validateActivationRequest(
+    records.request,
+    records.release,
+    records.snapshot,
+    records.killSwitch,
+    {
+      ...options(records.registry),
+      applicationEvidence: { ...applicationEvidence, actorRole: "evolution-producer" },
+    },
+  ).reason, /evidence lacks exact scope/);
+  assert.match(contracts.validateActivationRequest(
+    records.request,
+    records.release,
+    records.snapshot,
+    records.killSwitch,
+    {
+      ...options(records.registry),
+      applicationEvidence: {
+        ...applicationEvidence,
+        proposalDigest: "a".repeat(64),
+      },
+    },
+  ).reason, /Application evidence is not bound/);
+  const missingApplicationDigest = { ...applicationEvidence };
+  delete missingApplicationDigest.proposalDigest;
+  assert.match(contracts.validateActivationRequest(
+    records.request,
+    records.release,
+    records.snapshot,
+    records.killSwitch,
+    {
+      ...options(records.registry),
+      applicationEvidence: missingApplicationDigest,
+    },
+  ).reason, /evidence lacks exact scope/);
+
+  const restoreEvidence = {
+    tenantId: records.rollback.tenantId,
+    workspaceId: records.rollback.workspaceId,
+    environmentId: records.rollback.environmentId,
+    requestId: records.rollback.requestId,
+    actorId: "management-rollback-001",
+    actorRole: "management-rollback",
+    state: "rolledBack",
+    proposalDigest: records.release.payloadDigest,
+    scopeDigest: applicationEvidence.scopeDigest,
+    decisionRef: "audit://decision/restore",
+    evidenceRef: "audit://evidence/restore",
+  };
+  assert.equal(contracts.validateRollback(
+    records.rollback,
+    records.killSwitch,
+    { ...options(records.registry), release: records.release, restoreEvidence },
+  ).valid, true);
+  assert.match(contracts.validateRollback(
+    records.rollback,
+    records.killSwitch,
+    {
+      ...options(records.registry),
+      release: records.release,
+      restoreEvidence: { ...restoreEvidence, proposalDigest: "b".repeat(64) },
+    },
+  ).reason, /Restore evidence is not bound/);
+  const missingRestoreDigest = { ...restoreEvidence };
+  delete missingRestoreDigest.proposalDigest;
+  assert.match(contracts.validateRollback(
+    records.rollback,
+    records.killSwitch,
+    {
+      ...options(records.registry),
+      release: records.release,
+      restoreEvidence: missingRestoreDigest,
+    },
+  ).reason, /evidence lacks exact scope/);
 
   const empty = structuredClone(records);
   empty.request.evidence.baselineMetrics = {};
@@ -692,6 +796,7 @@ test("Phase 4 MCP and workspace-memory evidence remains scoped and non-activatin
     contractVersion: "1.0.0",
     tenantId: "tenant.phase4",
     workspaceId: "workspace.phase4",
+    environmentId: "environment.phase4",
     actorId: "evolution-phase4",
     actorRole: "evolution-mcp",
     requestId: "phase4-evidence-001",
@@ -806,6 +911,7 @@ test("Phase 5 knowledge and fine-tuning evidence is isolated and non-promoting",
     contractVersion: "1.0.0",
     tenantId: "tenant.phase5",
     workspaceId: "workspace.phase5",
+    environmentId: "environment.phase5",
     actorId: "evolution-phase5",
     actorRole: "evolution-knowledge",
     requestId: "phase5-evidence-001",

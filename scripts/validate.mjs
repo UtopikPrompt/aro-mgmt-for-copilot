@@ -81,7 +81,16 @@ if (
   JSON.stringify(catalogDomainEnum) !== JSON.stringify(MODEL_POLICY_DOMAINS)
   || JSON.stringify(policyDomainEnum) !== JSON.stringify(MODEL_POLICY_DOMAINS)
   || JSON.stringify(researchDomainEnum) !== JSON.stringify(MODEL_POLICY_DOMAINS)
-  || JSON.stringify(modelPolicyTool?.inputSchema?.required) !== JSON.stringify(["domain", "difficulty"])
+  || JSON.stringify(modelPolicyTool?.inputSchema?.required) !== JSON.stringify([
+    "domain",
+    "tenantId",
+    "workspaceId",
+    "environmentId",
+    "requestId",
+    "actorId",
+    "actorRole",
+    "difficulty",
+  ])
   || !modelPolicyTool?.modelDescription?.includes(
     "use the provider name shown in Capabilities as the middle segment of the modelArgument",
   )
@@ -191,6 +200,7 @@ if (
   || JSON.stringify(catalogResourcesTool.inputSchema.properties?.resourceType?.enum)
     !== JSON.stringify(["specialist", "skill"])
   || catalogResourcesTool.inputSchema.properties?.topK?.maximum !== 10
+  || catalogResourcesTool.inputSchema.properties?.topK?.default !== 5
 ) {
   console.error("Phase 3 catalog discovery must use a bounded, metadata-only specialist/skill contract.");
   process.exit(1);

@@ -42,7 +42,8 @@ test("Phase 1 authority contract preserves Management and Evolution domains", as
   assert.match(markdown, /Runtime identity \| Aro Management/);
   assert.match(markdown, /Knowledge exchange \| Aro Evolution/);
   assert.match(markdown, /Credentials, fine-tuning artifacts, and memory content are excluded/);
-  assert.match(markdown, /Management may not create or approve a proposal/);
+  assert.match(markdown, /Management may not create a proposal or own its approval-state transition/);
+  assert.match(markdown, /Evolution.*record.*approval decision[\s\S]*never.*grant/i);
 });
 
 test("Phase 1 plan records explicit human attribution without identity-proof fabrication", async () => {
@@ -139,11 +140,10 @@ test("proposal and approval transitions enforce authority boundaries", async () 
   assert.match(markdown, /draft --> validated/);
   assert.match(markdown, /pending --> approved/);
   assert.match(markdown, /approved --> expired/);
-  assert.match(markdown, /proposal creation belongs exclusively to Evolution/);
-  assert.match(markdown, /Management may not create or approve a proposal/);
-  assert.match(markdown, /Management may not apply[\s\S]*it/);
-  assert.match(markdown, /Evolution may prepare a proposal but may never grant or record approval/);
-  assert.match(markdown, /only approval record Management may retain is evidence of an externally[\s\S]*authorized human decision/);
+  assert.match(markdown, /Proposal creation and approval-state transitions belong exclusively to\s+Evolution/);
+  assert.match(markdown, /Management may not create a proposal or own its approval-state transitions/);
+  assert.match(markdown, /Evolution records the exact external human decision but never grants that/);
+  assert.match(markdown, /Management owns digest-bound validated live application and restore[\s\S]*evidence/);
 });
 
 test("Evolution remains unavailable and cannot dispatch or activate", async () => {
@@ -197,5 +197,6 @@ test("Phase 2 foundations preserve Evolution-disabled routing and consequential 
   assert.ok(catalogResources);
   assert.equal(catalogResources.inputSchema.additionalProperties, false);
   assert.equal(catalogResources.inputSchema.properties.topK.maximum, 10);
+  assert.equal(catalogResources.inputSchema.properties.topK.default, 5);
   assert.deepEqual(catalogResources.inputSchema.properties.resourceType.enum, ["specialist", "skill"]);
 });

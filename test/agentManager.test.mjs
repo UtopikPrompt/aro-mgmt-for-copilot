@@ -39,6 +39,20 @@ function parseLanguageModelToolResult(result) {
 async function invokeTool(harness, name, invocation = {}) {
   const tool = harness.tools.get(name);
   assert.ok(tool, `${name} tool is registered`);
+  if (name === "aroGetModelPolicy" && invocation.input) {
+    invocation = {
+      ...invocation,
+      input: {
+        tenantId: "tenant.test",
+        workspaceId: "workspace.test",
+        environmentId: "environment.test",
+        requestId: "request.test",
+        actorId: "actor.test",
+        actorRole: "management-router",
+        ...invocation.input,
+      },
+    };
+  }
   return parseLanguageModelToolResult(await tool.invoke(invocation));
 }
 
@@ -5438,7 +5452,16 @@ test("model policy tool enforces effective Global and Workspace opt-outs for exp
   try {
     const tool = harness.tools.get("aroGetModelPolicy");
     const explicit = parseLanguageModelToolResult(await tool.invoke({
-      input: { domain: "Code", difficulty: "easy" },
+      input: {
+        tenantId: "tenant.test",
+        workspaceId: "workspace.test",
+        environmentId: "environment.test",
+        requestId: "request.test",
+        actorId: "actor.test",
+        actorRole: "management-router",
+        domain: "Code",
+        difficulty: "easy",
+      },
     }));
     assert.equal(explicit.configured, false);
     assert.equal(explicit.eligible, false);
@@ -5447,15 +5470,46 @@ test("model policy tool enforces effective Global and Workspace opt-outs for exp
     assert.equal(explicit.modelId, undefined);
 
     const automatic = parseLanguageModelToolResult(await tool.invoke({
-      input: { domain: "Code", difficulty: "standard" },
+      input: {
+        tenantId: "tenant.test",
+        workspaceId: "workspace.test",
+        environmentId: "environment.test",
+        requestId: "request.test",
+        actorId: "actor.test",
+        actorRole: "management-router",
+        domain: "Code",
+        difficulty: "standard",
+      },
     }));
     assert.equal(automatic.source, "domain");
     assert.equal(automatic.learningMode, "capability");
     assert.equal(automatic.modelId, workspaceModel.id);
     assert.equal(automatic.eligible, true);
     assert.equal(automatic.modelArgument, `${workspaceModel.vendor}/${workspaceModel.id}`);
+    assert.equal(automatic.modelBinding.vendor, workspaceModel.vendor);
+    assert.equal(automatic.modelBinding.id, workspaceModel.id);
+    assert.equal(automatic.modelBinding.dispatchArgument, automatic.modelArgument);
+    assert.equal(automatic.modelBinding.requestId, "request.test");
+    assert.equal(automatic.modelBinding.actorId, "actor.test");
+    assert.equal(automatic.modelBinding.actorRole, "management-router");
+    assert.match(automatic.modelBinding.policyRef, /^audit:\/\/model-policy\//);
+    assert.match(automatic.modelBinding.inventoryRef, /^audit:\/\/model-inventory\//);
     assert.notEqual(automatic.modelId, excludedModel.id);
     assert.notEqual(automatic.modelId, globalModel.id);
+    await assert.rejects(
+      tool.invoke({
+        input: {
+          tenantId: "tenant.test",
+          workspaceId: "workspace.test",
+          environmentId: "environment.test",
+          actorId: "actor.test",
+          actorRole: "management-router",
+          domain: "Code",
+          difficulty: "standard",
+        },
+      }),
+      /Canonical requestId is required/,
+    );
   } finally {
     await harness.dispose();
     fs.rmSync(root, { recursive: true, force: true });
@@ -8311,7 +8365,7 @@ test("bounded discovery keeps 3000-resource catalogs out of model context", () =
     definitionUri: `catalog://skill/skill-${index}`,
   }));
 
-  assert.equal(CATALOG_DISCOVERY_TOP_K, 10);
+  assert.equal(CATALOG_DISCOVERY_TOP_K, 5);
   const agentResults = boundedCatalogDiscovery(agents, "security authorization", 100);
   const skillResults = boundedCatalogDiscovery(skills, "security isolation", 100);
   assert.equal(agentResults.length, 1);
@@ -8350,7 +8404,7 @@ test("governed plugin catalog discovery is lazy, activation-bound, and selected-
   fs.writeFileSync(path.join(skillRoot, "aro.catalog.json"), JSON.stringify({
     schemaVersion: "1.0.0",
     resourceType: "skill",
-    topK: 10,
+    topK: 5,
     lazyLoad: true,
     activation: "discovery-only",
     tools: [],
@@ -8368,6 +8422,7 @@ test("governed plugin catalog discovery is lazy, activation-bound, and selected-
     const skills = discoverGovernedCatalogResources("skill", copilotHome);
     assert.equal(specialists.length, 1);
     assert.equal(specialists[0].activation, "discovery-only");
+    assert.equal(specialists[0].migrationWarning, "legacy-top-k-clamped");
     assert.deepEqual(specialists[0].tools, ["read", "search"]);
     assert.equal(skills.length, 1);
     assert.equal(skills[0].activation, "discovery-only");
@@ -8375,6 +8430,7 @@ test("governed plugin catalog discovery is lazy, activation-bound, and selected-
 
     const discovered = boundedCatalogDiscovery(specialists, "security authorization", 100);
     assert.equal(discovered.length, 1);
+    assert.equal(discovered.length <= CATALOG_DISCOVERY_TOP_K, true);
     assert.equal(Object.keys(discovered[0]).includes("definitionUri"), true);
     assert.equal(loadSelectedCatalogResource(specialists, discovered[0]).id, "SecurityAndIdentitySpecialist");
   } finally {

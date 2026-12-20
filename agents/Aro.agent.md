@@ -175,7 +175,12 @@ nonexistence; the worker must identify the searched scope and supporting evidenc
 Before each worker invocation, resolve the applicable Routing Matrix selection:
 classify the scoped task's canonical domain and difficulty in Aro's parent
 context, then call
-`UtopikPrompt.aro-mgmt-for-copilot/aroGetModelPolicy` with both. This is
+`UtopikPrompt.aro-mgmt-for-copilot/aroGetModelPolicy` with both plus the exact
+canonical `tenantId`, `workspaceId`, `environmentId`, `requestId`, `actorId`,
+and `actorRole` supplied by the task or governed workspace context. Never infer
+or alias those identities. Require the
+returned `modelBinding` to match the selected vendor/id, dispatch argument,
+verified inventory reference, and policy reference before dispatch. This is
 mandatory for every task, including easy or read-only work, and must happen
 before dispatch. It is independent of `aroGetAgentCatalog`, worker names, and
 catalog `modelPolicyDomain`; missing or ambiguous catalog results must not skip

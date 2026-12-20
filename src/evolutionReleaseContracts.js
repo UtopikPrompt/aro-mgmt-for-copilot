@@ -1,4 +1,5 @@
 const { createHash } = require("node:crypto");
+const governance = require("./governanceContracts.js");
 
 const CONTRACT_VERSION = "1.0.0";
 const TRUST_MAX_DAYS = 180;
@@ -65,18 +66,14 @@ function valid() {
 }
 
 function validateScope(record) {
-  return isRecord(record)
-    && nonBlank(record.contractVersion)
-    && nonBlank(record.tenantId)
-    && nonBlank(record.workspaceId)
-    && nonBlank(record.requestId)
-    && nonBlank(record.actorId)
-    && nonBlank(record.actorRole);
+  return governance.isCompatibleContractVersion(record?.contractVersion)
+    && governance.validateCanonicalScope(record, { requestIdentity: true }).valid;
 }
 
 function sameScope(left, right) {
   return left?.tenantId === right?.tenantId &&
-    left?.workspaceId === right?.workspaceId;
+    left?.workspaceId === right?.workspaceId &&
+    left?.environmentId === right?.environmentId;
 }
 
 function releasePayload(release) {
@@ -130,8 +127,7 @@ function verifyReleaseSignature(release, registry, verifier, now = new Date()) {
   const registryResult = validateTrustRegistry(registry);
   if (!registryResult.valid) return registryResult;
   if (typeof verifier !== "function") return invalid("Signature verifier is required and must be injected.");
-  if (!validateScope(release) || release.contractVersion !== CONTRACT_VERSION
-      || release.actorRole !== "evolution-producer") {
+  if (!validateScope(release) || release.actorRole !== "evolution-producer") {
     return invalid("Signed release lacks a supported correlated envelope.");
   }
   const signature = release.signature;
@@ -230,8 +226,7 @@ function validateSignedRelease(release, options = {}) {
 }
 
 function validateSnapshotLineage(snapshot, expectedPreviousSnapshot) {
-  if (!validateScope(snapshot) || snapshot.contractVersion !== CONTRACT_VERSION
-      || snapshot.actorRole !== "evolution-producer") {
+  if (!validateScope(snapshot) || snapshot.actorRole !== "evolution-producer") {
     return invalid("Snapshot lacks a supported correlated envelope.");
   }
   if (!nonBlank(snapshot.snapshotId) || !nonBlank(snapshot.releaseId)
@@ -408,8 +403,7 @@ function verifyApprovalSignature(request, options = {}) {
 }
 
 function validateRollback(request, killSwitch, options = {}) {
-  if (!validateScope(request) || request.contractVersion !== CONTRACT_VERSION
-      || request.actorRole !== "management-validator") {
+  if (!validateScope(request) || request.actorRole !== "management-validator") {
     return invalid("Rollback lacks a supported correlated envelope.");
   }
   if (!nonBlank(request.releaseId) || !nonBlank(request.snapshotId)
@@ -436,12 +430,34 @@ function validateRollback(request, killSwitch, options = {}) {
     return invalid("Rollback atomic scope must exactly equal the correlated workspace.");
   }
   if (killSwitch.activated === true) return invalid("Kill switch blocks rollback.");
+  if (options.restoreEvidence !== undefined) {
+    if (!isRecord(options.release)) {
+      return invalid("Restore evidence requires authoritative approved release evidence.");
+    }
+    const releaseResult = validateSignedRelease(options.release, options);
+    if (!releaseResult.valid) {
+      return invalid(`Restore release validation failed: ${releaseResult.reason}`);
+    }
+    if (options.release.releaseId !== request.releaseId
+        || !sameScope(options.release, request)) {
+      return invalid("Restore evidence release is not bound to the rollback request.");
+    }
+    const restoreResult = governance.validateProposalLiveEvidence(
+      options.restoreEvidence,
+      true,
+    );
+    if (!restoreResult.valid) return restoreResult;
+    if (!sameScope(options.restoreEvidence, request)
+      || options.restoreEvidence.requestId !== request.requestId
+      || options.restoreEvidence.proposalDigest !== options.release.payloadDigest) {
+      return invalid("Restore evidence is not bound to the rollback request.");
+    }
+  }
   return valid();
 }
 
 function validateKillSwitch(state, options = {}) {
-  if (!validateScope(state) || state.contractVersion !== CONTRACT_VERSION
-      || state.actorRole !== "safety-operator"
+  if (!validateScope(state) || state.actorRole !== "safety-operator"
       || state.authority !== "Safety Operator"
       || typeof state.activated !== "boolean"
       || state.liveMutation !== false
@@ -526,8 +542,7 @@ function validateKillSwitch(state, options = {}) {
 }
 
 function validateActivationRequest(request, release, snapshot, killSwitch, options = {}) {
-  if (!validateScope(request) || request.contractVersion !== CONTRACT_VERSION
-      || request.actorRole !== "management-validator") {
+  if (!validateScope(request) || request.actorRole !== "management-validator") {
     return invalid("Activation request lacks a supported correlated identity.");
   }
   if (!["pending", "validated", "rejected"].includes(request.state)
@@ -549,7 +564,8 @@ function validateActivationRequest(request, release, snapshot, killSwitch, optio
       || !nonBlank(request.activationRequestId)
       || !isRecord(request.target)
       || request.target.tenantId !== request.tenantId
-      || request.target.workspaceId !== request.workspaceId) {
+      || request.target.workspaceId !== request.workspaceId
+      || request.target.environmentId !== request.environmentId) {
     return invalid("Activation, release, snapshot, and target scopes must be exactly equal.");
   }
   const evidenceResult = validateEvidence(request.evidence);
@@ -582,7 +598,10 @@ function validateActivationRequest(request, release, snapshot, killSwitch, optio
     return invalid("Activation previous snapshot does not match release and lineage checksums.");
   }
   const rollback = request.rollback;
-  const rollbackResult = validateRollback(rollback, killSwitch, options);
+  const rollbackResult = validateRollback(rollback, killSwitch, {
+    ...options,
+    release,
+  });
   if (!rollbackResult.valid) return rollbackResult;
   if (!sameScope(rollback, request) || rollback.releaseId !== request.releaseId
       || rollback.snapshotId !== request.previousSnapshot.snapshotId
@@ -607,12 +626,22 @@ function validateActivationRequest(request, release, snapshot, killSwitch, optio
   }
   const approvalResult = verifyApprovalSignature(request, options);
   if (!approvalResult.valid) return approvalResult;
+  if (options.applicationEvidence !== undefined) {
+    const applicationResult = governance.validateProposalLiveEvidence(
+      options.applicationEvidence,
+    );
+    if (!applicationResult.valid) return applicationResult;
+    if (!sameScope(options.applicationEvidence, request)
+      || options.applicationEvidence.requestId !== request.requestId
+      || options.applicationEvidence.proposalDigest !== release.payloadDigest) {
+      return invalid("Application evidence is not bound to the activation request.");
+    }
+  }
   return valid();
 }
 
 function validateCohort(cohort, killSwitch, options = {}) {
-  if (!validateScope(cohort) || cohort.contractVersion !== CONTRACT_VERSION
-      || cohort.actorRole !== "evolution-producer"
+  if (!validateScope(cohort) || cohort.actorRole !== "evolution-producer"
       || !nonBlank(cohort.releaseId) || !["100", "10-percent"].includes(cohort.selection)
       || cohort.durationHours !== CANARY_DURATION_HOURS || cohort.manualExpansion !== true
       || cohort.automaticPromotion !== false || cohort.state !== "candidate"
@@ -650,11 +679,10 @@ function validateTelemetry(telemetry, options = {}) {
     "latencyMs", "durationMs", "passRate", "errorRate", "driftScore",
     "passedChecks", "failedChecks", "sampleCount", "candidateCount",
   ]);
-  if (!validateScope(telemetry) || telemetry.contractVersion !== CONTRACT_VERSION
-      || telemetry.actorRole !== "evolution-producer"
+  if (!validateScope(telemetry) || telemetry.actorRole !== "evolution-producer"
       || telemetry.recordType !== "telemetry"
       || !hasOnlyKeys(telemetry, [
-        "contractVersion", "tenantId", "workspaceId", "actorId", "actorRole",
+        "contractVersion", "tenantId", "workspaceId", "environmentId", "actorId", "actorRole",
         "requestId", "recordType", "releaseId", "resourceId", "metrics",
         "observedAt", "liveMutation",
       ])
@@ -672,11 +700,10 @@ function validateTelemetry(telemetry, options = {}) {
 }
 
 function validateDrift(drift, options = {}) {
-  if (!validateScope(drift) || drift.contractVersion !== CONTRACT_VERSION
-      || drift.actorRole !== "evolution-producer"
+  if (!validateScope(drift) || drift.actorRole !== "evolution-producer"
       || drift.recordType !== "drift"
       || !hasOnlyKeys(drift, [
-        "contractVersion", "tenantId", "workspaceId", "actorId", "actorRole",
+        "contractVersion", "tenantId", "workspaceId", "environmentId", "actorId", "actorRole",
         "requestId", "recordType", "releaseId", "resourceId", "observedAt",
         "state", "liveMutation",
       ])
@@ -690,8 +717,7 @@ function validateDrift(drift, options = {}) {
 }
 
 function validateRevalidation(revalidation, killSwitch, options = {}) {
-  if (!validateScope(revalidation) || revalidation.contractVersion !== CONTRACT_VERSION
-      || revalidation.actorRole !== "evolution-producer"
+  if (!validateScope(revalidation) || revalidation.actorRole !== "evolution-producer"
       || !nonBlank(revalidation.releaseId) || !nonBlank(revalidation.resourceId)
       || !auditRef(revalidation.scheduleRef) || revalidation.intervalDays !== REVALIDATION_DAYS
       || revalidation.automatic !== false || revalidation.state !== "scheduled"
@@ -712,8 +738,7 @@ function validateRevalidation(revalidation, killSwitch, options = {}) {
 }
 
 function createRollbackContract(input = {}) {
-  if (!validateScope(input) || input.contractVersion !== CONTRACT_VERSION
-      || input.actorRole !== "management-validator"
+  if (!validateScope(input) || input.actorRole !== "management-validator"
       || input.executionRequested !== false || input.liveMutation !== false) {
     return invalid("Rollback authority requires a supported candidate-only envelope.");
   }
@@ -736,6 +761,7 @@ function createRollbackContract(input = {}) {
       contractVersion: CONTRACT_VERSION,
       tenantId: input.tenantId,
       workspaceId: input.workspaceId,
+      environmentId: input.environmentId,
       requestId: input.requestId,
       actorId: input.actorId,
       actorRole: input.actorRole,
@@ -756,8 +782,7 @@ function createRollbackContract(input = {}) {
 }
 
 function createActivationRequest(input = {}) {
-  if (!validateScope(input) || input.contractVersion !== CONTRACT_VERSION
-      || input.actorRole !== "management-validator"
+  if (!validateScope(input) || input.actorRole !== "management-validator"
       || input.executionRequested !== false || input.liveMutation !== false) {
     return invalid("Activation authority requires a supported candidate-only envelope.");
   }
@@ -767,6 +792,7 @@ function createActivationRequest(input = {}) {
   if (!nonBlank(input.activationRequestId) || !nonBlank(input.releaseId)
       || !isRecord(input.target) || input.target.tenantId !== input.tenantId
       || input.target.workspaceId !== input.workspaceId
+      || input.target.environmentId !== input.environmentId
       || !auditRef(input.diffRef) || !isRecord(input.approver)
       || !isRecord(input.signature) || !isRecord(input.previousSnapshot)
       || !nonBlank(input.previousSnapshot.snapshotId)
@@ -823,6 +849,7 @@ function createActivationRequest(input = {}) {
       contractVersion: CONTRACT_VERSION,
       tenantId: input.tenantId,
       workspaceId: input.workspaceId,
+      environmentId: input.environmentId,
       requestId: input.requestId,
       actorId: input.actorId,
       actorRole: input.actorRole,
@@ -909,8 +936,7 @@ function hasSecretBearingText(value) {
 }
 
 function validateMcpCredentialReference(record) {
-  if (!validateScope(record) || record.contractVersion !== CONTRACT_VERSION
-      || record.actorRole !== "evolution-mcp"
+  if (!validateScope(record) || record.actorRole !== "evolution-mcp"
       || !nonBlank(record.mcpCredentialId)
       || !["disabled", "allowlisted", "rotated", "revoked"].includes(record.state)
       || !nonBlank(record.credentialRef)
@@ -935,8 +961,7 @@ function validateMcpCredentialReference(record) {
 }
 
 function validateWorkspaceMemoryLifecycleRecord(record, options = {}) {
-  if (!validateScope(record) || record.contractVersion !== CONTRACT_VERSION
-      || record.actorRole !== "evolution-memory"
+  if (!validateScope(record) || record.actorRole !== "evolution-memory"
       || !nonBlank(record.memoryId)
       || !MEMORY_STATES.includes(record.state)
       || !auditRef(record.consentRef) || !auditRef(record.provenanceRef)
@@ -997,8 +1022,7 @@ function validateWorkspaceMemoryLifecycleRecord(record, options = {}) {
 }
 
 function validateMcpCallAudit(record) {
-  if (!validateScope(record) || record.contractVersion !== CONTRACT_VERSION
-      || record.actorRole !== "evolution-mcp"
+  if (!validateScope(record) || record.actorRole !== "evolution-mcp"
       || !nonBlank(record.serverId) || !nonBlank(record.toolName)
       || !["stdio", "loopback", "network"].includes(record.transport)
       || !["success", "failure", "denied", "retrying"].includes(record.outcome)
@@ -1015,14 +1039,14 @@ function validateMcpCallAudit(record) {
 
 function validateSanitizedKnowledgeExchangeRecord(record) {
   const allowedKeys = [
-    "contractVersion", "tenantId", "workspaceId", "actorId", "actorRole", "requestId",
+    "contractVersion", "tenantId", "workspaceId", "environmentId", "actorId", "actorRole", "requestId",
     "knowledgeId", "recordId", "state", "sourceRef", "provenanceRef",
     "tenantAllowlistRef", "contentRef", "classification", "withdrawalRef",
     "rawSourceExcluded", "redacted", "liveMutation", "activation",
     "withdrawn", "cacheInvalidated",
   ];
   if (!isRecord(record) || !hasOnlyKeys(record, allowedKeys)
-      || !validateScope(record) || record.contractVersion !== CONTRACT_VERSION
+      || !validateScope(record)
       || record.actorRole !== "evolution-knowledge"
       || !nonBlank(record.knowledgeId)
       || !nonBlank(record.recordId)
@@ -1068,7 +1092,7 @@ function validateSanitizedKnowledgeExchangeRecord(record) {
 
 function validateFineTuningCandidateRecord(record) {
   const allowedKeys = [
-    "contractVersion", "tenantId", "workspaceId", "actorId", "actorRole", "requestId",
+    "contractVersion", "tenantId", "workspaceId", "environmentId", "actorId", "actorRole", "requestId",
     "candidateId", "state", "datasetManifestRef", "datasetChecksum",
     "manifestChecksumRef", "consentRef", "baselineRef", "heldOutRef", "artifactRef",
     "tenantAllowlist", "baselinePassed", "heldOutPassed", "isolated", "killSwitch",
@@ -1076,7 +1100,7 @@ function validateFineTuningCandidateRecord(record) {
     "liveMutation", "activation", "selfPromotion",
   ];
   if (!isRecord(record) || !hasOnlyKeys(record, allowedKeys)
-      || !validateScope(record) || record.contractVersion !== CONTRACT_VERSION
+      || !validateScope(record)
       || record.actorRole !== "evolution-fine-tuning"
       || !nonBlank(record.candidateId)
       || !sha256(record.datasetChecksum)
@@ -1112,11 +1136,10 @@ function validateFineTuningCandidateRecord(record) {
 
 function validatePhase5Evidence(input = {}) {
   const allowedKeys = [
-    "contractVersion", "tenantId", "workspaceId", "actorId", "actorRole", "requestId",
+    "contractVersion", "tenantId", "workspaceId", "environmentId", "actorId", "actorRole", "requestId",
     "liveMutation", "activation", "knowledgeRecords", "fineTuningCandidates",
   ];
   if (!isRecord(input) || !hasOnlyKeys(input, allowedKeys) || !validateScope(input)
-      || input.contractVersion !== CONTRACT_VERSION
       || input.liveMutation !== false
       || input.activation !== false) {
     return invalid("Phase 5 evidence requires a candidate-only correlated scope.");
@@ -1161,7 +1184,6 @@ function validatePhase5Evidence(input = {}) {
 
 function validatePhase4Evidence(input = {}, options = {}) {
   if (!isRecord(input) || !validateScope(input)
-      || input.contractVersion !== CONTRACT_VERSION
       || input.liveMutation !== false
       || input.activation !== false) {
     return invalid("Phase 4 evidence requires a candidate-only correlated scope.");
@@ -1296,4 +1318,5 @@ module.exports = {
   validateWorkspaceMemoryLifecycleRecord,
   validateMcpCallAudit,
   validatePhase4Evidence,
+  ...governance,
 };

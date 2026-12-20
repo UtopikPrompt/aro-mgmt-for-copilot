@@ -254,7 +254,7 @@ strategy.
 ### Phase 3 — Governed specialists, skills, and proposals
 
 **Preflight approval record:** `APPROVED` for governed specialist/skill manifest
-compatibility and lazy top-k=10 discovery, proposal records and state transitions
+compatibility and lazy top-k=5 discovery (legacy 6-10 warned/clamped), proposal records and state transitions
 in Evolution, 3,000-scale tests, and this plan-status update. Request IDs:
 `yes. go` and `continue`. Implementation is limited to
 `aro-mgmt-for-copilot`, `aro-agents-for-copilot`,
@@ -265,7 +265,7 @@ publication, live mutation, and later phases remain out of scope. Discovery
 returns metadata only and does not grant tools or execution permission.
 
 **Implementation status:** Complete for this approved scope. Manifest
-compatibility and bounded top-k=10 catalog metadata are versioned and lazy,
+compatibility and bounded top-k=5 catalog metadata are versioned and lazy,
 Evolution proposal records and state transitions are implemented as
 non-authoritative contract records, and 3,000-scale catalog tests pass. No live
 capability was activated.

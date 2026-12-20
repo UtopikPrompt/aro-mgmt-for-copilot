@@ -13,7 +13,18 @@ routing, skill, MCP, memory, and configuration change references. MCP
 credentials, memory content, secrets, fine-tuning artifacts, and live payloads
 must not be embedded. Proposal state transitions are explicit and do not apply
 or activate a proposal. Supersession references an exact predecessor, and
-expired proposals cannot authorize or activate.
+expired proposals cannot authorize or activate. Approval-state records remain
+owned by Evolution; validated `applied` and `rolledBack` evidence remains owned
+by Management. Both are bound to exact `tenantId`, `workspaceId`,
+`environmentId`, proposal/scope digests, actor role, and opaque audit
+references. The legal roles are `human-approver`, `management-validator`, and
+`management-rollback`.
+
+Contract lifecycle is exactly
+`announced -> compatible -> restricted -> retired -> withdrawn`; skip and
+reverse transitions fail closed. Catalog discovery defaults to top-k 5. Legacy
+persisted/input 6-10 values are readable with `legacy-top-k-clamped`, but new
+persistence rejects values over 5.
 
 ## Core record types
 
@@ -21,8 +32,8 @@ expired proposals cannot authorize or activate.
 |---|---|---|---|
 | Runtime identity | Management | tenant, workspace, runtime actor, request | `authenticated`, `rejected`, `expired` |
 | Routing outcome | Management | tenant, workspace, request, routing actor | `selected`, `fallback`, `blocked`, `failed` |
-| Proposal | Evolution | tenant, workspace, request, actor | `draft`, `validated`, `superseded`, `expired`, `rejected` |
-| Approval | Management | tenant, workspace, approver identity and role | `pending`, `approved`, `rejected`, `expired` |
+| Proposal | Evolution approval state; Management live evidence record | tenant, workspace, environment, request, actor | `draft`, `validated`, `pendingApproval`, `approved`, `superseded`, `expired`, `rejected` |
+| Approval state | Evolution; decision granted externally | tenant, workspace, environment, approver identity and role | `pending`, `approved`, `rejected`, `expired` |
 | Release | Evolution | tenant, workspace, release identity | `candidate`, `signed`, `revoked`, `superseded` |
 | Activation request | Evolution producer, Management validator | tenant, workspace, target, request | `pending`, `validated`, `rejected`, `executed`, `rolled_back` |
 | Snapshot | Evolution creates, Management restores | tenant, workspace, release and snapshot identity | `created`, `checksum_verified`, `restored`, `invalid` |
@@ -352,29 +363,29 @@ stateDiagram-v2
 | From | To | Permitted owner/action |
 |---|---|---|
 | `draft` | `validated` | Evolution may record successful validation |
-| `draft` | `rejected` | Evolution or Management may record rejection |
-| `draft` | `expired` | Evolution or Management may record expiry |
+| `draft` | `rejected` | Evolution may record rejection |
+| `draft` | `expired` | Evolution may record expiry |
 | `draft` | `superseded` | Evolution may supersede with a predecessor reference |
-| `validated` | `rejected` | Management may reject an invalid or out-of-scope proposal |
-| `validated` | `expired` | Management or Evolution may record expiry |
+| `validated` | `rejected` | Evolution may reject an invalid or out-of-scope proposal |
+| `validated` | `expired` | Evolution may record expiry |
 | `validated` | `superseded` | Evolution may supersede a validated proposal |
 
-No proposal transition may be initiated by Management to create a proposal:
-proposal creation belongs exclusively to Evolution. A proposal transition does
-not itself authorize approval or application.
+Proposal creation and approval-state transitions belong exclusively to
+Evolution. A proposal transition does not itself authorize live application.
+Management validates separate live application and restore evidence.
 
 ### Permitted approval transitions
 
 | From | To | Permitted owner/action |
 |---|---|---|
-| `pending` | `approved` | Management records externally authorized human approval only |
-| `pending` | `rejected` | Management records rejection or an invalid external decision |
-| `pending` | `expired` | Management records expiry |
-| `approved` | `expired` | Management records expiry; it cannot add a new human approval implicitly |
+| `pending` | `approved` | Evolution records an externally granted human approval |
+| `pending` | `rejected` | Evolution records rejection or an invalid external decision |
+| `pending` | `expired` | Evolution records expiry |
+| `approved` | `expired` | Evolution records expiry; it cannot add approval implicitly |
 
-Management may not create or approve a proposal, and Management may not apply
-it. Evolution may prepare a proposal but may never grant or record approval.
-The only approval record Management may retain is evidence of an externally
-authorized human decision, with the human `actorId`, `actorRole`, and exact
-tenant/workspace scope.
+Management may not create a proposal or own its approval-state transitions.
+Evolution records the exact external human decision but never grants that
+decision. Management owns digest-bound validated live application and restore
+evidence, correlated by exact tenant/workspace/environment scope, actor,
+request, proposal and scope digests, and opaque audit references.
 

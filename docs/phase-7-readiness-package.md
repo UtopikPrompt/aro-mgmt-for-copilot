@@ -13,7 +13,7 @@ memory promotion, fine-tuning execution, production rollback, commit, or push.
 | Proposal, approval, and release state transitions | PASS in candidate tests | No live application |
 | Routing and Judge compatibility | PASS in targeted tests | Existing routing remains usable |
 | MCP isolation, credentials, allowlists, and audits | PASS in candidate tests | No MCP activation |
-| 3,000-agent and 3,000-skill catalog bounds | PASS; top-k=10, lazy selected load | No catalog activation |
+| 3,000-agent and 3,000-skill catalog bounds | PASS; top-k=5, lazy selected load; legacy 6-10 warned/clamped | No catalog activation |
 | Workspace-memory consent, retention, export, deletion, and provenance | PASS in candidate tests | No memory promotion |
 | Sanitized knowledge source/redaction/withdrawal/cache controls | PASS in candidate tests | No knowledge promotion |
 | Fine-tuning baseline, held-out, lineage, isolation, and no-promotion controls | PASS in candidate tests | No training or promotion |
@@ -28,7 +28,7 @@ memory promotion, fine-tuning execution, production rollback, commit, or push.
 |---|---|---|---|---|
 | Automatic proposal promotion | Remove direct promotion; require human approval and signed release | None | Restricted | Retirement approval required |
 | Direct proposal mutation | Evolution proposes; Management validates and humans authorize | None | Restricted | Retirement approval required |
-| Full catalog context | Lazy top-k=10 metadata and exact selected resource load | Current supported contract | Discovery-only | Legacy withdrawal requires approval |
+| Full catalog context | Lazy top-k=5 metadata and exact selected resource load | Current supported contract | Discovery-only | Legacy withdrawal requires approval |
 | Live MCP activation | Default-deny broker, allowlist, sandbox, audit | None | Blocked | Retirement approval required |
 | Live memory promotion | Consent-scoped transient memory and proposal review | None | Blocked | Retirement approval required |
 | Live fine-tuning promotion | Isolated candidate, held-out evidence, signed release | None | Blocked | Retirement approval required |

@@ -3314,11 +3314,15 @@ function getExtensionProviderName(extension, extensionId) {
   return extensionId;
 }
 
-const CATALOG_DISCOVERY_TOP_K = 10;
+const CATALOG_DISCOVERY_TOP_K = 5;
 
 function normalizeCatalogDiscoveryTopK(topK) {
-  if (!Number.isInteger(topK) || topK < 1) return CATALOG_DISCOVERY_TOP_K;
-  return Math.min(topK, CATALOG_DISCOVERY_TOP_K);
+  const governance = require("./governanceContracts.js");
+  try {
+    return governance.normalizeCatalogTopK(topK).effectiveTopK;
+  } catch {
+    return CATALOG_DISCOVERY_TOP_K;
+  }
 }
 
 function firstCatalogValue(...values) {
@@ -3515,7 +3519,15 @@ function boundedCatalogDiscovery(resources, query = "", topK = CATALOG_DISCOVERY
       definitionUri: resource.definitionUri ?? null,
       compatibility: { ...compatibility },
     }));
-  return ranked;
+  const result = ranked;
+  if (topK >= 6 && topK <= 10) {
+    Object.defineProperties(result, {
+      requestedTopK: { value: topK, enumerable: true },
+      effectiveTopK: { value: limit, enumerable: true },
+      migrationWarning: { value: "legacy-top-k-clamped", enumerable: true },
+    });
+  }
+  return result;
 }
 
 function loadSelectedCatalogResource(resources, selection) {
@@ -3559,7 +3571,10 @@ function discoverGovernedCatalogResources(resourceType, copilotHome = path.join(
       if (!catalog || typeof catalog !== "object"
         || catalog.schemaVersion !== "1.0.0"
         || catalog.resourceType !== resourceType
-        || catalog.topK !== CATALOG_DISCOVERY_TOP_K
+        || (catalog.topK !== CATALOG_DISCOVERY_TOP_K
+          && !(Number.isInteger(catalog.topK)
+            && catalog.topK >= 6
+            && catalog.topK <= 10))
         || catalog.lazyLoad !== true
         || catalog.activation !== "discovery-only"
         || !Array.isArray(catalog.resources)) continue;
@@ -3582,6 +3597,10 @@ function discoverGovernedCatalogResources(resourceType, copilotHome = path.join(
           definitionUri: resource.definitionUri,
           compatibility: resource.compatibility ?? "github-copilot-plugin-1.0",
           activation: "discovery-only",
+          catalogTopK: catalog.topK,
+          migrationWarning: catalog.topK > CATALOG_DISCOVERY_TOP_K
+            ? "legacy-top-k-clamped"
+            : null,
         });
       }
     } catch (error) {

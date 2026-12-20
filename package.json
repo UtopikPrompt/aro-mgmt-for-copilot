@@ -722,7 +722,7 @@
         "toolReferenceName": "aroGetCatalogResources",
         "canBeReferencedInPrompt": true,
         "userDescription": "Discover bounded specialist or skill catalog metadata.",
-        "modelDescription": "Read only lazy top-k metadata for governed specialist or skill catalogs. Discovery never grants tools or execution permission. Return at most 10 compatible metadata records; use selectId only to load the exact selected versioned resource. Store no definition body, prompt, response, secret, or free-text evidence.",
+        "modelDescription": "Read only lazy top-k metadata for governed specialist or skill catalogs. Discovery never grants tools or execution permission. New/default discovery returns at most 5 compatible metadata records. Legacy input values 6-10 are read, warned, and clamped to 5; use selectId only to load the exact selected versioned resource. Store no definition body, prompt, response, secret, or free-text evidence.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -741,7 +741,7 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 10,
-              "default": 10
+              "default": 5
             },
             "tenantId": {
               "type": "string",
@@ -834,6 +834,36 @@
         "inputSchema": {
           "type": "object",
           "properties": {
+            "tenantId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 300
+            },
+            "workspaceId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 300
+            },
+            "environmentId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 300
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 300
+            },
+            "actorId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 300
+            },
+            "actorRole": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 300
+            },
             "domain": {
               "type": "string",
               "enum": [
@@ -885,6 +915,12 @@
           },
           "required": [
             "domain",
+            "tenantId",
+            "workspaceId",
+            "environmentId",
+            "requestId",
+            "actorId",
+            "actorRole",
             "difficulty"
           ],
           "additionalProperties": false

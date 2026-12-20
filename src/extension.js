@@ -4,6 +4,9 @@ const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
 const { isDeepStrictEqual } = require("node:util");
+const {
+  createModelBinding,
+} = require("./governanceContracts.js");
 const { collectDiagnostics } = require("./diagnostics");
 const { ensureMarketplaceRegistered, checkMarketplaceRegistered: checkMarketplaceRegisteredImpl } = require("./marketplaceDetection");
 const { showMarketplaceNotification, installAroAgents, installAroSkills, installAroPlugins } = require("./marketplaceNotification");
@@ -1700,9 +1703,23 @@ async function activate(context, {
             const selected = discovered.find((resource) => resource.id === input.selectId);
             discovered = selected ? [loadSelectedCatalogResource(resources, selected)] : [];
           }
+          const legacyCatalog = resources.some((resource) =>
+            Number.isInteger(resource?.catalogTopK)
+              && resource.catalogTopK >= 6
+              && resource.catalogTopK <= 10,
+          );
           return createLanguageModelToolResult({
             resourceType: input.resourceType,
             topK: normalizeCatalogDiscoveryTopK(input.topK),
+            ...(input.topK >= 6 || legacyCatalog
+              ? {
+                migrationWarning: "legacy-top-k-clamped",
+                requestedTopK: Math.max(input.topK ?? 0, ...resources.map((resource) =>
+                  Number.isInteger(resource?.catalogTopK) ? resource.catalogTopK : 0,
+                )),
+                effectiveTopK: normalizeCatalogDiscoveryTopK(input.topK),
+              }
+              : {}),
             lazyLoad: true,
             activation: "discovery-only",
             resources: discovered.filter(Boolean),
@@ -1892,6 +1909,19 @@ async function activate(context, {
         };
       },
       async invoke({ input }) {
+        for (const field of [
+          "tenantId",
+          "workspaceId",
+          "environmentId",
+          "requestId",
+          "actorId",
+          "actorRole",
+        ]) {
+          if (typeof input?.[field] !== "string" || !input[field].trim()
+            || input[field].length > 300) {
+            throw new Error(`Canonical ${field} is required for model policy resolution.`);
+          }
+        }
         if (!["easy", "standard", "complex"].includes(input.difficulty)) {
           throw new Error("Invalid difficulty.");
         }
@@ -2103,6 +2133,25 @@ async function activate(context, {
           && !claimExpiredQuarantineProbe(availabilityState, selected, now)) {
           throw new Error("The selected model's quarantine probe was already claimed.");
         }
+        const bindingResult = createModelBinding({
+          contractVersion: "1.0.0",
+          tenantId: input.tenantId,
+          workspaceId: input.workspaceId,
+          environmentId: input.environmentId,
+          requestId: input.requestId,
+          actorId: input.actorId,
+          actorRole: input.actorRole,
+          vendor: selected.vendor,
+          id: selected.id,
+          dispatchArgument: getAgentModelArgument(selected),
+          policyRef: `audit://model-policy/${encodeURIComponent(domain)}/${resolvedDifficulty}`,
+          verificationState: "verified",
+          inventoryRef: `audit://model-inventory/${encodeURIComponent(inventory.inventoryCheckedAt)}`,
+        }, available);
+        if (!bindingResult.valid) {
+          throw new Error(`Model binding validation failed: ${bindingResult.reason}`);
+        }
+        const modelBinding = bindingResult.binding;
         return createLanguageModelToolResult({
           ...inventoryMetadata,
           domain,
@@ -2115,10 +2164,12 @@ async function activate(context, {
           vendor: selected.vendor,
           modelName: selected.name,
           modelArgument: getAgentModelArgument(selected),
+          modelBinding,
           candidates: [{
             ...selected,
             eligible: true,
             modelArgument: getAgentModelArgument(selected),
+            modelBinding,
           }],
           moreCandidatesAvailable: orderedCandidates.length > 1,
           learningMode: adaptive.mode,
