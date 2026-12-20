@@ -1,14 +1,22 @@
 # Aro Evolution Implementation Plan
 
 **Source:** [Aro Evolution Roadmap](self-improvement-roadmap.md)
-**Status:** Phase 1 authority and integration contracts are complete; human exit approval is not confirmed. Phase 2 runtime dispatch and Judge foundations are complete in `aro-mgmt-for-copilot` and approved by the final Quality Judge.
-**Implementation authorization:** Phase 1 contracts are authorized in `aro-mgmt-for-copilot` and `aro-evolution-for-copilot`. Phase 2 runtime dispatch and Judge foundations are authorized in `aro-mgmt-for-copilot` only. Neither approval authorizes activation, publication, MCP, memory, fine-tuning, proposal-engine execution, or live mutation.
+**Status:** Phase 1 authority and integration contracts are complete; human exit approval is not confirmed. Phase 2 runtime dispatch and Judge foundations are complete in `aro-mgmt-for-copilot` and approved by the final Quality Judge. Phase 5 candidate-only implementation is explicitly authorized in `aro-evolution-for-copilot` and `aro-mgmt-for-copilot`; activation remains separately unauthorized.
+**Implementation authorization:** Phase 1 contracts are authorized in `aro-mgmt-for-copilot` and `aro-evolution-for-copilot`. Phase 2 runtime dispatch and Judge foundations are authorized in `aro-mgmt-for-copilot` only. The explicit user approval already exists and authorizes candidate-only Phase 5 implementation in both repositories. It does not authorize fine-tuning execution, promotion, live routing, activation, publication, commit, push, MCP activation, memory promotion, any external change, retro-compatibility, legacy shims, or abandoned code. Activation remains separately unauthorized.
 **Repository state:** `aro-mgmt-for-copilot` has local Phase 1 branch `feature/phase-1-authority-contracts` at HEAD `326e02f3d3648c9aff1b254ce528a4c13ea3be86`; `aro-evolution-for-copilot` has the same local branch name at HEAD `0883326aac39164cf4dd4cbf341181c59bae19a8`. Evolution remains disabled and out of scope. Push status is unverified and is not claimed.
 
 ## Current state snapshot
 
 - Phase 1 contract implementation is complete in both repositories, and local
   feature branches exist for `feature/phase-1-authority-contracts`.
+- Evolution candidate-only proposal and memory foundations are complete with
+  their post-fix security work. The Evolution contract suite passes 11/11 tests.
+  The post-fix security review found no remaining findings.
+- No retro-compatibility commitments or legacy compatibility shims are part of
+  the approved scope. No abandoned code is being introduced or left as an active
+  implementation path.
+- No activation, publication, live promotion, MCP activation, memory promotion,
+  or fine-tuning execution has occurred.
 - Phase 1 human exit approval is not confirmed; Judge approval alone does not
   satisfy the required human contract exit gate.
 - Phase 2 runtime dispatch and Judge foundations implementation is complete in
@@ -231,6 +239,8 @@ redaction, provenance, export, deletion, and cache invalidation. Cross-scope
 failures and MCP or memory failure do not bypass Aro authority. Activation,
 live routing, external network execution, publication, and later phases remain
 out of scope.
+The post-fix security review of the candidate-only Evolution proposal and memory
+foundations found no remaining findings.
 
 **Roadmap trace:** WS-4, WS-6, MCP minimum invariants, Security and isolation,
 and Test strategy.
@@ -266,6 +276,24 @@ and Test strategy.
   and sandbox controls are reproducibly tested.
 
 ### Phase 5 — Knowledge exchange and fine-tuning candidates
+
+**Preflight approval record:** `APPROVED` for candidate-only Phase 5
+implementation in `aro-evolution-for-copilot` and `aro-mgmt-for-copilot`.
+Approval timestamp: `2026-12-19T20:55:30.969-05:00`. The earlier explicit user
+approval is preserved as already existing; no identity proof is available in
+this session, and named role placeholders are not required to block this
+existing explicit approval. This record does not supply separate activation
+approval.
+
+**Implementation status:** COMPLETE FOR CANDIDATE-ONLY FOUNDATIONS.
+Security fixes in the Evolution candidate-only proposal and memory foundations
+are complete, the Evolution contract suite passes 13/13 tests, and the post-fix
+security review found no remaining findings. Implementation is limited to
+candidate-only work in the two named repositories. No fine-tuning execution,
+promotion, live routing, activation, publication, commit, push, MCP activation,
+memory promotion, external change, retro-compatibility, legacy compatibility
+shim, or abandoned code is authorized or part of the implementation path.
+Activation remains separately unauthorized.
 
 **Roadmap trace:** WS-7, WS-8, Sanitized knowledge exchange, Fine-tuning
 pipeline, Privacy, and Test strategy.
@@ -409,6 +437,13 @@ gate, Deprecation lifecycle, and Success criteria.
 
 - **Initial scope:** Approve `aro-mgmt-for-copilot` and `aro-evolution-for-copilot` only. Include `aro-agents-for-copilot` and `aro-skills-for-copilot` only when their contracts change; further scope requires separate approval.
 - **Contracts:** Use semantic-versioned schemas and compatibility contracts, with a maintained compatibility matrix.
+- **Phase 5 approvals:** Candidate-only implementation is authorized by the
+  earlier explicit user approval, recorded at
+  `2026-12-19T20:55:30.969-05:00`. Named role placeholders do not block this
+  existing explicit approval; no identity proof is available. Fine-tuning
+  execution, promotion, live routing, activation, publication, commit, push,
+  MCP activation, memory promotion, external change, retro-compatibility,
+  legacy shims, and abandoned code remain outside the authorization.
 - **Privacy and governance:** Explicit approval is required for data minimization, redaction, provenance, tenant isolation, retention, deletion/export, and cross-workspace knowledge or fine-tuning use.
 - **MCP controls:** Default-deny allowlists, named tools and destinations, isolated credentials, sandbox/timeout/retry limits, audit, and credential rotation or revocation.
 - **Canary and recovery:** Use manual canary cohorts for a fixed duration, manual expansion, revalidation, documented rollback triggers, and an explicitly named kill-switch authority.

@@ -398,6 +398,11 @@ approval. Keep preflight plan revisions read-only and plan-only as well. After a
 asking the user again; preserve mandatory external permissions and resolve any
 needed scope decisions. Do not treat the initial plan-only phase as a proposal-only
 user request or ask for approval again merely because work changes state.
+When a bounded scope and approval gate are already explicit, a short follow-up
+such as `Go` is direct approval to execute that exact scope; do not expand the
+scope or ask for a second implementation approval. A bare `Go` does not itself
+create a missing scope or waive mandatory preflight, Judge, security, privacy,
+commit, push, activation, publication, or external-side-effect gates.
 Ask workers for a concise task-relevant result without omitting required
 evidence, uncertainty, checks, or requested artifacts. This applies to each
 dispatch, not to workers invoked independently of Aro.
