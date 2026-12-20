@@ -167,7 +167,8 @@ function verifyReleaseSignature(release, registry, verifier, now = new Date()) {
   const signedAt = Date.parse(signature.signedAt);
   const nowMs = now instanceof Date ? now.getTime() : Date.parse(now);
   if (!Number.isFinite(nowMs) || signedAt > nowMs || signedAt < Date.parse(key.validFrom)
-      || signedAt > Date.parse(key.validUntil)
+      || signedAt > Date.parse(key.validUntil) || nowMs < Date.parse(key.validFrom)
+      || nowMs > Date.parse(key.validUntil)
       || nowMs - signedAt > TRUST_MAX_DAYS * 86400000) {
     return invalid("Signature is outside its key or 180-day trust window.");
   }
@@ -242,8 +243,14 @@ function validateSnapshotLineage(snapshot, expectedPreviousSnapshot) {
   }
   if (!isRecord(snapshot.previousSnapshot) || !nonBlank(snapshot.previousSnapshot.snapshotId)
       || !sha256(snapshot.previousSnapshot.checksum)
-      || !Array.isArray(snapshot.lineage) || snapshot.lineage.length < 2
-      || snapshot.lineage.at(-2) !== snapshot.previousSnapshot.snapshotId
+      || !Array.isArray(snapshot.lineage) || snapshot.lineage.length < 2) {
+    return invalid("Snapshot lineage must terminate at the verified parent and current snapshot.");
+  }
+  if (!snapshot.lineage.every((id) =>
+    typeof id === "string" && id.trim().length > 0)) {
+    return invalid("Snapshot lineage contains empty, blank, or non-string ancestry entries.");
+  }
+  if (snapshot.lineage.at(-2) !== snapshot.previousSnapshot.snapshotId
       || snapshot.lineage.at(-1) !== snapshot.snapshotId) {
     return invalid("Snapshot lineage must terminate at the verified parent and current snapshot.");
   }
@@ -373,6 +380,7 @@ function verifyApprovalSignature(request, options = {}) {
     : Date.parse(currentTime);
   if (!Number.isFinite(nowMs) || signedAt > nowMs
       || signedAt < Date.parse(key.validFrom) || signedAt > Date.parse(key.validUntil)
+      || nowMs < Date.parse(key.validFrom) || nowMs > Date.parse(key.validUntil)
       || nowMs - signedAt > TRUST_MAX_DAYS * 86400000
       || key.state === "rotated" && signedAt > Date.parse(key.rotatedAt)) {
     return invalid("Human approval signature is outside its key or trust window.");
@@ -490,6 +498,7 @@ function validateKillSwitch(state, options = {}) {
   if (!Number.isFinite(nowMs) || issuedAt > nowMs
       || nowMs - issuedAt > KILL_SWITCH_MAX_AGE_SECONDS * 1000
       || issuedAt < Date.parse(key.validFrom) || issuedAt > Date.parse(key.validUntil)
+      || nowMs < Date.parse(key.validFrom) || nowMs > Date.parse(key.validUntil)
       || key.state === "rotated" && issuedAt > Date.parse(key.rotatedAt)) {
     return invalid("Kill-switch state is stale or outside its signing-key trust window.");
   }
@@ -864,7 +873,7 @@ function transitionActivationRequest(request, nextState, actorContext) {
   return {
     valid: true,
     reason: null,
-    state: {
+    state: freezeDeep({
       ...request,
       state: nextState,
       decision: {
@@ -874,7 +883,7 @@ function transitionActivationRequest(request, nextState, actorContext) {
         executionRequested: false,
         liveMutation: false,
       },
-    },
+    }),
   };
 }
 

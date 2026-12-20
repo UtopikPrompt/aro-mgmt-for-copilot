@@ -320,6 +320,13 @@ test("trust registry rejects revocation, invalid rotation, and expired trust", (
     records.release, options(revoked),
   ).reason, /revoked/);
 
+  const expiredByKeyWindow = structuredClone(records.registry);
+  expiredByKeyWindow.keys[0].validUntil = "2026-12-20T01:00:00.000Z";
+  assert.match(contracts.validateSignedRelease(records.release, {
+    ...options(expiredByKeyWindow),
+    now: new Date("2026-12-20T02:00:00.000Z"),
+  }).reason, /trust window/);
+
   const rotated = structuredClone(records.registry);
   rotated.keys[0].state = "rotated";
   rotated.keys[0].rotatedAt = "2026-12-01T00:00:00.000Z";
@@ -405,6 +412,24 @@ test("activation signature, snapshot checksum, and rollback smoke plan must agre
   assert.match(contracts.validateSnapshotLineage(
     ancestryTamper.snapshot, ancestryTamper.release.previousSnapshot,
   ).reason, /checksum lineage/);
+
+  for (const invalidEntry of ["", "   ", 42, null]) {
+    const malformedAncestry = structuredClone(records);
+    malformedAncestry.snapshot.lineage = [
+      invalidEntry,
+      malformedAncestry.snapshot.previousSnapshot.snapshotId,
+      malformedAncestry.snapshot.snapshotId,
+    ];
+    malformedAncestry.snapshot.lineageChecksum = checksum({
+      previousSnapshotChecksum: malformedAncestry.snapshot.previousSnapshot.checksum,
+      contentsChecksum: malformedAncestry.snapshot.contentsChecksum,
+      lineage: malformedAncestry.snapshot.lineage,
+    });
+    assert.match(contracts.validateSnapshotLineage(
+      malformedAncestry.snapshot,
+      malformedAncestry.release.previousSnapshot,
+    ).reason, /empty, blank, or non-string ancestry/);
+  }
 });
 
 test("kill switch blocks activation, canary, revalidation, and rollback paths", () => {
@@ -554,6 +579,8 @@ test("state transitions never expose execution or rolled-back states", () => {
   );
   assert.equal(transition.valid, true);
   assert.equal(transition.state.liveMutation, false);
+  assert.ok(Object.isFrozen(transition.state));
+  assert.ok(Object.isFrozen(transition.state.decision));
   assert.match(contracts.transitionActivationRequest(
     transition.state, "executed", {
       actorId: "management-validator-001",
