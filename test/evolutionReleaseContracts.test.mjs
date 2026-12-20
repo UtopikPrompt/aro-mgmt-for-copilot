@@ -1,0 +1,661 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { createRequire } from "node:module";
+import test from "node:test";
+
+const require = createRequire(import.meta.url);
+const contracts = require("../src/evolutionReleaseContracts.js");
+
+function canonicalize(value) {
+  if (Array.isArray(value)) return value.map(canonicalize);
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(Object.keys(value).sort().map((key) => [
+      key, canonicalize(value[key]),
+    ]));
+  }
+  return value;
+}
+
+function checksum(value) {
+  return createHash("sha256").update(JSON.stringify(canonicalize(value))).digest("hex");
+}
+
+const scope = {
+  contractVersion: "1.0.0",
+  tenantId: "tenant.alpha",
+  workspaceId: "workspace.alpha",
+  actorId: "evolution-producer-001",
+  actorRole: "evolution-producer",
+  requestId: "phase6-request-001",
+};
+
+function candidateRecords() {
+  const previousSnapshotLineage = ["snapshot-base", "snapshot-000"];
+  const previousSnapshot = {
+    snapshotId: "snapshot-000",
+    checksum: "0".repeat(64),
+    lineageChecksum: checksum({
+      previousSnapshotChecksum: "f".repeat(64),
+      contentsChecksum: "0".repeat(64),
+      lineage: previousSnapshotLineage,
+    }),
+    producerActorId: scope.actorId,
+    producerRequestId: scope.requestId,
+  };
+  const payload = {
+    ...scope,
+    releaseId: "release-001",
+    state: "signed",
+    diffRef: "audit://diff/release-001",
+    artifactRefs: ["audit://artifact/release-001"],
+    sourceCommitRefs: ["candidate-source-commit-001"],
+    proposalIds: ["proposal-001"],
+    previousSnapshot,
+    activationAuthority: "Aro Management",
+    liveMutation: false,
+  };
+  const payloadDigest = checksum(payload);
+  const signature = {
+    owner: "Aro Evolution",
+    backend: "KMS/HSM",
+    state: "signed",
+    algorithm: "fixture-signature-v1",
+    keyId: "release-key-v1",
+    signatureRef: "audit://signature/release-001",
+    value: "fixture-signature",
+    payloadDigest,
+    signedAt: "2026-12-19T20:00:00.000Z",
+    trustMaxDays: 180,
+    revalidationDays: 30,
+    revocationRequired: true,
+  };
+  const release = { ...payload, payloadDigest, signature };
+  release.bundleChecksum = checksum(release);
+  const snapshot = {
+    ...scope,
+    snapshotId: previousSnapshot.snapshotId,
+    releaseId: release.releaseId,
+    contentsChecksum: previousSnapshot.checksum,
+    checksumAlgorithm: "SHA-256",
+    previousSnapshot: {
+      snapshotId: "snapshot-base",
+      checksum: "f".repeat(64),
+    },
+    lineage: previousSnapshotLineage,
+    createdBy: "Aro Evolution",
+    restoreOwner: "Aro Management",
+    state: "checksum_verified",
+    liveMutation: false,
+  };
+  snapshot.lineageChecksum = createHash("sha256")
+    .update(JSON.stringify(canonicalize({
+      previousSnapshotChecksum: snapshot.previousSnapshot.checksum,
+      contentsChecksum: snapshot.contentsChecksum,
+      lineage: snapshot.lineage,
+    })))
+    .digest("hex");
+  const rollback = {
+    ...scope,
+    actorId: "management-validator-001",
+    actorRole: "management-validator",
+    requestId: "rollback-contract-001",
+    releaseId: release.releaseId,
+    snapshotId: previousSnapshot.snapshotId,
+    checksum: previousSnapshot.checksum,
+    trigger: "failed-canary-health",
+    automaticRollback: true,
+    atomicScope: scope.workspaceId,
+    evidenceRef: "audit://rollback/release-001",
+    smokePlan: {
+      timeout: "PT10M",
+      steps: ["verify-snapshot-checksum", "verify-routing-health", "verify-baseline"],
+      evidenceRef: "audit://rollback-smoke/release-001",
+    },
+    failureBehavior: "disable_candidate_keep_baseline_active",
+    restoreOwner: "Aro Management",
+    executionRequested: false,
+    liveMutation: false,
+  };
+  const request = {
+    ...scope,
+    actorId: "management-validator-001",
+    actorRole: "management-validator",
+    requestId: "activation-request-001",
+    activationRequestId: "activation-001",
+    state: "pending",
+    releaseId: release.releaseId,
+    target: { tenantId: scope.tenantId, workspaceId: scope.workspaceId },
+    diffRef: release.diffRef,
+    evidence: {
+      baselineMetrics: { passRate: 0.98 },
+      candidateMetrics: { passRate: 0.99 },
+      dataset: { version: "2026-12-19", manifestRef: "audit://dataset/release-001" },
+      heldOut: { evidenceRef: "audit://held-out/release-001", passed: true },
+      securityPrivacy: {
+        securityRef: "audit://security/release-001",
+        privacyRef: "audit://privacy/release-001",
+        passed: true,
+      },
+    },
+    approver: {
+      actorId: "human-approver-001",
+      role: "named activation approver",
+      mfa: true,
+      approvedAt: "2026-12-19T20:05:00.000Z",
+      identityProofRef: "audit://identity/human-approver-001",
+      tenantId: scope.tenantId,
+      workspaceId: scope.workspaceId,
+      target: scope.workspaceId,
+    },
+    signature: { ...signature },
+    previousSnapshot,
+    rollback,
+    revalidationScheduleRef: "audit://revalidation/release-001",
+    revalidationIntervalDays: 30,
+    executionRequested: false,
+    liveMutation: false,
+  };
+  request.approver.signature = {
+    owner: request.approver.actorId,
+    backend: "human-signature-verifier",
+    state: "signed",
+    algorithm: "fixture-approval-signature-v1",
+    keyId: "human-approval-key-v1",
+    signatureRef: "audit://signature/human-approver-001",
+    value: "fixture-human-approval-signature",
+    payloadDigest: "",
+    signedAt: request.approver.approvedAt,
+  };
+  const { signature: ignoredApprovalSignature, ...approverWithoutSignature } = request.approver;
+  request.approver.signature.payloadDigest = checksum({
+    contractVersion: request.contractVersion,
+    tenantId: request.tenantId,
+    workspaceId: request.workspaceId,
+    releaseId: request.releaseId,
+    activationRequestId: request.activationRequestId,
+    target: request.target,
+    diffRef: request.diffRef,
+    evidence: request.evidence,
+    approver: approverWithoutSignature,
+    previousSnapshot: request.previousSnapshot,
+    rollback: request.rollback,
+    revalidationScheduleRef: request.revalidationScheduleRef,
+    revalidationIntervalDays: request.revalidationIntervalDays,
+  });
+  release.authorization = {
+    activationRequestId: request.activationRequestId,
+    target: structuredClone(request.target),
+    evidence: structuredClone(request.evidence),
+    approver: structuredClone(request.approver),
+    previousSnapshot: structuredClone(request.previousSnapshot),
+    rollback: structuredClone(request.rollback),
+    revalidationScheduleRef: request.revalidationScheduleRef,
+    revalidationIntervalDays: request.revalidationIntervalDays,
+  };
+  const {
+    signature: releaseSignature,
+    bundleChecksum: ignoredBundleChecksum,
+    payloadDigest: ignoredPayloadDigest,
+    ...unsignedRelease
+  } = release;
+  release.payloadDigest = checksum(unsignedRelease);
+  releaseSignature.payloadDigest = release.payloadDigest;
+  release.signature = releaseSignature;
+  delete release.bundleChecksum;
+  release.bundleChecksum = checksum(release);
+  request.signature = { ...release.signature };
+  const registry = {
+    keys: [
+      {
+        keyId: "release-key-v1",
+        purpose: "release-signing",
+        subjectId: scope.actorId,
+        tenantId: scope.tenantId,
+        workspaceId: scope.workspaceId,
+        algorithm: "fixture-signature-v1",
+        state: "active",
+        validFrom: "2026-01-01T00:00:00.000Z",
+        validUntil: "2027-01-01T00:00:00.000Z",
+        successorKeyId: null,
+      },
+      {
+        keyId: "human-approval-key-v1",
+        purpose: "human-approval",
+        subjectId: "human-approver-001",
+        tenantId: scope.tenantId,
+        workspaceId: scope.workspaceId,
+        algorithm: "fixture-approval-signature-v1",
+        state: "active",
+        validFrom: "2026-01-01T00:00:00.000Z",
+        validUntil: "2027-01-01T00:00:00.000Z",
+        successorKeyId: null,
+      },
+      {
+        keyId: "kill-switch-key-v1",
+        purpose: "kill-switch-state",
+        subjectId: "safety-operator-001",
+        tenantId: scope.tenantId,
+        workspaceId: scope.workspaceId,
+        algorithm: "fixture-kill-switch-signature-v1",
+        state: "active",
+        validFrom: "2026-01-01T00:00:00.000Z",
+        validUntil: "2027-01-01T00:00:00.000Z",
+        successorKeyId: null,
+      },
+    ],
+  };
+  const killSwitch = {
+    ...scope,
+    actorId: "safety-operator-001",
+    actorRole: "safety-operator",
+    authority: "Safety Operator",
+    activated: false,
+    stops: [
+      "proposal_activation", "canary_expansion", "fine_tuning_promotion",
+      "mcp_activation", "cross_workspace_retrieval", "automatic_revalidation",
+      "scheduled_revalidation", "rollback",
+    ],
+    revision: 0,
+    issuedAt: "2026-12-20T00:00:00.000Z",
+    liveMutation: false,
+    signature: {
+      owner: "Safety Operator",
+      backend: "safety-operator-signature-verifier",
+      state: "signed",
+      algorithm: "fixture-kill-switch-signature-v1",
+      keyId: "kill-switch-key-v1",
+      signatureRef: "audit://signature/kill-switch-000",
+      value: "fixture-kill-switch-signature",
+      payloadDigest: "",
+      signedAt: "2026-12-20T00:00:00.000Z",
+    },
+  };
+  const { signature: ignoredKillSignature, ...killSwitchPayload } = killSwitch;
+  killSwitch.signature.payloadDigest = checksum(killSwitchPayload);
+  return { release, request, snapshot, rollback, registry, killSwitch };
+}
+
+function options(registry, expectedKillSwitchRevision = 0) {
+  return {
+    trustRegistry: registry,
+    now: new Date("2026-12-20T00:00:00.000Z"),
+    expectedKillSwitchRevision,
+    verifier: ({ key, signature, payloadDigest }) =>
+      payloadDigest.length === 64
+      && (
+        key.keyId === "release-key-v1" && signature === "fixture-signature"
+        || key.keyId === "human-approval-key-v1"
+          && signature === "fixture-human-approval-signature"
+        || key.keyId === "kill-switch-key-v1"
+          && signature === "fixture-kill-switch-signature"
+      ),
+  };
+}
+
+function setKillSwitchActivated(state, activated) {
+  state.activated = activated;
+  state.signature.payloadDigest = checksum(
+    Object.fromEntries(Object.entries(state).filter(([key]) => key !== "signature")),
+  );
+}
+
+test("cryptographic signature uses injectable verifier and trust registry", () => {
+  const records = candidateRecords();
+  assert.equal(contracts.validateSignedRelease(
+    records.release, options(records.registry),
+  ).valid, true);
+  assert.match(contracts.verifyReleaseSignature(
+    records.release, records.registry, () => ({ valid: false, reason: "bad signature" }),
+    "2026-12-20T00:00:00.000Z",
+  ).reason, /bad signature/);
+  assert.match(contracts.validateSignedRelease(records.release).reason, /Trust registry/);
+});
+
+test("trust registry rejects revocation, invalid rotation, and expired trust", () => {
+  const records = candidateRecords();
+  const revoked = structuredClone(records.registry);
+  revoked.keys[0].state = "revoked";
+  revoked.keys[0].revokedAt = "2026-12-19T21:00:00.000Z";
+  assert.match(contracts.validateSignedRelease(
+    records.release, options(revoked),
+  ).reason, /revoked/);
+
+  const rotated = structuredClone(records.registry);
+  rotated.keys[0].state = "rotated";
+  rotated.keys[0].rotatedAt = "2026-12-01T00:00:00.000Z";
+  rotated.keys[0].successorKeyId = "release-key-v2";
+  rotated.keys.push({
+    keyId: "release-key-v2",
+    purpose: "release-signing",
+    subjectId: scope.actorId,
+    tenantId: scope.tenantId,
+    workspaceId: scope.workspaceId,
+    algorithm: "fixture-signature-v1",
+    state: "active",
+    validFrom: "2026-12-01T00:00:00.000Z",
+    validUntil: "2027-12-01T00:00:00.000Z",
+  });
+  assert.match(contracts.validateSignedRelease(
+    records.release, options(rotated),
+  ).reason, /rotation boundary/);
+
+  assert.match(contracts.validateSignedRelease(records.release, {
+    ...options(records.registry),
+    now: new Date("2027-12-20T00:00:00.000Z"),
+  }).reason, /trust window/);
+});
+
+test("complete activation evidence is content-checked and exactly scope-bound", () => {
+  const records = candidateRecords();
+  assert.equal(contracts.validateActivationRequest(
+    records.request, records.release, records.snapshot, records.killSwitch,
+    options(records.registry),
+  ).valid, true);
+
+  const empty = structuredClone(records);
+  empty.request.evidence.baselineMetrics = {};
+  assert.match(contracts.validateActivationRequest(
+    empty.request, empty.release, empty.snapshot, empty.killSwitch, options(empty.registry),
+  ).reason, /Baseline and candidate metrics/);
+
+  const mismatch = structuredClone(records);
+  mismatch.request.target.workspaceId = "workspace.other";
+  assert.match(contracts.validateActivationRequest(
+    mismatch.request, mismatch.release, mismatch.snapshot, mismatch.killSwitch,
+    options(mismatch.registry),
+  ).reason, /exactly equal/);
+});
+
+test("activation signature, snapshot checksum, and rollback smoke plan must agree", () => {
+  const records = candidateRecords();
+  const signatureMismatch = structuredClone(records);
+  signatureMismatch.request.signature.signatureRef = "audit://signature/other";
+  assert.match(contracts.validateActivationRequest(
+    signatureMismatch.request,
+    signatureMismatch.release,
+    signatureMismatch.snapshot,
+    signatureMismatch.killSwitch,
+    options(signatureMismatch.registry),
+  ).reason, /exactly match/);
+
+  const checksumMismatch = structuredClone(records);
+  checksumMismatch.request.rollback.checksum = "2".repeat(64);
+  assert.match(contracts.validateActivationRequest(
+    checksumMismatch.request,
+    checksumMismatch.release,
+    checksumMismatch.snapshot,
+    checksumMismatch.killSwitch,
+    options(checksumMismatch.registry),
+  ).reason, /Rollback contract scope and checksum/);
+
+  const noSmoke = structuredClone(records);
+  noSmoke.rollback.smokePlan.steps = [];
+  assert.match(contracts.validateRollback(
+    noSmoke.rollback, noSmoke.killSwitch, options(noSmoke.registry),
+  ).reason, /smoke plan/);
+
+  const ancestryTamper = structuredClone(records);
+  ancestryTamper.snapshot.lineage.unshift("snapshot-root");
+  ancestryTamper.snapshot.lineageChecksum = checksum({
+    previousSnapshotChecksum: ancestryTamper.snapshot.previousSnapshot.checksum,
+    contentsChecksum: ancestryTamper.snapshot.contentsChecksum,
+    lineage: ancestryTamper.snapshot.lineage,
+  });
+  ancestryTamper.snapshot.lineage[0] = "snapshot-tampered";
+  assert.match(contracts.validateSnapshotLineage(
+    ancestryTamper.snapshot, ancestryTamper.release.previousSnapshot,
+  ).reason, /checksum lineage/);
+});
+
+test("kill switch blocks activation, canary, revalidation, and rollback paths", () => {
+  const records = candidateRecords();
+  assert.equal(contracts.validateRollback(
+    records.rollback, records.killSwitch, options(records.registry),
+  ).valid, true);
+  setKillSwitchActivated(records.killSwitch, true);
+  assert.match(contracts.validateActivationRequest(
+    records.request, records.release, records.snapshot, records.killSwitch,
+    options(records.registry),
+  ).reason, /Kill switch blocks activation/);
+  const cohort = {
+    ...scope, releaseId: "release-001", selection: "100", durationHours: 24,
+    manualExpansion: true, automaticPromotion: false, state: "candidate",
+    liveMutation: false,
+  };
+  assert.match(contracts.validateCohort(
+    cohort, records.killSwitch, {
+      ...options(records.registry),
+      release: records.release,
+    },
+  ).reason, /Kill switch/);
+  const revalidation = {
+    ...scope, releaseId: "release-001", resourceId: "agent:Aro",
+    scheduleRef: "audit://revalidation/release-001", intervalDays: 30,
+    automatic: false, state: "scheduled", liveMutation: false,
+  };
+  assert.match(contracts.validateRevalidation(
+    revalidation, records.killSwitch, {
+      ...options(records.registry),
+      release: records.release,
+    },
+  ).reason, /Kill switch/);
+  assert.match(contracts.validateRollback(
+    records.rollback, records.killSwitch, options(records.registry),
+  ).reason, /Kill switch blocks rollback/);
+  records.killSwitch.stops = records.killSwitch.stops.filter((item) => item !== "rollback");
+  assert.match(contracts.validateKillSwitch(records.killSwitch).reason, /every required/);
+});
+
+test("activation decisions are immutable, replay-safe, and idempotent", () => {
+  const records = candidateRecords();
+  const first = contracts.createActivationDecision({
+    ...records,
+    options: options(records.registry),
+  });
+  assert.equal(first.valid, true);
+  assert.equal(first.replayed, false);
+  assert.equal(first.decision.executionRequested, false);
+  assert.ok(Object.isFrozen(first.decision));
+  const replay = contracts.createActivationDecision({
+    ...records,
+    existingDecision: first.decision,
+    options: options(records.registry),
+  });
+  assert.equal(replay.valid, true);
+  assert.equal(replay.replayed, true);
+  assert.deepEqual(replay.decision, first.decision);
+  assert.throws(() => {
+    first.decision.state = "rejected";
+  }, TypeError);
+
+  const forgedDecision = { ...first.decision, state: "executed", liveMutation: true };
+  assert.match(contracts.createActivationDecision({
+    ...records,
+    existingDecision: forgedDecision,
+    options: options(records.registry),
+  }).reason, /stale, tampered/);
+
+  setKillSwitchActivated(records.killSwitch, true);
+  const policyChangedReplay = contracts.createActivationDecision({
+    ...records,
+    existingDecision: first.decision,
+    options: options(records.registry),
+  });
+  assert.equal(policyChangedReplay.valid, true);
+  assert.equal(policyChangedReplay.replayed, true);
+  assert.deepEqual(policyChangedReplay.decision, first.decision);
+  setKillSwitchActivated(records.killSwitch, false);
+
+  records.request.diffRef = "audit://diff/different";
+  assert.match(contracts.createActivationDecision({
+    ...records,
+    existingDecision: first.decision,
+    options: options(records.registry),
+  }).reason, /conflicts/);
+});
+
+test("kill-switch state rejects stale authoritative revisions", () => {
+  const records = candidateRecords();
+  assert.equal(contracts.validateKillSwitch(
+    records.killSwitch, options(records.registry),
+  ).valid, true);
+  assert.match(contracts.validateKillSwitch(
+    records.killSwitch, options(records.registry, 1),
+  ).reason, /authoritative current revision/);
+});
+
+test("human approval signature binds the complete activation authorization envelope", () => {
+  const records = candidateRecords();
+  assert.equal(contracts.verifyApprovalSignature(
+    records.request, options(records.registry),
+  ).valid, true);
+
+  const tampered = structuredClone(records);
+  tampered.request.evidence.dataset.version = "different-dataset";
+  assert.match(contracts.validateActivationRequest(
+    tampered.request, tampered.release, tampered.snapshot, tampered.killSwitch,
+    options(tampered.registry),
+  ).reason, /signed release authorization/);
+
+  const revoked = structuredClone(records);
+  revoked.registry.keys.find((key) => key.keyId === "human-approval-key-v1").state = "revoked";
+  revoked.registry.keys.find(
+    (key) => key.keyId === "human-approval-key-v1",
+  ).revokedAt = "2026-12-19T21:00:00.000Z";
+  assert.match(contracts.verifyApprovalSignature(
+    revoked.request, options(revoked.registry),
+  ).reason, /revoked/);
+
+  const wrongSubject = structuredClone(records);
+  wrongSubject.registry.keys.find(
+    (key) => key.keyId === "human-approval-key-v1",
+  ).subjectId = "human-approver-002";
+  assert.match(contracts.verifyApprovalSignature(
+    wrongSubject.request, options(wrongSubject.registry),
+  ).reason, /exact approver and scope/);
+});
+
+test("state transitions never expose execution or rolled-back states", () => {
+  const records = candidateRecords();
+  const transition = contracts.transitionActivationRequest(
+    records.request,
+    "validated",
+    {
+      actorId: "management-validator-001",
+      actorRole: "management-validator",
+      tenantId: records.request.tenantId,
+      workspaceId: records.request.workspaceId,
+      decidedAt: "2026-12-20T00:00:00.000Z",
+      release: records.release,
+      snapshot: records.snapshot,
+      killSwitch: records.killSwitch,
+      options: options(records.registry),
+    },
+  );
+  assert.equal(transition.valid, true);
+  assert.equal(transition.state.liveMutation, false);
+  assert.match(contracts.transitionActivationRequest(
+    transition.state, "executed", {
+      actorId: "management-validator-001",
+      actorRole: "management-validator",
+      tenantId: records.request.tenantId,
+      workspaceId: records.request.workspaceId,
+      decidedAt: "2026-12-20T00:00:00.000Z",
+    },
+  ).reason, /Invalid activation transition/);
+  assert.match(contracts.transitionActivationRequest(
+    records.request, "validated", {
+      actorId: "management-validator-001",
+      actorRole: "management-validator",
+      tenantId: records.request.tenantId,
+      workspaceId: records.request.workspaceId,
+      decidedAt: "2026-12-20T00:00:00.000Z",
+    },
+  ).reason, /cannot transition to validated/);
+});
+
+test("Management owns candidate activation-request and rollback production", () => {
+  const records = candidateRecords();
+  const rollback = contracts.createRollbackContract(records.rollback);
+  assert.equal(rollback.valid, true);
+  assert.equal(rollback.contract.restoreOwner, "Aro Management");
+  assert.equal(rollback.contract.executionRequested, false);
+  assert.ok(Object.isFrozen(rollback.contract.smokePlan.steps));
+
+  const request = contracts.createActivationRequest(records.request);
+  assert.equal(request.valid, true);
+  assert.equal(request.request.state, "pending");
+  assert.equal(request.request.liveMutation, false);
+  assert.ok(Object.isFrozen(request.request.evidence));
+
+  const wrongAtomicScope = {
+    ...records.rollback,
+    atomicScope: "workspace.other",
+  };
+  assert.match(
+    contracts.createRollbackContract(wrongAtomicScope).reason,
+    /exact-scope/,
+  );
+  const duplicateSmokeSteps = {
+    ...records.rollback,
+    smokePlan: {
+      ...records.rollback.smokePlan,
+      steps: ["verify-routing-health", "verify-routing-health"],
+    },
+  };
+  assert.match(
+    contracts.createRollbackContract(duplicateSmokeSteps).reason,
+    /ordered, non-empty, unique/,
+  );
+  const malformedNested = structuredClone(records.request);
+  malformedNested.signature = {};
+  malformedNested.approver.signature = {};
+  malformedNested.rollback.executionRequested = true;
+  assert.equal(contracts.createActivationRequest(malformedNested).valid, false);
+  const incompleteSnapshot = structuredClone(records.request);
+  incompleteSnapshot.previousSnapshot = {
+    snapshotId: records.request.previousSnapshot.snapshotId,
+    checksum: records.request.previousSnapshot.checksum,
+  };
+  assert.equal(contracts.createActivationRequest(incompleteSnapshot).valid, false);
+});
+
+test("telemetry and drift remain evidence-only", () => {
+  const records = candidateRecords();
+  const stateOptions = {
+    ...options(records.registry),
+    release: records.release,
+  };
+  assert.equal(contracts.validateTelemetry({
+    ...scope, recordType: "telemetry",
+    releaseId: records.release.releaseId, resourceId: "agent:Aro",
+    metrics: { latencyMs: 12 }, observedAt: "2026-12-20T00:00:00.000Z",
+    liveMutation: false,
+  }, stateOptions).valid, true);
+  assert.equal(contracts.validateDrift({
+    ...scope, recordType: "drift",
+    releaseId: records.release.releaseId, resourceId: "agent:Aro",
+    observedAt: "2026-12-20T00:00:00.000Z", state: "drift",
+    liveMutation: false,
+  }, stateOptions).valid, true);
+  assert.match(contracts.validateTelemetry({
+    ...scope, actorRole: "management-validator", recordType: "telemetry",
+    releaseId: "release-001", resourceId: "agent:Aro",
+    metrics: { latencyMs: 12 }, observedAt: "2026-12-20T00:00:00.000Z",
+    liveMutation: false,
+  }, stateOptions).reason, /privacy-minimized/);
+  assert.match(contracts.validateTelemetry({
+    ...scope, recordType: "telemetry",
+    releaseId: records.release.releaseId, resourceId: "agent:Aro",
+    metrics: { rawMemory: "secret memory" },
+    observedAt: "2026-12-20T00:00:00.000Z",
+    liveMutation: false,
+  }, stateOptions).reason, /privacy-minimized/);
+  assert.match(contracts.validateTelemetry({
+    ...scope, recordType: "telemetry",
+    releaseId: records.release.releaseId, resourceId: "agent:Aro",
+    metrics: { latencyMs: 12 }, rawMemory: "secret memory",
+    observedAt: "2026-12-20T00:00:00.000Z",
+    liveMutation: false,
+  }, stateOptions).reason, /privacy-minimized/);
+});

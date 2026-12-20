@@ -1,0 +1,971 @@
+const { createHash } = require("node:crypto");
+
+const CONTRACT_VERSION = "1.0.0";
+const TRUST_MAX_DAYS = 180;
+const REVALIDATION_DAYS = 30;
+const CANARY_DURATION_HOURS = 24;
+const KILL_SWITCH_MAX_AGE_SECONDS = 300;
+const ACTIVATION_TRANSITIONS = Object.freeze({
+  pending: Object.freeze(["validated", "rejected"]),
+  validated: Object.freeze(["rejected"]),
+  rejected: Object.freeze([]),
+});
+
+function isRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function nonBlank(value) {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+function auditRef(value) {
+  return nonBlank(value) && value.startsWith("audit://");
+}
+
+function sha256(value) {
+  return typeof value === "string" && /^[a-f0-9]{64}$/i.test(value);
+}
+
+function validDate(value) {
+  return nonBlank(value) && Number.isFinite(Date.parse(value));
+}
+
+function canonicalize(value) {
+  if (Array.isArray(value)) return value.map(canonicalize);
+  if (isRecord(value)) {
+    return Object.fromEntries(
+      Object.keys(value).sort().map((key) => [key, canonicalize(value[key])]),
+    );
+  }
+  return value;
+}
+
+function canonicalJson(value) {
+  return JSON.stringify(canonicalize(value));
+}
+
+function digest(value) {
+  return createHash("sha256").update(canonicalJson(value)).digest("hex");
+}
+
+function invalid(reason) {
+  return { valid: false, reason };
+}
+
+function valid() {
+  return { valid: true, reason: null };
+}
+
+function validateScope(record) {
+  return isRecord(record)
+    && nonBlank(record.contractVersion)
+    && nonBlank(record.tenantId)
+    && nonBlank(record.workspaceId)
+    && nonBlank(record.requestId)
+    && nonBlank(record.actorId)
+    && nonBlank(record.actorRole);
+}
+
+function sameScope(left, right) {
+  return left?.tenantId === right?.tenantId &&
+    left?.workspaceId === right?.workspaceId;
+}
+
+function releasePayload(release) {
+  const { signature, bundleChecksum, payloadDigest, ...payload } = release;
+  return payload;
+}
+
+function validateTrustRegistry(registry) {
+  if (!isRecord(registry) || !Array.isArray(registry.keys) || registry.keys.length === 0) {
+    return invalid("Trust registry must contain a non-empty key list.");
+  }
+  const ids = new Set();
+  for (const key of registry.keys) {
+    if (!isRecord(key) || !nonBlank(key.keyId) || ids.has(key.keyId)
+        || !nonBlank(key.algorithm)
+        || !["release-signing", "human-approval", "kill-switch-state"].includes(key.purpose)
+        || !["active", "rotated", "revoked"].includes(key.state)
+        || !validDate(key.validFrom) || !validDate(key.validUntil)
+        || Date.parse(key.validUntil) <= Date.parse(key.validFrom)
+        || (key.state === "rotated" && (!validDate(key.rotatedAt)
+          || Date.parse(key.rotatedAt) < Date.parse(key.validFrom)
+          || Date.parse(key.rotatedAt) > Date.parse(key.validUntil)
+          || !nonBlank(key.successorKeyId)))
+        || (key.state === "revoked" && (!validDate(key.revokedAt)
+          || Date.parse(key.revokedAt) < Date.parse(key.validFrom)
+          || Date.parse(key.revokedAt) > Date.parse(key.validUntil)))
+        || !nonBlank(key.subjectId) || !nonBlank(key.tenantId)
+        || !nonBlank(key.workspaceId)) {
+      return invalid("Trust registry contains invalid, duplicate, revoked, or rotated key metadata.");
+    }
+    ids.add(key.keyId);
+  }
+  for (const key of registry.keys) {
+    if (key.successorKeyId && !ids.has(key.successorKeyId)) {
+      return invalid("Trust registry rotation references an unknown successor.");
+    }
+    if (key.successorKeyId) {
+      const successor = registry.keys.find((candidate) =>
+        candidate.keyId === key.successorKeyId);
+      if (key.state !== "rotated" || successor.state !== "active"
+          || successor.purpose !== key.purpose || successor.algorithm !== key.algorithm
+          || Date.parse(successor.validFrom) > Date.parse(key.rotatedAt)) {
+        return invalid("Trust registry rotation successor is invalid or outside its boundary.");
+      }
+    }
+  }
+  return valid();
+}
+
+function verifyReleaseSignature(release, registry, verifier, now = new Date()) {
+  const registryResult = validateTrustRegistry(registry);
+  if (!registryResult.valid) return registryResult;
+  if (typeof verifier !== "function") return invalid("Signature verifier is required and must be injected.");
+  if (!validateScope(release) || release.contractVersion !== CONTRACT_VERSION
+      || release.actorRole !== "evolution-producer") {
+    return invalid("Signed release lacks a supported correlated envelope.");
+  }
+  const signature = release.signature;
+  if (!isRecord(signature) || signature.owner !== "Aro Evolution"
+      || signature.backend !== "KMS/HSM" || signature.state !== "signed"
+      || signature.trustMaxDays !== TRUST_MAX_DAYS
+      || signature.revalidationDays !== REVALIDATION_DAYS
+      || signature.revocationRequired !== true
+      || !nonBlank(signature.algorithm) || !nonBlank(signature.keyId)
+      || !nonBlank(signature.value) || !auditRef(signature.signatureRef)
+      || !validDate(signature.signedAt) || !sha256(signature.payloadDigest)) {
+    return invalid("Signed release signature evidence is incomplete or violates trust policy.");
+  }
+  const computedDigest = digest(releasePayload(release));
+  if (computedDigest !== release.payloadDigest || computedDigest !== signature.payloadDigest) {
+    return invalid("Release signature or bundle payload digest does not match canonical content.");
+  }
+  const withoutChecksum = { ...release, bundleChecksum: undefined };
+  if (!sha256(release.bundleChecksum) || digest(withoutChecksum) !== release.bundleChecksum) {
+    return invalid("Release bundle checksum is invalid.");
+  }
+  const key = registry.keys.find((candidate) => candidate.keyId === signature.keyId);
+  if (!key) return invalid("Signature key is not in the trust registry.");
+  if (key.purpose !== "release-signing") {
+    return invalid("Signature key does not have release-signing purpose.");
+  }
+  if (key.subjectId !== release.actorId || key.tenantId !== release.tenantId
+      || key.workspaceId !== release.workspaceId) {
+    return invalid("Release signing key is not trusted for the exact producer and scope.");
+  }
+  if (key.state === "revoked") return invalid("Signature key is revoked.");
+  if (key.algorithm !== signature.algorithm) return invalid("Signature algorithm does not match trust registry.");
+  const signedAt = Date.parse(signature.signedAt);
+  const nowMs = now instanceof Date ? now.getTime() : Date.parse(now);
+  if (!Number.isFinite(nowMs) || signedAt > nowMs || signedAt < Date.parse(key.validFrom)
+      || signedAt > Date.parse(key.validUntil)
+      || nowMs - signedAt > TRUST_MAX_DAYS * 86400000) {
+    return invalid("Signature is outside its key or 180-day trust window.");
+  }
+  if (key.state === "rotated" && signedAt > Date.parse(key.rotatedAt)) {
+    return invalid("Rotated signature key cannot sign after its rotation boundary.");
+  }
+  let verification;
+  try {
+    verification = verifier({
+      algorithm: signature.algorithm,
+      key,
+      signature: signature.value,
+      payloadDigest: signature.payloadDigest,
+      release,
+    });
+  } catch (error) {
+    return invalid(`Signature verifier failed safely: ${error.message}`);
+  }
+  if (verification === true || verification?.valid === true) return valid();
+  return invalid(verification?.reason || "Cryptographic signature verification failed.");
+}
+
+function validateSignedRelease(release, options = {}) {
+  if (!isRecord(release)) return invalid("Signed release must be a record.");
+  if (release.state !== "signed" || !nonBlank(release.releaseId)
+      || !auditRef(release.diffRef)
+      || !Array.isArray(release.artifactRefs) || release.artifactRefs.length === 0
+      || !release.artifactRefs.every(auditRef)
+      || !Array.isArray(release.sourceCommitRefs) || release.sourceCommitRefs.length === 0
+      || !release.sourceCommitRefs.every(nonBlank)
+      || !Array.isArray(release.proposalIds) || release.proposalIds.length === 0
+      || !release.proposalIds.every(nonBlank)
+      || release.activationAuthority !== "Aro Management"
+      || release.liveMutation !== false) {
+    return invalid("Signed release is incomplete or claims live authority.");
+  }
+  if (!isRecord(release.authorization) || Object.keys(release.authorization).length === 0
+      || !isRecord(release.authorization.evidence)
+      || Object.keys(release.authorization.evidence).length === 0
+      || !isRecord(release.authorization.approver)
+      || Object.keys(release.authorization.approver).length === 0
+      || !isRecord(release.authorization.rollback)
+      || Object.keys(release.authorization.rollback).length === 0) {
+    return invalid("Signed release must bind complete activation authorization evidence.");
+  }
+  if (!isRecord(release.previousSnapshot) || !nonBlank(release.previousSnapshot.snapshotId)
+      || !sha256(release.previousSnapshot.checksum)
+      || !sha256(release.previousSnapshot.lineageChecksum)
+      || release.previousSnapshot.producerActorId !== release.actorId
+      || release.previousSnapshot.producerRequestId !== release.requestId) {
+    return invalid("Signed release must identify exactly one checksum-bound previous snapshot.");
+  }
+  return verifyReleaseSignature(
+    release,
+    options.trustRegistry,
+    options.verifier,
+    options.now,
+  );
+}
+
+function validateSnapshotLineage(snapshot, expectedPreviousSnapshot) {
+  if (!validateScope(snapshot) || snapshot.contractVersion !== CONTRACT_VERSION
+      || snapshot.actorRole !== "evolution-producer") {
+    return invalid("Snapshot lacks a supported correlated envelope.");
+  }
+  if (!nonBlank(snapshot.snapshotId) || !nonBlank(snapshot.releaseId)
+      || !sha256(snapshot.contentsChecksum) || snapshot.checksumAlgorithm !== "SHA-256"
+      || !sha256(snapshot.lineageChecksum) || snapshot.createdBy !== "Aro Evolution"
+      || snapshot.restoreOwner !== "Aro Management" || snapshot.liveMutation !== false
+      || snapshot.state !== "checksum_verified") {
+    return invalid("Snapshot lacks verified checksum, lineage, or ownership evidence.");
+  }
+  if (!isRecord(snapshot.previousSnapshot) || !nonBlank(snapshot.previousSnapshot.snapshotId)
+      || !sha256(snapshot.previousSnapshot.checksum)
+      || !Array.isArray(snapshot.lineage) || snapshot.lineage.length < 2
+      || snapshot.lineage.at(-2) !== snapshot.previousSnapshot.snapshotId
+      || snapshot.lineage.at(-1) !== snapshot.snapshotId) {
+    return invalid("Snapshot lineage must terminate at the verified parent and current snapshot.");
+  }
+  if (new Set(snapshot.lineage).size !== snapshot.lineage.length) {
+    return invalid("Snapshot lineage contains a duplicate identity.");
+  }
+  const lineageChecksum = createHash("sha256")
+    .update(canonicalJson({
+      previousSnapshotChecksum: snapshot.previousSnapshot.checksum,
+      contentsChecksum: snapshot.contentsChecksum,
+      lineage: snapshot.lineage,
+    }))
+    .digest("hex");
+  if (snapshot.lineageChecksum !== lineageChecksum) return invalid("Snapshot checksum lineage is invalid.");
+  if (expectedPreviousSnapshot && (
+    snapshot.snapshotId !== expectedPreviousSnapshot.snapshotId ||
+    snapshot.contentsChecksum !== expectedPreviousSnapshot.checksum ||
+    snapshot.lineageChecksum !== expectedPreviousSnapshot.lineageChecksum ||
+    snapshot.actorId !== expectedPreviousSnapshot.producerActorId ||
+    snapshot.requestId !== expectedPreviousSnapshot.producerRequestId
+  )) {
+    return invalid("Snapshot does not match the exact prior snapshot required by the release.");
+  }
+  return valid();
+}
+
+function nonEmptyMetricRecord(value) {
+  return isRecord(value) && Object.keys(value).length > 0 &&
+    Object.values(value).every((metric) =>
+      typeof metric === "number" && Number.isFinite(metric) ||
+      typeof metric === "boolean" ||
+      typeof metric === "string" && nonBlank(metric));
+}
+
+function cloneRecord(value) {
+  return isRecord(value) ? JSON.parse(JSON.stringify(value)) : value;
+}
+
+function freezeDeep(value) {
+  if (isRecord(value) || Array.isArray(value)) {
+    for (const child of Object.values(value)) freezeDeep(child);
+    Object.freeze(value);
+  }
+  return value;
+}
+
+function isDeepFrozen(value) {
+  if (!isRecord(value) && !Array.isArray(value)) return true;
+  if (!Object.isFrozen(value)) return false;
+  return Object.values(value).every(isDeepFrozen);
+}
+
+function hasOnlyKeys(value, allowedKeys) {
+  return isRecord(value) && Object.keys(value).every((key) => allowedKeys.includes(key));
+}
+
+function validateEvidence(evidence) {
+  if (!isRecord(evidence)) return invalid("Activation evidence is required.");
+  if (!nonEmptyMetricRecord(evidence.baselineMetrics)
+      || !nonEmptyMetricRecord(evidence.candidateMetrics)) {
+    return invalid("Baseline and candidate metrics must contain concrete values.");
+  }
+  if (!isRecord(evidence.dataset) || !nonBlank(evidence.dataset.version)
+      || !auditRef(evidence.dataset.manifestRef)) {
+    return invalid("Evaluation dataset version and immutable manifest are required.");
+  }
+  if (!isRecord(evidence.heldOut) || !auditRef(evidence.heldOut.evidenceRef)
+      || evidence.heldOut.passed !== true) {
+    return invalid("Held-out evidence must be immutable and passing.");
+  }
+  if (!isRecord(evidence.securityPrivacy)
+      || !auditRef(evidence.securityPrivacy.securityRef)
+      || !auditRef(evidence.securityPrivacy.privacyRef)
+      || evidence.securityPrivacy.passed !== true) {
+    return invalid("Security and privacy evidence must be immutable and passing.");
+  }
+  return valid();
+}
+
+function approvalPayload(request) {
+  const { signature, ...approver } = request.approver;
+  return {
+    contractVersion: request.contractVersion,
+    tenantId: request.tenantId,
+    workspaceId: request.workspaceId,
+    releaseId: request.releaseId,
+    activationRequestId: request.activationRequestId,
+    target: request.target,
+    diffRef: request.diffRef,
+    evidence: request.evidence,
+    approver,
+    previousSnapshot: request.previousSnapshot,
+    rollback: request.rollback,
+    revalidationScheduleRef: request.revalidationScheduleRef,
+    revalidationIntervalDays: request.revalidationIntervalDays,
+  };
+}
+
+function verifyApprovalSignature(request, options = {}) {
+  const signature = request.approver?.signature;
+  if (!isRecord(signature) || signature.owner !== request.approver?.actorId
+      || signature.backend !== "human-signature-verifier" || signature.state !== "signed"
+      || !nonBlank(signature.algorithm) || !nonBlank(signature.keyId)
+      || !nonBlank(signature.value) || !auditRef(signature.signatureRef)
+      || !validDate(signature.signedAt) || signature.signedAt !== request.approver.approvedAt
+      || !sha256(signature.payloadDigest)) {
+    return invalid("Human approval signature evidence is incomplete.");
+  }
+  const registryResult = validateTrustRegistry(options.trustRegistry);
+  if (!registryResult.valid) return registryResult;
+  const key = options.trustRegistry.keys.find((candidate) =>
+    candidate.keyId === signature.keyId);
+  if (!key) return invalid("Human approval signing key is not in the trust registry.");
+  if (key.purpose !== "human-approval" || key.state === "revoked"
+      || key.algorithm !== signature.algorithm) {
+    return invalid("Human approval signing key is revoked or has the wrong purpose or algorithm.");
+  }
+  if (key.subjectId !== request.approver.actorId
+      || key.tenantId !== request.tenantId
+      || key.workspaceId !== request.workspaceId) {
+    return invalid("Human approval signing key is not trusted for the exact approver and scope.");
+  }
+  const signedAt = Date.parse(signature.signedAt);
+  const currentTime = options.now === undefined ? new Date() : options.now;
+  const nowMs = currentTime instanceof Date
+    ? currentTime.getTime()
+    : Date.parse(currentTime);
+  if (!Number.isFinite(nowMs) || signedAt > nowMs
+      || signedAt < Date.parse(key.validFrom) || signedAt > Date.parse(key.validUntil)
+      || nowMs - signedAt > TRUST_MAX_DAYS * 86400000
+      || key.state === "rotated" && signedAt > Date.parse(key.rotatedAt)) {
+    return invalid("Human approval signature is outside its key or trust window.");
+  }
+  if (signature.payloadDigest !== digest(approvalPayload(request))) {
+    return invalid("Human approval signature does not bind the complete activation envelope.");
+  }
+  if (typeof options.verifier !== "function") {
+    return invalid("Signature verifier is required for human approval.");
+  }
+  let verification;
+  try {
+    verification = options.verifier({
+      algorithm: signature.algorithm,
+      key,
+      signature: signature.value,
+      payloadDigest: signature.payloadDigest,
+      approval: approvalPayload(request),
+    });
+  } catch (error) {
+    return invalid(`Human approval verifier failed safely: ${error.message}`);
+  }
+  if (verification === true || verification?.valid === true) return valid();
+  return invalid(verification?.reason || "Human approval signature verification failed.");
+}
+
+function validateRollback(request, killSwitch, options = {}) {
+  if (!validateScope(request) || request.contractVersion !== CONTRACT_VERSION
+      || request.actorRole !== "management-validator") {
+    return invalid("Rollback lacks a supported correlated envelope.");
+  }
+  if (!nonBlank(request.releaseId) || !nonBlank(request.snapshotId)
+      || !sha256(request.checksum) || !nonBlank(request.trigger)
+      || typeof request.automaticRollback !== "boolean"
+      || !nonBlank(request.atomicScope) || !auditRef(request.evidenceRef)
+      || request.restoreOwner !== "Aro Management"
+      || request.executionRequested !== false || request.liveMutation !== false
+      || request.failureBehavior !== "disable_candidate_keep_baseline_active") {
+    return invalid("Rollback contract lacks scope, checksum, trigger, ownership, or no-live-mutation guarantees.");
+  }
+  const plan = request.smokePlan;
+  if (!isRecord(plan) || !Array.isArray(plan.steps) || plan.steps.length === 0
+      || !plan.steps.every(nonBlank)
+      || new Set(plan.steps).size !== plan.steps.length
+      || !nonBlank(plan.timeout)
+      || !auditRef(plan.evidenceRef)) {
+    return invalid("Rollback smoke plan must contain ordered steps, a timeout, and evidence reference.");
+  }
+  const killResult = validateKillSwitch(killSwitch, options);
+  if (!killResult.valid) return invalid("Current kill-switch state is required.");
+  if (!sameScope(request, killSwitch)) return invalid("Rollback and kill-switch scope mismatch.");
+  if (request.atomicScope !== request.workspaceId) {
+    return invalid("Rollback atomic scope must exactly equal the correlated workspace.");
+  }
+  if (killSwitch.activated === true) return invalid("Kill switch blocks rollback.");
+  return valid();
+}
+
+function validateKillSwitch(state, options = {}) {
+  if (!validateScope(state) || state.contractVersion !== CONTRACT_VERSION
+      || state.actorRole !== "safety-operator"
+      || state.authority !== "Safety Operator"
+      || typeof state.activated !== "boolean"
+      || state.liveMutation !== false
+      || !Array.isArray(state.stops)
+      || !Number.isSafeInteger(state.revision) || state.revision < 0
+      || !validDate(state.issuedAt) || !isRecord(state.signature)) {
+    return invalid("Kill-switch state is invalid.");
+  }
+  const required = [
+    "proposal_activation",
+    "canary_expansion",
+    "fine_tuning_promotion",
+    "mcp_activation",
+    "cross_workspace_retrieval",
+    "automatic_revalidation",
+    "scheduled_revalidation",
+    "rollback",
+  ];
+  if (!required.every((operation) => state.stops.includes(operation))) {
+    return invalid("Kill switch does not block every required activation and recovery path.");
+  }
+  if (state.stops.length !== required.length) {
+    return invalid("Kill switch contains unexpected blocked operations.");
+  }
+  if (!Number.isSafeInteger(options.expectedKillSwitchRevision)
+      || state.revision !== options.expectedKillSwitchRevision) {
+    return invalid("Kill-switch revision does not match the authoritative current revision.");
+  }
+  const signature = state.signature;
+  if (signature.owner !== "Safety Operator"
+      || signature.backend !== "safety-operator-signature-verifier"
+      || signature.state !== "signed"
+      || signature.signedAt !== state.issuedAt
+      || !nonBlank(signature.algorithm) || !nonBlank(signature.keyId)
+      || !nonBlank(signature.value) || !auditRef(signature.signatureRef)
+      || !sha256(signature.payloadDigest)) {
+    return invalid("Kill-switch signature evidence is incomplete.");
+  }
+  const registryResult = validateTrustRegistry(options.trustRegistry);
+  if (!registryResult.valid) return registryResult;
+  const key = options.trustRegistry.keys.find((candidate) =>
+    candidate.keyId === signature.keyId);
+  if (!key || key.purpose !== "kill-switch-state"
+      || key.subjectId !== state.actorId || key.tenantId !== state.tenantId
+      || key.workspaceId !== state.workspaceId || key.state === "revoked"
+      || key.algorithm !== signature.algorithm) {
+    return invalid("Kill-switch signing key is revoked or not trusted for the exact operator and scope.");
+  }
+  const currentTime = options.now === undefined ? new Date() : options.now;
+  const nowMs = currentTime instanceof Date
+    ? currentTime.getTime()
+    : Date.parse(currentTime);
+  const issuedAt = Date.parse(state.issuedAt);
+  if (!Number.isFinite(nowMs) || issuedAt > nowMs
+      || nowMs - issuedAt > KILL_SWITCH_MAX_AGE_SECONDS * 1000
+      || issuedAt < Date.parse(key.validFrom) || issuedAt > Date.parse(key.validUntil)
+      || key.state === "rotated" && issuedAt > Date.parse(key.rotatedAt)) {
+    return invalid("Kill-switch state is stale or outside its signing-key trust window.");
+  }
+  const { signature: ignoredSignature, ...unsignedState } = state;
+  if (signature.payloadDigest !== digest(unsignedState)) {
+    return invalid("Kill-switch signature does not bind the exact current state.");
+  }
+  if (typeof options.verifier !== "function") {
+    return invalid("Signature verifier is required for kill-switch state.");
+  }
+  let verification;
+  try {
+    verification = options.verifier({
+      algorithm: signature.algorithm,
+      key,
+      signature: signature.value,
+      payloadDigest: signature.payloadDigest,
+      killSwitch: unsignedState,
+    });
+  } catch (error) {
+    return invalid(`Kill-switch verifier failed safely: ${error.message}`);
+  }
+  if (verification === true || verification?.valid === true) return valid();
+  return invalid(verification?.reason || "Kill-switch signature verification failed.");
+}
+
+function validateActivationRequest(request, release, snapshot, killSwitch, options = {}) {
+  if (!validateScope(request) || request.contractVersion !== CONTRACT_VERSION
+      || request.actorRole !== "management-validator") {
+    return invalid("Activation request lacks a supported correlated identity.");
+  }
+  if (!["pending", "validated", "rejected"].includes(request.state)
+      || request.executionRequested !== false || request.liveMutation !== false) {
+    return invalid("Activation foundation permits no live-execution state or mutation.");
+  }
+  const releaseResult = validateSignedRelease(release, options);
+  if (!releaseResult.valid) return invalid(`Release validation failed: ${releaseResult.reason}`);
+  const snapshotResult = validateSnapshotLineage(snapshot, release.previousSnapshot);
+  if (!snapshotResult.valid) return invalid(`Snapshot validation failed: ${snapshotResult.reason}`);
+  const killResult = validateKillSwitch(killSwitch, options);
+  if (!killResult.valid) return invalid("Current kill-switch state is required for activation.");
+  if (!sameScope(request, killSwitch)) return invalid("Activation and kill-switch scope mismatch.");
+  if (killSwitch.activated === true) return invalid("Kill switch blocks activation.");
+  if (!sameScope(request, release) || !sameScope(request, snapshot)
+      || request.releaseId !== release.releaseId
+      || snapshot.releaseId !== request.releaseId
+      || request.diffRef !== release.diffRef
+      || !nonBlank(request.activationRequestId)
+      || !isRecord(request.target)
+      || request.target.tenantId !== request.tenantId
+      || request.target.workspaceId !== request.workspaceId) {
+    return invalid("Activation, release, snapshot, and target scopes must be exactly equal.");
+  }
+  const evidenceResult = validateEvidence(request.evidence);
+  if (!evidenceResult.valid) return evidenceResult;
+  const approver = request.approver;
+  if (!isRecord(approver) || !nonBlank(approver.actorId)
+      || approver.role !== "named activation approver" || approver.mfa !== true
+      || !validDate(approver.approvedAt) || !auditRef(approver.identityProofRef)
+      || !sameScope(approver, request) || approver.target !== request.workspaceId) {
+    return invalid("Activation approval requires named identity, MFA, time, proof, and exact scope.");
+  }
+  if (!isRecord(request.signature)
+      || canonicalJson(request.signature) !== canonicalJson(release.signature)) {
+    return invalid("Activation signature evidence does not exactly match the signed release.");
+  }
+  if (!isRecord(request.previousSnapshot)
+      || request.previousSnapshot.snapshotId !== release.previousSnapshot.snapshotId
+      || request.previousSnapshot.checksum !== release.previousSnapshot.checksum
+      || request.previousSnapshot.lineageChecksum !==
+        release.previousSnapshot.lineageChecksum
+      || request.previousSnapshot.producerActorId !==
+        release.previousSnapshot.producerActorId
+      || request.previousSnapshot.producerRequestId !==
+        release.previousSnapshot.producerRequestId
+      || snapshot.snapshotId !== request.previousSnapshot.snapshotId
+      || snapshot.contentsChecksum !== request.previousSnapshot.checksum
+      || snapshot.lineageChecksum !== request.previousSnapshot.lineageChecksum
+      || snapshot.actorId !== request.previousSnapshot.producerActorId
+      || snapshot.requestId !== request.previousSnapshot.producerRequestId) {
+    return invalid("Activation previous snapshot does not match release and lineage checksums.");
+  }
+  const rollback = request.rollback;
+  const rollbackResult = validateRollback(rollback, killSwitch, options);
+  if (!rollbackResult.valid) return rollbackResult;
+  if (!sameScope(rollback, request) || rollback.releaseId !== request.releaseId
+      || rollback.snapshotId !== request.previousSnapshot.snapshotId
+      || rollback.checksum !== request.previousSnapshot.checksum) {
+    return invalid("Rollback contract scope and checksum do not match the activation request.");
+  }
+  if (!auditRef(request.revalidationScheduleRef)
+      || request.revalidationIntervalDays !== REVALIDATION_DAYS) {
+    return invalid("Activation requires an immutable 30-day revalidation schedule.");
+  }
+  const authorization = release.authorization;
+  if (authorization.activationRequestId !== request.activationRequestId
+      || canonicalJson(authorization.target) !== canonicalJson(request.target)
+      || canonicalJson(authorization.evidence) !== canonicalJson(request.evidence)
+      || canonicalJson(authorization.approver) !== canonicalJson(request.approver)
+      || canonicalJson(authorization.previousSnapshot) !==
+        canonicalJson(request.previousSnapshot)
+      || canonicalJson(authorization.rollback) !== canonicalJson(request.rollback)
+      || authorization.revalidationScheduleRef !== request.revalidationScheduleRef
+      || authorization.revalidationIntervalDays !== request.revalidationIntervalDays) {
+    return invalid("Activation evidence is not identical to the signed release authorization.");
+  }
+  const approvalResult = verifyApprovalSignature(request, options);
+  if (!approvalResult.valid) return approvalResult;
+  return valid();
+}
+
+function validateCohort(cohort, killSwitch, options = {}) {
+  if (!validateScope(cohort) || cohort.contractVersion !== CONTRACT_VERSION
+      || cohort.actorRole !== "evolution-producer"
+      || !nonBlank(cohort.releaseId) || !["100", "10-percent"].includes(cohort.selection)
+      || cohort.durationHours !== CANARY_DURATION_HOURS || cohort.manualExpansion !== true
+      || cohort.automaticPromotion !== false || cohort.state !== "candidate"
+      || cohort.liveMutation !== false) {
+    return invalid("Cohort must be candidate-only, 100 or 10 percent, and exactly 24 hours.");
+  }
+  const stateAuthority = validateEvolutionStateAuthority(cohort, options);
+  if (!stateAuthority.valid) return stateAuthority;
+  const killResult = validateKillSwitch(killSwitch, options);
+  if (!killResult.valid) return invalid("Current kill-switch state is required for canary validation.");
+  if (!sameScope(cohort, killSwitch)) return invalid("Cohort and kill-switch scope mismatch.");
+  if (killSwitch.activated === true) return invalid("Kill switch blocks canary expansion.");
+  return valid();
+}
+
+function validateEvolutionStateAuthority(state, options) {
+  if (!isRecord(options.release)) {
+    return invalid("Evolution state requires signed release authority.");
+  }
+  const releaseResult = validateSignedRelease(options.release, options);
+  if (!releaseResult.valid) return invalid(`Release validation failed: ${releaseResult.reason}`);
+  if (options.release.releaseId !== state.releaseId
+      || options.release.tenantId !== state.tenantId
+      || options.release.workspaceId !== state.workspaceId
+      || options.release.actorId !== state.actorId
+      || options.release.actorRole !== state.actorRole
+      || options.release.requestId !== state.requestId) {
+    return invalid("Evolution state is not bound to its signed producer release scope.");
+  }
+  return valid();
+}
+
+function validateTelemetry(telemetry, options = {}) {
+  const allowedMetrics = new Set([
+    "latencyMs", "durationMs", "passRate", "errorRate", "driftScore",
+    "passedChecks", "failedChecks", "sampleCount", "candidateCount",
+  ]);
+  if (!validateScope(telemetry) || telemetry.contractVersion !== CONTRACT_VERSION
+      || telemetry.actorRole !== "evolution-producer"
+      || telemetry.recordType !== "telemetry"
+      || !hasOnlyKeys(telemetry, [
+        "contractVersion", "tenantId", "workspaceId", "actorId", "actorRole",
+        "requestId", "recordType", "releaseId", "resourceId", "metrics",
+        "observedAt", "liveMutation",
+      ])
+      || !nonBlank(telemetry.releaseId) || !nonBlank(telemetry.resourceId)
+      || !validDate(telemetry.observedAt) || !isRecord(telemetry.metrics)
+      || Object.keys(telemetry.metrics).length === 0
+      || !Object.entries(telemetry.metrics).every(([name, value]) =>
+        allowedMetrics.has(name)
+        && (typeof value === "boolean"
+          || typeof value === "number" && Number.isFinite(value)))
+      || telemetry.liveMutation !== false) {
+    return invalid("Telemetry must be release-bound, privacy-minimized, complete, and non-mutating.");
+  }
+  return validateEvolutionStateAuthority(telemetry, options);
+}
+
+function validateDrift(drift, options = {}) {
+  if (!validateScope(drift) || drift.contractVersion !== CONTRACT_VERSION
+      || drift.actorRole !== "evolution-producer"
+      || drift.recordType !== "drift"
+      || !hasOnlyKeys(drift, [
+        "contractVersion", "tenantId", "workspaceId", "actorId", "actorRole",
+        "requestId", "recordType", "releaseId", "resourceId", "observedAt",
+        "state", "liveMutation",
+      ])
+      || !nonBlank(drift.releaseId) || !nonBlank(drift.resourceId)
+      || !validDate(drift.observedAt)
+      || !["none", "within_threshold", "drift"].includes(drift.state)
+      || drift.liveMutation !== false) {
+    return invalid("Drift record lacks a complete immutable resource observation.");
+  }
+  return validateEvolutionStateAuthority(drift, options);
+}
+
+function validateRevalidation(revalidation, killSwitch, options = {}) {
+  if (!validateScope(revalidation) || revalidation.contractVersion !== CONTRACT_VERSION
+      || revalidation.actorRole !== "evolution-producer"
+      || !nonBlank(revalidation.releaseId) || !nonBlank(revalidation.resourceId)
+      || !auditRef(revalidation.scheduleRef) || revalidation.intervalDays !== REVALIDATION_DAYS
+      || revalidation.automatic !== false || revalidation.state !== "scheduled"
+      || revalidation.liveMutation !== false) {
+    return invalid("Revalidation must be an explicit 30-day, non-mutating schedule.");
+  }
+  const stateAuthority = validateEvolutionStateAuthority(revalidation, options);
+  if (!stateAuthority.valid) return stateAuthority;
+  const killResult = validateKillSwitch(killSwitch, options);
+  if (!killResult.valid) {
+    return invalid("Current kill-switch state is required for revalidation.");
+  }
+  if (!sameScope(revalidation, killSwitch)) {
+    return invalid("Revalidation and kill-switch scope mismatch.");
+  }
+  if (killSwitch.activated === true) return invalid("Kill switch blocks revalidation.");
+  return valid();
+}
+
+function createRollbackContract(input = {}) {
+  if (!validateScope(input) || input.contractVersion !== CONTRACT_VERSION
+      || input.actorRole !== "management-validator"
+      || input.executionRequested !== false || input.liveMutation !== false) {
+    return invalid("Rollback authority requires a supported candidate-only envelope.");
+  }
+  if (!nonBlank(input.releaseId) || !nonBlank(input.snapshotId)
+      || !sha256(input.checksum) || !nonBlank(input.trigger)
+      || typeof input.automaticRollback !== "boolean"
+      || input.atomicScope !== input.workspaceId || !auditRef(input.evidenceRef)) {
+    return invalid("Rollback authority requires complete exact-scope restoration evidence.");
+  }
+  const plan = input.smokePlan;
+  if (!isRecord(plan) || !Array.isArray(plan.steps) || plan.steps.length === 0
+      || !plan.steps.every(nonBlank) || new Set(plan.steps).size !== plan.steps.length
+      || !nonBlank(plan.timeout) || !auditRef(plan.evidenceRef)) {
+    return invalid("Rollback authority requires an ordered, non-empty, unique smoke plan.");
+  }
+  return {
+    valid: true,
+    reason: null,
+    contract: freezeDeep({
+      contractVersion: CONTRACT_VERSION,
+      tenantId: input.tenantId,
+      workspaceId: input.workspaceId,
+      requestId: input.requestId,
+      actorId: input.actorId,
+      actorRole: input.actorRole,
+      releaseId: input.releaseId,
+      snapshotId: input.snapshotId,
+      checksum: input.checksum,
+      trigger: input.trigger,
+      automaticRollback: input.automaticRollback,
+      atomicScope: input.atomicScope,
+      evidenceRef: input.evidenceRef,
+      smokePlan: cloneRecord(plan),
+      restoreOwner: "Aro Management",
+      failureBehavior: "disable_candidate_keep_baseline_active",
+      executionRequested: false,
+      liveMutation: false,
+    }),
+  };
+}
+
+function createActivationRequest(input = {}) {
+  if (!validateScope(input) || input.contractVersion !== CONTRACT_VERSION
+      || input.actorRole !== "management-validator"
+      || input.executionRequested !== false || input.liveMutation !== false) {
+    return invalid("Activation authority requires a supported candidate-only envelope.");
+  }
+  const evidence = cloneRecord(input.evidence);
+  const evidenceResult = validateEvidence(evidence);
+  if (!evidenceResult.valid) return evidenceResult;
+  if (!nonBlank(input.activationRequestId) || !nonBlank(input.releaseId)
+      || !isRecord(input.target) || input.target.tenantId !== input.tenantId
+      || input.target.workspaceId !== input.workspaceId
+      || !auditRef(input.diffRef) || !isRecord(input.approver)
+      || !isRecord(input.signature) || !isRecord(input.previousSnapshot)
+      || !nonBlank(input.previousSnapshot.snapshotId)
+      || !sha256(input.previousSnapshot.checksum)
+      || !sha256(input.previousSnapshot.lineageChecksum)
+      || !nonBlank(input.previousSnapshot.producerActorId)
+      || !nonBlank(input.previousSnapshot.producerRequestId)
+      || !isRecord(input.rollback)
+      || !auditRef(input.revalidationScheduleRef)
+      || input.revalidationIntervalDays !== REVALIDATION_DAYS) {
+    return invalid("Activation authority requires complete checksum-bound evidence.");
+  }
+  const signature = input.signature;
+  const approvalSignature = input.approver.signature;
+  if (!isRecord(signature) || signature.owner !== "Aro Evolution"
+      || signature.backend !== "KMS/HSM" || signature.state !== "signed"
+      || signature.trustMaxDays !== TRUST_MAX_DAYS
+      || signature.revalidationDays !== REVALIDATION_DAYS
+      || signature.revocationRequired !== true
+      || !nonBlank(signature.algorithm) || !nonBlank(signature.keyId)
+      || !nonBlank(signature.value) || !auditRef(signature.signatureRef)
+      || !validDate(signature.signedAt) || !sha256(signature.payloadDigest)
+      || !isRecord(approvalSignature)
+      || approvalSignature.owner !== input.approver.actorId
+      || approvalSignature.backend !== "human-signature-verifier"
+      || approvalSignature.state !== "signed"
+      || !nonBlank(approvalSignature.algorithm)
+      || !nonBlank(approvalSignature.keyId)
+      || !nonBlank(approvalSignature.value)
+      || !auditRef(approvalSignature.signatureRef)
+      || !validDate(approvalSignature.signedAt)
+      || approvalSignature.signedAt !== input.approver.approvedAt
+      || !sha256(approvalSignature.payloadDigest)) {
+    return invalid("Activation authority requires complete release and approval signatures.");
+  }
+  const rollbackResult = createRollbackContract(input.rollback);
+  if (!rollbackResult.valid) return rollbackResult;
+  if (input.approver.role !== "named activation approver"
+      || input.approver.mfa !== true || !nonBlank(input.approver.actorId)
+      || !validDate(input.approver.approvedAt)
+      || !auditRef(input.approver.identityProofRef)
+      || !sameScope(input.approver, input)
+      || input.approver.target !== input.workspaceId
+      || !sameScope(input.rollback, input)
+      || input.rollback.releaseId !== input.releaseId
+      || input.rollback.snapshotId !== input.previousSnapshot.snapshotId
+      || input.rollback.checksum !== input.previousSnapshot.checksum) {
+    return invalid("Activation authority requires exact approver and rollback scope.");
+  }
+  return {
+    valid: true,
+    reason: null,
+    request: freezeDeep({
+      contractVersion: CONTRACT_VERSION,
+      tenantId: input.tenantId,
+      workspaceId: input.workspaceId,
+      requestId: input.requestId,
+      actorId: input.actorId,
+      actorRole: input.actorRole,
+      activationRequestId: input.activationRequestId,
+      releaseId: input.releaseId,
+      state: "pending",
+      target: cloneRecord(input.target),
+      diffRef: input.diffRef,
+      evidence,
+      approver: cloneRecord(input.approver),
+      signature: cloneRecord(input.signature),
+      previousSnapshot: cloneRecord(input.previousSnapshot),
+      rollback: rollbackResult.contract,
+      revalidationScheduleRef: input.revalidationScheduleRef,
+      revalidationIntervalDays: REVALIDATION_DAYS,
+      executionRequested: false,
+      liveMutation: false,
+    }),
+  };
+}
+
+function transitionActivationRequest(request, nextState, actorContext) {
+  if (!validateScope(request) || request.liveMutation !== false ||
+      request.executionRequested !== false) {
+    return invalid("Activation transition input is invalid or requests live mutation.");
+  }
+  if (!isRecord(actorContext) || actorContext.actorRole !== "management-validator"
+      || actorContext.tenantId !== request.tenantId
+      || actorContext.workspaceId !== request.workspaceId
+      || !nonBlank(actorContext.actorId) || !validDate(actorContext.decidedAt)) {
+    return invalid("Only Management may validate or reject an activation request in exact scope.");
+  }
+  if (!(ACTIVATION_TRANSITIONS[request.state] ?? []).includes(nextState)) {
+    return invalid(`Invalid activation transition: ${request.state} -> ${nextState}.`);
+  }
+  if (nextState === "validated") {
+    const validation = validateActivationRequest(
+      request,
+      actorContext.release,
+      actorContext.snapshot,
+      actorContext.killSwitch,
+      actorContext.options,
+    );
+    if (!validation.valid) {
+      return invalid(`Activation cannot transition to validated: ${validation.reason}`);
+    }
+  }
+  return {
+    valid: true,
+    reason: null,
+    state: {
+      ...request,
+      state: nextState,
+      decision: {
+        actorId: actorContext.actorId,
+        actorRole: "management-validator",
+        decidedAt: actorContext.decidedAt,
+        executionRequested: false,
+        liveMutation: false,
+      },
+    },
+  };
+}
+
+function activationFingerprint(request, release, snapshot) {
+  return digest({ request, release, snapshot });
+}
+
+function createActivationDecision(input = {}) {
+  const requestId = input.request?.activationRequestId;
+  if (!isRecord(input.request) || !nonBlank(requestId)) {
+    return invalid("Activation decision requires an immutable activation request identifier.");
+  }
+  const fingerprint = activationFingerprint(input.request, input.release, input.snapshot);
+  if (input.existingDecision) {
+    if (!nonBlank(requestId) || input.existingDecision.requestId !== requestId) {
+      return invalid("Replay request identifier does not match the existing decision.");
+    }
+    if (input.existingDecision.fingerprint !== fingerprint) {
+      return invalid("Replay conflicts with the immutable request fingerprint.");
+    }
+    const existing = input.existingDecision;
+    const {
+      integrityChecksum,
+      ...decisionFields
+    } = existing;
+    const validStoredDecision = existing.contractVersion === CONTRACT_VERSION
+      && existing.tenantId === input.request.tenantId
+      && existing.workspaceId === input.request.workspaceId
+      && ["validated", "rejected"].includes(existing.state)
+      && existing.executionRequested === false
+      && existing.liveMutation === false
+      && sha256(integrityChecksum)
+      && digest(decisionFields) === integrityChecksum
+      && isDeepFrozen(existing)
+      && (existing.state === "validated" && existing.reason === null
+        || existing.state === "rejected" && nonBlank(existing.reason));
+    if (!validStoredDecision) {
+      return invalid("Replay decision is stale, tampered, or not a valid candidate decision.");
+    }
+    return {
+      valid: existing.state === "validated",
+      reason: existing.reason,
+      replayed: true,
+      decision: existing,
+    };
+  }
+  const validation = validateActivationRequest(
+    input.request,
+    input.release,
+    input.snapshot,
+    input.killSwitch,
+    input.options,
+  );
+  const decisionFields = {
+    contractVersion: CONTRACT_VERSION,
+    tenantId: input.request.tenantId,
+    workspaceId: input.request.workspaceId,
+    requestId,
+    fingerprint,
+    state: validation.valid ? "validated" : "rejected",
+    reason: validation.reason,
+    executionRequested: false,
+    liveMutation: false,
+  };
+  const expectedDecision = freezeDeep({
+    ...decisionFields,
+    integrityChecksum: digest(decisionFields),
+  });
+  return {
+    valid: validation.valid,
+    reason: validation.reason,
+    replayed: false,
+    decision: expectedDecision,
+  };
+}
+
+module.exports = {
+  CONTRACT_VERSION,
+  TRUST_MAX_DAYS,
+  REVALIDATION_DAYS,
+  CANARY_DURATION_HOURS,
+  KILL_SWITCH_MAX_AGE_SECONDS,
+  ACTIVATION_TRANSITIONS,
+  validateTrustRegistry,
+  verifyReleaseSignature,
+  verifyApprovalSignature,
+  validateSignedRelease,
+  validateSnapshotLineage,
+  validateActivationRequest,
+  validateCohort,
+  validateTelemetry,
+  validateDrift,
+  validateRevalidation,
+  validateRollback,
+  validateKillSwitch,
+  createRollbackContract,
+  createActivationRequest,
+  transitionActivationRequest,
+  createActivationDecision,
+  activationFingerprint,
+};

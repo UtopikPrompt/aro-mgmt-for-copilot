@@ -1,9 +1,9 @@
 # Aro Evolution Implementation Plan
 
 **Source:** [Aro Evolution Roadmap](self-improvement-roadmap.md)
-**Status:** Phase 1 authority and integration contracts are complete; human exit approval is not confirmed. Phase 2 runtime dispatch and Judge foundations are complete in `aro-mgmt-for-copilot` and approved by the final Quality Judge. Phase 5 candidate-only implementation is explicitly authorized in `aro-evolution-for-copilot` and `aro-mgmt-for-copilot`; activation remains separately unauthorized.
-**Implementation authorization:** Phase 1 contracts are authorized in `aro-mgmt-for-copilot` and `aro-evolution-for-copilot`. Phase 2 runtime dispatch and Judge foundations are authorized in `aro-mgmt-for-copilot` only. The explicit user approval already exists and authorizes candidate-only Phase 5 implementation in both repositories. It does not authorize fine-tuning execution, promotion, live routing, activation, publication, commit, push, MCP activation, memory promotion, any external change, retro-compatibility, legacy shims, or abandoned code. Activation remains separately unauthorized.
-**Repository state:** `aro-mgmt-for-copilot` has local Phase 1 branch `feature/phase-1-authority-contracts` at HEAD `326e02f3d3648c9aff1b254ce528a4c13ea3be86`; `aro-evolution-for-copilot` has the same local branch name at HEAD `0883326aac39164cf4dd4cbf341181c59bae19a8`. Evolution remains disabled and out of scope. Push status is unverified and is not claimed.
+**Status:** Phase 1 authority and integration contracts are complete; human exit approval is not confirmed. Phase 2 runtime dispatch and Judge foundations are complete in `aro-mgmt-for-copilot` and approved by the final Quality Judge. Phase 5 candidate-only implementation is explicitly authorized and complete in `aro-evolution-for-copilot` and `aro-mgmt-for-copilot`. Phase 6 candidate-only release foundations are complete: Evolution owns immutable release, snapshot-lineage, cohort, telemetry/drift/revalidation, kill-switch state, and fixtures; Management owns activation-request and rollback authority, strict validation, injectable cryptographic verification, trust rotation/revocation, evidence and scope checks, replay/idempotency, and no-live-mutation enforcement. Live activation, rollback execution, publication, commit, and push remain unauthorized and unavailable.
+**Implementation authorization:** Phase 1 contracts are authorized in `aro-mgmt-for-copilot` and `aro-evolution-for-copilot`. Phase 2 runtime dispatch and Judge foundations are authorized in `aro-mgmt-for-copilot` only. Explicit user approval authorizes candidate-only Phase 5 and Phase 6 implementation in both repositories. It does not authorize fine-tuning execution, promotion, live routing, activation, rollback execution, publication, commit, push, MCP activation, memory promotion, external change, retro-compatibility, legacy shims, or abandoned code. Activation and rollback execution remain separately unauthorized.
+**Repository state:** At Phase 6 completion inspection, `aro-mgmt-for-copilot` was on local branch `feature/phase-1-authority-contracts` at HEAD `2e24974`; `aro-evolution-for-copilot` was on the same branch at HEAD `1edf118`. Candidate-only work remains uncommitted. Evolution remains disabled and out of scope. Push status is unverified and is not claimed.
 
 ## Current state snapshot
 
@@ -333,6 +333,22 @@ pipeline, Privacy, and Test strategy.
 
 **Roadmap trace:** WS-9, Complete activation contract, Rollback, Kill switch,
   and Success criteria.
+
+**Implementation status:** COMPLETE FOR CANDIDATE-ONLY FOUNDATIONS. Evolution
+owns immutable release/snapshot and operational evidence producers; Management
+owns activation/rollback production, validation, and pure activation decisions. Signature verification uses an
+injected synchronous verifier and an explicit trust registry with validity,
+rotation, successor, and revocation enforcement; it performs no key retrieval or
+network operation. The release signature binds the complete authorization
+object and a separate verified human-approval signature binds the exact
+activation envelope. Complete evidence content, checksum lineage, exact
+cross-scope equality, state transitions, replay conflict detection,
+idempotency, rollback smoke planning, and kill-switch blocking are covered by
+focused tests. `executionRequested` and `liveMutation` remain false, and the
+pure state APIs intentionally expose no `executed` or `rolled_back` transition.
+No live wiring, runtime activation, rollback execution, publication, commit,
+push, retro-compatibility, or legacy shim is included. Live execution requires a
+separate authorization and operational implementation gate.
 
 **Scope**
 
