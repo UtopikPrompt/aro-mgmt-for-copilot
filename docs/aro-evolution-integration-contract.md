@@ -78,3 +78,14 @@ activation, Judge, routing, snapshot, and audit payloads must not omit them.
 | Rejection | Invalid evidence, scope, signature, or identity fails closed without live mutation. |
 | Data minimization | Never include credentials, secrets, raw memory, training artifacts, or fine-tuning payloads. |
 
+## Phase 4 isolation boundary
+
+Management rejects MCP or workspace-memory evidence that lacks exact
+tenant/workspace scope, a supported correlated envelope, opaque credential
+references, consent/provenance, secret-free audit, or candidate-only
+`liveMutation: false` / `activation: false` fields. MCP activation and memory
+promotion remain outside candidate validation and require separate exact-scope
+human approval. MCP and memory failures never dispatch, approve, activate,
+restore, or mutate live routing. Evolution owns the isolated foundations;
+Management retains routing and activation authority.
+

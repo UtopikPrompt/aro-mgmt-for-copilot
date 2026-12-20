@@ -333,6 +333,13 @@ live routing, external network execution, publication, and later phases remain
 out of scope.
 The post-fix security review of the candidate-only Evolution proposal and memory
 foundations found no remaining findings.
+Phase 4 production-readiness hardening adds correlated MCP/memory actor/request
+identity, immutable argument references, lazy allowlist-only catalog access,
+lower-or-equal bounded policy overrides, 30-day maximum memory TTL, withdrawal,
+and exact-scope cache lifecycle operations. Management additionally validates
+opaque MCP references, memory lifecycle records, and secret-free MCP call audit
+as candidate-only evidence. These validations do not activate MCP, memory,
+routing, or live mutation.
 
 **Roadmap trace:** WS-4, WS-6, MCP minimum invariants, Security and isolation,
 and Test strategy.

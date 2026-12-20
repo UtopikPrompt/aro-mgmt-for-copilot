@@ -5,6 +5,13 @@ const TRUST_MAX_DAYS = 180;
 const REVALIDATION_DAYS = 30;
 const CANARY_DURATION_HOURS = 24;
 const KILL_SWITCH_MAX_AGE_SECONDS = 300;
+const MEMORY_MAX_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const MEMORY_STATES = Object.freeze([
+  "active",
+  "withdrawn",
+  "deleted",
+  "expired",
+]);
 const ACTIVATION_TRANSITIONS = Object.freeze({
   pending: Object.freeze(["validated", "rejected"]),
   validated: Object.freeze(["rejected"]),
@@ -875,6 +882,164 @@ function activationFingerprint(request, release, snapshot) {
   return digest({ request, release, snapshot });
 }
 
+function hasSecretBearingField(value) {
+  if (Array.isArray(value)) return value.some(hasSecretBearingField);
+  if (!isRecord(value)) return false;
+  const forbiddenKeys = /^(password|secret|secretref|secretvalue|credential|credentials|authorization|auth|token|accesstoken|sessiontoken|authtoken|apikey|privatekey|rawargs|rawmemory|memorycontent|prompt|response|authorizationheader|content)$/i;
+  return Object.entries(value).some(([key, child]) => {
+    const normalizedKey = key.replace(/[^a-z0-9]/gi, "").toLowerCase();
+    return forbiddenKeys.test(normalizedKey) || hasSecretBearingField(child);
+  });
+}
+
+function hasSecretBearingText(value) {
+  const text = typeof value === "string"
+    ? value
+    : canonicalJson(value);
+  return /(-----BEGIN|password\s*[:=]|secret\s*[:=]|credential\s*[:=]|authorization\s*[:=]|bearer\s+[A-Za-z0-9._~+/=-]+|api[_-]?key\s*[:=]|private[_-]?key\s*[:=]|access[_-]?key\s*[:=]|session[_-]?token\s*[:=]|auth[_-]?token\s*[:=]|(?:gh[pousr]_[A-Za-z0-9]+)|(?:AKIA[A-Z0-9]{16})|(?:sk-[A-Za-z0-9_-]+))/i.test(text);
+}
+
+function validateMcpCredentialReference(record) {
+  if (!validateScope(record) || record.contractVersion !== CONTRACT_VERSION
+      || record.actorRole !== "evolution-mcp"
+      || !nonBlank(record.mcpCredentialId)
+      || !["disabled", "allowlisted", "rotated", "revoked"].includes(record.state)
+      || !nonBlank(record.credentialRef)
+      || !/^(opaque:\/\/|secret-ref:)[A-Za-z0-9._~:/?-]+$/.test(record.credentialRef)
+      || !auditRef(record.allowlistRef)
+      || record.secretValueExcluded !== true
+      || record.liveMutation !== false
+      || record.activation !== false) {
+    return invalid("MCP credential reference must be opaque, exact-scope, and non-activating.");
+  }
+  if (hasSecretBearingField(record) || hasSecretBearingText(record)) {
+    return invalid("MCP credential reference contains secret-bearing fields or text.");
+  }
+  if (record.credentialRef.startsWith("secret-ref:")) {
+    const canonicalPrefix = `secret-ref:${record.tenantId}.${record.workspaceId}.`;
+    if (!record.credentialRef.startsWith(canonicalPrefix)
+        || record.credentialRef.slice(canonicalPrefix.length).length === 0) {
+      return invalid("MCP secret-ref is not bound to the exact tenant and workspace scope.");
+    }
+  }
+  return valid();
+}
+
+function validateWorkspaceMemoryLifecycleRecord(record, options = {}) {
+  if (!validateScope(record) || record.contractVersion !== CONTRACT_VERSION
+      || record.actorRole !== "evolution-memory"
+      || !nonBlank(record.memoryId)
+      || !MEMORY_STATES.includes(record.state)
+      || !auditRef(record.consentRef) || !auditRef(record.provenanceRef)
+      || record.contentExcluded !== true
+      || record.liveMutation !== false
+      || record.activation !== false
+      || (record.persistence !== undefined && record.persistence !== "none")
+      || (record.sessionEndTransient !== undefined && record.sessionEndTransient !== true)
+      || (record.state === "active" && (!validDate(record.expiresAt)))) {
+    return invalid("Workspace memory record lacks exact scope, lifecycle, consent, or retention evidence.");
+  }
+  if (record.ttlMs !== undefined &&
+      (!Number.isSafeInteger(record.ttlMs) || record.ttlMs <= 0 ||
+       record.ttlMs > MEMORY_MAX_TTL_MS)) {
+    return invalid("Workspace memory TTL exceeds the 30-day maximum.");
+  }
+  if (record.ttlDays !== undefined &&
+      (!Number.isSafeInteger(record.ttlDays) || record.ttlDays <= 0 ||
+       record.ttlDays > 30)) {
+    return invalid("Workspace memory TTL exceeds the 30-day maximum.");
+  }
+  if (record.retentionDays !== undefined &&
+      (!Number.isSafeInteger(record.retentionDays) || record.retentionDays <= 0 ||
+       record.retentionDays > 30)) {
+    return invalid("Workspace memory retention exceeds the 30-day maximum.");
+  }
+  if (record.createdAtMs !== undefined || record.expiresAtMs !== undefined) {
+    if (!Number.isSafeInteger(record.createdAtMs) ||
+        !Number.isSafeInteger(record.expiresAtMs) ||
+        record.expiresAtMs <= record.createdAtMs ||
+        record.expiresAtMs - record.createdAtMs > MEMORY_MAX_TTL_MS) {
+      return invalid("Workspace memory numeric TTL exceeds the 30-day maximum.");
+    }
+  }
+  if (record.createdAt !== undefined || record.expiresAt !== undefined) {
+    if (record.createdAt !== undefined && record.expiresAt !== undefined
+        && validDate(record.createdAt) && validDate(record.expiresAt)) {
+      const duration = Date.parse(record.expiresAt) - Date.parse(record.createdAt);
+      if (duration <= 0 || duration > MEMORY_MAX_TTL_MS) {
+        return invalid("Workspace memory ISO TTL exceeds the 30-day maximum.");
+      }
+    }
+  }
+  if (record.state === "active" && validDate(record.expiresAt)) {
+    const nowMs = options.now === undefined
+      ? Date.now()
+      : (options.now instanceof Date ? options.now.getTime() : Date.parse(options.now));
+    const expiresAtMs = Date.parse(record.expiresAt);
+    if (!Number.isFinite(nowMs) || expiresAtMs <= nowMs ||
+        expiresAtMs - nowMs > MEMORY_MAX_TTL_MS) {
+      return invalid("Workspace memory active TTL exceeds the 30-day maximum.");
+    }
+  }
+  if (hasSecretBearingField(record) || hasSecretBearingText(record)) {
+    return invalid("Workspace memory record contains forbidden secret-bearing fields or text.");
+  }
+  return valid();
+}
+
+function validateMcpCallAudit(record) {
+  if (!validateScope(record) || record.contractVersion !== CONTRACT_VERSION
+      || record.actorRole !== "evolution-mcp"
+      || !nonBlank(record.serverId) || !nonBlank(record.toolName)
+      || !["stdio", "loopback", "network"].includes(record.transport)
+      || !["success", "failure", "denied", "retrying"].includes(record.outcome)
+      || record.liveMutation !== false
+      || record.activation !== false
+      || (record.argsRef !== null && !auditRef(record.argsRef))) {
+    return invalid("MCP call audit lacks complete exact-scope candidate-only evidence.");
+  }
+  if (hasSecretBearingField(record) || hasSecretBearingText(record)) {
+    return invalid("MCP call audit contains credential, raw argument, or secret-bearing fields/text.");
+  }
+  return valid();
+}
+
+function validatePhase4Evidence(input = {}, options = {}) {
+  if (!isRecord(input) || !validateScope(input)
+      || input.contractVersion !== CONTRACT_VERSION
+      || input.liveMutation !== false
+      || input.activation !== false) {
+    return invalid("Phase 4 evidence requires a candidate-only correlated scope.");
+  }
+  if (!Array.isArray(input.mcpCredentialReferences)
+      || !Array.isArray(input.memoryRecords)
+      || !Array.isArray(input.mcpCallAudits)) {
+    return invalid("Phase 4 evidence requires MCP credential, memory lifecycle, and audit arrays.");
+  }
+  if (hasSecretBearingField(input) || hasSecretBearingText(input)) {
+    return invalid("Phase 4 evidence contains secret-bearing fields or text.");
+  }
+  for (const record of input.mcpCredentialReferences) {
+    if (!sameScope(record, input)) return invalid("MCP credential reference scope mismatch.");
+    if (record.requestId !== input.requestId) return invalid("MCP credential reference requestId mismatch.");
+    const result = validateMcpCredentialReference(record);
+    if (!result.valid) return result;
+  }
+  for (const record of input.memoryRecords) {
+    if (!sameScope(record, input)) return invalid("Workspace memory lifecycle scope mismatch.");
+    if (record.requestId !== input.requestId) return invalid("Workspace memory lifecycle requestId mismatch.");
+    const result = validateWorkspaceMemoryLifecycleRecord(record, options);
+    if (!result.valid) return result;
+  }
+  for (const record of input.mcpCallAudits) {
+    if (!sameScope(record, input)) return invalid("MCP call audit scope mismatch.");
+    if (record.requestId !== input.requestId) return invalid("MCP call audit requestId mismatch.");
+    const result = validateMcpCallAudit(record);
+    if (!result.valid) return result;
+  }
+  return valid();
+}
+
 function createActivationDecision(input = {}) {
   const requestId = input.request?.activationRequestId;
   if (!isRecord(input.request) || !nonBlank(requestId)) {
@@ -950,6 +1115,7 @@ module.exports = {
   REVALIDATION_DAYS,
   CANARY_DURATION_HOURS,
   KILL_SWITCH_MAX_AGE_SECONDS,
+  MEMORY_STATES,
   ACTIVATION_TRANSITIONS,
   validateTrustRegistry,
   verifyReleaseSignature,
@@ -968,4 +1134,8 @@ module.exports = {
   transitionActivationRequest,
   createActivationDecision,
   activationFingerprint,
+  validateMcpCredentialReference,
+  validateWorkspaceMemoryLifecycleRecord,
+  validateMcpCallAudit,
+  validatePhase4Evidence,
 };

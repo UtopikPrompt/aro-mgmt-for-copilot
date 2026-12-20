@@ -659,3 +659,117 @@ test("telemetry and drift remain evidence-only", () => {
     liveMutation: false,
   }, stateOptions).reason, /privacy-minimized/);
 });
+
+test("Phase 4 MCP and workspace-memory evidence remains scoped and non-activating", () => {
+  const scope = {
+    contractVersion: "1.0.0",
+    tenantId: "tenant.phase4",
+    workspaceId: "workspace.phase4",
+    actorId: "evolution-phase4",
+    actorRole: "evolution-mcp",
+    requestId: "phase4-evidence-001",
+  };
+  const mcp = {
+    ...scope,
+    mcpCredentialId: "mcp-credential-001",
+    state: "disabled",
+    credentialRef: "opaque://mcp/credential-001",
+    allowlistRef: "audit://mcp/allowlist-001",
+    secretValueExcluded: true,
+    liveMutation: false,
+    activation: false,
+  };
+  const memory = {
+    ...scope,
+    actorId: "evolution-memory",
+    actorRole: "evolution-memory",
+    memoryId: "memory-001",
+    state: "active",
+    consentRef: "audit://memory/consent-001",
+    provenanceRef: "audit://memory/provenance-001",
+    expiresAt: "2027-01-19T13:19:06Z",
+    persistence: "none",
+    sessionEndTransient: true,
+    contentExcluded: true,
+    liveMutation: false,
+    activation: false,
+  };
+  const audit = {
+    ...scope,
+    actorId: "evolution-mcp",
+    actorRole: "evolution-mcp",
+    serverId: "local-tools",
+    toolName: "read",
+    transport: "stdio",
+    outcome: "success",
+    argsRef: "audit://mcp/args/read-001",
+    liveMutation: false,
+    activation: false,
+  };
+  assert.equal(contracts.validatePhase4Evidence({
+    ...scope,
+    liveMutation: false,
+    activation: false,
+    mcpCredentialReferences: [mcp],
+    memoryRecords: [memory],
+    mcpCallAudits: [audit],
+  }).valid, true);
+  assert.match(contracts.validateMcpCredentialReference({
+    ...mcp,
+    credentialRef: "secret-ref:tenant-b.workspace-b.local-tools",
+    tenantId: "tenant-b",
+  }).reason, /tenant|workspace|exact-scope|opaque|supported/);
+  assert.match(contracts.validateMcpCredentialReference({
+    ...mcp,
+    tenantId: "tenant-a",
+    workspaceId: "workspace-a",
+    credentialRef: "secret-ref:tenant-a.workspace-b.workspace-a.x",
+  }).reason, /exact tenant and workspace scope/);
+  assert.match(contracts.validateWorkspaceMemoryLifecycleRecord({
+    ...memory,
+    contentExcluded: false,
+  }).reason, /exact scope|lifecycle|consent|retention/);
+  assert.match(contracts.validateMcpCallAudit({
+    ...audit,
+    secretRef: "secret-ref:tenant.phase4.workspace.phase4.local-tools",
+  }).reason, /secret-bearing|credential|raw argument|secret/);
+
+  const omittedMcpLiveMutation = { ...mcp };
+  delete omittedMcpLiveMutation.liveMutation;
+  assert.match(contracts.validateMcpCredentialReference(omittedMcpLiveMutation).reason, /non-activating/);
+  const omittedMcpActivation = { ...mcp };
+  delete omittedMcpActivation.activation;
+  assert.match(contracts.validateMcpCredentialReference(omittedMcpActivation).reason, /non-activating/);
+  const omittedMemoryActivation = { ...memory };
+  delete omittedMemoryActivation.activation;
+  assert.match(contracts.validateWorkspaceMemoryLifecycleRecord(omittedMemoryActivation).reason, /retention|lifecycle|consent/);
+
+  assert.match(contracts.validateWorkspaceMemoryLifecycleRecord({
+    ...memory,
+    ttlMs: 31 * 24 * 60 * 60 * 1000,
+  }).reason, /30-day maximum/);
+  assert.match(contracts.validateWorkspaceMemoryLifecycleRecord({
+    ...memory,
+    secretValue: "do-not-store",
+  }).reason, /secret-bearing|secret|field/);
+  assert.match(contracts.validateWorkspaceMemoryLifecycleRecord({
+    ...memory,
+    api_key: "do-not-store",
+  }).reason, /secret-bearing|secret|field/);
+  assert.match(contracts.validateWorkspaceMemoryLifecycleRecord({
+    ...memory,
+    provenanceRef: "audit://memory/password=super-secret",
+  }).reason, /secret-bearing|secret|text/);
+  assert.match(contracts.validateMcpCallAudit({
+    ...audit,
+    reason: "execution threw password=super-secret",
+  }).reason, /secret-bearing|secret|text|credential/);
+  assert.equal(contracts.validatePhase4Evidence({
+    ...scope,
+    liveMutation: false,
+    activation: false,
+    mcpCredentialReferences: [{ ...mcp, requestId: "phase4-evidence-other" }],
+    memoryRecords: [memory],
+    mcpCallAudits: [audit],
+  }).valid, false);
+});

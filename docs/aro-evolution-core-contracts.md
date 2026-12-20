@@ -225,6 +225,15 @@ The handle is a conversation attribution, not an identity proof.
 }
 ```
 
+## Phase 4 MCP and workspace memory evidence
+
+Management validates MCP credential references, workspace-memory lifecycle
+records, and MCP call audit as candidate-only evidence. Records require exact
+tenant/workspace scope and correlated identity, opaque credential references,
+audit consent/provenance, secret-free audit, and `liveMutation: false` /
+`activation: false`. Missing or mismatched evidence fails closed and cannot
+activate MCP, promote memory, dispatch workers, or mutate routing.
+
 ## Memory, knowledge, fine-tuning, and MCP examples
 
 ```json
