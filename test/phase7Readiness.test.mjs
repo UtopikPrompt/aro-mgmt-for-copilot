@@ -1,115 +1,130 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import test from "node:test";
 import { createRequire } from "node:module";
+import test from "node:test";
+
+import {
+  p7IndependentApproval,
+  p7NoGoFixture,
+} from "./fixtures/p7NoGoRehearsal.mjs";
 
 const require = createRequire(import.meta.url);
 const phase7 = require("../src/phase7Readiness.js");
 
-test("Phase 7 package combines every workstream and remains candidate-only", () => {
-  const record = phase7.createPhase7ReadinessPackage({
-    releaseEvidence: {
-      managementHead: "e296f4a4fabfed29f6089e179d3364f19f8097e1",
-      evolutionHead: "029b52293c4bf65a3925db2994ff70c3b0ad77e9",
-      agentsHead: "b50599281998063334c80b78713338774ea67d1f",
-      skillsHead: "31c56c6328668b67bbc0f5e6d76edfaf4035ba82",
-    },
+test("P7 rehearsal follows the controlled independent NO-GO sequence", () => {
+  const record = phase7.createP7NoGoRehearsal({
+    fixture: p7NoGoFixture,
+    approval: p7IndependentApproval,
   });
 
-  assert.equal(record.phase, 7);
-  assert.equal(record.packageState, "candidate-readiness");
-  assert.equal(record.candidateReady, true);
-  assert.equal(record.productionGo, false);
-  assert.equal(record.overallProductionDecision, "NO-GO");
-  assert.equal(record.activationApproval, false);
-  assert.equal(record.humanReleaseAttestationAccepted, true);
-  assert.equal(record.humanReleaseAttestation.actorId, "@SteeveGL");
-  assert.equal(record.humanReleaseAttestation.scope, "Phase 1-7 candidate production-readiness release package only");
-  assert.equal(record.humanReleaseAttestation.identityProofStatus, "conversation-attributed");
-  assert.equal(record.humanReleaseAttestation.identityIndependentlyVerified, false);
-  assert.equal(record.humanReleaseAttestation.activationApproval, false);
-  assert.equal(record.separateLiveActivationApproval.absent, true);
-  assert.equal(record.separateLiveActivationApproval.exactLiveActivationCommand, null);
-  assert.equal(record.workstreams.length, 10);
-  assert.equal(record.combinedAcceptance.length, 11);
-  assert.equal(record.releaseEvidence.liveMutation, false);
-  assert.equal(record.rollbackKillSwitchRehearsal.simulationOnly, true);
-  assert.equal(record.rollbackKillSwitchRehearsal.executionRequested, false);
-  assert.equal(record.rollbackKillSwitchRehearsal.liveMutation, false);
-  assert.equal(record.provenanceIntegrity.mode, "candidate-only");
-  assert.equal(record.provenanceIntegrity.liveKeyUse, false);
-  assert.equal(record.provenanceIntegrity.secretAccess, false);
-  assert.equal(record.provenanceIntegrity.externalEffect, false);
-  assert.match(record.provenanceIntegrity.packageDigest, /^[a-f0-9]{64}$/);
-  assert.deepEqual(phase7.validatePhase7ReadinessPackage(record), {
+  assert.deepEqual(record.sequence, [
+    "structural-boundary-identity-false",
+    "signed-fixture-independent-approval",
+    "executor-disabled",
+    "p4-all-blocked",
+    "p5-p6-unavailable",
+    "blocked-zero-mutation-no-go",
+  ]);
+  assert.equal(record.structuralBoundary.identityEqual, false);
+  assert.equal(record.structuralBoundary.independentlyVerified, false);
+  assert.notEqual(record.signedFixture.signerId, record.independentApproval.signerId);
+  assert.equal(record.executor.enabled, false);
+  assert.equal(record.executor.p3AdapterCallCount, 0);
+  assert.equal(record.executor.mutationCount, 0);
+  assert.ok(record.phase4.capabilities.every((item) => item.state === "blocked"));
+  assert.equal(record.phase5.state, "unavailable");
+  assert.equal(record.phase6.state, "unavailable");
+  assert.equal(record.result.state, "blocked");
+  assert.equal(record.result.decision, "NO-GO");
+  assert.equal(record.result.mutationCount, 0);
+  assert.equal(record.result.promotion, false);
+  assert.equal(record.result.activation, false);
+  assert.deepEqual(phase7.validateP7NoGoRehearsal(record), {
     valid: true,
     reason: null,
   });
 });
 
-test("Phase 7 migration and ownership map requires retirement and separate approvals", () => {
-  const migrations = phase7.buildMigrationRetirementMap();
-  const ownership = phase7.buildNamedRoleOwnership();
-  assert.ok(migrations.every((entry) =>
-    entry.compatibilityWindow && entry.newActivation
-      && String(entry.retirementApproval).includes("required")));
-  assert.equal(
-    migrations.find((entry) => entry.capability === "automatic proposal promotion").replacement,
-    "discovery-only proposal plus explicit human and signed-release gates",
-  );
-  assert.ok(ownership.some((entry) =>
-    entry.role === "Aro Evolution Release Producer"
-      && entry.liveEffectAllowed === false));
-  assert.ok(ownership.some((entry) =>
-    entry.role === "Aro Management Activation Authority"
-      && entry.prerequisite === "separate human approval"));
-  assert.ok(ownership.some((entry) =>
-    entry.role === "Human Release Approver"
-      && entry.owner === "@SteeveGL"
-      && entry.activationApproval === false
-      && entry.identityProofStatus === "conversation-attributed"));
-});
-
-test("rollback and kill-switch rehearsal is safe and blocks every named path", () => {
-  const rehearsal = phase7.rehearseRollbackAndKillSwitch({
-    tenantId: "tenant.phase7",
-    workspaceId: "workspace.phase7",
+test("P7 validator rejects identity fixture approval or execution changes", () => {
+  const record = phase7.createP7NoGoRehearsal({
+    fixture: p7NoGoFixture,
+    approval: p7IndependentApproval,
   });
-  assert.equal(rehearsal.simulationOnly, true);
-  assert.equal(rehearsal.executionRequested, false);
-  assert.equal(rehearsal.liveMutation, false);
-  assert.equal(rehearsal.killSwitch.activated, true);
-  assert.equal(rehearsal.killSwitch.liveMutation, false);
-  assert.deepEqual(rehearsal.killSwitch.stops, [...phase7.KILL_SWITCH_PATHS]);
-  assert.equal(rehearsal.rollbackSteps.includes("verify checksum-bound baseline snapshot"), true);
-  assert.equal(rehearsal.result, "simulation_passed");
-});
-
-test("Phase 7 package rejects live or incomplete mutation claims", () => {
-  const record = phase7.createPhase7ReadinessPackage();
-  assert.equal(phase7.validatePhase7ReadinessPackage({
-    ...record,
-    activationApproval: true,
-  }).valid, false);
-  assert.equal(phase7.validatePhase7ReadinessPackage({
-    ...record,
-    rollbackKillSwitchRehearsal: {
-      ...record.rollbackKillSwitchRehearsal,
-      liveMutation: true,
+  const invalidRecords = [
+    {
+      ...record,
+      structuralBoundary: {
+        ...record.structuralBoundary,
+        identityEqual: true,
+      },
     },
-  }).valid, false);
-  assert.equal(phase7.validatePhase7ReadinessPackage({
-    ...record,
-    workstreams: [],
-  }).valid, false);
+    {
+      ...record,
+      signedFixture: {
+        ...record.signedFixture,
+        signerId: "tampered",
+      },
+    },
+    {
+      ...record,
+      executor: {
+        ...record.executor,
+        p3AdapterCallCount: 1,
+      },
+    },
+    {
+      ...record,
+      phase4: {
+        ...record.phase4,
+        capabilities: record.phase4.capabilities.map((item, index) =>
+          index === 0 ? { ...item, state: "available" } : item),
+      },
+    },
+    {
+      ...record,
+      result: {
+        ...record.result,
+        mutationCount: 1,
+      },
+    },
+  ];
+
+  assert.ok(invalidRecords.every((value) =>
+    phase7.validateP7NoGoRehearsal(value).valid === false));
 });
 
-test("Phase 7 evidence and handoff documentation is explicit", async () => {
-  const evidence = await readFile("docs/phase-7-evidence.md", "utf8");
-  const handoff = await readFile("docs/phase-7-readiness-package.md", "utf8");
+test("P5 or P6 availability and any promotion or activation fail closed", () => {
+  const record = phase7.createP7NoGoRehearsal({
+    fixture: p7NoGoFixture,
+    approval: p7IndependentApproval,
+  });
+  for (const changed of [
+    { ...record, phase5: { ...record.phase5, available: true } },
+    { ...record, phase6: { ...record.phase6, promotion: true } },
+    { ...record, result: { ...record.result, activation: true } },
+  ]) {
+    assert.equal(phase7.validateP7NoGoRehearsal(changed).valid, false);
+  }
+});
+
+test("P7 readiness evidence records the static NO-GO rehearsal", async () => {
+  const [evidence, readiness, plan, readme, implementationPlan] = await Promise.all([
+    readFile("docs/phase-7-evidence.md", "utf8"),
+    readFile("docs/phase-7-readiness-package.md", "utf8"),
+    readFile("docs/self-improvement-phase-plan.md", "utf8"),
+    readFile("README.md", "utf8"),
+    readFile("docs/self-improvement-implementation-plan.md", "utf8"),
+  ]);
+
   assert.match(evidence, /NO-GO/);
-  assert.match(evidence, /safe simulation/i);
-  assert.match(handoff, /No live activation/);
-  assert.match(handoff, /named human/i);
-  assert.match(handoff, /rollback/i);
+  assert.match(evidence, /zero mutation/i);
+  assert.match(evidence, /zero P3 adapter calls/i);
+  assert.match(evidence, /test\/phase7DistributionCompatibility\.test\.mjs/);
+  assert.match(readiness, /standalone and paired/i);
+  assert.match(readiness, /executor.*disabled/i);
+  assert.match(plan, /controlled independent NO-GO rehearsal/i);
+  assert.match(readme, /Phase 7 controlled NO-GO readiness/);
+  assert.doesNotMatch(readme, /Phase 7 candidate readiness package/);
+  assert.match(implementationPlan, /CONTROLLED INDEPENDENT STATIC REHEARSAL \/ \*\*NO-GO\*\*/);
+  assert.doesNotMatch(implementationPlan, /Phase 7 candidate readiness is GO/);
 });

@@ -1,9 +1,11 @@
-# Aro Evolution Phase Plan: P0 Complete / P1 Next
+# Aro Evolution Phase Plan: P7 Controlled Independent NO-GO
 
 **Generated purpose:** Planning and handoff record for the P0-P7 Evolution
 delivery sequence, with explicit implementation boundaries and safety gates.
-**Status:** **P0 COMPLETE / P1 NEXT** — P0 received final Quality Judge
-`APPROVED`; P1 is planned but not implemented.
+**Status:** **P7 CONTROLLED INDEPENDENT NO-GO REHEARSAL** — P0-P6 evidence
+remains bounded, while P7 is now represented only by a static standalone/paired
+compatibility check and a zero-mutation NO-GO rehearsal. It is not activation,
+publication, or deployment authorization.
 **Sources:** [Aro Evolution Roadmap](self-improvement-roadmap.md) and
 [Aro Evolution Implementation Plan](self-improvement-implementation-plan.md)
 **Operational state:** No later phase is implemented or runtime-validated by
@@ -69,6 +71,14 @@ enable Evolution behavior.
 | **P5** | Sandboxed MCP | MCP execution is limited to authenticated, allowlisted, audited sandboxes with bounded credentials and explicit activation. |
 | **P6** | Persistence, knowledge, and training | Durable state, privacy-safe knowledge exchange, and candidate-only training interfaces satisfy consent, lineage, retention, and promotion controls. |
 | **P7** | Distribution and rehearsal | Packaging, release verification, compatibility rehearsal, rollback rehearsal, and controlled handoff are proven; publication and deployment remain separately authorized from activation. |
+
+The P7 implementation is intentionally fail-closed: structural boundary
+identity is false, fixture and approval are independently signed, the executor
+is disabled with zero P3 adapter calls and zero mutation, every P4 capability
+is blocked, P5/P6 are unavailable, and the terminal result is blocked/NO-GO
+with no promotion or activation. Static manifests are checked standalone and
+paired without `extensionDependencies`, package dependencies, runtime
+import/call, VSIX, or extension runtime registration.
 
 ### P5 sandbox evidence contract
 

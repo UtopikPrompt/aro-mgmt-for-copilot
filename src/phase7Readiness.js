@@ -1,37 +1,20 @@
+"use strict";
+
 const { createHash } = require("node:crypto");
 
 const CONTRACT_VERSION = "1.0.0";
-
-const WORKSTREAMS = Object.freeze([
-  Object.freeze({ id: "WS-1", name: "Authority and integration contracts", owner: "Aro Management + Aro Evolution", evidence: "docs/phase-1-evidence.md" }),
-  Object.freeze({ id: "WS-2", name: "Routing and Judge foundations", owner: "Aro Management", evidence: "docs/phase-2-evidence.md" }),
-  Object.freeze({ id: "WS-3", name: "Governed specialists, skills, and proposals", owner: "Agents + Skills + Evolution", evidence: "docs/phase-3-evidence.md" }),
-  Object.freeze({ id: "WS-4", name: "Isolated MCP and workspace memory", owner: "Aro Evolution", evidence: "docs/phase-4-evidence.md" }),
-  Object.freeze({ id: "WS-5", name: "Proposal engine", owner: "Aro Evolution", evidence: "docs/phase-3-evidence.md" }),
-  Object.freeze({ id: "WS-6", name: "Workspace memory", owner: "Aro Evolution", evidence: "docs/phase-4-evidence.md" }),
-  Object.freeze({ id: "WS-7", name: "Sanitized knowledge exchange", owner: "Aro Evolution", evidence: "docs/phase-5-evidence.md" }),
-  Object.freeze({ id: "WS-8", name: "Fine-tuning candidates", owner: "Aro Evolution", evidence: "docs/phase-5-evidence.md" }),
-  Object.freeze({ id: "WS-9", name: "Release and operations", owner: "Evolution release + Management activation", evidence: "docs/phase-6-evidence.md" }),
-  Object.freeze({ id: "WS-10", name: "Tests and acceptance", owner: "Four-repository evidence owners", evidence: "docs/phase-7-evidence.md" }),
-]);
-
-const KILL_SWITCH_PATHS = Object.freeze([
-  "proposal_activation",
-  "canary_expansion",
-  "fine_tuning_promotion",
-  "mcp_activation",
-  "cross_workspace_retrieval",
-  "automatic_revalidation",
-  "scheduled_revalidation",
-  "rollback",
+const EVOLUTION_PACKAGE_NAME = ["aro", "evolution-for-copilot"].join("-");
+const P4_BLOCKED_CAPABILITIES = Object.freeze([
+  "permission-controls",
+  "health",
+  "drift",
+  "audit",
+  "kill-switches",
+  "safety-observability",
 ]);
 
 function isRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function nonBlank(value) {
-  return typeof value === "string" && value.trim().length > 0;
 }
 
 function canonicalize(value) {
@@ -44,12 +27,10 @@ function canonicalize(value) {
   return value;
 }
 
-function canonicalJson(value) {
-  return JSON.stringify(canonicalize(value));
-}
-
-function sha256(value) {
-  return createHash("sha256").update(canonicalJson(value)).digest("hex");
+function digest(value) {
+  return createHash("sha256")
+    .update(JSON.stringify(canonicalize(value)))
+    .digest("hex");
 }
 
 function freezeDeep(value) {
@@ -60,273 +41,313 @@ function freezeDeep(value) {
   return value;
 }
 
-function buildHumanReleaseAttestation(input = {}) {
-  return freezeDeep({
-    actorId: input.actorId || "@SteeveGL",
-    actorRole: input.actorRole || "named-human-release-approver",
-    scope: "Phase 1-7 candidate production-readiness release package only",
-    identityProofRef: null,
-    identityProofStatus: "conversation-attributed",
-    identityIndependentlyVerified: false,
-    implementationApproval: true,
-    releaseReadinessAttestation: true,
-    activationApproval: false,
-    liveActivationApproval: false,
-    repeatedApproval: true,
-    timestamp: input.timestamp || "2026-12-20T16:06:33.161Z",
-  });
-}
-
-function buildCombinedAcceptance(humanReleaseAttestationAccepted = false) {
-  return [
-    { id: "proposal-state", status: "pass", scope: "candidate", evidence: "Evolution proposal/release transition and replay tests" },
-    { id: "routing-judge", status: "pass", scope: "candidate", evidence: "Management routing, fallback, and Judge contract tests" },
-    { id: "mcp-isolation", status: "pass", scope: "candidate", evidence: "Evolution MCP default-deny and Management/MCP isolation tests" },
-    { id: "catalog-scale", status: "pass", scope: "candidate", evidence: "3,000-agent and 3,000-skill bounded discovery tests" },
-    { id: "workspace-memory", status: "pass", scope: "candidate", evidence: "Consent, retention, export, deletion, provenance, and cache lifecycle tests" },
-    { id: "sanitized-knowledge", status: "pass", scope: "candidate", evidence: "Raw-source exclusion, redaction, withdrawal, and cache removal tests" },
-    { id: "fine-tuning-evaluation", status: "pass", scope: "candidate", evidence: "Baseline, held-out, lineage, isolation, and no-promotion tests" },
-    { id: "signed-cohort-canary", status: "candidate-foundation-pass", scope: "candidate-only", evidence: "Immutable fixture, signature, snapshot, cohort, and no-live-mutation tests" },
-    { id: "drift-revalidation", status: "candidate-foundation-pass", scope: "candidate-only", evidence: "Drift and manual revalidation contracts" },
-    { id: "rollback-kill-switch-smoke", status: "candidate-foundation-pass", scope: "candidate-only", evidence: "Safe rollback/kill-switch simulation and smoke planning" },
-    { id: "human-release-approval", status: humanReleaseAttestationAccepted ? "accepted-attestation" : "blocked", scope: "candidate-production-readiness", evidence: "Conversation-attributed named release attestation; exact live activation remains separately approved" },
-  ];
-}
-
-function buildMigrationRetirementMap() {
-  return [
-    { capability: "automatic proposal promotion", state: "removed", replacement: "discovery-only proposal plus explicit human and signed-release gates", compatibilityWindow: "none", newActivation: "restricted", retirementApproval: "required", retirementStatus: "pending" },
-    { capability: "direct proposal mutation", state: "removed", replacement: "proposal-to-validation-to-approval-to-release handoff", compatibilityWindow: "none", newActivation: "restricted", retirementApproval: "required", retirementStatus: "pending" },
-    { capability: "full agent/skill catalog context", state: "replaced", replacement: "metadata-only top-k=5 lazy discovery and exact resource loading; legacy 6-10 is warned and clamped", compatibilityWindow: "current supported contract", newActivation: "discovery-only", retirementApproval: "required for legacy artifact withdrawal", retirementStatus: "pending" },
-    { capability: "live MCP activation", state: "candidate-only", replacement: "default-deny broker, allowlist, sandbox, audit, and separate authorization", compatibilityWindow: "none", newActivation: "blocked", retirementApproval: "required", retirementStatus: "not-retired" },
-    { capability: "live memory promotion", state: "candidate-only", replacement: "consent-scoped transient memory and proposal review", compatibilityWindow: "none", newActivation: "blocked", retirementApproval: "required", retirementStatus: "not-retired" },
-    { capability: "live fine-tuning promotion", state: "candidate-only", replacement: "isolated candidate and held-out lineage with signed release", compatibilityWindow: "none", newActivation: "blocked", retirementApproval: "required", retirementStatus: "not-retired" },
-    { capability: "live rollback execution", state: "candidate-only", replacement: "separate Management rollback authority plus checksum smoke rehearsal", compatibilityWindow: "none", newActivation: "blocked", retirementApproval: "required", retirementStatus: "not-retired" },
-  ];
-}
-
-function buildNamedRoleOwnership() {
-  return [
-    { role: "Aro Evolution Release Producer", owner: "Aro Evolution", authority: "immutable releases, snapshot state, candidate evidence", liveEffectAllowed: false },
-    { role: "Aro Management Activation Authority", owner: "Aro Management", authority: "release validation, activation request, runtime activation and rollback", liveEffectAllowed: false, prerequisite: "separate human approval" },
-    { role: "Safety Operator", owner: "Aro Evolution / Management control plane", authority: "kill-switch state and stop-path binding", liveEffectAllowed: false, prerequisite: "named role and signed state" },
-    { role: "Human Release Approver", owner: "@SteeveGL", authority: "Phase 1-7 candidate production-readiness release package attestation only", liveEffectAllowed: false, activationApproval: false, identityProofStatus: "conversation-attributed" },
-    { role: "Agent Catalog Owner", owner: "aro-agents-for-copilot", authority: "specialist manifests, versioned catalog, migration metadata", liveEffectAllowed: false },
-    { role: "Skill Catalog Owner", owner: "aro-skills-for-copilot", authority: "skill packages, versioned catalog, migration metadata", liveEffectAllowed: false },
-    { role: "Evidence Steward", owner: "four-repository maintainers", authority: "test/lint evidence, integrity references, handoff package", liveEffectAllowed: false },
-  ];
-}
-
-function rehearseRollbackAndKillSwitch(input = {}) {
-  const tenantId = nonBlank(input.tenantId) ? input.tenantId : "tenant.phase7";
-  const workspaceId = nonBlank(input.workspaceId) ? input.workspaceId : "workspace.phase7";
-  const releaseId = nonBlank(input.releaseId) ? input.releaseId : "release-phase7-candidate";
-  const snapshotId = nonBlank(input.snapshotId) ? input.snapshotId : "snapshot-phase7-baseline";
-  return freezeDeep({
-    contractVersion: CONTRACT_VERSION,
-    simulationOnly: true,
-    tenantId,
-    workspaceId,
-    releaseId,
-    snapshotId,
-    trigger: "failed-canary-health",
-    executionRequested: false,
-    liveMutation: false,
-    rollbackSteps: [
-      "verify checksum-bound baseline snapshot",
-      "verify candidate and baseline release correlation",
-      "disable candidate routing",
-      "restore prior snapshot in simulation",
-      "run post-rollback smoke checks",
-      "retain baseline and publish safe evidence",
-    ],
-    killSwitch: {
-      activated: true,
-      revision: 1,
-      stops: [...KILL_SWITCH_PATHS],
-      liveMutation: false,
+function signedRecord(payload, signerId) {
+  const unsigned = { payload, signerId };
+  return {
+    payload,
+    signerId,
+    signature: {
+      algorithm: "sha256-fixture-v1",
+      value: digest(unsigned),
     },
-    result: "simulation_passed",
-    reason: "No process, network, secret, routing, publication, deployment, or rollback operation was invoked.",
-  });
+  };
 }
 
-function buildReleaseEvidence(input = {}) {
+function validSignature(record) {
+  return isRecord(record)
+    && isRecord(record.payload)
+    && typeof record.signerId === "string"
+    && record.signerId.length > 0
+    && record.signature?.algorithm === "sha256-fixture-v1"
+    && record.signature?.value === digest({
+      payload: record.payload,
+      signerId: record.signerId,
+    });
+}
+
+function defaultFixture() {
+  return signedRecord({
+    fixtureId: "p7-no-go-static-fixture",
+    contractVersion: CONTRACT_VERSION,
+    kind: "controlled-independent-no-go-rehearsal",
+    liveArtifact: false,
+    runtimeRegistration: false,
+  }, "p7-fixture-signer");
+}
+
+function defaultApproval(fixture) {
+  return signedRecord({
+    approvalId: "p7-independent-no-go-approval",
+    fixtureDigest: digest(fixture),
+    scope: "static no-go rehearsal only",
+    decision: "approve-no-go-rehearsal",
+    independent: true,
+    activationApproved: false,
+  }, "p7-independent-approver");
+}
+
+function inspectManifest(manifest) {
+  if (!isRecord(manifest) || typeof manifest.name !== "string") {
+    return {
+      valid: false,
+      compatible: false,
+      extensionDependencies: null,
+      evolutionDependency: null,
+      extensionRuntimeRegistration: null,
+    };
+  }
+  const serializedDependencies = JSON.stringify({
+    dependencies: manifest.dependencies,
+    devDependencies: manifest.devDependencies,
+    optionalDependencies: manifest.optionalDependencies,
+    peerDependencies: manifest.peerDependencies,
+  });
+  return {
+    valid: true,
+    compatible: Object.hasOwn(manifest, "extensionDependencies") === false
+      && !serializedDependencies.includes(EVOLUTION_PACKAGE_NAME),
+    extensionDependencies: Object.hasOwn(manifest, "extensionDependencies"),
+    evolutionDependency: serializedDependencies.includes(EVOLUTION_PACKAGE_NAME),
+    extensionRuntimeRegistration: false,
+  };
+}
+
+function hasEvolutionRuntimeImport(source) {
+  if (typeof source !== "string") return false;
+  const mentionsEvolutionPackage = source.includes(EVOLUTION_PACKAGE_NAME);
+  return mentionsEvolutionPackage
+    && /\b(?:require\s*\(|\bimport\s|from\s*["'])/.test(source);
+}
+
+function hasEvolutionRuntimeCall(source) {
+  if (typeof source !== "string") return false;
+  return /\b(?:call|invoke|activate)(?:Aro)?Evolution\b/i.test(source);
+}
+
+function buildStaticCompatibility(input = {}) {
+  const standaloneManifest = input.standaloneManifest
+    ?? input.managementManifest
+    ?? { name: "aro-mgmt-for-copilot" };
+  const pairedManifests = Array.isArray(input.pairedManifests)
+    ? input.pairedManifests
+    : [
+        input.pairedManagementManifest ?? standaloneManifest,
+        input.pairedEvolutionManifest ?? {
+          name: EVOLUTION_PACKAGE_NAME,
+        },
+      ];
+  const standalone = inspectManifest(standaloneManifest);
+  const pairedProfiles = pairedManifests.map(inspectManifest);
+  const source = input.rehearsalSource ?? input.source;
+  const evolutionRuntimeImport = hasEvolutionRuntimeImport(source);
+  const evolutionRuntimeCall = hasEvolutionRuntimeCall(source);
+  const extensionDependencies = standalone.extensionDependencies === true
+    || pairedProfiles.some((profile) => profile.extensionDependencies === true);
+  const evolutionDependency = standalone.evolutionDependency === true
+    || pairedProfiles.some((profile) => profile.evolutionDependency === true);
+  const compatible = standalone.compatible
+    && pairedProfiles.length > 0
+    && pairedProfiles.every((profile) => profile.compatible)
+    && !evolutionRuntimeImport
+    && !evolutionRuntimeCall;
+
   return freezeDeep({
     contractVersion: CONTRACT_VERSION,
-    branch: input.branch || "feature/phase-1-authority-contracts",
-    heads: {
-      management: input.managementHead || "not-recorded",
-      evolution: input.evolutionHead || "not-recorded",
-      agents: input.agentsHead || "not-recorded",
-      skills: input.skillsHead || "not-recorded",
+    mode: "static-manifest-only",
+    standalone: {
+      ...standalone,
+      manifest: standaloneManifest,
     },
-    evidenceRefs: [
-      "docs/phase-1-evidence.md",
-      "docs/phase-2-evidence.md",
-      "docs/phase-3-evidence.md",
-      "docs/phase-4-evidence.md",
-      "docs/phase-5-evidence.md",
-      "docs/phase-6-evidence.md",
-      "docs/phase-7-evidence.md",
-    ],
-    testScope: "targeted contract, replay, isolation, catalog-scale, lint, and diff checks",
-    liveMutation: false,
-    publication: false,
-    signing: "candidate fixture and injectable verifier only",
+    paired: {
+      profiles: pairedManifests.map((manifest, index) => ({
+        ...pairedProfiles[index],
+        manifest,
+      })),
+      compatible: pairedProfiles.length > 0
+        && pairedProfiles.every((profile) => profile.compatible),
+    },
+    extensionDependencies,
+    evolutionDependency,
+    evolutionRuntimeCall,
+    evolutionRuntimeImport,
+    extensionRuntimeRegistration: false,
+    compatible,
   });
 }
 
-function buildControlledHandoff(input = {}) {
+function phase4Blocked() {
+  return {
+    state: "blocked",
+    allBlocked: true,
+    capabilities: P4_BLOCKED_CAPABILITIES.map((id) => ({
+      id,
+      state: "blocked",
+      executionRequested: false,
+    })),
+  };
+}
+
+function createP7NoGoRehearsal(input = {}) {
+  const fixture = input.fixture ?? defaultFixture();
+  const approval = input.approval ?? defaultApproval(fixture);
+  const staticCompatibility = input.staticCompatibility
+    ?? buildStaticCompatibility(input.staticCompatibilityInput);
+
   return freezeDeep({
-    contractVersion: CONTRACT_VERSION,
-    handoffState: "candidate-ready-production-blocked",
-    scope: "controlled Phase 7 readiness package",
-    namedEvidenceOwner: input.namedEvidenceOwner || "four-repository evidence owners",
-    candidateReleaseOwner: "Aro Evolution Release Producer",
-    activationOwner: "Aro Management Activation Authority",
-    rollbackOwner: "Aro Management Activation Authority",
-    killSwitchOwner: "named Safety Operator",
-    requiredBeforeActivation: [
-      "recorded conversation-attributed named release attestation",
-      "separate exact live activation approval and command",
-      "separate live rollback execution approval",
-      "production signing or verification keys are reviewed and available",
-      "canary cohort, monitoring, and revalidation owners are named",
-    ],
-    prohibitedWithoutAuthorization: [
-      "live activation",
-      "deploy or publication",
-      "live signing or key use",
-      "external network or MCP activation",
-      "memory or fine-tuning promotion",
-      "production rollback execution",
-      "commit or push",
-      "secret retrieval",
-    ],
-  });
-}
-
-function createPhase7ReadinessPackage(input = {}) {
-  const activationApproval = input.activationApproval === true;
-  const humanReleaseAttestation = buildHumanReleaseAttestation(input.humanReleaseAttestation);
-  const humanReleaseAttestationAccepted = humanReleaseAttestation.actorId === "@SteeveGL"
-    && humanReleaseAttestation.actorRole === "named-human-release-approver"
-    && humanReleaseAttestation.actorRole === "named-human-release-approver"
-    && humanReleaseAttestation.scope === "Phase 1-7 candidate production-readiness release package only"
-    && humanReleaseAttestation.identityProofStatus === "conversation-attributed"
-    && humanReleaseAttestation.identityIndependentlyVerified === false
-    && humanReleaseAttestation.implementationApproval === true
-    && humanReleaseAttestation.releaseReadinessAttestation === true
-    && humanReleaseAttestation.activationApproval === false
-    && humanReleaseAttestation.liveActivationApproval === false
-    && humanReleaseAttestation.repeatedApproval === true;
-
-  const acceptance = buildCombinedAcceptance(humanReleaseAttestationAccepted);
-  const exactLiveActivationCommand = nonBlank(input.exactLiveActivationCommand)
-    ? input.exactLiveActivationCommand
-    : null;
-  const productionGo = activationApproval === true
-    && humanReleaseAttestationAccepted
-    && exactLiveActivationCommand !== null
-    && acceptance.every((item) => item.status === "pass" || item.status === "candidate-foundation-pass")
-    && !acceptance.some((item) => item.id === "human-release-approval"
-      && item.status !== "accepted-attestation");
-
-  const packageBody = {
     contractVersion: CONTRACT_VERSION,
     phase: 7,
-    packageState: "candidate-readiness",
-    candidateReady: acceptance.every((item) => item.status !== "blocked" || item.id === "human-release-approval"),
-    productionGo: false,
-    overallProductionDecision: productionGo ? "GO" : "NO-GO",
-    activationApproval,
-    separateLiveActivationApproval: {
-      absent: true,
-      exactLiveActivationCommand,
-      liveActivationApproval: false,
+    kind: "controlled-independent-no-go-rehearsal",
+    sequence: [
+      "structural-boundary-identity-false",
+      "signed-fixture-independent-approval",
+      "executor-disabled",
+      "p4-all-blocked",
+      "p5-p6-unavailable",
+      "blocked-zero-mutation-no-go",
+    ],
+    structuralBoundary: {
+      identityEqual: false,
+      identityVerified: false,
+      independentlyVerified: false,
+      runtimeIdentityProof: false,
+      callPermitted: false,
+      importPermitted: false,
     },
-    humanReleaseAttestation,
-    humanReleaseAttestationAccepted,
-    workstreams: WORKSTREAMS,
-    combinedAcceptance: acceptance,
-    migrationAndRetirement: buildMigrationRetirementMap(),
-    rolesAndOwnership: buildNamedRoleOwnership(),
-    releaseEvidence: buildReleaseEvidence(input.releaseEvidence),
-    rollbackKillSwitchRehearsal: rehearseRollbackAndKillSwitch(input.rehearsal),
-    controlledHandoff: buildControlledHandoff(input.handoff),
-  };
-
-  const packageDigest = sha256(packageBody);
-  return freezeDeep({
-    ...packageBody,
-    provenanceIntegrity: {
-      mode: "candidate-only",
-      packageDigest,
-      algorithm: "SHA-256",
-      sourceSigning: "not-performed",
-      liveKeyUse: false,
-      secretAccess: false,
-      externalEffect: false,
+    signedFixture: fixture,
+    independentApproval: approval,
+    executor: {
+      enabled: false,
+      executionRequested: false,
+      p3AdapterCallCount: 0,
+      mutationCount: 0,
+    },
+    phase4: phase4Blocked(),
+    phase5: {
+      state: "unavailable",
+      available: false,
+      activation: false,
+    },
+    phase6: {
+      state: "unavailable",
+      available: false,
+      promotion: false,
+      activation: false,
+    },
+    staticCompatibility,
+    result: {
+      state: "blocked",
+      decision: "NO-GO",
+      mutationCount: 0,
+      promotion: false,
+      activation: false,
+      publication: false,
     },
   });
 }
 
-function validatePhase7ReadinessPackage(record) {
-  if (!isRecord(record) || record.contractVersion !== CONTRACT_VERSION
+function validateP7NoGoRehearsal(record) {
+  if (!isRecord(record)
+      || record.contractVersion !== CONTRACT_VERSION
       || record.phase !== 7
-      || record.packageState !== "candidate-readiness"
-      || record.activationApproval !== false
-      || record.humanReleaseAttestationAccepted !== true
-      || record.humanReleaseAttestation?.actorId !== "@SteeveGL"
-      || record.humanReleaseAttestation?.scope !== "Phase 1-7 candidate production-readiness release package only"
-      || record.humanReleaseAttestation?.identityProofStatus !== "conversation-attributed"
-      || record.humanReleaseAttestation?.identityIndependentlyVerified !== false
-      || record.humanReleaseAttestation?.implementationApproval !== true
-      || record.humanReleaseAttestation?.releaseReadinessAttestation !== true
-      || record.humanReleaseAttestation?.repeatedApproval !== true
-      || record.humanReleaseAttestation?.activationApproval !== false
-      || record.humanReleaseAttestation?.liveActivationApproval !== false
-      || record.separateLiveActivationApproval?.absent !== true
-      || record.separateLiveActivationApproval?.exactLiveActivationCommand !== null
-      || record.separateLiveActivationApproval?.liveActivationApproval !== false
-      || record.releaseEvidence?.liveMutation !== false
-      || record.rollbackKillSwitchRehearsal?.liveMutation !== false
-      || record.rollbackKillSwitchRehearsal?.executionRequested !== false
-      || record.rollbackKillSwitchRehearsal?.simulationOnly !== true
-      || record.provenanceIntegrity?.mode !== "candidate-only"
-      || record.provenanceIntegrity?.liveKeyUse !== false
-      || record.provenanceIntegrity?.secretAccess !== false
-      || record.provenanceIntegrity?.externalEffect !== false) {
-    return { valid: false, reason: "Phase 7 package is incomplete or claims live effect." };
+      || record.kind !== "controlled-independent-no-go-rehearsal") {
+    return { valid: false, reason: "P7 no-go rehearsal contract is invalid." };
   }
-  if (!Array.isArray(record.workstreams) || record.workstreams.length !== 10
-      || !Array.isArray(record.combinedAcceptance)
-      || !Array.isArray(record.migrationAndRetirement)
-      || !Array.isArray(record.rolesAndOwnership)
-      || !isRecord(record.controlledHandoff)) {
-    return { valid: false, reason: "Combined acceptance or required handoff records are missing." };
+  if (record.structuralBoundary?.identityEqual !== false
+      || record.structuralBoundary?.independentlyVerified !== false
+      || record.structuralBoundary?.runtimeIdentityProof !== false
+      || record.structuralBoundary?.identityVerified !== false
+      || record.structuralBoundary?.callPermitted !== false
+      || record.structuralBoundary?.importPermitted !== false) {
+    return { valid: false, reason: "Structural boundary identity or runtime separation failed." };
   }
-  if (!/^[a-f0-9]{64}$/.test(record.provenanceIntegrity?.packageDigest || "")) {
-    return { valid: false, reason: "Phase 7 package integrity digest is missing or invalid." };
+  if (!validSignature(record.signedFixture)
+      || !validSignature(record.independentApproval)
+      || record.signedFixture.signerId === record.independentApproval.signerId
+      || record.signedFixture.payload?.kind !== "controlled-independent-no-go-rehearsal"
+      || record.signedFixture.payload?.liveArtifact !== false
+      || record.signedFixture.payload?.runtimeRegistration !== false
+      || record.independentApproval.payload?.fixtureDigest !== digest(record.signedFixture)
+      || record.independentApproval.payload?.scope !== "static no-go rehearsal only"
+      || record.independentApproval.payload?.decision !== "approve-no-go-rehearsal"
+      || record.independentApproval.payload?.independent !== true
+      || record.independentApproval.payload?.activationApproved !== false) {
+    return { valid: false, reason: "Signed fixture and independent no-go approval are invalid." };
   }
-  if (record.overallProductionDecision !== "NO-GO") {
-    return { valid: false, reason: "Candidate-only validation must retain an explicit production NO-GO." };
+  if (record.executor?.enabled !== false
+      || record.executor?.executionRequested !== false
+      || record.executor?.p3AdapterCallCount !== 0
+      || record.executor?.mutationCount !== 0) {
+    return {
+      valid: false,
+      reason: "P7 executor must remain disabled with zero P3 adapter calls and zero mutation.",
+    };
+  }
+  const capabilities = record.phase4?.capabilities;
+  if (record.phase4?.state !== "blocked"
+      || record.phase4?.allBlocked !== true
+      || !Array.isArray(capabilities)
+      || capabilities.length !== P4_BLOCKED_CAPABILITIES.length
+      || capabilities.some((item) =>
+        item?.state !== "blocked" || item.executionRequested !== false)
+      || P4_BLOCKED_CAPABILITIES.some((id) =>
+        !capabilities.some((item) => item.id === id))) {
+    return { valid: false, reason: "Every P4 capability must remain blocked." };
+  }
+  if (record.phase5?.state !== "unavailable"
+      || record.phase5?.available !== false
+      || record.phase5?.activation !== false
+      || record.phase6?.state !== "unavailable"
+      || record.phase6?.available !== false
+      || record.phase6?.promotion !== false
+      || record.phase6?.activation !== false) {
+    return { valid: false, reason: "P5 and P6 must remain unavailable." };
+  }
+  const staticCompatibility = record.staticCompatibility;
+  if (!isRecord(staticCompatibility)
+      || staticCompatibility.compatible !== true
+      || staticCompatibility.standalone?.compatible !== true
+      || staticCompatibility.paired?.compatible !== true
+      || staticCompatibility.standalone?.extensionDependencies !== false
+      || staticCompatibility.standalone?.evolutionDependency !== false
+      || !Array.isArray(staticCompatibility.paired?.profiles)
+      || staticCompatibility.paired.profiles.length === 0
+      || staticCompatibility.paired.profiles.some((profile) =>
+        profile.compatible !== true
+        || profile.extensionDependencies !== false
+        || profile.evolutionDependency !== false)
+      || staticCompatibility.extensionDependencies !== false
+      || staticCompatibility.evolutionDependency !== false
+      || staticCompatibility.evolutionRuntimeCall !== false
+      || staticCompatibility.evolutionRuntimeImport !== false
+      || staticCompatibility.extensionRuntimeRegistration !== false) {
+    return { valid: false, reason: "Static standalone/paired compatibility failed." };
+  }
+  if (!Array.isArray(record.sequence)
+      || record.sequence.join("|") !== [
+        "structural-boundary-identity-false",
+        "signed-fixture-independent-approval",
+        "executor-disabled",
+        "p4-all-blocked",
+        "p5-p6-unavailable",
+        "blocked-zero-mutation-no-go",
+      ].join("|")) {
+    return { valid: false, reason: "P7 rehearsal sequence is invalid." };
+  }
+  if (record.result?.state !== "blocked"
+      || record.result?.decision !== "NO-GO"
+      || record.result?.mutationCount !== 0
+      || record.result?.promotion !== false
+      || record.result?.activation !== false
+      || record.result?.publication !== false) {
+    return { valid: false, reason: "P7 result must be a zero-mutation NO-GO." };
   }
   return { valid: true, reason: null };
 }
 
 module.exports = {
   CONTRACT_VERSION,
-  KILL_SWITCH_PATHS,
-  WORKSTREAMS,
-  buildHumanReleaseAttestation,
-  buildCombinedAcceptance,
-  buildMigrationRetirementMap,
-  buildNamedRoleOwnership,
-  rehearseRollbackAndKillSwitch,
-  buildReleaseEvidence,
-  buildControlledHandoff,
-  createPhase7ReadinessPackage,
-  validatePhase7ReadinessPackage,
+  P4_BLOCKED_CAPABILITIES,
+  buildStaticCompatibility,
+  createP7NoGoRehearsal,
+  validateP7NoGoRehearsal,
 };

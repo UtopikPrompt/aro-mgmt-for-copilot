@@ -1,56 +1,82 @@
-# Phase 7 Candidate-Readiness Evidence
+# Phase 7 Controlled NO-GO Evidence
 
 **Repository:** `aro-mgmt-for-copilot`
-**Branch:** `feature/phase-1-authority-contracts`
-**Head before validation:** `e296f4a4fabfed29f6089e179d3364f19f8097e1`
-**Scope:** Combined acceptance, migration/retirement mapping, release evidence,
-named roles/ownership, safe rollback/kill-switch rehearsal, provenance, and
-controlled handoff.
+**Head at request:** `f795fc71412aa493bfdf011f3a1ff666d94a7bfb`
+**Decision:** **NO-GO**
 
-## Overall decision
+## Scope
 
-**Candidate readiness:** GO.
+P7 replaces the prior broad candidate-GO package with a controlled independent
+NO-GO rehearsal. The implementation is limited to these nine paths:
 
-**Overall production activation:** NO-GO.
+1. `src/phase7Readiness.js`
+2. `test/fixtures/p7NoGoRehearsal.mjs`
+3. `test/phase7Readiness.test.mjs`
+4. `test/phase7DistributionCompatibility.test.mjs`
+5. `docs/phase-7-evidence.md`
+6. `docs/phase-7-readiness-package.md`
+7. `docs/self-improvement-phase-plan.md`
+8. `README.md`
+9. `docs/self-improvement-implementation-plan.md`
 
-`@SteeveGL` explicitly and repeatedly approved the Phase 1-7 candidate
-production-readiness package in this conversation. The attestation is
-`identityProofStatus: conversation-attributed`; no independently verified
-identity or cryptographic identity proof is claimed. `activationApproval` and
-`liveActivationApproval` remain false.
+No package version, package dependency, extension dependency, VS Code runtime
+registration, commit, install, publication, deployment, or extension artifact
+was changed.
 
-Production activation remains NO-GO because a separate exact live activation
-command and approval are absent.
+## Rehearsal evidence
 
-## Bounded implementation
+The rehearsal records, in order:
 
-- `src/phase7Readiness.js`
-- `test/phase7Readiness.test.mjs`
-- `docs/phase-7-readiness-package.md`
-- `docs/phase-7-evidence.md`
-- Phase 7 status revision in `docs/self-improvement-implementation-plan.md`
+1. false structural boundary identity and no independently verified identity;
+2. a signed static fixture and separate independently signed approval;
+3. a disabled executor with no execution request, zero P3 adapter calls, and
+   zero mutation;
+4. all P4 controls blocked;
+5. P5 and P6 unavailable; and
+6. a blocked NO-GO result with zero mutation, no promotion, and no activation.
 
-No activation, publication, deployment, live signing, MCP activation, memory
-promotion, fine-tuning execution, production rollback, commit, or push is
-performed. Rollback and kill-switch rehearsal is a safe simulation only.
+The standalone and paired static manifests require no extension dependency and
+the P7 module contains no Evolution import or call. Aro Evolution is not
+imported by the fixture, tests, or readiness implementation.
 
-## Targeted validation
+## Validation
 
-Exact commands:
+Focused command and exact result:
 
 ```text
-node --test test/phase7Readiness.test.mjs
+node --test test/phase7Readiness.test.mjs test/phase7DistributionCompatibility.test.mjs
+```
+
+Result: PASS — 6/6 tests.
+
+Configured lint:
+
+```text
 npm run lint
+```
+
+Result: PASS — `Validated management extension dependencies and 21 commands.`
+
+Diff check:
+
+```text
 git diff --check
 ```
 
-Results:
+Result: PASS.
 
-- `node --test test/phase7Readiness.test.mjs`: PASS, 5/5 tests.
-- `npm run lint`: PASS, `Validated management extension dependencies and 21 commands.`
-- `git diff --check`: PASS.
+Forced full suite:
 
-The result preserves the exact no-live boundary: the package is candidate-ready
-with explicit conversation-attributed attestation, but the overall production
-decision is NO-GO until a separate exact live activation command and approval
-are recorded.
+```text
+timeout 120s node --test --test-force-exit test/*.test.mjs
+```
+
+Result: 413/414 pass; exit 1 for the one known pre-existing failure in
+`test/aroAgent.test.mjs`: `Model Capability Researcher uses public research and
+the scoped automatic merge tools` expects `user-invocable: true` while the
+agent declares `user-invocable: false`. The failure is unchanged and unrelated
+to the nine-path P7 scope.
+
+No VSIX or extension code is required for this static rehearsal. Successful P7
+compatibility evidence does not authorize promotion, activation, publication,
+deployment, or runtime integration.
