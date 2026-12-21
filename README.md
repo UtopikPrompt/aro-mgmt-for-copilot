@@ -13,6 +13,10 @@ routing, research model capabilities, and review routing outcomes.
 
 Aro coordinates specialist agents to execute tasks efficiently. It selects the right routing and model policy for each request, breaks work into bounded tasks, and reconciles results. For high-stakes or complex tasks, Aro invokes the phase-specific **Aro · Preflight Judge** before execution and **Aro · Quality Judge** after execution.
 
+Aro Management also contributes **Aro · Generalist** as a built-in last-resort
+worker, so Aro can fall back to it when the specialist Agent Plugin is not
+installed or unavailable. It never replaces the normal specialist roster.
+
 Execution never treats an unexpected file/worktree change as proof of agent
 error. Aro requires workers to re-inspect status and diffs, reassess scope, and
 preserve unrelated or newly appearing work; a genuine overlap stops with a

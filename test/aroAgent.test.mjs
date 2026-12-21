@@ -9,6 +9,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const aroAgent = fs.readFileSync(path.join(root, "agents", "Aro.agent.md"), "utf8");
 const preflightJudgeAgent = fs.readFileSync(path.join(root, "agents", "PreflightJudge.agent.md"), "utf8");
 const qualityJudgeAgent = fs.readFileSync(path.join(root, "agents", "QualityJudge.agent.md"), "utf8");
+const generalistAgent = fs.readFileSync(path.join(root, "agents", "Generalist.agent.md"), "utf8");
 const executionFlow = fs.readFileSync(path.join(root, "docs", "approved-execution-flow.md"), "utf8");
 const frontmatter = aroAgent.match(/^---\r?\n([\s\S]*?)\r?\n---/m)?.[1];
 const researcherAgent = fs.readFileSync(
@@ -23,6 +24,13 @@ test("Aro leaves its Chat model to the current VS Code selection", () => {
   assert.doesNotMatch(frontmatter, /^model(?:-policy)?:/m);
   assert.match(aroAgent, /Aro must never delegate work to itself/);
   assert.match(aroAgent, /Aro · Generalist/);
+});
+
+test("Aro Management contributes the Generalist fallback with its full tool inventory", () => {
+  assert.ok(manifest.contributes.chatAgents.some((agent) =>
+    agent.path === "./agents/Generalist.agent.md"));
+  assert.match(generalistAgent, /^tools: \[ "\*" \]$/m);
+  assert.match(generalistAgent, /^name:\s*"Aro · Generalist"/m);
 });
 
 test("Aro is the sole owner of Judge context and verdict recording", () => {
@@ -437,7 +445,7 @@ test("Aro selects one policy model and gates fallback on verified pre-start fail
 test("Model Capability Researcher uses public research and the scoped automatic merge tools", () => {
   assert.ok(researcherFrontmatter, "research agent frontmatter must be present");
   assert.match(researcherFrontmatter, /^name:\s*"Model Capability Researcher"$/m);
-  assert.match(researcherFrontmatter, /user-invocable:\s*true/);
+  assert.match(researcherFrontmatter, /user-invocable:\s*false/);
   assert.match(researcherFrontmatter, /tools:.*\bsearch\b.*\bweb\b/);
   assert.match(researcherFrontmatter, /aroGetModelCapabilityResearchContext/);
   assert.match(researcherFrontmatter, /aroApplyModelCapabilityResearch/);

@@ -324,6 +324,7 @@ async function openModelSettingsHarness({
   let settingsPanel;
   let treeDataProvider;
   let treeCheckboxHandler;
+  const scheduledResearchContinuations = [];
   const disposable = { dispose() { } };
   const vscode = {
     ExtensionMode: { Development: "development" },
@@ -550,6 +551,11 @@ async function openModelSettingsHarness({
   }
   await extension.activate(context, {
     modelPolicyInventoryTimeoutMs,
+    scheduleModelCapabilityResearchContinuation(callback) {
+      const task = { callback, cancelled: false };
+      scheduledResearchContinuations.push(task);
+      return task;
+    },
   });
   await new Promise((resolve) => setImmediate(resolve));
   if (openSettings) {
@@ -575,6 +581,13 @@ async function openModelSettingsHarness({
     externalUris,
     shownDocuments,
     configurationUpdates,
+    async flushScheduledResearchContinuations() {
+      while (scheduledResearchContinuations.length > 0) {
+        const task = scheduledResearchContinuations.shift();
+        if (!task.cancelled) await task.callback();
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    },
     get modelSelectionCalls() {
       return modelSelectionCalls;
     },
@@ -2780,7 +2793,7 @@ test("Model Capability Researcher automatically chains bounded batches to comple
           })),
         },
       });
-      await new Promise((resolve) => setTimeout(resolve, 1100));
+      await harness.flushScheduledResearchContinuations();
       run = harness.globalValues.get("aro-mgmt.modelCapabilityResearchRun.v1");
     }
 
@@ -2894,7 +2907,7 @@ test("Model Capability Researcher scopes a complete run to the provider button c
           })),
         },
       });
-      await new Promise((resolve) => setTimeout(resolve, 1100));
+      await harness.flushScheduledResearchContinuations();
       run = harness.globalValues.get("aro-mgmt.modelCapabilityResearchRun.v1");
     }
 
