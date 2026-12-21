@@ -445,7 +445,7 @@ test("Aro selects one policy model and gates fallback on verified pre-start fail
 test("Model Capability Researcher uses public research and the scoped automatic merge tools", () => {
   assert.ok(researcherFrontmatter, "research agent frontmatter must be present");
   assert.match(researcherFrontmatter, /^name:\s*"Model Capability Researcher"$/m);
-  assert.match(researcherFrontmatter, /user-invocable:\s*true/);
+  assert.match(researcherFrontmatter, /user-invocable:\s*false/);
   assert.match(researcherFrontmatter, /tools:.*\bsearch\b.*\bweb\b/);
   assert.match(researcherFrontmatter, /aroGetModelCapabilityResearchContext/);
   assert.match(researcherFrontmatter, /aroApplyModelCapabilityResearch/);
