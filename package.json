@@ -55,7 +55,7 @@
     "url": "https://github.com/UtopikPrompt/aro-mgmt-for-copilot.git"
   },
   "scripts": {
-    "test": "node --test test/*.test.mjs",
+    "test": "node --test --test-concurrency=4 --test-timeout=30000 test/*.test.mjs",
     "lint": "node scripts/validate.mjs",
     "sync-release": "node scripts/sync-release-version.mjs",
     "package": "vsce package"
@@ -64,6 +64,9 @@
     "chatAgents": [
       {
         "path": "./agents/Aro.agent.md"
+      },
+      {
+        "path": "./agents/Generalist.agent.md"
       },
       {
         "path": "./agents/PreflightJudge.agent.md",

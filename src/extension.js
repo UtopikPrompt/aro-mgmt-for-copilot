@@ -139,6 +139,7 @@ const MODEL_CAPABILITY_RESEARCH_PROMPT_KEY = "aro-mgmt.modelCapabilityResearchPr
 const MODEL_CAPABILITY_RESEARCH_RUN_KEY = "aro-mgmt.modelCapabilityResearchRun.v1";
 const MODEL_CAPABILITY_RESEARCH_BATCH_SIZE = 10;
 const MODEL_CAPABILITY_RESEARCH_MAX_BATCH_ATTEMPTS = 3;
+const MODEL_CAPABILITY_RESEARCH_ADVANCE_DELAY_MS = 1000;
 const MODEL_POLICY_INVENTORY_TIMEOUT_MS = 10_000;
 const DEFAULT_MODEL_CAPABILITY_RESEARCH_PROMPT = [
   "Use reputable model and benchmark registries as discovery sources, then verify exact model versions and task relevance against fetched official and independent public sources.",
@@ -234,6 +235,8 @@ function validatePublicResearchSources(sources) {
 
 async function activate(context, {
   modelPolicyInventoryTimeoutMs = MODEL_POLICY_INVENTORY_TIMEOUT_MS,
+  scheduleModelCapabilityResearchContinuation =
+    (callback, delayMs) => setTimeout(callback, delayMs),
 } = {}) {
   const output = vscode.window.createOutputChannel("Aro Management");
   try {
@@ -931,7 +934,7 @@ async function activate(context, {
   function scheduleModelCapabilityResearchAdvance(runId, batchId) {
     if (scheduledResearchContinuations.has(batchId)) return;
     scheduledResearchContinuations.add(batchId);
-    setTimeout(() => {
+    scheduleModelCapabilityResearchContinuation(() =>
       advanceModelCapabilityResearchRun(runId, batchId)
         .catch(async (error) => {
           const run = getModelCapabilityResearchRun();
@@ -946,8 +949,8 @@ async function activate(context, {
             `Could not continue Model Capability Research: ${error.message}`,
           );
         })
-        .finally(() => scheduledResearchContinuations.delete(batchId));
-    }, 1000);
+        .finally(() => scheduledResearchContinuations.delete(batchId)),
+    MODEL_CAPABILITY_RESEARCH_ADVANCE_DELAY_MS);
   }
 
   function getScopedModelPreferences(scope) {
