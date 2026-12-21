@@ -1832,9 +1832,19 @@ async function activate(context, {
             // The activation refresh is best-effort; retain and read any prior snapshot.
           }
         }
-        const inventory = readFreshModelInventorySnapshot(
+        let inventory = readFreshModelInventorySnapshot(
           context.workspaceState.get(MODEL_INVENTORY_SNAPSHOT_KEY),
         );
+        if (inventory.inventoryStatus !== "cached-fresh") {
+          try {
+            await refreshModelInventorySnapshot({ force: true });
+          } catch {
+            // A policy-time refresh is best-effort; retain and read any prior snapshot.
+          }
+          inventory = readFreshModelInventorySnapshot(
+            context.workspaceState.get(MODEL_INVENTORY_SNAPSHOT_KEY),
+          );
+        }
         if (inventory.inventoryStatus !== "cached-fresh") {
           return createLanguageModelToolResult({
             domain: resolvePolicyDomain(input.domain),
@@ -7655,10 +7665,18 @@ async function activate(context, {
   endTiming("Tree provider and command registration", registrationStartedAt);
   logTiming("Activation complete");
 
-  activationModelInventoryRefreshPromise = refreshModelInventorySnapshot();
-  void activationModelInventoryRefreshPromise.catch(() => {
-    // Activation inventory refresh is best-effort; a previous successful snapshot is preserved.
-  });
+  let activationPolicyEnabled = false;
+  try {
+    activationPolicyEnabled = isModelPolicyEnabled(getModelPolicy());
+  } catch {
+    // Invalid policy remains a policy read/validation error; do not start inventory refresh.
+  }
+  if (activationPolicyEnabled) {
+    activationModelInventoryRefreshPromise = refreshModelInventorySnapshot();
+    void activationModelInventoryRefreshPromise.catch(() => {
+      // Activation inventory refresh is best-effort; a previous successful snapshot is preserved.
+    });
+  }
   void applyAgentContextKeys();
 }
 

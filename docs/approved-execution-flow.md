@@ -86,11 +86,18 @@ each invocation.
 When the matrix is disabled, the lookup returns `disabled: true` without an
 inventory check. For enabled policy, the lookup consumes only a fresh
 identity-only inventory snapshot populated asynchronously on activation and
-Model Settings refresh; it never performs a live selection at invocation time.
-A missing, expired, or malformed snapshot returns `inventoryStatus: unavailable`
-immediately. Aro still dispatches the selected worker without a `model`
-parameter when the matrix is disabled. Policy read and validation errors remain
-blockers.
+Model Settings refresh. After the activation refresh wait, an enabled policy
+lookup that finds missing, stale, malformed, or unavailable inventory performs
+one forced inventory revalidation, waits for the existing timeout and sequence
+guards, then re-reads the snapshot. No candidate selection is performed live at
+the policy boundary: a successful revalidation can make the saved snapshot fresh
+and enable normal Routing Matrix eligibility, while failure preserves the existing
+snapshot and returns `inventoryStatus: unavailable`. Disabled matrices do not
+invoke host inventory refresh. A successful `aroGetModelPolicy` result with
+`inventoryStatus: unavailable` is model inventory unavailability, not a
+policy-tool read or validation failure. Aro still dispatches the selected
+worker without a `model` parameter when the matrix is disabled. Policy read and
+validation errors remain blockers.
 
 If the agent tool cannot accept the required `model` parameter, Aro must stop
 that dispatch rather than invoke the worker without the assignment. If policy

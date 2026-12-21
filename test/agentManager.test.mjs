@@ -5545,7 +5545,7 @@ test("model policy bounds a never-settling activation inventory refresh", async 
     const policy = await invokeTool(harness, "aroGetModelPolicy", {
       input: { domain: "Code", difficulty: "easy" },
     });
-    assert.equal(harness.modelSelectionCalls, 1);
+    assert.equal(harness.modelSelectionCalls, 2);
     assert.equal(policy.inventoryStatus, "unavailable");
     assert.match(policy.reason, /snapshot is available/);
     assert.equal(policy.eligible, false);
@@ -5596,7 +5596,7 @@ test("model policy invocation ignores cancellation of unrelated inventory refres
     });
     cancellation.cancel();
     assert.equal(policy.inventoryStatus, "unavailable");
-    assert.equal(harness.modelSelectionCalls, reads);
+    assert.equal(harness.modelSelectionCalls, reads + 1);
     assert.equal(cancellation.listenerDisposals, 0);
   } finally {
     await harness.dispose();
@@ -5804,11 +5804,11 @@ test("configured identities remain editable without a snapshot and yield to live
     const policyBeforeRefresh = await invokeTool(harness, "aroGetModelPolicy", {
       input: { domain: "Code", difficulty: "easy" },
     });
-    assert.equal(policyBeforeRefresh.inventoryStatus, "unavailable");
+    assert.equal(policyBeforeRefresh.inventoryStatus, "cached-fresh");
     assert.equal(policyBeforeRefresh.eligible, false);
 
     await panel.webview.receiveMessage({ type: "refreshModels" });
-    assert.equal(calls, 2);
+    assert.equal(calls, 3);
     assert.match(panel.webview.html, /Live model/);
     assert.doesNotMatch(
       panel.webview.html,
@@ -5871,7 +5871,83 @@ test("never-settling inventory keeps stale saved models editable and retry recov
   }
 });
 
-test("expired and malformed inventory snapshots are unavailable without live selection", async () => {
+test("stale inventory triggers exactly one force refresh and recovers", async () => {
+  const model = { id: "recovered-model", vendor: "copilot", name: "Recovered Model" };
+  const stale = createModelInventorySnapshot(
+    [{ vendor: "copilot", id: "stale-model" }],
+    Date.now() - MODEL_INVENTORY_SNAPSHOT_TTL_MS - 1000,
+  );
+  let calls = 0;
+  const harness = await openModelSettingsHarness({
+    openSettings: false,
+    modelPolicyInventoryTimeoutMs: 10,
+    workspaceEntries: [[MODEL_INVENTORY_SNAPSHOT_KEY, stale]],
+    globalEntries: [
+      [MODEL_POLICY_KEY, { domains: { Code: { easy: [model] } } }],
+      [MODEL_CAPABILITIES_KEY, [{
+        id: model.id,
+        vendor: model.vendor,
+        domain: "Code",
+        difficulty: "easy",
+      }]],
+    ],
+    modelSelectionFactory: () => {
+      calls += 1;
+      return calls === 1 ? new Promise(() => {}) : [model];
+    },
+  });
+  try {
+    const policy = await invokeTool(harness, "aroGetModelPolicy", {
+      input: { domain: "Code", difficulty: "easy" },
+    });
+    assert.equal(calls, 2);
+    assert.equal(harness.modelSelectionCalls, 2);
+    assert.equal(policy.inventoryStatus, "cached-fresh");
+    assert.equal(policy.eligible, true);
+    assert.equal(policy.modelArgument, "recovered-model");
+    assert.deepEqual(
+      harness.workspaceValues.get(MODEL_INVENTORY_SNAPSHOT_KEY).models,
+      [{ vendor: model.vendor, id: model.id }],
+    );
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("failed force refresh preserves stale inventory and returns unavailable", async () => {
+  const stale = createModelInventorySnapshot(
+    [{ vendor: "copilot", id: "preserved-model" }],
+    Date.now() - MODEL_INVENTORY_SNAPSHOT_TTL_MS - 1000,
+  );
+  let calls = 0;
+  const harness = await openModelSettingsHarness({
+    openSettings: false,
+    modelPolicyInventoryTimeoutMs: 10,
+    workspaceEntries: [[MODEL_INVENTORY_SNAPSHOT_KEY, stale]],
+    modelSelectionFactory: () => {
+      calls += 1;
+      if (calls === 1) return new Promise(() => {});
+      throw new Error("inventory refresh unavailable");
+    },
+  });
+  try {
+    const policy = await invokeTool(harness, "aroGetModelPolicy", {
+      input: { domain: "Code", difficulty: "easy" },
+    });
+    assert.equal(calls, 2);
+    assert.equal(policy.inventoryStatus, "unavailable");
+    assert.match(policy.reason, /stale|expired/);
+    assert.equal(policy.eligible, false);
+    assert.deepEqual(
+      harness.workspaceValues.get(MODEL_INVENTORY_SNAPSHOT_KEY),
+      stale,
+    );
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("expired and malformed inventory snapshots revalidate once and stay unavailable on refresh failure", async () => {
   const snapshotCases = [
     {
       name: "expired",
@@ -5894,19 +5970,31 @@ test("expired and malformed inventory snapshots are unavailable without live sel
 
   for (const snapshotCase of snapshotCases) {
     await test(snapshotCase.name, async () => {
+      let harnessCalls = 0;
       const harness = await openModelSettingsHarness({
         openSettings: false,
         workspaceEntries: [[MODEL_INVENTORY_SNAPSHOT_KEY, snapshotCase.value]],
-        modelSelectionPromise: new Promise(() => {}),
+        modelPolicyInventoryTimeoutMs: 10,
+        modelSelectionFactory: () => {
+          if (harnessCalls === 0) {
+            harnessCalls += 1;
+            return new Promise(() => {});
+          }
+          harnessCalls += 1;
+          throw new Error("inventory refresh unavailable");
+        },
       });
       try {
-        const reads = harness.modelSelectionCalls;
         const policy = await invokeTool(harness, "aroGetModelPolicy", {
           input: { domain: "Code", difficulty: "easy" },
         });
         assert.equal(policy.inventoryStatus, "unavailable");
         assert.match(policy.reason, snapshotCase.reason);
-        assert.equal(harness.modelSelectionCalls, reads);
+        assert.equal(harness.modelSelectionCalls, 2);
+        assert.deepEqual(
+          harness.workspaceValues.get(MODEL_INVENTORY_SNAPSHOT_KEY),
+          snapshotCase.value,
+        );
       } finally {
         await harness.dispose();
       }
@@ -5921,13 +6009,12 @@ test("disabled matrix bypasses missing inventory and tool-time selection", async
     modelSelectionPromise: new Promise(() => {}),
   });
   try {
-    const reads = harness.modelSelectionCalls;
     const policy = await invokeTool(harness, "aroGetModelPolicy", {
       input: { domain: "Code", difficulty: "easy" },
     });
     assert.equal(policy.disabled, true);
     assert.equal(policy.inventoryStatus, undefined);
-    assert.equal(harness.modelSelectionCalls, reads);
+    assert.equal(harness.modelSelectionCalls, 0);
   } finally {
     await harness.dispose();
   }
