@@ -161,7 +161,7 @@ test("Management owns digest-bound application and restore evidence", () => {
   }, true).valid, true);
   assert.equal(validateProposalLiveEvidence({
     ...applied,
-    actorRole: "evolution-producer",
+    actorRole: "plus-producer",
   }).valid, false);
   const recovered = {
     ...applied,

@@ -5,8 +5,8 @@ import test from "node:test";
 const require = createRequire(import.meta.url);
 const {
   approvalDigest,
-  createEvolutionApprovalTrustValidator,
-} = require("../src/evolutionApprovalTrust.js");
+  createPlusApprovalTrustValidator,
+} = require("../src/plusApprovalTrust.js");
 
 const now = "2026-12-20T20:00:00.000Z";
 const scope = {
@@ -17,7 +17,7 @@ const scope = {
 const registry = {
   keys: [{
     keyId: "approval-key-001",
-    purpose: "evolution-execution-approval",
+    purpose: "plus-execution-approval",
     algorithm: "fixture-approval-v1",
     subjectId: "operator-001",
     tenantId: scope.tenantId,
@@ -88,7 +88,7 @@ function approval(purpose = "activate") {
 }
 
 function validator() {
-  return createEvolutionApprovalTrustValidator({
+  return createPlusApprovalTrustValidator({
     trustRegistry: registry,
     clock: () => new Date(now),
     verifier: ({ signature, key, payloadDigest }) =>
@@ -141,7 +141,7 @@ test("approval trust rejects expiry authority nonce replay and verifier failures
     release: { ...expected().release, releaseId: "release-other" },
   }).reason, /replayed/);
 
-  const denied = createEvolutionApprovalTrustValidator({
+  const denied = createPlusApprovalTrustValidator({
     trustRegistry: registry,
     clock: () => new Date(now),
     verifier: () => false,
@@ -168,7 +168,7 @@ test("non-activation approvals reject any own candidate or alternate before trus
           trustLookupCalls += 1;
           return find(...args);
         };
-        const trust = createEvolutionApprovalTrustValidator({
+        const trust = createPlusApprovalTrustValidator({
           trustRegistry: { keys },
           clock: () => new Date(now),
           verifier: () => {

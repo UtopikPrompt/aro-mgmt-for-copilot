@@ -1,10 +1,10 @@
 "use strict";
 
-const { createEvolutionApprovalTrustValidator } = require("./evolutionApprovalTrust.js");
+const { createPlusApprovalTrustValidator } = require("./plusApprovalTrust.js");
 const {
-  validateEvolutionBaselineSnapshot,
+  validatePlusBaselineSnapshot,
   snapshotDigest,
-} = require("./evolutionBaselineSnapshot.js");
+} = require("./plusBaselineSnapshot.js");
 
 const TERMINAL_RECOVERY_STATES = Object.freeze(["baseline_verified", "explicit_blocked"]);
 const REQUIRED_ADAPTER_METHODS = Object.freeze([
@@ -63,36 +63,36 @@ function crash(adapter, point, activePoint) {
   if (point === activePoint) {
     adapter.crash?.({ point });
     const error = new Error(`Simulated crash at ${point}`);
-    error.code = "EVOLUTION_CRASH";
+    error.code = "PLUS_CRASH";
     throw error;
   }
 }
 
-function createEvolutionActivationExecutor(options = {}) {
+function createPlusActivationExecutor(options = {}) {
   const enabled = options.enabled === true;
   if (!options.adapter || typeof options.adapter !== "object") {
-    throw new TypeError("Evolution execution adapter is required.");
+    throw new TypeError("Plus execution adapter is required.");
   }
   if (!isRecord(options.trustRegistry)) {
-    throw new TypeError("Evolution execution trust registry is required.");
+    throw new TypeError("Plus execution trust registry is required.");
   }
   if (typeof options.verifier !== "function") {
-    throw new TypeError("Evolution execution approval verifier is required.");
+    throw new TypeError("Plus execution approval verifier is required.");
   }
   const missing = REQUIRED_ADAPTER_METHODS.filter(
     (name) => typeof options.adapter[name] !== "function",
   );
   if (missing.length > 0) {
-    throw new TypeError(`Evolution execution adapter lacks: ${missing.join(", ")}.`);
+    throw new TypeError(`Plus execution adapter lacks: ${missing.join(", ")}.`);
   }
-  const trust = createEvolutionApprovalTrustValidator(options);
+  const trust = createPlusApprovalTrustValidator(options);
   const adapter = options.adapter;
   const operationalSafety = options.operationalSafety;
   const clock = options.clock ?? (() => Date.now());
   const crashPoint = options.crashPoint ?? null;
 
   function disabled(operation) {
-    return blocked(operation, "Evolution activation execution is disabled.", {
+    return blocked(operation, "Plus activation execution is disabled.", {
       enabled: false,
       mutation: false,
     });
@@ -109,7 +109,7 @@ function createEvolutionActivationExecutor(options = {}) {
         || !isRecord(input.baseline)) {
       return { valid: false, reason: "Execution input is incomplete." };
     }
-    const baselineResult = validateEvolutionBaselineSnapshot(input.baseline);
+    const baselineResult = validatePlusBaselineSnapshot(input.baseline);
     if (!baselineResult.valid) return baselineResult;
     if (scopeDigest(input.scope) !== scopeDigest(input.baseline.scope)
         || input.modelId !== input.baseline.modelId
@@ -263,7 +263,7 @@ function createEvolutionActivationExecutor(options = {}) {
       }
       return blocked(operation, error.message, {
         mutation: true,
-        interrupted: error?.code === "EVOLUTION_CRASH",
+        interrupted: error?.code === "PLUS_CRASH",
       });
     }
   }
@@ -341,7 +341,7 @@ function createEvolutionActivationExecutor(options = {}) {
       }
       return blocked("activate", error.message, {
         mutation: true,
-        interrupted: error?.code === "EVOLUTION_CRASH",
+        interrupted: error?.code === "PLUS_CRASH",
       });
     }
   }
@@ -420,5 +420,5 @@ function createEvolutionActivationExecutor(options = {}) {
 module.exports = {
   TERMINAL_RECOVERY_STATES,
   REQUIRED_ADAPTER_METHODS,
-  createEvolutionActivationExecutor,
+  createPlusActivationExecutor,
 };

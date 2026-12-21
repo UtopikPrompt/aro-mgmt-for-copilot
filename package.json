@@ -50,7 +50,7 @@
     "onCommand:aro-mgmt.openMissingAgentRequests",
     "onCommand:aro-mgmt.openJudgeMetrics",
     "onCommand:aro-mgmt.openModelLearning",
-    "onCommand:aro-mgmt.openEvolution"
+    "onCommand:aro-mgmt.openPlus"
   ],
   "repository": {
     "type": "git",
@@ -184,8 +184,8 @@
         "icon": "$(graph)"
       },
       {
-        "command": "aro-mgmt.openEvolution",
-        "title": "Aro Management: Open Evolution",
+        "command": "aro-mgmt.openPlus",
+        "title": "Aro Management: Open Plus",
         "icon": "$(sparkle)"
       }
     ],

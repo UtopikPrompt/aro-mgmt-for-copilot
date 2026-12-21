@@ -36,7 +36,7 @@ The rehearsal records, in order:
 6. a blocked NO-GO result with zero mutation, no promotion, and no activation.
 
 The standalone and paired static manifests require no extension dependency and
-the P7 module contains no Evolution import or call. Aro Evolution is not
+the P7 module contains no Plus import or call. Aro Plus is not
 imported by the fixture, tests, or readiness implementation.
 
 ## Validation

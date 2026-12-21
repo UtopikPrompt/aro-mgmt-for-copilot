@@ -7,13 +7,13 @@ const {
   immutableDigest,
   validateKillSwitch,
   validateRecoveryException,
-} = require("./evolutionReleaseContracts.js");
+} = require("./plusReleaseContracts.js");
 const {
-  validateEvolutionBaselineSnapshot,
-} = require("./evolutionBaselineSnapshot.js");
+  validatePlusBaselineSnapshot,
+} = require("./plusBaselineSnapshot.js");
 const {
-  createEvolutionApprovalTrustValidator,
-} = require("./evolutionApprovalTrust.js");
+  createPlusApprovalTrustValidator,
+} = require("./plusApprovalTrust.js");
 
 const TELEMETRY_CHECKSUM_ALGORITHM = "SHA-256";
 const RECOVERY_OPERATION = "recovery-to-verified-baseline";
@@ -276,7 +276,7 @@ function validateRecoverySafety(operation, input, options) {
     return invalid("Recovery cannot contain a candidate or alternate payload.");
   }
   if (isRecord(input?.scope) && isRecord(input?.approval)) {
-    const baselineResult = validateEvolutionBaselineSnapshot(input.baseline);
+    const baselineResult = validatePlusBaselineSnapshot(input.baseline);
     if (!baselineResult.valid) return baselineResult;
     if (!sameScope(input.scope, input.baseline.scope)
         || input.releaseId !== input.baseline.releaseId
@@ -287,7 +287,7 @@ function validateRecoverySafety(operation, input, options) {
     }
     let trust;
     try {
-      trust = createEvolutionApprovalTrustValidator({
+      trust = createPlusApprovalTrustValidator({
         trustRegistry: options.trustRegistry,
         verifier: options.verifier,
         clock: options.clock,
@@ -319,7 +319,7 @@ function validateRecoverySafety(operation, input, options) {
       || !Object.hasOwn(options, "recoveryEvidence")) {
     return invalid("Recovery requires independently verified baseline approval and health evidence.");
   }
-  const baselineResult = validateEvolutionBaselineSnapshot(options.baselineSnapshot);
+  const baselineResult = validatePlusBaselineSnapshot(options.baselineSnapshot);
   if (!baselineResult.valid) return baselineResult;
   const recovery = validateRecoveryException(input, options.killSwitch, options);
   if (!recovery.valid) return recovery;
@@ -353,7 +353,7 @@ async function createKillSwitchRefresh({ adapter, scope, expectedRevision, optio
   });
 }
 
-function createEvolutionSafetyControls(options = {}) {
+function createPlusSafetyControls(options = {}) {
   const enabled = options.enabled === true;
   const clock = options.clock ?? (() => new Date());
   const adapter = options.adapter;
@@ -468,5 +468,5 @@ module.exports = {
   validateDriftEvidence,
   validateRevalidationEvidence,
   createKillSwitchRefresh,
-  createEvolutionSafetyControls,
+  createPlusSafetyControls,
 };

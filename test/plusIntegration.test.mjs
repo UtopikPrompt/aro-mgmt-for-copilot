@@ -4,18 +4,18 @@ import test from "node:test";
 
 const require = createRequire(import.meta.url);
 const {
-  EVOLUTION_EXTENSION_ID,
-  EVOLUTION_STATES,
-  classifyEvolutionExtension,
+  PLUS_EXTENSION_ID,
+  PLUS_STATES,
+  classifyPlusExtension,
   classifyProviderCompatibility,
   classifyProviderInfo,
-  classifyEvolutionPayload,
-  classifyEvolutionFailure,
-  readEvolutionIntegration,
-} = require("../src/evolutionIntegration.js");
+  classifyPlusPayload,
+  classifyPlusFailure,
+  readPlusIntegration,
+} = require("../src/plusIntegration.js");
 
 const info = {
-  name: "aro-evolution-for-copilot",
+  name: "aro-plus-for-copilot",
   apiVersion: "1.2.3",
   supportedMajorVersions: [1],
   operationalState: "permanently-inactive",
@@ -32,25 +32,25 @@ function provider(overrides = {}) {
   };
 }
 
-test("Evolution presence and compatibility use explicit fail-closed states", () => {
-  assert.equal(EVOLUTION_EXTENSION_ID, "UtopikPrompt.aro-evolution-for-copilot");
-  assert.equal(classifyEvolutionExtension(undefined), EVOLUTION_STATES.NOT_INSTALLED);
-  assert.equal(classifyEvolutionExtension({}), null);
+test("Plus presence and compatibility use explicit fail-closed states", () => {
+  assert.equal(PLUS_EXTENSION_ID, "UtopikPrompt.aro-plus-for-copilot");
+  assert.equal(classifyPlusExtension(undefined), PLUS_STATES.NOT_INSTALLED);
+  assert.equal(classifyPlusExtension({}), null);
   assert.equal(
     classifyProviderCompatibility(provider({ apiVersion: "2.0.0" })),
-    EVOLUTION_STATES.INCOMPATIBLE,
+    PLUS_STATES.INCOMPATIBLE,
   );
   assert.equal(
     classifyProviderCompatibility(provider({ getProviderInfo: null })),
-    EVOLUTION_STATES.UNAVAILABLE,
+    PLUS_STATES.UNAVAILABLE,
   );
   assert.equal(classifyProviderInfo({ ...info, supportedMajorVersions: [2] }),
-    EVOLUTION_STATES.INCOMPATIBLE);
-  assert.equal(classifyEvolutionFailure(new Error("Extension is disabled")),
-    EVOLUTION_STATES.DISABLED);
+    PLUS_STATES.INCOMPATIBLE);
+  assert.equal(classifyPlusFailure(new Error("Extension is disabled")),
+    PLUS_STATES.DISABLED);
 });
 
-test("valid Evolution proposals are bounded, cloned, frozen, and whitelisted", () => {
+test("valid Plus proposals are bounded, cloned, frozen, and whitelisted", () => {
   const input = {
     status: "READY",
     proposals: Array.from({ length: 6 }, (_, index) => ({
@@ -61,15 +61,15 @@ test("valid Evolution proposals are bounded, cloned, frozen, and whitelisted", (
     })),
   };
   const truncated = { ...input, proposals: input.proposals.slice(0, 5) };
-  const result = classifyEvolutionPayload(info, truncated);
-  assert.equal(result.state, EVOLUTION_STATES.READY);
+  const result = classifyPlusPayload(info, truncated);
+  assert.equal(result.state, PLUS_STATES.READY);
   assert.equal(result.proposals.length, 5);
   assert.deepEqual(Object.keys(result.proposals[0]), ["id", "state", "risk"]);
   assert.ok(Object.isFrozen(result));
   assert.ok(Object.isFrozen(result.proposals));
   assert.ok(Object.isFrozen(result.proposals[0]));
   assert.notEqual(result.proposals[0], truncated.proposals[0]);
-  assert.deepEqual(result, classifyEvolutionPayload(info, truncated));
+  assert.deepEqual(result, classifyPlusPayload(info, truncated));
 });
 
 test("malformed provider payloads become unavailable without leaking detail", () => {
@@ -81,17 +81,17 @@ test("malformed provider payloads become unavailable without leaking detail", ()
     { status: "READY", proposals: Array.from({ length: 6 }, () => (
       { id: "p", state: "review", risk: "low" })) },
   ]) {
-    assert.deepEqual(classifyEvolutionPayload(info, payload), {
-      state: EVOLUTION_STATES.UNAVAILABLE,
+    assert.deepEqual(classifyPlusPayload(info, payload), {
+      state: PLUS_STATES.UNAVAILABLE,
     });
   }
 });
 
 test("read only activates on explicit invocation and supports all extension states", async () => {
-  const missing = await readEvolutionIntegration({
+  const missing = await readPlusIntegration({
     extensions: { getExtension: () => undefined },
   });
-  assert.equal(missing.state, EVOLUTION_STATES.NOT_INSTALLED);
+  assert.equal(missing.state, PLUS_STATES.NOT_INSTALLED);
 
   let activations = 0;
   const extension = {
@@ -101,13 +101,13 @@ test("read only activates on explicit invocation and supports all extension stat
       return provider();
     },
   };
-  const ready = await readEvolutionIntegration({
+  const ready = await readPlusIntegration({
     extensions: { getExtension: () => extension },
   });
   assert.equal(activations, 1);
-  assert.equal(ready.state, EVOLUTION_STATES.READY);
+  assert.equal(ready.state, PLUS_STATES.READY);
 
-  const disabled = await readEvolutionIntegration({
+  const disabled = await readPlusIntegration({
     extensions: {
       getExtension: () => ({
         isActive: false,
@@ -115,5 +115,5 @@ test("read only activates on explicit invocation and supports all extension stat
       }),
     },
   });
-  assert.equal(disabled.state, EVOLUTION_STATES.DISABLED);
+  assert.equal(disabled.state, PLUS_STATES.DISABLED);
 });

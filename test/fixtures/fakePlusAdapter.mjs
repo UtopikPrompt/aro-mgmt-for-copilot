@@ -19,7 +19,7 @@ function digest(value) {
     .digest("hex");
 }
 
-export function createFakeEvolutionAdapter({
+export function createFakePlusAdapter({
   baseline,
   health,
   killSwitch,

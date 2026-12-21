@@ -4,9 +4,9 @@ import test from "node:test";
 
 const require = createRequire(import.meta.url);
 const {
-  createEvolutionBaselineSnapshot,
-  validateEvolutionBaselineSnapshot,
-} = require("../src/evolutionBaselineSnapshot.js");
+  createPlusBaselineSnapshot,
+  validatePlusBaselineSnapshot,
+} = require("../src/plusBaselineSnapshot.js");
 
 function input() {
   return {
@@ -31,9 +31,9 @@ function input() {
 }
 
 test("baseline snapshots are checksum-bound and deeply immutable", () => {
-  const result = createEvolutionBaselineSnapshot(input());
+  const result = createPlusBaselineSnapshot(input());
   assert.equal(result.valid, true);
-  assert.equal(validateEvolutionBaselineSnapshot(result.snapshot).valid, true);
+  assert.equal(validatePlusBaselineSnapshot(result.snapshot).valid, true);
   assert.equal(result.snapshot.healthyEvidence.verified, true);
   assert.ok(Object.isFrozen(result.snapshot));
   assert.ok(Object.isFrozen(result.snapshot.payload));
@@ -44,24 +44,24 @@ test("baseline snapshots are checksum-bound and deeply immutable", () => {
 });
 
 test("baseline validation rejects tampered payload, lineage, and health", () => {
-  const result = createEvolutionBaselineSnapshot(input());
+  const result = createPlusBaselineSnapshot(input());
   const payloadTamper = structuredClone(result.snapshot);
   payloadTamper.payload.routing.model = "changed";
-  assert.match(validateEvolutionBaselineSnapshot(payloadTamper).reason, /checksum/);
+  assert.match(validatePlusBaselineSnapshot(payloadTamper).reason, /checksum/);
 
   const lineageTamper = structuredClone(result.snapshot);
   lineageTamper.lineage[0] = "alternate";
-  assert.match(validateEvolutionBaselineSnapshot(lineageTamper).reason, /checksum|lineage/);
+  assert.match(validatePlusBaselineSnapshot(lineageTamper).reason, /checksum|lineage/);
 
   const unhealthy = structuredClone(result.snapshot);
   unhealthy.healthyEvidence.verified = false;
-  assert.match(validateEvolutionBaselineSnapshot(unhealthy).reason, /healthy evidence/);
+  assert.match(validatePlusBaselineSnapshot(unhealthy).reason, /healthy evidence/);
 });
 
 test("baseline creation rejects missing exact healthy evidence", () => {
   const incomplete = input();
   delete incomplete.healthyEvidence;
-  assert.match(createEvolutionBaselineSnapshot(incomplete).reason, /healthy evidence/);
+  assert.match(createPlusBaselineSnapshot(incomplete).reason, /healthy evidence/);
   incomplete.healthyEvidence = { verified: false };
-  assert.match(createEvolutionBaselineSnapshot(incomplete).reason, /healthy evidence/);
+  assert.match(createPlusBaselineSnapshot(incomplete).reason, /healthy evidence/);
 });

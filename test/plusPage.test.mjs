@@ -4,32 +4,32 @@ import test from "node:test";
 
 const require = createRequire(import.meta.url);
 const {
-  EVOLUTION_STATES,
-} = require("../src/evolutionIntegration.js");
+  PLUS_STATES,
+} = require("../src/plusIntegration.js");
 const {
-  renderEvolutionHtml,
+  renderPlusHtml,
   renderState,
-  handleEvolutionMessage,
-  createEvolutionPage,
-} = require("../src/evolutionPage.js");
+  handlePlusMessage,
+  createPlusPage,
+} = require("../src/plusPage.js");
 
-test("Evolution page renders loading, failure, no-data, and proposal states", () => {
+test("Plus page renders loading, failure, no-data, and proposal states", () => {
   for (const state of [
-    EVOLUTION_STATES.LOADING,
-    EVOLUTION_STATES.NOT_INSTALLED,
-    EVOLUTION_STATES.DISABLED,
-    EVOLUTION_STATES.INCOMPATIBLE,
-    EVOLUTION_STATES.UNAVAILABLE,
+    PLUS_STATES.LOADING,
+    PLUS_STATES.NOT_INSTALLED,
+    PLUS_STATES.DISABLED,
+    PLUS_STATES.INCOMPATIBLE,
+    PLUS_STATES.UNAVAILABLE,
   ]) {
     assert.match(renderState({ state }), /section class="state/);
   }
   assert.match(
-    renderState({ state: EVOLUTION_STATES.READY, dataStatus: "NO_DATA", proposals: [] }),
+    renderState({ state: PLUS_STATES.READY, dataStatus: "NO_DATA", proposals: [] }),
     /No proposals are currently available/,
   );
   assert.match(
     renderState({
-      state: EVOLUTION_STATES.READY,
+      state: PLUS_STATES.READY,
       dataStatus: "READY",
       proposals: [{ id: "<script>", state: "review", risk: "low" }],
     }),
@@ -37,9 +37,9 @@ test("Evolution page renders loading, failure, no-data, and proposal states", ()
   );
 });
 
-test("Evolution page uses a nonce CSP and contains no provider links", () => {
-  const html = renderEvolutionHtml({
-    state: EVOLUTION_STATES.READY,
+test("Plus page uses a nonce CSP and contains no provider links", () => {
+  const html = renderPlusHtml({
+    state: PLUS_STATES.READY,
     dataStatus: "READY",
     proposals: [{ id: "p-1", state: "review", risk: "low", url: "https://bad.invalid" }],
   }, "fixed-nonce");
@@ -50,7 +50,7 @@ test("Evolution page uses a nonce CSP and contains no provider links", () => {
   assert.doesNotMatch(html, /href=/);
 });
 
-test("Evolution messages are strictly allowlisted and click-gated", async () => {
+test("Plus messages are strictly allowlisted and click-gated", async () => {
   const calls = [];
   const vscode = {
     commands: { executeCommand: async (...args) => calls.push(["command", ...args]) },
@@ -59,19 +59,19 @@ test("Evolution messages are strictly allowlisted and click-gated", async () => 
   };
   let retries = 0;
   const options = { vscode, refresh: async () => { retries++; } };
-  assert.equal(await handleEvolutionMessage({ type: "unknown", url: "https://bad.invalid" }, options), false);
+  assert.equal(await handlePlusMessage({ type: "unknown", url: "https://bad.invalid" }, options), false);
   assert.equal(calls.length, 0);
-  await handleEvolutionMessage({ type: "openExtensions" }, options);
-  await handleEvolutionMessage({ type: "openSettings" }, options);
-  await handleEvolutionMessage({ type: "openDocs" }, options);
-  await handleEvolutionMessage({ type: "retry" }, options);
+  await handlePlusMessage({ type: "openExtensions" }, options);
+  await handlePlusMessage({ type: "openSettings" }, options);
+  await handlePlusMessage({ type: "openDocs" }, options);
+  await handlePlusMessage({ type: "retry" }, options);
   assert.equal(calls.length, 3);
   assert.equal(retries, 1);
   assert.match(calls[0][2], /^@id:/);
   assert.match(calls[1][2], /^@ext:/);
 });
 
-test("Evolution page reuses its panel instead of creating or activating again on reveal", async () => {
+test("Plus page reuses its panel instead of creating or activating again on reveal", async () => {
   let created = 0;
   let activations = 0;
   let dispose;
@@ -98,7 +98,7 @@ test("Evolution page reuses its panel instead of creating or activating again on
               apiVersion: "1.0.0",
               supportedMajorVersions: [1],
               getProviderInfo: () => ({
-                name: "aro-evolution-for-copilot",
+                name: "aro-plus-for-copilot",
                 apiVersion: "1.0.0",
                 supportedMajorVersions: [1],
               }),
@@ -109,7 +109,7 @@ test("Evolution page reuses its panel instead of creating or activating again on
       },
     },
   };
-  const open = createEvolutionPage(vscode, { subscriptions: [] });
+  const open = createPlusPage(vscode, { subscriptions: [] });
   await open();
   await open();
   assert.equal(created, 1);

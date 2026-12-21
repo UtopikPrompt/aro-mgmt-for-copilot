@@ -72,7 +72,7 @@ function validateTrustRegistry(registry) {
         || Date.parse(key.validUntil) <= Date.parse(key.validFrom)) {
       return invalid("Approval trust registry contains an invalid or untrusted key.");
     }
-    if (key.purpose === "evolution-execution-approval"
+    if (key.purpose === "plus-execution-approval"
         || key.purpose === "human-approval") executionKeys += 1;
     if (key.state === "revoked"
         && (!Number.isFinite(Date.parse(key.revokedAt))
@@ -180,9 +180,9 @@ function validateExpectedBindings(approval, expected) {
   return { valid: true, reason: null, replayed: false };
 }
 
-function createEvolutionApprovalTrustValidator(options = {}) {
+function createPlusApprovalTrustValidator(options = {}) {
   if (typeof options.verifier !== "function") {
-    throw new TypeError("Evolution approval verifier is required.");
+    throw new TypeError("Plus approval verifier is required.");
   }
   const trustResult = validateTrustRegistry(options.trustRegistry);
   if (!trustResult.valid) throw new TypeError(trustResult.reason);
@@ -214,7 +214,7 @@ function createEvolutionApprovalTrustValidator(options = {}) {
     }
     const key = options.trustRegistry.keys.find((candidate) =>
       candidate.keyId === signature.keyId);
-    if (!key || !["evolution-execution-approval", "human-approval"].includes(key.purpose)
+    if (!key || !["plus-execution-approval", "human-approval"].includes(key.purpose)
         || key.state !== "active"
         || key.algorithm !== signature.algorithm
         || key.subjectId !== approval.actor.id
@@ -265,5 +265,5 @@ module.exports = {
   canonicalize,
   validateApprovalShape,
   validateTrustRegistry,
-  createEvolutionApprovalTrustValidator,
+  createPlusApprovalTrustValidator,
 };

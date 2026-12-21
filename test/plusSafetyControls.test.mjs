@@ -2,21 +2,21 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import test from "node:test";
 
-import { createFakeEvolutionAdapter } from "./fixtures/fakeEvolutionAdapter.mjs";
+import { createFakePlusAdapter } from "./fixtures/fakePlusAdapter.mjs";
 
 const require = createRequire(import.meta.url);
 const {
   EVIDENCE_ELIGIBLE_STATE,
-  createEvolutionSafetyControls,
+  createPlusSafetyControls,
   createKillSwitchRefresh,
   createTelemetryPolicy,
   enforceTelemetryPolicy,
   validateCanaryEvidence,
-} = require("../src/evolutionSafetyControls.js");
-const contracts = require("../src/evolutionReleaseContracts.js");
+} = require("../src/plusSafetyControls.js");
+const contracts = require("../src/plusReleaseContracts.js");
 const {
-  createEvolutionBaselineSnapshot,
-} = require("../src/evolutionBaselineSnapshot.js");
+  createPlusBaselineSnapshot,
+} = require("../src/plusBaselineSnapshot.js");
 
 const now = "2026-12-20T20:00:00.000Z";
 const scope = {
@@ -24,7 +24,7 @@ const scope = {
   workspaceId: "workspace.alpha",
   environmentId: "production",
 };
-const baseline = createEvolutionBaselineSnapshot({
+const baseline = createPlusBaselineSnapshot({
   snapshotId: "baseline-safety-001",
   scope,
   modelId: "model-alpha",
@@ -169,7 +169,7 @@ function cohort() {
 
 test("kill-switch refresh validates exact signature revision scope and 300-second freshness", async () => {
   const state = killSwitch();
-  const adapter = createFakeEvolutionAdapter({ baseline, killSwitch: state });
+  const adapter = createFakePlusAdapter({ baseline, killSwitch: state });
   const refreshed = await createKillSwitchRefresh({
     adapter,
     scope,
@@ -299,9 +299,9 @@ test("canary produces evidence eligibility only after 24 hours and never promote
 });
 
 test("enabled controls fail closed on missing adapter telemetry or unresolved drift", async () => {
-  const controls = createEvolutionSafetyControls({
+  const controls = createPlusSafetyControls({
     enabled: true,
-    adapter: createFakeEvolutionAdapter({ baseline, killSwitch: killSwitch() }),
+    adapter: createFakePlusAdapter({ baseline, killSwitch: killSwitch() }),
     trustRegistry,
     verifier,
     clock: () => new Date(now),
@@ -322,7 +322,7 @@ test("enabled controls fail closed on missing adapter telemetry or unresolved dr
     ...base, drift: { ...scope, state: "drift", liveMutation: false },
   })).reason, /drift/);
 
-  const missingAdapter = createEvolutionSafetyControls({
+  const missingAdapter = createPlusSafetyControls({
     enabled: true,
     adapter: {},
     trustRegistry,
@@ -334,7 +334,7 @@ test("enabled controls fail closed on missing adapter telemetry or unresolved dr
 });
 
 test("recovery safety rejects any present candidate or alternate payload", async () => {
-  const adapter = createFakeEvolutionAdapter({
+  const adapter = createFakePlusAdapter({
     baseline,
     killSwitch: activeKillSwitch(),
   });
@@ -344,7 +344,7 @@ test("recovery safety rejects any present candidate or alternate payload", async
     restoreCalls += 1;
     return restore(...args);
   };
-  const controls = createEvolutionSafetyControls({
+  const controls = createPlusSafetyControls({
     enabled: true,
     adapter,
     trustRegistry,
@@ -392,7 +392,7 @@ test("recovery safety rejects any present candidate or alternate payload", async
 });
 
 test("recovery safety fails closed when required recovery safety input is missing", async () => {
-  const adapter = createFakeEvolutionAdapter({
+  const adapter = createFakePlusAdapter({
     baseline,
     killSwitch: activeKillSwitch(),
   });
@@ -402,7 +402,7 @@ test("recovery safety fails closed when required recovery safety input is missin
     restoreCalls += 1;
     return restore(...args);
   };
-  const controls = createEvolutionSafetyControls({
+  const controls = createPlusSafetyControls({
     enabled: true,
     adapter,
     trustRegistry,

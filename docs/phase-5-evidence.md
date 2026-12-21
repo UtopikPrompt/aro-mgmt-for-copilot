@@ -26,12 +26,12 @@ candidates, change live routing, activate MCP/memory, or mutate runtime state.
 - Withdrawn knowledge is rejected unless `cacheInvalidated: true`,
   `withdrawalRef` is an audit reference, and `state`, `withdrawn`, and cache
   lifecycle fields agree.
-- Management retains routing and activation authority; Evolution remains
+- Management retains routing and activation authority; Plus remains
   unable to promote or activate from Phase 5 evidence.
 
 ## Focused validation
 
 ```text
-node --test --test-name-pattern='Phase 5' test/evolutionReleaseContracts.test.mjs
+node --test --test-name-pattern='Phase 5' test/plusReleaseContracts.test.mjs
 npm run lint
 ```

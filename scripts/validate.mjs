@@ -23,7 +23,7 @@ const requiredCommands = [
   "aro-mgmt.openRoutingInsights",
   "aro-mgmt.openRequests",
   "aro-mgmt.openMissingAgentRequests",
-  "aro-mgmt.openEvolution",
+  "aro-mgmt.openPlus",
   "aro-mgmt.openModelLearning",
 ];
 const requiredTools = [
@@ -282,9 +282,9 @@ for (const path of [
   "src/providerDisplayNames.js",
   "src/diagnostics.js",
   "src/agentManager.js",
-  "src/evolutionCommandBoundary.js",
-  "src/evolutionIntegration.js",
-  "src/evolutionPage.js",
+  "src/plusCommandBoundary.js",
+  "src/plusIntegration.js",
+  "src/plusPage.js",
   "agents/Aro.agent.md",
   "agents/PreflightJudge.agent.md",
   "agents/QualityJudge.agent.md",
@@ -302,16 +302,16 @@ for (const path of [
   }
 }
 
-const evolutionBoundary = fs.readFileSync("src/evolutionCommandBoundary.js", "utf8");
+const plusBoundary = fs.readFileSync("src/plusCommandBoundary.js", "utf8");
 if (
-  !evolutionBoundary.includes("defaultEnabled: false")
-  || !evolutionBoundary.includes("autoCall: false")
-  || !evolutionBoundary.includes("INDEPENDENT_IDENTITY_REQUIRED")
-  || /require\(["'][^"']*Evolution|fetch\s*\(|child_process|memento\b|https?:\/\//.test(
-    evolutionBoundary,
+  !plusBoundary.includes("defaultEnabled: false")
+  || !plusBoundary.includes("autoCall: false")
+  || !plusBoundary.includes("INDEPENDENT_IDENTITY_REQUIRED")
+  || /require\(["'][^"']*Plus|fetch\s*\(|child_process|memento\b|https?:\/\//.test(
+    plusBoundary,
   )
 ) {
-  console.error("Evolution command boundary must remain isolated, metadata-only, and default-disabled.");
+  console.error("Plus command boundary must remain isolated, metadata-only, and default-disabled.");
   process.exit(1);
 }
 

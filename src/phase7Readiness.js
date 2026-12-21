@@ -3,7 +3,7 @@
 const { createHash } = require("node:crypto");
 
 const CONTRACT_VERSION = "1.0.0";
-const EVOLUTION_PACKAGE_NAME = ["aro", "evolution-for-copilot"].join("-");
+const PLUS_PACKAGE_NAME = ["aro", "plus-for-copilot"].join("-");
 const P4_BLOCKED_CAPABILITIES = Object.freeze([
   "permission-controls",
   "health",
@@ -92,7 +92,7 @@ function inspectManifest(manifest) {
       valid: false,
       compatible: false,
       extensionDependencies: null,
-      evolutionDependency: null,
+      plusDependency: null,
       extensionRuntimeRegistration: null,
     };
   }
@@ -105,23 +105,23 @@ function inspectManifest(manifest) {
   return {
     valid: true,
     compatible: Object.hasOwn(manifest, "extensionDependencies") === false
-      && !serializedDependencies.includes(EVOLUTION_PACKAGE_NAME),
+      && !serializedDependencies.includes(PLUS_PACKAGE_NAME),
     extensionDependencies: Object.hasOwn(manifest, "extensionDependencies"),
-    evolutionDependency: serializedDependencies.includes(EVOLUTION_PACKAGE_NAME),
+    plusDependency: serializedDependencies.includes(PLUS_PACKAGE_NAME),
     extensionRuntimeRegistration: false,
   };
 }
 
-function hasEvolutionRuntimeImport(source) {
+function hasPlusRuntimeImport(source) {
   if (typeof source !== "string") return false;
-  const mentionsEvolutionPackage = source.includes(EVOLUTION_PACKAGE_NAME);
-  return mentionsEvolutionPackage
+  const mentionsPlusPackage = source.includes(PLUS_PACKAGE_NAME);
+  return mentionsPlusPackage
     && /\b(?:require\s*\(|\bimport\s|from\s*["'])/.test(source);
 }
 
-function hasEvolutionRuntimeCall(source) {
+function hasPlusRuntimeCall(source) {
   if (typeof source !== "string") return false;
-  return /\b(?:call|invoke|activate)(?:Aro)?Evolution\b/i.test(source);
+  return /\b(?:call|invoke|activate)(?:Aro)?Plus\b/i.test(source);
 }
 
 function buildStaticCompatibility(input = {}) {
@@ -132,24 +132,24 @@ function buildStaticCompatibility(input = {}) {
     ? input.pairedManifests
     : [
         input.pairedManagementManifest ?? standaloneManifest,
-        input.pairedEvolutionManifest ?? {
-          name: EVOLUTION_PACKAGE_NAME,
+        input.pairedPlusManifest ?? {
+          name: PLUS_PACKAGE_NAME,
         },
       ];
   const standalone = inspectManifest(standaloneManifest);
   const pairedProfiles = pairedManifests.map(inspectManifest);
   const source = input.rehearsalSource ?? input.source;
-  const evolutionRuntimeImport = hasEvolutionRuntimeImport(source);
-  const evolutionRuntimeCall = hasEvolutionRuntimeCall(source);
+  const plusRuntimeImport = hasPlusRuntimeImport(source);
+  const plusRuntimeCall = hasPlusRuntimeCall(source);
   const extensionDependencies = standalone.extensionDependencies === true
     || pairedProfiles.some((profile) => profile.extensionDependencies === true);
-  const evolutionDependency = standalone.evolutionDependency === true
-    || pairedProfiles.some((profile) => profile.evolutionDependency === true);
+  const plusDependency = standalone.plusDependency === true
+    || pairedProfiles.some((profile) => profile.plusDependency === true);
   const compatible = standalone.compatible
     && pairedProfiles.length > 0
     && pairedProfiles.every((profile) => profile.compatible)
-    && !evolutionRuntimeImport
-    && !evolutionRuntimeCall;
+    && !plusRuntimeImport
+    && !plusRuntimeCall;
 
   return freezeDeep({
     contractVersion: CONTRACT_VERSION,
@@ -167,9 +167,9 @@ function buildStaticCompatibility(input = {}) {
         && pairedProfiles.every((profile) => profile.compatible),
     },
     extensionDependencies,
-    evolutionDependency,
-    evolutionRuntimeCall,
-    evolutionRuntimeImport,
+    plusDependency,
+    plusRuntimeCall,
+    plusRuntimeImport,
     extensionRuntimeRegistration: false,
     compatible,
   });
@@ -308,17 +308,17 @@ function validateP7NoGoRehearsal(record) {
       || staticCompatibility.standalone?.compatible !== true
       || staticCompatibility.paired?.compatible !== true
       || staticCompatibility.standalone?.extensionDependencies !== false
-      || staticCompatibility.standalone?.evolutionDependency !== false
+      || staticCompatibility.standalone?.plusDependency !== false
       || !Array.isArray(staticCompatibility.paired?.profiles)
       || staticCompatibility.paired.profiles.length === 0
       || staticCompatibility.paired.profiles.some((profile) =>
         profile.compatible !== true
         || profile.extensionDependencies !== false
-        || profile.evolutionDependency !== false)
+        || profile.plusDependency !== false)
       || staticCompatibility.extensionDependencies !== false
-      || staticCompatibility.evolutionDependency !== false
-      || staticCompatibility.evolutionRuntimeCall !== false
-      || staticCompatibility.evolutionRuntimeImport !== false
+      || staticCompatibility.plusDependency !== false
+      || staticCompatibility.plusRuntimeCall !== false
+      || staticCompatibility.plusRuntimeImport !== false
       || staticCompatibility.extensionRuntimeRegistration !== false) {
     return { valid: false, reason: "Static standalone/paired compatibility failed." };
   }

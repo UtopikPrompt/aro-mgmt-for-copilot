@@ -26,10 +26,10 @@ const RESPONSE_FIELDS = Object.freeze([
   "mutation", "activationAllowed", "baselinePreserved", "identityVerified",
 ]);
 
-const EVOLUTION_COMMAND_BOUNDARY_CATALOG = Object.freeze({
+const PLUS_COMMAND_BOUNDARY_CATALOG = Object.freeze({
   catalogVersion: "1.0.0",
   boundaryVersion: BOUNDARY_VERSION,
-  provider: "aro-evolution-for-copilot",
+  provider: "aro-plus-for-copilot",
   publishedAt: "2026-12-20T19:30:00.000Z",
   defaultEnabled: false,
   mode: "validation-only",
@@ -179,13 +179,13 @@ function validateCommandEnvelope(envelope, options = {}) {
 }
 
 function validateCatalogMetadata(metadata, options = {}) {
-  if (!metadata) return result(false, "BOUNDARY_UNAVAILABLE", "Evolution boundary metadata is unavailable");
+  if (!metadata) return result(false, "BOUNDARY_UNAVAILABLE", "Plus boundary metadata is unavailable");
   const fieldError = exactFields(metadata, CATALOG_FIELDS, "Boundary catalog metadata");
   if (fieldError) return result(false, "INVALID_BOUNDARY_METADATA", fieldError);
   if (metadata.catalogVersion !== "1.0.0"
       || metadata.boundaryVersion !== BOUNDARY_VERSION) {
     return result(false, "INCOMPATIBLE_BOUNDARY",
-      "Evolution boundary metadata version is unsupported");
+      "Plus boundary metadata version is unsupported");
   }
   const publishedAt = Date.parse(metadata.publishedAt);
   const now = parseNow(options.now ?? Date.now());
@@ -197,9 +197,9 @@ function validateCatalogMetadata(metadata, options = {}) {
       || publishedAt > now
       || now - publishedAt > maxAge) {
     return result(false, "STALE_BOUNDARY_METADATA",
-      "Evolution boundary metadata is stale or from the future");
+      "Plus boundary metadata is stale or from the future");
   }
-  if (metadata.provider !== "aro-evolution-for-copilot"
+  if (metadata.provider !== "aro-plus-for-copilot"
       || metadata.defaultEnabled !== false
       || metadata.mode !== "validation-only"
       || JSON.stringify(metadata.commands) !== JSON.stringify(COMMAND_NAMES)
@@ -209,7 +209,7 @@ function validateCatalogMetadata(metadata, options = {}) {
       || metadata.activationAllowed !== false
       || metadata.baselinePreserved !== true) {
     return result(false, "INVALID_BOUNDARY_METADATA",
-      "Evolution boundary catalog does not satisfy the exact read-only contract");
+      "Plus boundary catalog does not satisfy the exact read-only contract");
   }
   return result(true, "METADATA_VALID");
 }
@@ -229,17 +229,17 @@ function validateBoundaryResponse(response) {
       || response.baselinePreserved !== true
       || response.identityVerified !== false) {
     return result(false, "INVALID_BOUNDARY_RESPONSE",
-      "Evolution boundary response violates read-only guarantees");
+      "Plus boundary response violates read-only guarantees");
   }
   return result(true, "RESPONSE_VALID");
 }
 
-function createEvolutionCommandBoundaryClient(options = {}) {
+function createPlusCommandBoundaryClient(options = {}) {
   const enabled = options.enabled === true;
   const now = options.now ?? (() => Date.now());
   const metadata = Object.hasOwn(options, "metadata")
     ? options.metadata
-    : EVOLUTION_COMMAND_BOUNDARY_CATALOG;
+    : PLUS_COMMAND_BOUNDARY_CATALOG;
 
   function inspect() {
     const metadataResult = validateCatalogMetadata(metadata, {
@@ -310,9 +310,9 @@ module.exports = {
   CATALOG_MAX_AGE_MS,
   COMMAND_NAMES,
   COMMAND_TARGETS,
-  EVOLUTION_COMMAND_BOUNDARY_CATALOG,
+  PLUS_COMMAND_BOUNDARY_CATALOG,
   commandDigest,
-  createEvolutionCommandBoundaryClient,
+  createPlusCommandBoundaryClient,
   validateBoundaryResponse,
   validateCatalogMetadata,
   validateCommandEnvelope,

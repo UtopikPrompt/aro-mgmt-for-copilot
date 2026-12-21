@@ -38,7 +38,7 @@ function invalid(reason) {
   return { valid: false, reason };
 }
 
-function createEvolutionBaselineSnapshot(input = {}) {
+function createPlusBaselineSnapshot(input = {}) {
   if (!isRecord(input.scope)
       || !nonBlank(input.scope.tenantId)
       || !nonBlank(input.scope.workspaceId)
@@ -104,7 +104,7 @@ function createEvolutionBaselineSnapshot(input = {}) {
   return { valid: true, reason: null, snapshot };
 }
 
-function validateEvolutionBaselineSnapshot(snapshot) {
+function validatePlusBaselineSnapshot(snapshot) {
   if (!isRecord(snapshot)
       || snapshot.checksumAlgorithm !== "SHA-256"
       || snapshot.state !== "verified-healthy-baseline"
@@ -159,7 +159,7 @@ function validateEvolutionBaselineSnapshot(snapshot) {
 }
 
 module.exports = {
-  createEvolutionBaselineSnapshot,
-  validateEvolutionBaselineSnapshot,
+  createPlusBaselineSnapshot,
+  validatePlusBaselineSnapshot,
   snapshotDigest,
 };

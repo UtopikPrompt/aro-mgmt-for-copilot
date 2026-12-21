@@ -10,7 +10,7 @@ runtime import.
 
 ## Ordered rehearsal
 
-1. The structural Management/Evolution boundary reports `identityEqual: false`;
+1. The structural Management/Plus boundary reports `identityEqual: false`;
    independent identity is not verified and neither call nor import is permitted.
 2. An independent static fixture is signed and bound to a separate independent
    approval with a different signer.
@@ -26,11 +26,11 @@ runtime import.
 
 The same Management manifest is evaluated in standalone and paired static
 profiles. The paired profile uses an independent manifest fixture and does not
-load Evolution code. Both profiles require:
+load Plus code. Both profiles require:
 
 - no `extensionDependencies`;
-- no Evolution package dependency;
-- no Evolution runtime import or call; and
+- no Plus package dependency;
+- no Plus runtime import or call; and
 - no P7 extension runtime registration.
 
 This compatibility evidence does not require a VSIX or executable extension
@@ -39,7 +39,7 @@ code. It proves only the static, independently packaged boundary.
 ## Fixture and approval
 
 The fixture is maintained independently under
-`test/fixtures/p7NoGoRehearsal.mjs`. It does not import Aro Evolution. Its
+`test/fixtures/p7NoGoRehearsal.mjs`. It does not import Aro Plus. Its
 signature binds the fixture payload, and the approval binds the exact fixture
 digest. Fixture and approval signer identities differ.
 

@@ -6,11 +6,11 @@ import test from "node:test";
 const require = createRequire(import.meta.url);
 const manifest = require("../package.json");
 
-test("Evolution is an optional explicit Management command", async () => {
+test("Plus is an optional explicit Management command", async () => {
   assert.ok(manifest.contributes.commands.some(
-    (entry) => entry.command === "aro-mgmt.openEvolution",
+    (entry) => entry.command === "aro-mgmt.openPlus",
   ));
-  assert.ok(manifest.activationEvents.includes("onCommand:aro-mgmt.openEvolution"));
+  assert.ok(manifest.activationEvents.includes("onCommand:aro-mgmt.openPlus"));
   assert.equal(Object.hasOwn(manifest, "extensionDependencies"), false);
 
   const source = await readFile("src/extension.js", "utf8");
@@ -18,16 +18,16 @@ test("Evolution is an optional explicit Management command", async () => {
     source.indexOf('const operations = sectionNode("Operations"'),
     source.indexOf("if (initialTreeFillStartedAt", source.indexOf("const operations")),
   );
-  assert.match(operations, /"Evolution".*"aro-mgmt\.openEvolution"/s);
-  assert.match(source, /registerCommand\("aro-mgmt\.openEvolution", openEvolutionPage\)/);
+  assert.match(operations, /"Plus".*"aro-mgmt\.openPlus"/s);
+  assert.match(source, /registerCommand\("aro-mgmt\.openPlus", openPlusPage\)/);
 });
 
-test("Evolution discovery does not run during Management startup activation", async () => {
+test("Plus discovery does not run during Management startup activation", async () => {
   const source = await readFile("src/extension.js", "utf8");
   const activation = source.slice(
     source.indexOf("async function activate"),
     source.indexOf("async function selectModelsForDisplay"),
   );
-  assert.match(activation, /createEvolutionPage\(vscode, context\)/);
-  assert.doesNotMatch(activation, /readEvolutionIntegration|\.activate\(\)/);
+  assert.match(activation, /createPlusPage\(vscode, context\)/);
+  assert.doesNotMatch(activation, /readPlusIntegration|\.activate\(\)/);
 });

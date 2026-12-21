@@ -29,12 +29,12 @@ servers, persist memory, activate MCP, promote memory, or execute network calls.
 ## Focused validation
 
 ```text
-node --test test/aro-evolution-contract.test.mjs test/evolutionReleaseContracts.test.mjs
+node --test test/aro-plus-contract.test.mjs test/plusReleaseContracts.test.mjs
 npm run lint
 ```
 
 **Revision result:** The Phase 4 regression test passed once re-run with
-`node --test --test-name-pattern='Phase 4' test/evolutionReleaseContracts.test.mjs`
+`node --test --test-name-pattern='Phase 4' test/plusReleaseContracts.test.mjs`
 (1/1). The strict canonical secret-ref regression used the matching
 `tenant-a`/`workspace-a` envelope with the mixed-scope
 `secret-ref:tenant-a.workspace-b.workspace-a.x` reference and passed. Management lint passed

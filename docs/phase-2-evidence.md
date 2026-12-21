@@ -6,10 +6,10 @@
 
 - Implementation repository: `aro-mgmt-for-copilot` only.
 - Preflight approval request: `phase2-implementation-20261219`.
-- Evolution remains disabled and out of scope.
+- Plus remains disabled and out of scope.
 - Approved Code/easy fallback: `copilot/mai-code-2-flash`.
 - No commit, push, publication, activation, rollback, MCP activation, memory
-  promotion, fine-tuning execution, or Evolution-repository mutation.
+  promotion, fine-tuning execution, or Plus-repository mutation.
 
 ## Readiness implementation
 
@@ -30,7 +30,7 @@
 - `src/agentManager.js`
 - `src/extension.js`
 - `test/agentManager.test.mjs`
-- `test/aro-evolution-contract.test.mjs`
+- `test/aro-plus-contract.test.mjs`
 - `test/routingMatrix.test.mjs`
 - `docs/self-improvement-implementation-plan.md`
 - `docs/phase-2-evidence.md`
@@ -47,7 +47,7 @@ git status --short --branch
  M src/agentManager.js
  M src/extension.js
  M test/agentManager.test.mjs
- M test/aro-evolution-contract.test.mjs
+ M test/aro-plus-contract.test.mjs
  M test/routingMatrix.test.mjs
 ?? docs/phase-2-evidence.md
 ```
@@ -61,7 +61,7 @@ scripts/validate.mjs
 src/agentManager.js
 src/extension.js
 test/agentManager.test.mjs
-test/aro-evolution-contract.test.mjs
+test/aro-plus-contract.test.mjs
 test/routingMatrix.test.mjs
 ```
 
@@ -75,9 +75,9 @@ test/routingMatrix.test.mjs
     `docs/self-improvement-implementation-plan.md`, `package.json`,
     `scripts/validate.mjs`, `src/agentManager.js`,
     `src/extension.js`,
-    `test/agentManager.test.mjs`, `test/aro-evolution-contract.test.mjs`,
+    `test/agentManager.test.mjs`, `test/aro-plus-contract.test.mjs`,
     and `test/routingMatrix.test.mjs`.
-- `node --test test/aro-evolution-contract.test.mjs test/routingMatrix.test.mjs test/diagnostics.test.mjs`
+- `node --test test/aro-plus-contract.test.mjs test/routingMatrix.test.mjs test/diagnostics.test.mjs`
   - PASS: 24 tests, 0 failures.
 - `node --test --test-name-pattern='Aro and Judge implement attribution|Aro implements attribution chain|Aro selects one policy model|Aro resolves the Routing Matrix' test/aroAgent.test.mjs`
   - PASS: 4 tests, 0 failures.
@@ -90,11 +90,11 @@ test/routingMatrix.test.mjs
 
 - `/home/user/sources/github.com/UtopikPrompt/aro-agents-for-copilot` was
   inspected and had no modified or untracked files.
-- `/home/user/sources/github.com/UtopikPrompt/aro-evolution-for-copilot` was
+- `/home/user/sources/github.com/UtopikPrompt/aro-plus-for-copilot` was
   inspected and had no modified or untracked files.
 - No wrong-repository Phase 2 file required removal or revert.
 - Phase 1 evidence and contract files were preserved.
-- No Evolution repository was modified.
+- No Plus repository was modified.
 - No commit, push, activation, publication, live routing change, MCP activation,
   memory promotion, fine-tuning execution, or rollback execution occurred.
 

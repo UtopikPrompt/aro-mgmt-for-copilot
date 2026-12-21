@@ -14,7 +14,7 @@ const {
   validateFineTuningArtifactEvidence,
   validateDisabledFineTuningJobEvidence,
   validateP6Evidence,
-} = require("../src/evolutionReleaseContracts.js");
+} = require("../src/plusReleaseContracts.js");
 
 const baseScope = {
   contractVersion: "1.0.0",
@@ -33,8 +33,8 @@ const controls = {
 function adapter() {
   return {
     ...baseScope,
-    actorId: "evolution-memory-001",
-    actorRole: "evolution-memory",
+    actorId: "plus-memory-001",
+    actorRole: "plus-memory",
     adapterId: "memory-adapter-001",
     state: "disabled",
     realAdapter: false,
@@ -49,8 +49,8 @@ function adapter() {
 function tombstone() {
   return {
     ...baseScope,
-    actorId: "evolution-memory-001",
-    actorRole: "evolution-memory",
+    actorId: "plus-memory-001",
+    actorRole: "plus-memory",
     tombstoneId: "memory-tombstone-001",
     memoryId: "memory-001",
     state: "tombstoned",
@@ -73,8 +73,8 @@ function tombstone() {
 function memoryLifecycle() {
   return {
     ...baseScope,
-    actorId: "evolution-memory-001",
-    actorRole: "evolution-memory",
+    actorId: "plus-memory-001",
+    actorRole: "plus-memory",
     adapter: adapter(),
     tombstones: [tombstone()],
     realAdapter: false,
@@ -90,8 +90,8 @@ function memoryLifecycle() {
 function knowledgePolicy() {
   return {
     ...baseScope,
-    actorId: "evolution-knowledge-001",
-    actorRole: "evolution-knowledge",
+    actorId: "plus-knowledge-001",
+    actorRole: "plus-knowledge",
     policyId: "knowledge-policy-001",
     knowledgeId: "knowledge-001",
     state: "candidate",
@@ -113,8 +113,8 @@ function knowledgePolicy() {
 function knowledgeInvalidation() {
   return {
     ...baseScope,
-    actorId: "evolution-knowledge-001",
-    actorRole: "evolution-knowledge",
+    actorId: "plus-knowledge-001",
+    actorRole: "plus-knowledge",
     invalidationId: "knowledge-invalidation-001",
     knowledgeId: "knowledge-001",
     state: "withdrawn",
@@ -142,8 +142,8 @@ const disabledCapabilities = {
 function governance() {
   return {
     ...baseScope,
-    actorId: "evolution-training-001",
-    actorRole: "evolution-fine-tuning",
+    actorId: "plus-training-001",
+    actorRole: "plus-fine-tuning",
     candidateId: "candidate-001",
     state: "disabled",
     policyRef: "audit://training/policy-001",
@@ -159,8 +159,8 @@ function governance() {
 function evaluation() {
   return {
     ...baseScope,
-    actorId: "evolution-training-001",
-    actorRole: "evolution-fine-tuning",
+    actorId: "plus-training-001",
+    actorRole: "plus-fine-tuning",
     candidateId: "candidate-001",
     evaluationId: "evaluation-001",
     state: "candidate",
@@ -180,8 +180,8 @@ function evaluation() {
 function artifact() {
   return {
     ...baseScope,
-    actorId: "evolution-training-001",
-    actorRole: "evolution-fine-tuning",
+    actorId: "plus-training-001",
+    actorRole: "plus-fine-tuning",
     candidateId: "candidate-001",
     artifactId: "artifact-001",
     state: "candidate",
@@ -201,8 +201,8 @@ function artifact() {
 function disabledJob() {
   return {
     ...baseScope,
-    actorId: "evolution-training-001",
-    actorRole: "evolution-fine-tuning",
+    actorId: "plus-training-001",
+    actorRole: "plus-fine-tuning",
     jobId: "job-001",
     candidateId: "candidate-001",
     state: "disabled",
@@ -216,8 +216,8 @@ function disabledJob() {
 function p6Evidence() {
   return {
     ...baseScope,
-    actorId: "evolution-p6-001",
-    actorRole: "evolution-p6",
+    actorId: "plus-p6-001",
+    actorRole: "plus-p6",
     memoryLifecycle: memoryLifecycle(),
     knowledgePolicies: [knowledgePolicy()],
     knowledgeInvalidations: [knowledgeInvalidation()],

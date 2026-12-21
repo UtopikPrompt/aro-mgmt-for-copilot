@@ -19,9 +19,9 @@ binding, and candidate-only decision state.
 
 ## Scoped implementation
 
-- `src/evolutionReleaseContracts.js`
-- `test/evolutionReleaseContracts.test.mjs`
-- `docs/aro-evolution-release-contract.md`
+- `src/plusReleaseContracts.js`
+- `test/plusReleaseContracts.test.mjs`
+- `docs/aro-plus-release-contract.md`
 - `docs/phase-6-evidence.md`
 - `README.md`
 - `.gitattributes`
@@ -29,13 +29,13 @@ binding, and candidate-only decision state.
 ## Targeted validation
 
 ```text
-node --test test/evolutionReleaseContracts.test.mjs
+node --test test/plusReleaseContracts.test.mjs
 npm run lint
 ```
 
 Results:
 
-- `node --test test/evolutionReleaseContracts.test.mjs`: PASS, 13/13 tests.
+- `node --test test/plusReleaseContracts.test.mjs`: PASS, 13/13 tests.
 - `npm run lint`: PASS, validated 21 commands and management extension dependencies.
 - `git diff --check`: PASS with default options.
 
@@ -65,6 +65,6 @@ and service providers fail closed. Omitted real/durable and capability flags do
 not inherit permissive defaults. Every record remains
 `executionRequested: false`, `liveMutation: false`, and `activation: false`.
 
-This evidence layer is pure. It adds no Evolution import/call, package or
+This evidence layer is pure. It adds no Plus import/call, package or
 extension/runtime wiring, dependency, network, filesystem, database, storage,
 upload, training, or promotion operation.

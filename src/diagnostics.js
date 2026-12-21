@@ -18,7 +18,7 @@ function collectDiagnostics(vscode, runtime = {}) {
     `  Routing outcome records: ${Array.isArray(runtime.routingOutcomes) ? runtime.routingOutcomes.length : 0}`,
   );
 
-  const safetyEvidence = runtime.evolutionSafetyEvidence;
+  const safetyEvidence = runtime.plusSafetyEvidence;
   if (safetyEvidence !== undefined) {
     const records = Array.isArray(safetyEvidence)
       ? safetyEvidence.filter((record) => record !== null
@@ -38,7 +38,7 @@ function collectDiagnostics(vscode, runtime = {}) {
       byState[state] = (byState[state] ?? 0) + 1;
     }
     lines.push(
-      "Evolution operational safety evidence:",
+      "Plus operational safety evidence:",
       `  Evidence records: ${records.length}`,
       `  States: ${Object.entries(byState)
         .sort(([left], [right]) => left.localeCompare(right))

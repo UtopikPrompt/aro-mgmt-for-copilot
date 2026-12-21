@@ -2,15 +2,15 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import test from "node:test";
 
-import { createFakeEvolutionAdapter } from "./fixtures/fakeEvolutionAdapter.mjs";
+import { createFakePlusAdapter } from "./fixtures/fakePlusAdapter.mjs";
 
 const require = createRequire(import.meta.url);
 const {
-  createEvolutionActivationExecutor,
+  createPlusActivationExecutor,
   TERMINAL_RECOVERY_STATES,
-} = require("../src/evolutionActivationExecutor.js");
-const { createEvolutionBaselineSnapshot } = require("../src/evolutionBaselineSnapshot.js");
-const { approvalDigest } = require("../src/evolutionApprovalTrust.js");
+} = require("../src/plusActivationExecutor.js");
+const { createPlusBaselineSnapshot } = require("../src/plusBaselineSnapshot.js");
+const { approvalDigest } = require("../src/plusApprovalTrust.js");
 
 const now = "2026-12-20T20:00:00.000Z";
 const scope = {
@@ -21,7 +21,7 @@ const scope = {
 const trustRegistry = {
   keys: [{
     keyId: "approval-key-001",
-    purpose: "evolution-execution-approval",
+    purpose: "plus-execution-approval",
     algorithm: "fixture-approval-v1",
     subjectId: "operator-001",
     tenantId: scope.tenantId,
@@ -31,7 +31,7 @@ const trustRegistry = {
     validUntil: "2027-01-01T00:00:00.000Z",
   }],
 };
-const baseline = createEvolutionBaselineSnapshot({
+const baseline = createPlusBaselineSnapshot({
   snapshotId: "baseline-001",
   scope,
   modelId: "model-alpha",
@@ -124,7 +124,7 @@ function verifier({ signature, key, payloadDigest }) {
 }
 
 function executor(adapter, extra = {}) {
-  return createEvolutionActivationExecutor({
+  return createPlusActivationExecutor({
     enabled: true,
     adapter,
     trustRegistry,
@@ -142,8 +142,8 @@ function recoveryExecutor(adapter, extra = {}) {
 }
 
 test("executor is disabled by default and performs zero adapter mutations", async () => {
-  const adapter = createFakeEvolutionAdapter({ baseline });
-  const disabled = createEvolutionActivationExecutor({
+  const adapter = createFakePlusAdapter({ baseline });
+  const disabled = createPlusActivationExecutor({
     adapter,
     trustRegistry,
     verifier,
@@ -155,7 +155,7 @@ test("executor is disabled by default and performs zero adapter mutations", asyn
 });
 
 test("activation uses independent approval fencing CAS atomic reference and journal evidence", async () => {
-  const adapter = createFakeEvolutionAdapter({ baseline });
+  const adapter = createFakePlusAdapter({ baseline });
   const value = candidate();
   const result = await executor(adapter).activate(
     executionInput("activate", "activation-001", value),
@@ -176,7 +176,7 @@ test("activation uses independent approval fencing CAS atomic reference and jour
 });
 
 test("kill switch blocks activation and rollback but permits separately approved recovery only", async () => {
-  const adapter = createFakeEvolutionAdapter({ baseline });
+  const adapter = createFakePlusAdapter({ baseline });
   adapter.forceActive(candidate());
   const activeBefore = adapter.snapshot().active;
   const rollback = executionInput("rollback", "rollback-001");
@@ -208,7 +208,7 @@ test("activation crash points stop safely and a separate recovery restores the b
     "before-commit",
     "after-commit",
   ]) {
-    const adapter = createFakeEvolutionAdapter({ baseline });
+    const adapter = createFakePlusAdapter({ baseline });
     const value = candidate();
     const failed = await executor(adapter, { crashPoint: point }).activate(
       executionInput("activate", `activation-${point}`, value),
@@ -226,7 +226,7 @@ test("activation crash points stop safely and a separate recovery restores the b
 });
 
 test("recovery is idempotent across interruptions and ends in only permitted terminal states", async () => {
-  const adapter = createFakeEvolutionAdapter({ baseline });
+  const adapter = createFakePlusAdapter({ baseline });
   adapter.forceActive(candidate());
   const firstInput = executionInput(
     "recovery-to-verified-baseline",
@@ -247,7 +247,7 @@ test("recovery is idempotent across interruptions and ends in only permitted ter
 });
 
 test("recovery converts outcome lookup failure into explicit_blocked without rejecting", async () => {
-  const adapter = createFakeEvolutionAdapter({ baseline });
+  const adapter = createFakePlusAdapter({ baseline });
   adapter.getOutcome = async () => {
     throw new Error("Outcome store unavailable");
   };
@@ -265,19 +265,19 @@ test("recovery converts outcome lookup failure into explicit_blocked without rej
 });
 
 test("executor rejects missing mandatory dependencies and P2-shaped approvals", async () => {
-  assert.throws(() => createEvolutionActivationExecutor({
-    adapter: createFakeEvolutionAdapter({ baseline }),
+  assert.throws(() => createPlusActivationExecutor({
+    adapter: createFakePlusAdapter({ baseline }),
     trustRegistry,
   }), /verifier is required/);
 
-  const adapter = createFakeEvolutionAdapter({ baseline });
+  const adapter = createFakePlusAdapter({ baseline });
   const input = executionInput("rollback", "rollback-structural");
   delete input.approval.signature;
   assert.equal((await executor(adapter).rollback(input)).valid, false);
 });
 
 test("optional injected operational safety blocks before any adapter mutation", async () => {
-  const adapter = createFakeEvolutionAdapter({ baseline });
+  const adapter = createFakePlusAdapter({ baseline });
   const value = candidate();
   const guarded = executor(adapter, {
     operationalSafety: async () => ({
@@ -305,7 +305,7 @@ test("recovery rejects every present candidate or alternate payload before resto
   ];
 
   for (const [property, value] of payloads) {
-    const adapter = createFakeEvolutionAdapter({ baseline });
+    const adapter = createFakePlusAdapter({ baseline });
     adapter.forceActive(candidate());
     let restoreCalls = 0;
     const restore = adapter.restore;
@@ -335,7 +335,7 @@ test("recovery rejects every present candidate or alternate payload before resto
 });
 
 test("recovery fails closed when operational safety is absent before adapter restore", async () => {
-  const adapter = createFakeEvolutionAdapter({ baseline });
+  const adapter = createFakePlusAdapter({ baseline });
   adapter.forceActive(candidate());
   let restoreCalls = 0;
   const restore = adapter.restore;

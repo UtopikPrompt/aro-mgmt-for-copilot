@@ -5,10 +5,10 @@
 ## Authorization and scope
 
 - Implementation repositories: `/home/user/sources/github.com/UtopikPrompt/aro-mgmt-for-copilot`,
-  `/home/user/sources/github.com/UtopikPrompt/aro-evolution-for-copilot`,
+  `/home/user/sources/github.com/UtopikPrompt/aro-plus-for-copilot`,
   `/home/user/sources/github.com/UtopikPrompt/aro-agents-for-copilot`, and
   `/home/user/sources/github.com/UtopikPrompt/aro-skills-for-copilot`.
-- Evolution owns proposal approval-state records/transitions; human approval remains external.
+- Plus owns proposal approval-state records/transitions; human approval remains external.
 - Management owns separately validated live application and restore evidence.
 - Discovery returns metadata only and does not grant tools or execution permission.
 - No proposal application, activation, publication, commit/push, MCP activation,
@@ -23,7 +23,7 @@
   a catalog resource definition body through the discovery result.
 - Agent and skill catalogs declare `discovery-only` activation and removed
   automatic/direct proposal-application migration metadata.
-- Evolution exposes proposal approval-request and external-approval-hook
+- Plus exposes proposal approval-request and external-approval-hook
   functions that permit implementation approval only and explicitly reject
   activation approval or application.
 - 3,000-agent and 3,000-skill synthetic scale evidence remains bounded to top
@@ -31,7 +31,7 @@
 
 ## Validation
 
-- `node --test test/governanceContracts.test.mjs test/evolutionReleaseContracts.test.mjs test/aro-evolution-contract.test.mjs test/aroAgent.test.mjs`
+- `node --test test/governanceContracts.test.mjs test/plusReleaseContracts.test.mjs test/aro-plus-contract.test.mjs test/aroAgent.test.mjs`
   - 53 P0 checks passed; 1 unrelated existing `Model Capability Researcher` frontmatter failure remained.
 - `node --test --test-name-pattern='bounded discovery keeps|model policy tool enforces|governed plugin catalog discovery' test/agentManager.test.mjs`
   - PASS: 3 tests, 0 failures.

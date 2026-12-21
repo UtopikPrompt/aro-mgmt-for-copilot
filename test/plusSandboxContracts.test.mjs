@@ -8,15 +8,15 @@ const {
   validateMcpSandboxEvidence,
   validateMcpSecretResolutionEvidence,
   validateP5SandboxEvidence,
-} = require("../src/evolutionReleaseContracts.js");
+} = require("../src/plusReleaseContracts.js");
 
 const scope = {
   contractVersion: "1.0.0",
   tenantId: "tenant.p5",
   workspaceId: "workspace.p5",
   environmentId: "candidate",
-  actorId: "evolution-mcp-001",
-  actorRole: "evolution-mcp",
+  actorId: "plus-mcp-001",
+  actorRole: "plus-mcp",
   requestId: "p5-sandbox-request-001",
 };
 

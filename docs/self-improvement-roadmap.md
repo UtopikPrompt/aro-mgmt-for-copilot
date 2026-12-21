@@ -1,10 +1,10 @@
-# Aro Evolution Roadmap
+# Aro Plus Roadmap
 
-**Extension:** Aro Evolution for Copilot  
-**Package:** `aro-evolution-for-copilot`
+**Extension:** Aro Plus for Copilot
+**Package:** `aro-plus-for-copilot`
 
-**Status:** Draft proposal  
-**Scope:** Four-repository platform plus workspace-local integration  
+**Status:** Draft proposal
+**Scope:** Four-repository platform plus workspace-local integration
 **Implementation:** Not authorized by this document
 
 ## Implementation handoff
@@ -14,23 +14,23 @@ boundaries and ownership.
 
 - Implement runtime routing, Judges, agent/model management, and live activation
   in `aro-mgmt-for-copilot`.
-- Implement proposals, approvals, evolution state, workspace memory, MCP
+- Implement proposals, approvals, plus state, workspace memory, MCP
   activation, knowledge exchange, fine-tuning, signed releases, and rollback
-  snapshots in `aro-evolution-for-copilot`.
+  snapshots in `aro-plus-for-copilot`.
 - Keep specialist definitions in `aro-agents-for-copilot`.
 - Keep reusable skill packages in `aro-skills-for-copilot`.
-- Do not implement Aro Evolution functionality inside `aro-mgmt-for-copilot`.
-- Do not implement routing or dispatch in `aro-evolution-for-copilot`.
+- Do not implement Aro Plus functionality inside `aro-mgmt-for-copilot`.
+- Do not implement routing or dispatch in `aro-plus-for-copilot`.
 - Do not require both extensions to be installed before existing Aro Management
   routing remains operational.
-- Do not add automatic proposal promotion. A human approver and a signed Evolution
+- Do not add automatic proposal promotion. A human approver and a signed Plus
   release are mandatory for live activation.
 
 ## Purpose
 
-Build a governed proposal-and-evolution platform for the Aro agent ecosystem:
+Build a governed proposal-and-plus platform for the Aro agent ecosystem:
 
-> **Proposal-based, workspace-scoped evolution, human approval, and reversible releases.**
+> **Proposal-based, workspace-scoped plus, human approval, and reversible releases.**
 
 The roadmap covers the complete platform:
 
@@ -54,7 +54,7 @@ This is a single complete implementation plan. It does not mean:
 - A bypass of Preflight or Quality gates.
 - Automatic promotion of a proposal.
 - Source, routing, memory, or model changes being applied directly.
-- Coupling evolution directly to live agent behavior.
+- Coupling plus directly to live agent behavior.
 
 Delivery work may be parallelized across workstreams. Safety remains
 coordinated through shared interfaces and the final promotion gates.
@@ -64,7 +64,7 @@ coordinated through shared interfaces and the final promotion gates.
 The platform is divided into two authoritative domains:
 
 - **Aro Management** is the runtime routing and governance domain.
-- **Aro Evolution** is the proposal and release domain.
+- **Aro Plus** is the proposal and release domain.
 
 The domains communicate through versioned contracts but never share mutable
 authority directly. One reversible proposal pipeline joins them:
@@ -111,7 +111,7 @@ replace human approval for consequential promotion.
 | `aro-agents-for-copilot` | Specialist definitions, manifests, worker contracts, validation |
 | `aro-mgmt-for-copilot` | Runtime dispatch, Judges, agent/model management, live routing activation, routing observations, diagnostics |
 | `aro-skills-for-copilot` | Independent skill packages and compatibility metadata |
-| `aro-evolution-for-copilot` | Proposal, approval, signed release, evolution memory, knowledge, fine-tuning, snapshots, rollback state |
+| `aro-plus-for-copilot` | Proposal, approval, signed release, plus memory, knowledge, fine-tuning, snapshots, rollback state |
 | External MCP providers | Capability providers behind explicit authenticated boundaries |
 
 Agent Plugins, Skills, and MCP integrations remain separately actionable. A
@@ -119,14 +119,14 @@ marketplace or catalog entry must not activate or authorize a capability.
 
 ## Ownership matrix
 
-| Capability | `aro-mgmt-for-copilot` | `aro-evolution-for-copilot` |
+| Capability | `aro-mgmt-for-copilot` | `aro-plus-for-copilot` |
 |---|---|---|
 | Aro dispatch and routing | **Authoritative owner** | Must consume approved routing policies only |
 | Preflight and Quality Judges | **Authoritative owner** | May submit evidence and consume verdicts |
 | Agent and specialist inventory | **Authoritative owner** | Read-only consumer |
 | Routing Matrix and model policy | **Authoritative owner** | May generate proposals; cannot activate them |
 | Routing outcomes and Judge evidence | **Authoritative owner** | Receives a privacy-safe copy |
-| Workspace and tenant identity | Validates runtime identity | **Authoritative owner for evolution state** |
+| Workspace and tenant identity | Validates runtime identity | **Authoritative owner for plus state** |
 | Proposal and evidence state | Read-only observer | **Authoritative owner** |
 | Human approval state | Provides approver identity and role | **Authoritative owner of approval records** |
 | Signed release state | Activation consumer | **Authoritative owner** |
@@ -136,18 +136,18 @@ marketplace or catalog entry must not activate or authorize a capability.
 | Fine-tuning datasets and candidates | No owner; no direct access | **Authoritative owner** |
 | Sanitized shared knowledge | No owner; no direct access | **Authoritative owner** |
 | Rollback snapshot and restore | Performs or validates runtime rollback | **Authoritative owner of snapshot and restore state** |
-| Kill switch | Enforces runtime activation stop | **Authoritative owner of evolution kill-switch state** |
+| Kill switch | Enforces runtime activation stop | **Authoritative owner of plus kill-switch state** |
 | Audit | Records runtime routing and activation evidence | **Authoritative owner of proposal and release audit** |
 
 This table is an implementation boundary, not a feature suggestion:
 
 - Management must not create, approve, or apply proposals.
-- Evolution must not dispatch specialists or change live routing.
-- Evolution must not write agent definitions or source files directly.
+- Plus must not dispatch specialists or change live routing.
+- Plus must not write agent definitions or source files directly.
 - Management must not store MCP credentials, fine-tuning datasets, or workspace memory.
-- Only a signed release approved through Evolution may be presented to Management for activation.
+- Only a signed release approved through Plus may be presented to Management for activation.
 - Only Management may activate or deactivate the live routing behavior in a workspace.
-- Only Evolution may generate candidate release artifacts.
+- Only Plus may generate candidate release artifacts.
 - Human approval is a required external authority and is not represented as an agent role.
 
 ## Extension split
@@ -171,17 +171,17 @@ Keep the existing runtime and management responsibilities:
 - Diagnostics and health checks.
 
 Aro Management owns routing decisions and governance evidence. It must not
-directly create proposals, approve releases, apply evolution state, mutate
+directly create proposals, approve releases, apply plus state, mutate
 workspace memory, handle MCP credentials, or train models.
 
 In this repository, implementing routing activation must occur only after a
-signed Evolution release passes the shared contract. Existing routing
+signed Plus release passes the shared contract. Existing routing
 configuration, agent inventory, and model policy remain operational even when
-the Evolution extension is disabled.
+the Plus extension is disabled.
 
-### Aro Evolution for Copilot
+### Aro Plus for Copilot
 
-Create `aro-evolution-for-copilot` for the complete governed-evolution lifecycle:
+Create `aro-plus-for-copilot` for the complete governed-plus lifecycle:
 
 - Workspace and tenant identity.
 - Proposal state and evidence.
@@ -195,7 +195,7 @@ Create `aro-evolution-for-copilot` for the complete governed-evolution lifecycle
 - Fine-tuning candidates and dataset lineage.
 - Drift, revalidation, audit, rollback, and kill switches.
 
-The evolution extension must not replace Aro or take over dispatch. It receives
+The plus extension must not replace Aro or take over dispatch. It receives
 runtime evidence and approved policy changes through an explicit integration
 contract, while Aro Management remains the routing and Judge authority.
 
@@ -205,22 +205,22 @@ The two extensions communicate through versioned, authenticated contracts:
 
 - Aro Management exposes a privacy-safe routing-outcome contract.
 - Aro Management exposes Judge verdict and context contracts.
-- Aro Evolution consumes only contracts explicitly authorized for proposal generation.
-- Aro Evolution creates a proposal and stores the evidence references.
+- Aro Plus consumes only contracts explicitly authorized for proposal generation.
+- Aro Plus creates a proposal and stores the evidence references.
 - Preflight or Quality Judges validate the proposal and its evidence.
 - A named human approver accepts or rejects the exact proposal and target scope.
-- Aro Evolution creates and signs an immutable candidate release.
-- Aro Evolution requests activation from Aro Management.
+- Aro Plus creates and signs an immutable candidate release.
+- Aro Plus requests activation from Aro Management.
 - Aro Management verifies the release signature, evidence, approval, target scope,
   and previous snapshot before activation.
 - Aro Management rejects activation if any required contract or invariant fails.
-- Aro Management enforces rollback and kill-switch requests from Aro Evolution.
-- Aro Evolution owns restoration state and snapshot lineage.
+- Aro Management enforces rollback and kill-switch requests from Aro Plus.
+- Aro Plus owns restoration state and snapshot lineage.
 - Aro Management owns the runtime result of applying or restoring a snapshot.
 - MCP credentials and fine-tuning artifacts never enter proposal or routing records.
 
 The shared protocol is not shared mutable state. Aro Management must remain
-usable if evolution services are unavailable. Aro Evolution must remain
+usable if plus services are unavailable. Aro Plus must remain
 unable to dispatch live workers or activate routing without Aro Management.
 
 ## Architecture decisions
@@ -248,8 +248,8 @@ Deliver the two authoritative domains and their integration contract:
 
 - Aro Management: runtime identity, dispatch policy, activation, Judge evidence,
   and routing audit.
-- Aro Evolution: workspace evolution identity, proposal state, approval state,
-  release state, memory, MCP, knowledge, fine-tuning, rollback, and evolution audit.
+- Aro Plus: workspace plus identity, proposal state, approval state,
+  release state, memory, MCP, knowledge, fine-tuning, rollback, and plus audit.
 
 Dependencies: none.
 
@@ -400,10 +400,10 @@ Dependencies: WS-2, WS-5, WS-6, and approved data governance.
 
 ### WS-9: Release and operations
 
-Deliver signed release bundles, evolution snapshot state, activation requests,
+Deliver signed release bundles, plus snapshot state, activation requests,
 canary cohorts, telemetry, drift monitoring, revalidation, rollback, and audit.
 
-Ownership: Aro Evolution creates release bundles and snapshot state. Aro
+Ownership: Aro Plus creates release bundles and snapshot state. Aro
 Management validates and performs live workspace activation and runtime rollback.
 
 Dependencies: WS-1 and WS-5.
@@ -419,7 +419,7 @@ Dependencies: all workstreams.
 
 The implementation applies all workstreams as one platform release:
 
-- Runtime management and evolution-release state.
+- Runtime management and plus-release state.
 - Aro dispatch and Judge contracts.
 - Specialists and independent skills.
 - MCP broker and sandbox.
@@ -597,7 +597,7 @@ No automatic promotion is allowed. A metric improvement alone is insufficient.
 
 ### Identity and authorization
 
-- Separate runtime-management, evolution, workspace, MCP, training, and release identities.
+- Separate runtime-management, plus, workspace, MCP, training, and release identities.
 - Default-deny policy for proposal activation.
 - Explicit approval for every consequential release.
 - Signed actor, role, and approval records.
@@ -675,7 +675,7 @@ Promotion evidence must be reproducible from the recorded artifacts.
 
 ### Remove
 
-- Direct in-place evolution.
+- Direct in-place plus.
 - Automatic routing or definition promotion.
 - Autonomous source or configuration editing.
 - Agents granting themselves tools or permissions.
@@ -740,6 +740,6 @@ The roadmap succeeds when the ecosystem:
 
 The explicit two-domain authority boundary and reversible proposal pipeline are
 the required mitigations. Aro Management owns live runtime authority. Aro
-Evolution owns proposal and release authority. Neither domain may mutate the
+Plus owns proposal and release authority. Neither domain may mutate the
 other directly. Each capability remains independently isolated, measurable, and
 withdrawable.

@@ -1,11 +1,11 @@
 "use strict";
 
-const EVOLUTION_EXTENSION_ID = "UtopikPrompt.aro-evolution-for-copilot";
-const EVOLUTION_SUPPORTED_MAJOR = 1;
-const EVOLUTION_PROPOSAL_LIMIT = 5;
-const EVOLUTION_DOCS_URL =
-  "https://github.com/UtopikPrompt/aro-evolution-for-copilot";
-const EVOLUTION_STATES = Object.freeze({
+const PLUS_EXTENSION_ID = "UtopikPrompt.aro-plus-for-copilot";
+const PLUS_SUPPORTED_MAJOR = 1;
+const PLUS_PROPOSAL_LIMIT = 5;
+const PLUS_DOCS_URL =
+  "https://github.com/UtopikPrompt/aro-plus-for-copilot";
+const PLUS_STATES = Object.freeze({
   LOADING: "LOADING",
   NOT_INSTALLED: "NOT_INSTALLED",
   DISABLED: "DISABLED",
@@ -31,45 +31,45 @@ function parseMajor(version) {
   return Number(version.split(".", 1)[0]);
 }
 
-function classifyEvolutionExtension(extension) {
+function classifyPlusExtension(extension) {
   return extension == null
-    ? EVOLUTION_STATES.NOT_INSTALLED
+    ? PLUS_STATES.NOT_INSTALLED
     : null;
 }
 
 function classifyProviderCompatibility(provider) {
   if (!provider || typeof provider !== "object" || Array.isArray(provider)) {
-    return EVOLUTION_STATES.UNAVAILABLE;
+    return PLUS_STATES.UNAVAILABLE;
   }
   const major = parseMajor(provider.apiVersion);
-  if (major !== null && major !== EVOLUTION_SUPPORTED_MAJOR) {
-    return EVOLUTION_STATES.INCOMPATIBLE;
+  if (major !== null && major !== PLUS_SUPPORTED_MAJOR) {
+    return PLUS_STATES.INCOMPATIBLE;
   }
   if (typeof provider.getProviderInfo !== "function"
     || typeof provider.listProposals !== "function") {
-    return EVOLUTION_STATES.UNAVAILABLE;
+    return PLUS_STATES.UNAVAILABLE;
   }
   if (major === null || !Array.isArray(provider.supportedMajorVersions)) {
-    return EVOLUTION_STATES.UNAVAILABLE;
+    return PLUS_STATES.UNAVAILABLE;
   }
   if (!provider.supportedMajorVersions.every(
     (value) => Number.isInteger(value) && value > 0,
   )) {
-    return EVOLUTION_STATES.UNAVAILABLE;
+    return PLUS_STATES.UNAVAILABLE;
   }
-  if (!provider.supportedMajorVersions.includes(EVOLUTION_SUPPORTED_MAJOR)) {
-    return EVOLUTION_STATES.INCOMPATIBLE;
+  if (!provider.supportedMajorVersions.includes(PLUS_SUPPORTED_MAJOR)) {
+    return PLUS_STATES.INCOMPATIBLE;
   }
   return null;
 }
 
 function classifyProviderInfo(info) {
   if (!info || typeof info !== "object" || Array.isArray(info)) {
-    return EVOLUTION_STATES.UNAVAILABLE;
+    return PLUS_STATES.UNAVAILABLE;
   }
   const major = parseMajor(info.apiVersion);
-  if (major !== null && major !== EVOLUTION_SUPPORTED_MAJOR) {
-    return EVOLUTION_STATES.INCOMPATIBLE;
+  if (major !== null && major !== PLUS_SUPPORTED_MAJOR) {
+    return PLUS_STATES.INCOMPATIBLE;
   }
   if (
     major === null
@@ -81,19 +81,19 @@ function classifyProviderInfo(info) {
       (value) => Number.isInteger(value) && value > 0,
     )
   ) {
-    return EVOLUTION_STATES.UNAVAILABLE;
+    return PLUS_STATES.UNAVAILABLE;
   }
-  if (!info.supportedMajorVersions.includes(EVOLUTION_SUPPORTED_MAJOR)) {
-    return EVOLUTION_STATES.INCOMPATIBLE;
+  if (!info.supportedMajorVersions.includes(PLUS_SUPPORTED_MAJOR)) {
+    return PLUS_STATES.INCOMPATIBLE;
   }
   return null;
 }
 
-function classifyEvolutionFailure(error) {
+function classifyPlusFailure(error) {
   const text = error?.message ?? error?.name ?? "";
   return typeof text === "string" && /\bdisabled\b/i.test(text)
-    ? EVOLUTION_STATES.DISABLED
-    : EVOLUTION_STATES.UNAVAILABLE;
+    ? PLUS_STATES.DISABLED
+    : PLUS_STATES.UNAVAILABLE;
 }
 
 function normalizeProposal(candidate) {
@@ -114,22 +114,22 @@ function normalizeProposal(candidate) {
   };
 }
 
-function classifyEvolutionPayload(info, payload) {
+function classifyPlusPayload(info, payload) {
   const infoState = classifyProviderInfo(info);
   if (infoState) return { state: infoState };
   if (!payload || typeof payload !== "object" || Array.isArray(payload)
     || !["NO_DATA", "READY"].includes(payload.status)
     || !Array.isArray(payload.proposals)
-    || payload.proposals.length > EVOLUTION_PROPOSAL_LIMIT) {
-    return { state: EVOLUTION_STATES.UNAVAILABLE };
+    || payload.proposals.length > PLUS_PROPOSAL_LIMIT) {
+    return { state: PLUS_STATES.UNAVAILABLE };
   }
   const proposals = payload.proposals.map(normalizeProposal);
   if (proposals.some((proposal) => proposal === null)
     || (payload.status === "NO_DATA" && proposals.length !== 0)) {
-    return { state: EVOLUTION_STATES.UNAVAILABLE };
+    return { state: PLUS_STATES.UNAVAILABLE };
   }
   return cloneAndFreeze({
-    state: EVOLUTION_STATES.READY,
+    state: PLUS_STATES.READY,
     dataStatus: payload.status,
     provider: {
       name: info.name,
@@ -139,53 +139,53 @@ function classifyEvolutionPayload(info, payload) {
   });
 }
 
-function createEvolutionSnapshot(state, details = {}) {
+function createPlusSnapshot(state, details = {}) {
   return cloneAndFreeze({ state, ...details });
 }
 
-async function readEvolutionIntegration(vscodeApi) {
+async function readPlusIntegration(vscodeApi) {
   let extension;
   try {
-    extension = vscodeApi?.extensions?.getExtension(EVOLUTION_EXTENSION_ID);
+    extension = vscodeApi?.extensions?.getExtension(PLUS_EXTENSION_ID);
   } catch {
-    return createEvolutionSnapshot(EVOLUTION_STATES.UNAVAILABLE);
+    return createPlusSnapshot(PLUS_STATES.UNAVAILABLE);
   }
-  const presence = classifyEvolutionExtension(extension);
-  if (presence) return createEvolutionSnapshot(presence);
+  const presence = classifyPlusExtension(extension);
+  if (presence) return createPlusSnapshot(presence);
 
   let provider;
   try {
     provider = extension.isActive ? extension.exports : await extension.activate();
   } catch (error) {
-    return createEvolutionSnapshot(classifyEvolutionFailure(error));
+    return createPlusSnapshot(classifyPlusFailure(error));
   }
 
   const compatibility = classifyProviderCompatibility(provider);
-  if (compatibility) return createEvolutionSnapshot(compatibility);
+  if (compatibility) return createPlusSnapshot(compatibility);
 
   try {
     const info = provider.getProviderInfo();
     const payload = provider.listProposals([]);
-    const result = classifyEvolutionPayload(info, payload);
+    const result = classifyPlusPayload(info, payload);
     return cloneAndFreeze(result);
   } catch {
-    return createEvolutionSnapshot(EVOLUTION_STATES.UNAVAILABLE);
+    return createPlusSnapshot(PLUS_STATES.UNAVAILABLE);
   }
 }
 
 module.exports = {
-  EVOLUTION_EXTENSION_ID,
-  EVOLUTION_SUPPORTED_MAJOR,
-  EVOLUTION_PROPOSAL_LIMIT,
-  EVOLUTION_DOCS_URL,
-  EVOLUTION_STATES,
-  classifyEvolutionExtension,
+  PLUS_EXTENSION_ID,
+  PLUS_SUPPORTED_MAJOR,
+  PLUS_PROPOSAL_LIMIT,
+  PLUS_DOCS_URL,
+  PLUS_STATES,
+  classifyPlusExtension,
   classifyProviderCompatibility,
   classifyProviderInfo,
-  classifyEvolutionFailure,
-  classifyEvolutionPayload,
+  classifyPlusFailure,
+  classifyPlusPayload,
   normalizeProposal,
-  createEvolutionSnapshot,
-  readEvolutionIntegration,
+  createPlusSnapshot,
+  readPlusIntegration,
   cloneAndFreeze,
 };

@@ -1,8 +1,8 @@
-# Aro Evolution Operational Safety Controls
+# Aro Plus Operational Safety Controls
 
 **Contract status:** Disabled and unwired, in-process P4 Management helpers
 
-Operational safety is implemented in `src/evolutionSafetyControls.js`. The
+Operational safety is implemented in `src/plusSafetyControls.js`. The
 existing release validators and P3 activation executor accept optional injected
 safety interfaces. Neither `extension.js`, package commands, nor the live
 runtime imports or enables them.

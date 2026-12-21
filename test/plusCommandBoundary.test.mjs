@@ -5,12 +5,12 @@ import test from "node:test";
 const require = createRequire(import.meta.url);
 const {
   COMMAND_NAMES,
-  EVOLUTION_COMMAND_BOUNDARY_CATALOG,
-  createEvolutionCommandBoundaryClient,
+  PLUS_COMMAND_BOUNDARY_CATALOG,
+  createPlusCommandBoundaryClient,
   validateBoundaryResponse,
   validateCatalogMetadata,
   validateCommandEnvelope,
-} = require("../src/evolutionCommandBoundary.js");
+} = require("../src/plusCommandBoundary.js");
 
 const now = "2026-12-20T19:32:00.000Z";
 
@@ -75,11 +75,11 @@ test("P2 catalog metadata is exact, structural-only, and default-disabled", () =
     "inspectProposalReadiness",
     "inspectFailureDisposition",
   ]);
-  assert.deepEqual([...EVOLUTION_COMMAND_BOUNDARY_CATALOG.commands], COMMAND_NAMES);
-  assert.equal(validateCatalogMetadata(EVOLUTION_COMMAND_BOUNDARY_CATALOG, {
+  assert.deepEqual([...PLUS_COMMAND_BOUNDARY_CATALOG.commands], COMMAND_NAMES);
+  assert.equal(validateCatalogMetadata(PLUS_COMMAND_BOUNDARY_CATALOG, {
     now,
   }).valid, true);
-  const client = createEvolutionCommandBoundaryClient({ now: () => now });
+  const client = createPlusCommandBoundaryClient({ now: () => now });
   assert.equal(client.inspect().code, "BOUNDARY_DISABLED");
   assert.equal(client.inspect().enabled, false);
   assert.equal(client.inspect().autoCall, false);
@@ -106,7 +106,7 @@ test("Mgmt mirrors exact envelope validation and rejects activation-oriented tar
 test("Mgmt exact validation rejects unknown fields and non-structural identity", () => {
   const cases = [
     [{ extra: true }, "INVALID_FIELDS"],
-    [{ actorRole: "evolution-producer" }, "INVALID_ACTOR_OR_REQUEST"],
+    [{ actorRole: "plus-producer" }, "INVALID_ACTOR_OR_REQUEST"],
     [{ scope: { ...envelope().scope, extra: true } }, "INVALID_SCOPE"],
     [{ evidence: { refs: ["https://example.invalid/evidence"] } }, "INVALID_EVIDENCE"],
     [{ expiresAt: "2026-12-20T20:00:00.000Z" }, "INVALID_EXPIRY"],
@@ -121,7 +121,7 @@ test("Mgmt exact validation rejects unknown fields and non-structural identity",
 });
 
 test("unavailable incompatible and stale metadata preserve baseline", () => {
-  const unavailable = createEvolutionCommandBoundaryClient({
+  const unavailable = createPlusCommandBoundaryClient({
     enabled: true,
     metadata: null,
     now: () => now,
@@ -130,15 +130,15 @@ test("unavailable incompatible and stale metadata preserve baseline", () => {
   assert.equal(unavailable.baselinePreserved, true);
   assert.equal(unavailable.enabled, false);
 
-  const incompatible = createEvolutionCommandBoundaryClient({
+  const incompatible = createPlusCommandBoundaryClient({
     enabled: true,
-    metadata: { ...EVOLUTION_COMMAND_BOUNDARY_CATALOG, boundaryVersion: "2.0.0" },
+    metadata: { ...PLUS_COMMAND_BOUNDARY_CATALOG, boundaryVersion: "2.0.0" },
     now: () => now,
   }).inspect();
   assert.equal(incompatible.code, "INCOMPATIBLE_BOUNDARY");
   assert.equal(incompatible.baselinePreserved, true);
 
-  const stale = createEvolutionCommandBoundaryClient({
+  const stale = createPlusCommandBoundaryClient({
     enabled: true,
     maxMetadataAgeMs: 1,
     now: () => "2026-12-20T20:00:00.000Z",
@@ -148,11 +148,11 @@ test("unavailable incompatible and stale metadata preserve baseline", () => {
 });
 
 test("feature-gated client prepares no request by default and never auto-calls", () => {
-  const disabled = createEvolutionCommandBoundaryClient({ now: () => now });
+  const disabled = createPlusCommandBoundaryClient({ now: () => now });
   assert.equal(disabled.prepare(envelope()).code, "BOUNDARY_DISABLED");
   assert.equal(disabled.prepare(envelope()).autoCall, false);
 
-  const enabled = createEvolutionCommandBoundaryClient({
+  const enabled = createPlusCommandBoundaryClient({
     enabled: true,
     now: () => now,
   });
@@ -170,7 +170,7 @@ test("client accepts only exact read-only responses", () => {
   );
   assert.equal(validateBoundaryResponse(response({ mutation: true })).valid, false);
 
-  const client = createEvolutionCommandBoundaryClient({
+  const client = createPlusCommandBoundaryClient({
     enabled: true,
     now: () => now,
   });
