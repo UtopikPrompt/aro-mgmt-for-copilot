@@ -47,6 +47,27 @@ The Management view groups its features as:
 
 Diagnostics and health checks are available from the Command Palette.
 
+## Evolution optional integration
+
+Operations includes an explicit **Evolution** page. Management does not discover
+or activate the provider during startup, and Evolution is not an extension,
+package, optional, or peer dependency. Opening the page or clicking **Retry**
+activates the installed provider only to read its provider metadata and an
+empty-argument proposal listing. Installation and enablement are never
+performed automatically.
+
+The integration accepts only the
+`UtopikPrompt.aro-evolution-for-copilot` provider and API major `1`. Its states
+are explicit: not installed, disabled, incompatible, unavailable, or ready.
+Provider records are cloned and frozen, proposal output is capped at five, and
+only `id`, `state`, and `risk` are rendered. Malformed data fails closed without
+exposing provider errors or provider-supplied links. The page may open the
+Extensions search, extension settings, or the fixed Evolution documentation URL
+only after the corresponding click; an unknown webview message is ignored.
+
+With Evolution absent, disabled, incompatible, or unavailable, all existing
+Management routing remains unchanged.
+
 ## Agent inventory and classification
 
 The inventory includes agents contributed by real VS Code extensions and agents

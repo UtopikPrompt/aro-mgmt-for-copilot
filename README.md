@@ -24,6 +24,7 @@ focused request for the smallest needed decision.
 - **Model routing** — Organize model candidates for different kinds of work.
 - **Model capabilities** — Declare model strengths or research all providers or one selected provider with the Model Capability Researcher.
 - **Routing Insights** — Review routing outcomes and optional user feedback under Operations.
+- **Evolution** — Open an optional, read-only provider page under Operations.
 - **Requests** — Review privacy-safe `NO_RIGHT_FIT` and missing-agent requests. GitHub actions are click-gated, and nothing is created, submitted, or commented on automatically. See [Missing-agent requests](docs/technical-overview.md#missing-agent-requests).
 - **Built-in diagnostics** — Check extension setup and quickly share diagnostic information.
 - **Marketplace** — Install Aro plugins directly from the Agents view. The "Install Aro plugins" action installs both Aro agents and Aro skills sequentially from the repository `UtopikPrompt/aro-marketplace`. For backward compatibility, the legacy alias `UtopikPrompt/aro-marketplace` is also supported.
@@ -49,3 +50,6 @@ use the selected Chat model and existing matrix settings are retained.
   structural-identity-only Management metadata/client contract for the four
   Evolution validation commands. It is not auto-called or wired into live
   routing, and unavailable, incompatible, or stale metadata preserves baseline.
+- [Evolution optional integration](docs/technical-overview.md#evolution-optional-integration) —
+  explicit provider discovery, compatibility negotiation, and read-only proposal
+  summaries. Evolution remains independently installable and optional.

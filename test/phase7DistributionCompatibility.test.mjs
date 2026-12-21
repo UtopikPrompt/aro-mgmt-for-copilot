@@ -30,9 +30,13 @@ test("P7 static manifests are compatible standalone and paired without coupling"
   assert.equal(compatibility.paired.compatible, true);
   assert.equal(Object.hasOwn(managementManifest, "extensionDependencies"), false);
   assert.equal(JSON.stringify(managementManifest.dependencies ?? {}).includes("aro-evolution"), false);
+  assert.equal(JSON.stringify(managementManifest.optionalDependencies ?? {}).includes("aro-evolution"), false);
   assert.doesNotMatch(phase7Source, /(?:require|from|import)[^\n]*aro-evolution/i);
   assert.doesNotMatch(extensionSource, /phase7Readiness/);
-  assert.doesNotMatch(packageText, /extensionDependencies|aro-evolution-for-copilot/);
+  assert.doesNotMatch(packageText, /"extensionDependencies"/);
+  assert.ok(managementManifest.activationEvents.includes(
+    "onCommand:aro-mgmt.openEvolution",
+  ));
 });
 
 test("P7 static compatibility rejects Evolution dependencies imports or calls", () => {

@@ -8,6 +8,7 @@ const {
   createModelBinding,
 } = require("./governanceContracts.js");
 const { collectDiagnostics } = require("./diagnostics");
+const { createEvolutionPage } = require("./evolutionPage");
 const { ensureMarketplaceRegistered, checkMarketplaceRegistered: checkMarketplaceRegisteredImpl } = require("./marketplaceDetection");
 const { showMarketplaceNotification, installAroAgents, installAroSkills, installAroPlugins } = require("./marketplaceNotification");
 const {
@@ -248,6 +249,7 @@ async function activate(context, {
     MODEL_INVENTORY_PERIODIC_REFRESH_INTERVAL_MS,
 } = {}) {
   const output = vscode.window.createOutputChannel("Aro Management");
+  const openEvolutionPage = createEvolutionPage(vscode, context);
   // Marketplace registration is an explicit configuration mutation. Do not
   // perform it during extension activation: VS Code plugin/marketplace refresh
   // can race active chat sessions and clear custom-agent selection.
@@ -7498,6 +7500,7 @@ async function activate(context, {
         commandNode("Requests", "issue-opened", "aro-mgmt.openRequests", "Open Requests"),
         commandNode("Routing Insights", "graph", "aro-mgmt.openRoutingInsights", "Open Routing Insights"),
         commandNode("Judge Metrics", "graph", "aro-mgmt.openJudgeMetrics", "Open Judge Metrics"),
+        commandNode("Evolution", "sparkle", "aro-mgmt.openEvolution", "Open Evolution"),
       ]);
       if (initialTreeFillStartedAt !== null) {
         endTiming("Initial agent tree getChildren fill", initialTreeFillStartedAt);
@@ -7755,6 +7758,7 @@ async function activate(context, {
     vscode.commands.registerCommand("aro-mgmt.openRequests", openMissingAgentRequests),
     vscode.commands.registerCommand("aro-mgmt.openMissingAgentRequests", openMissingAgentRequests),
     vscode.commands.registerCommand("aro-mgmt.openJudgeMetrics", openJudgeMetrics),
+    vscode.commands.registerCommand("aro-mgmt.openEvolution", openEvolutionPage),
     vscode.commands.registerCommand("aro-mgmt.openModelLearning", openRoutingInsights),
     vscode.commands.registerCommand("aro-mgmt.installAroAgents", () => installAroAgents(vscode)),
     vscode.commands.registerCommand("aro-mgmt.installAroSkills", () => installAroSkills(vscode)),

@@ -49,7 +49,8 @@
     "onCommand:aro-mgmt.openRequests",
     "onCommand:aro-mgmt.openMissingAgentRequests",
     "onCommand:aro-mgmt.openJudgeMetrics",
-    "onCommand:aro-mgmt.openModelLearning"
+    "onCommand:aro-mgmt.openModelLearning",
+    "onCommand:aro-mgmt.openEvolution"
   ],
   "repository": {
     "type": "git",
@@ -181,6 +182,11 @@
         "command": "aro-mgmt.openModelLearning",
         "title": "Aro Management: Open Routing Insights (compatibility alias)",
         "icon": "$(graph)"
+      },
+      {
+        "command": "aro-mgmt.openEvolution",
+        "title": "Aro Management: Open Evolution",
+        "icon": "$(sparkle)"
       }
     ],
     "languageModelTools": [

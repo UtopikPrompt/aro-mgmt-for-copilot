@@ -23,6 +23,7 @@ const requiredCommands = [
   "aro-mgmt.openRoutingInsights",
   "aro-mgmt.openRequests",
   "aro-mgmt.openMissingAgentRequests",
+  "aro-mgmt.openEvolution",
   "aro-mgmt.openModelLearning",
 ];
 const requiredTools = [
@@ -282,6 +283,8 @@ for (const path of [
   "src/diagnostics.js",
   "src/agentManager.js",
   "src/evolutionCommandBoundary.js",
+  "src/evolutionIntegration.js",
+  "src/evolutionPage.js",
   "agents/Aro.agent.md",
   "agents/PreflightJudge.agent.md",
   "agents/QualityJudge.agent.md",
