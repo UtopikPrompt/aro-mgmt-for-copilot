@@ -72,10 +72,14 @@ worker merely because broad tools are available. Routing order is:
 3. Missing tools are reroutes, not evidence that a capability is absent. If a
    worker returns `REROUTE: missing tool=[tool-name], partial evidence=[...]`,
    attempt a safe route to another exposed worker with verified coverage.
-4. Emit `NO_RIGHT_FIT` only when both (a) no dedicated or generalist worker
+4. Decompose remaining work into the smallest independently useful subtasks,
+   prefer every safe accessible repository-reading or verified-record route,
+   and return verified partial findings before an irreducible blocker.
+5. Emit `NO_RIGHT_FIT` only when both (a) no dedicated or generalist worker
    safely fits and (b) the remaining task cannot be completed within the supplied
-   authorization or runtime coverage. Missing, unverifiable tools require
-   `REROUTE` or a blocker disclosure, not a fabricated NO_RIGHT_FIT.
+   authorization or runtime coverage after the routes above are exhausted.
+   Missing, unverifiable tools require `REROUTE` or a blocker disclosure, not a
+   fabricated NO_RIGHT_FIT.
 
 Use the sanitized machine-readable shape:
 
@@ -604,6 +608,16 @@ workspace snapshot reported as `inventoryStatus: cached-fresh` with
 `inventoryAgeMs` and `inventoryCheckedAt`; an unavailable snapshot is returned
 immediately and is not replaced by a tool-time live model selection. Use the
 policy result's canonical `domain` when recording a routing outcome.
+A successful `aroGetModelPolicy` result with `inventoryStatus: unavailable` is
+model inventory unavailability, not a policy-tool read or validation failure,
+and must not by itself emit a repository-inspection blocker.
+After the enabled-matrix activation wait, stale, missing, malformed, or
+unavailable inventory is re-observed and revalidated before expiry fallback:
+the policy performs one forced host inventory refresh and re-reads the snapshot.
+If the refresh remains unavailable, use a verified local repository-reading
+worker with the `model` argument omitted, unless that route is independently
+unsafe or unavailable. Decompose or return verified partial findings before
+NO_RIGHT_FIT, and emit NO_RIGHT_FIT only after all safe routes are exhausted.
 
 When the `agent` tool invocation itself returns a failed result, automatically
 try the next eligible candidate without asking the user if the selected

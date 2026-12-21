@@ -253,6 +253,26 @@ test("Aro resolves the Routing Matrix before every worker invocation", () => {
   );
   assert.match(aroAgent, /If the policy tool is unavailable or errors,\s+stop that dispatch/);
   const text = aroAgent.replace(/\s+/g, " ");
+  assert.match(
+    text,
+    /A successful `aroGetModelPolicy` result with `inventoryStatus: unavailable` is model inventory unavailability, not a policy-tool read or validation failure, and must not by itself emit a repository-inspection blocker/,
+  );
+  assert.match(
+    text,
+    /stale, missing, malformed, or unavailable inventory is re-observed and revalidated before expiry fallback/,
+  );
+  assert.match(
+    text,
+    /If the refresh remains unavailable, use a verified local repository-reading worker with the `model` argument omitted/,
+  );
+  assert.match(
+    text,
+    /Decompose or return verified partial findings before NO_RIGHT_FIT/,
+  );
+  assert.match(
+    text,
+    /emit NO_RIGHT_FIT only after all safe routes are exhausted/,
+  );
   assert.match(text, /Explicit pools preserve their manual order after eligibility filtering; verified outcomes and confirmed user downranks do not reorder them/);
   assert.match(text, /For unconfigured pools, verified outcomes can inform ranking/);
 });
