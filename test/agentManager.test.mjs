@@ -9,6 +9,7 @@ import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
 const crypto = require("node:crypto");
+const manifest = require("../package.json");
 const {
   MODEL_INVENTORY_SNAPSHOT_KEY,
   MODEL_INVENTORY_SNAPSHOT_TTL_MS,
@@ -205,6 +206,8 @@ const {
   groupAgentsByDomain,
   groupAgentsByProvider,
   getExtensionProviderName,
+  getCopilotPluginInstallationStates,
+  getCopilotPluginStateReason,
   MODEL_POLICY_KEY,
   MODEL_POLICY_MODE_KEY,
   MODEL_CAPABILITIES_KEY,
@@ -266,6 +269,7 @@ const {
   normalizeJudgeContextRecord,
   getJudgeContextByRequestId,
   summarizeJudgeVerdicts,
+  summarizeTopJudgeModels,
   DEFECT_CATEGORIES,
   SCOPE_VIOLATION_TYPES,
   DEFECT_SEVERITIES,
@@ -303,6 +307,8 @@ async function openModelSettingsHarness({
   installConfirmation = "Continue",
   modelPolicyInventoryTimeoutMs,
   marketplaceEntries = [],
+  copilotPluginStates,
+  runtimeLanguageModelTools,
   marketplaceUpdate,
   workspaceUpdate,
 } = {}) {
@@ -373,6 +379,7 @@ async function openModelSettingsHarness({
       },
     },
     lm: {
+      tools: runtimeLanguageModelTools,
       selectChatModels: async () => {
         modelSelectionCalls += 1;
         return modelSelectionFactory
@@ -540,6 +547,8 @@ async function openModelSettingsHarness({
       && parent?.filename === extensionPath) {
       return {
         ...loaded,
+        getCopilotPluginInstallationStates: () => copilotPluginStates
+          ?? loaded.getCopilotPluginInstallationStates(),
         getAgents: (...args) => typeof discoveredAgents === "function"
           ? discoveredAgents(...args)
           : discoveredAgents ?? [],
@@ -3721,6 +3730,11 @@ test("Model pages follow the requested tree and Health retains its Routing Insig
   const harness = await openModelSettingsHarness({
     openSettings: false,
     isolateAgentDiscovery: true,
+    copilotPluginStates: {
+      "aro-agents": "Installed",
+      "aro-skills": "Missing",
+    },
+    runtimeLanguageModelTools: manifest.contributes.languageModelTools,
     workspaceEntries: [[ROUTING_HISTORY_KEY, [
       {
         timestamp: "2026-12-07T16:00:00.000Z",
@@ -3786,6 +3800,55 @@ test("Model pages follow the requested tree and Health retains its Routing Insig
     const routingPanel = harness.panels.find((panel) => panel.viewType === "aro-mgmt.routingHealth");
     assert.ok(routingPanel);
     assert.match(routingPanel.webview.html, /<h1>Health<\/h1>/);
+    assert.doesNotMatch(routingPanel.webview.html, /Runtime verification incomplete/);
+    assert.match(
+      routingPanel.webview.html,
+      /<h2 id="services-heading">Aro services state<\/h2>/,
+    );
+    assert.match(
+      routingPanel.webview.html,
+      /<span>Aro Management<\/span>\s*<strong>Active<\/strong>/,
+    );
+    assert.match(
+      routingPanel.webview.html,
+      /<span>Copilot Chat<\/span>\s*<strong>Missing<\/strong>/,
+    );
+    assert.match(
+      routingPanel.webview.html,
+      /<span>Aro Agents<\/span>\s*<strong>Installed<\/strong>/,
+    );
+    assert.match(
+      routingPanel.webview.html,
+      /<span>Aro Skills<\/span>\s*<strong>Missing<\/strong>/,
+    );
+    assert.match(
+      routingPanel.webview.html,
+      /<span>Aro Skills<\/span>\s*<strong>Missing<\/strong>\s*<span class="health-item-detail">Plugin not installed<\/span>/,
+    );
+    assert.doesNotMatch(
+      routingPanel.webview.html,
+      /<span>Aro Agents<\/span>\s*<strong>Installed<\/strong>\s*<span class="health-item-detail">/,
+    );
+    assert.match(
+      routingPanel.webview.html,
+      /<h2 id="mcp-health-heading">Aro MCP health<\/h2>/,
+    );
+    assert.match(
+      routingPanel.webview.html,
+      /<span>Aro MCP server<\/span>\s*<strong>Unavailable<\/strong>/,
+    );
+    assert.match(
+      routingPanel.webview.html,
+      /<span>Aro tool inventory<\/span>\s*<strong>Connected<\/strong>/,
+    );
+    assert.match(
+      routingPanel.webview.html,
+      /<p>12 configured Aro tools present in this extension:<\/p>/,
+    );
+    assert.match(
+      routingPanel.webview.html,
+      /<span>Record Aro routing outcome<\/span>\s*<strong>Connected<\/strong>/,
+    );
     assert.ok(routingPanel.webview.html.includes(
       '<button class="action" id="routing-insights">Routing Insights</button>',
     ));
@@ -3848,6 +3911,49 @@ test("Model pages follow the requested tree and Health retains its Routing Insig
   }
 });
 
+test("Health reports unknown and unavailable Aro tool inventories with actionable reasons", async () => {
+  for (const testCase of [
+    {
+      runtimeLanguageModelTools: undefined,
+      status: "Unknown",
+      reason: /VS Code did not expose a tool inventory\./,
+    },
+    {
+      runtimeLanguageModelTools: [],
+      status: "Unavailable",
+      reason: /0 of 12 configured Aro tools are exposed\./,
+    },
+  ]) {
+    const harness = await openModelSettingsHarness({
+      openSettings: false,
+      isolateAgentDiscovery: true,
+      runtimeLanguageModelTools: testCase.runtimeLanguageModelTools,
+    });
+    try {
+      await harness.commands.get("aro-mgmt.openRoutingHealth")();
+      const panel = harness.panels.find(
+        (candidate) => candidate.viewType === "aro-mgmt.routingHealth",
+      );
+      assert.ok(panel);
+      assert.match(
+        panel.webview.html,
+        new RegExp(
+          `<span>Aro tool inventory</span>\\s*<strong>${testCase.status}</strong>`,
+        ),
+      );
+      assert.match(panel.webview.html, testCase.reason);
+      assert.match(
+        panel.webview.html,
+        new RegExp(
+          `<span>Record Aro routing outcome</span>\\s*<strong>${testCase.status}</strong>`,
+        ),
+      );
+    } finally {
+      await harness.dispose();
+    }
+  }
+});
+
 test("Routing Insights marks evidence Learned only for models in the current eligible candidate pool", async () => {
   const model = { id: "learning-model", vendor: "copilot", name: "Learning model" };
   const harness = await openModelSettingsHarness({
@@ -3884,6 +3990,7 @@ test("Routing Insights marks evidence Learned only for models in the current eli
       candidate.viewType === "aro-mgmt.routingInsights",
     );
     assert.ok(panel);
+    assert.doesNotMatch(panel.webview.html, /Runtime verification incomplete/);
     assert.match(panel.webview.html, /<td>Learned<\/td>/);
     assert.ok(!panel.webview.html.includes("Not in eligible pool"));
   } finally {
@@ -4405,7 +4512,7 @@ test("fresh Global Model Capabilities enables detected models by default and gro
     assert.match(harness.settingsPanel.webview.html, /<span class="badge">Not verified<\/span>/);
     assert.match(harness.settingsPanel.webview.html, /Enabled in Chat policy · agent routability is unverified/);
     assert.match(harness.settingsPanel.webview.html, /Unknown · no capabilities declared/);
-    assert.match(harness.settingsPanel.webview.html, /missing declarations mean unknown, not General/);
+    assert.doesNotMatch(harness.settingsPanel.webview.html, /missing declarations mean unknown, not General/);
 
     await harness.settingsPanel.webview.receiveMessage({
       type: "addCapability",
@@ -4478,9 +4585,9 @@ test("Model Capabilities exposes a button that starts the research agent in Chat
       harness.settingsPanel.webview.html,
       /id="research-model-capabilities"[^>]*>[\s\S]*?<\/span>Research all<\/button>/,
     );
-    assert.match(
+    assert.doesNotMatch(
       harness.settingsPanel.webview.html,
-      /currently selected VS Code Chat model \(not a per-agent model setting\)[\s\S]*?Automatically chains bounded batches for the selected scope/,
+      /Automatically chains bounded batches for the selected scope|Workspace inherits Global defaults|Enable providers or individual models/,
     );
     assert.match(
       harness.settingsPanel.webview.html,
@@ -8628,6 +8735,58 @@ test("getAgents discovers Copilot Native plugin agents", () => {
   }
 });
 
+test("Copilot plugin service states come only from readable native manifests", () => {
+  const copilotHome = fs.mkdtempSync(path.join(process.cwd(), ".aro-plugin-state-"));
+  const installedRoot = path.join(copilotHome, "installed-plugins");
+  const marketplaceRoot = path.join(installedRoot, "aro-plugins");
+  try {
+    assert.equal(getCopilotPluginStateReason("Missing"), "Plugin not installed");
+    assert.equal(getCopilotPluginStateReason("Unknown"), "Plugin state could not be verified");
+    assert.equal(getCopilotPluginStateReason("Installed"), null);
+    assert.deepEqual(getCopilotPluginInstallationStates(
+      ["aro-agents", "aro-skills"],
+      copilotHome,
+    ), {
+      "aro-agents": "Unknown",
+      "aro-skills": "Unknown",
+    });
+
+    fs.mkdirSync(marketplaceRoot, { recursive: true });
+    assert.deepEqual(getCopilotPluginInstallationStates(
+      ["aro-agents", "aro-skills"],
+      copilotHome,
+    ), {
+      "aro-agents": "Missing",
+      "aro-skills": "Missing",
+    });
+
+    const agentsRoot = path.join(marketplaceRoot, "aro-agents");
+    fs.mkdirSync(agentsRoot);
+    fs.writeFileSync(
+      path.join(agentsRoot, "plugin.json"),
+      JSON.stringify({ name: "aro-agents" }),
+    );
+    assert.deepEqual(getCopilotPluginInstallationStates(
+      ["aro-agents", "aro-skills"],
+      copilotHome,
+    ), {
+      "aro-agents": "Installed",
+      "aro-skills": "Missing",
+    });
+
+    fs.writeFileSync(path.join(agentsRoot, "plugin.json"), "{ invalid");
+    assert.deepEqual(getCopilotPluginInstallationStates(
+      ["aro-agents", "aro-skills"],
+      copilotHome,
+    ), {
+      "aro-agents": "Unknown",
+      "aro-skills": "Unknown",
+    });
+  } finally {
+    fs.rmSync(copilotHome, { recursive: true, force: true });
+  }
+});
+
 test("discoverCopilotPluginAgents handles _direct marketplace", () => {
   const copilotHome = path.join(os.tmpdir(), "aro-direct-marketplace-" + Date.now());
   const pluginRoot = path.join(copilotHome, "installed-plugins", "_direct", "my-custom-plugin");
@@ -9181,6 +9340,65 @@ test("Judge Metrics panel displays verdict distribution and recent verdicts", as
 
     // Check reset button
     assert.match(html, /id="reset"/);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("Judge Metrics charts top model verdicts and collapses recent verdicts", async () => {
+  const verdicts = [
+    {
+      verdict: "approved",
+      requestedModelVerifiedId: "model-top",
+      resolvedModelId: "model-top",
+      resolvedModelVendor: "vendor",
+      resolvedModelVerified: true,
+      requestId: "chart-request-1",
+    },
+    {
+      verdict: "needs_revision",
+      requestedModelVerifiedId: "model-top",
+      resolvedModelId: "model-top",
+      resolvedModelVendor: "vendor",
+      resolvedModelVerified: true,
+      requestId: "chart-request-2",
+    },
+    {
+      verdict: "rejected",
+      requestedModelVerifiedId: "model-top",
+      resolvedModelId: "model-top",
+      resolvedModelVendor: "vendor",
+      resolvedModelVerified: true,
+      requestId: "chart-request-3",
+    },
+    {
+      verdict: "needs_input",
+      requestedModelVerifiedId: "model-second",
+      requestId: "chart-request-4",
+    },
+  ];
+  const harness = await openModelSettingsHarness({
+    workspaceEntries: [[JUDGE_VERDICTS_KEY, verdicts]],
+  });
+
+  try {
+    await harness.commands.get("aro-mgmt.openJudgeMetrics")();
+    const panel = harness.panels.find(
+      (candidate) => candidate.viewType === "aro-mgmt.judgeMetrics",
+    );
+    assert.ok(panel);
+    const html = panel.webview.html;
+    assert.match(html, /Verdict Results by Top Models/);
+    assert.match(html, /<strong>model-top<\/strong><span>3 samples · 75%<\/span>/);
+    assert.match(html, /aria-label="model-top: Approved 1, Needs Revision 1, Rejected 1, Needs Input 0"/);
+    assert.match(html, /Approved <strong>1<\/strong> · 33%/);
+    assert.match(html, /Needs Input <strong>0<\/strong> · 0%/);
+    assert.match(html, /<span class="verdict-segment approved" style="width: 33\.33333333333333%" title="Approved: 1 · 33%">1 · 33%<\/span>/);
+    assert.match(html, /<div class="verdict-bar" role="img" aria-label="model-top: [^"]*"><span class="verdict-segment approved"[^>]*>1 · 33%<\/span><span class="verdict-segment needs_revision"[^>]*>1 · 33%<\/span><span class="verdict-segment rejected"[^>]*>1 · 33%<\/span><\/div>/);
+    assert.match(html, /<strong>model-second<\/strong><span>1 sample · 25%<\/span>/);
+    assert.match(html, /<details class="recent-verdicts">/);
+    assert.doesNotMatch(html, /<details class="recent-verdicts"[^>]* open/);
+    assert.match(html, /<summary><h2>Recent Verdicts<\/h2><\/summary>/);
   } finally {
     await harness.dispose();
   }
@@ -10400,6 +10618,39 @@ test("summarizeJudgeMetrics integrates all metric calculations", () => {
   assert.equal(metrics.defectMetrics.totalDefects, 2);
   assert.equal(metrics.scopeMetrics.totalViolations, 1);
   assert.equal(metrics.consistencyMetrics.count, 2);
+});
+
+test("summarizeTopJudgeModels ranks models by verdict sample count", () => {
+  const records = [
+    { verdict: "approved", resolvedModelId: "model-c", resolvedModelVendor: "vendor", resolvedModelVerified: true },
+    { verdict: "approved", resolvedModelId: "model-a", resolvedModelVendor: "vendor", resolvedModelVerified: true },
+    { verdict: "needs_revision", resolvedModelId: "model-a", resolvedModelVendor: "vendor", resolvedModelVerified: true },
+    { verdict: "rejected", resolvedModelId: "model-a", resolvedModelVendor: "vendor", resolvedModelVerified: true },
+    { verdict: "needs_input", requestedModelVerifiedId: "model-b" },
+    { verdict: "approved", requestedModelVerifiedId: "model-b" },
+    { verdict: "approved", requestedModelId: "model-d" },
+    { verdict: "approved", requestedModelId: "model-e" },
+    { verdict: "approved", requestedModelId: "model-f" },
+    { verdict: "approved", resolvedModelId: "model-g" },
+    { verdict: "approved" },
+  ];
+
+  const models = summarizeTopJudgeModels(records);
+  assert.equal(models.length, 5);
+  assert.deepEqual(models.slice(0, 2).map((model) => [model.label, model.sampleCount]), [
+    ["model-a", 3],
+    ["model-b", 2],
+  ]);
+  assert.deepEqual(models[0].byVerdict, {
+    approved: 1,
+    needs_revision: 1,
+    rejected: 1,
+    needs_input: 0,
+  });
+  assert.equal(summarizeTopJudgeModels(records, 2).length, 2);
+
+  const metrics = summarizeJudgeMetrics(records);
+  assert.deepEqual(metrics.topModels, models);
 });
 
 test("DEFECT_CATEGORIES, SCOPE_VIOLATION_TYPES, DEFECT_SEVERITIES constants are defined", () => {

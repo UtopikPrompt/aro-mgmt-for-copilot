@@ -2,6 +2,7 @@ const vscode = require("vscode");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
+const extensionManifest = require("../package.json");
 const { isDeepStrictEqual } = require("node:util");
 const { collectDiagnostics } = require("./diagnostics");
 const { ensureMarketplaceRegistered, checkMarketplaceRegistered: checkMarketplaceRegisteredImpl } = require("./marketplaceDetection");
@@ -48,6 +49,8 @@ const {
   MODEL_AVAILABILITY_KEY,
   applyAvailabilityObservation,
   MODEL_POLICY_DOMAINS,
+  getCopilotPluginInstallationStates,
+  getCopilotPluginStateReason,
   DIFFICULTIES,
   resolveModelPolicyDomain,
   cleanModelPolicyDomainState,
@@ -4921,7 +4924,6 @@ async function activate(context, {
                   <button class="action" id="reset">Reset</button>
                 </div>
               </header>
-              <div class="notice warning"><strong>Runtime verification incomplete.</strong> Learned rankings are evidence summaries, not live fallback dispatch.</div>
               ${eligibilityError ? `<p class="error" role="alert">Could not resolve current model eligibility: ${escapeHtml(eligibilityError)}</p>` : ""}
               <div class="notice info"><strong>How ranking works.</strong> Verified outcomes inform Aro's learned order. With limited evidence, Aro uses a default order and shows that uncertainty. Manual task priority is managed in Routing Matrix.</div>
               <div class="table-wrap section"><table>
@@ -5097,6 +5099,65 @@ async function activate(context, {
           <span>${escapeHtml(label)}</span>
           <strong>${count}</strong>
         </div>`).join("");
+      const copilotChatExtension = vscode.extensions.getExtension("GitHub.copilot-chat");
+      const pluginStates = getCopilotPluginInstallationStates();
+      const copilotChatState = copilotChatExtension
+        ? (copilotChatExtension.isActive === false ? "Inactive" : "Active")
+        : "Missing";
+      const services = [
+        ["Aro Management", "Active", null],
+        ["Copilot Chat", copilotChatState,
+          copilotChatState === "Missing"
+            ? "VS Code extension not found"
+            : copilotChatState === "Inactive"
+              ? "VS Code extension is inactive"
+              : null],
+        ["Aro Agents", pluginStates["aro-agents"], getCopilotPluginStateReason(pluginStates["aro-agents"])],
+        ["Aro Skills", pluginStates["aro-skills"], getCopilotPluginStateReason(pluginStates["aro-skills"])],
+      ].map(([label, state, detail]) => `
+        <div class="health-item">
+          <span>${escapeHtml(label)}</span>
+          <strong>${escapeHtml(state)}</strong>
+          ${detail ? `<span class="health-item-detail">${escapeHtml(detail)}</span>` : ""}
+        </div>`).join("");
+      const configuredAroTools = extensionManifest.contributes.languageModelTools
+        .filter((tool) => typeof tool?.name === "string" && tool.name)
+        .map((tool) => ({
+          name: tool.name,
+          label: tool.displayName || tool.name,
+          aliases: [tool.name, tool.toolReferenceName].filter(Boolean),
+        }));
+      const runtimeToolInventory = vscode.lm?.tools;
+      const runtimeToolNames = Array.isArray(runtimeToolInventory)
+        ? new Set(runtimeToolInventory.flatMap((tool) =>
+          [tool?.name, tool?.toolReferenceName].filter(Boolean),
+        ))
+        : null;
+      const aroToolHealth = configuredAroTools.map((tool) => ({
+        ...tool,
+        status: runtimeToolNames === null
+          ? "Unknown"
+          : tool.aliases.some((alias) => runtimeToolNames.has(alias))
+            ? "Connected"
+            : "Unavailable",
+      }));
+      const connectedAroToolCount = aroToolHealth
+        .filter((tool) => tool.status === "Connected").length;
+      const aroToolStatus = runtimeToolNames === null
+        ? "Unknown"
+        : connectedAroToolCount === aroToolHealth.length
+          ? "Connected"
+          : "Unavailable";
+      const aroToolReason = aroToolStatus === "Connected"
+        ? `${connectedAroToolCount} of ${aroToolHealth.length} configured Aro tools are exposed to Copilot Chat.`
+        : aroToolStatus === "Unknown"
+          ? "VS Code did not expose a tool inventory. Reload the window after Copilot Chat and Aro Management are active."
+          : `${connectedAroToolCount} of ${aroToolHealth.length} configured Aro tools are exposed. Reload VS Code and check both extensions.`;
+      const aroTools = aroToolHealth.map((tool) => `
+        <li>
+          <span>${escapeHtml(tool.label)}</span>
+          <strong>${escapeHtml(tool.status)}</strong>
+        </li>`).join("");
       const recentOutcomes = verifiedEvents.slice(-8).reverse().map((record) => {
         const worker = record.workerName || record.agentId || "Unknown worker";
         const details = [
@@ -5192,7 +5253,17 @@ async function activate(context, {
               .health-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 16px 0 24px; }
               .health-item { min-width: 0; padding: 13px; border: 1px solid var(--vscode-panel-border); border-radius: 4px; background: var(--vscode-editorWidget-background); }
               .health-item strong { display: block; margin: 5px 0; }
+              .health-item-detail { display: block; margin-top: 6px; }
+              .services { margin-bottom: 24px; }
+              .services h2 { margin-bottom: 4px; }
+              .services p { margin: 0; color: var(--vscode-descriptionForeground); }
+              .mcp-summary { align-items: stretch; margin-bottom: 10px; }
+              .mcp-tool-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 10px 0 0; padding: 0; list-style: none; }
+              .mcp-tool-list li { display: flex; justify-content: space-between; gap: 12px; padding: 8px 10px; border: 1px solid var(--vscode-panel-border); border-radius: 4px; background: var(--vscode-editor-background); }
+              .mcp-tool-list span { min-width: 0; }
+              .mcp-tool-list strong { flex: 0 0 auto; }
               @media (max-width: 640px) { .health-grid { grid-template-columns: 1fr; } }
+              @media (max-width: 760px) { .mcp-tool-list { grid-template-columns: 1fr; } }
             </style>
           </head>
           <body>
@@ -5202,11 +5273,33 @@ async function activate(context, {
                 <div><h1>Health</h1><p>Policy candidates and runtime dispatch are separate. This page reports verified routing outcomes only.</p></div>
                 <button class="action" id="routing-insights">Routing Insights</button>
               </header>
-              <div class="notice" role="note"><strong>Runtime verification incomplete.</strong> Aro does not have a verified typed dispatch-failure signal or resolved-model identity for automatic retries.</div>
               <section class="health-grid" aria-label="Runtime verification status">
                 <div class="health-item"><span>Model identity</span><strong>Not verified</strong><span>Requested model may differ from resolved model.</span></div>
                 <div class="health-item"><span>Failure signal</span><strong>Not connected</strong><span>Free-form errors are not used for retries.</span></div>
                 <div class="health-item"><span>Automatic retry</span><strong>Not active</strong><span>Candidate ranking alone does not retry dispatch.</span></div>
+              </section>
+              <section class="panel services" aria-labelledby="services-heading">
+                <h2 id="services-heading">Aro services state</h2>
+                <p>Native plugin states are read from the Copilot installed-plugin store.</p>
+                <div class="health-grid" aria-label="Aro services state">${services}</div>
+              </section>
+              <section class="panel services" aria-labelledby="mcp-health-heading">
+                <h2 id="mcp-health-heading">Aro MCP health</h2>
+                <p>MCP transport and Aro's configured Copilot tools are reported separately.</p>
+                <div class="health-grid mcp-summary" aria-label="Aro MCP health summary">
+                  <div class="health-item">
+                    <span>Aro MCP server</span>
+                    <strong>Unavailable</strong>
+                    <span class="health-item-detail">This extension contributes no MCP server. Configure one in VS Code only if an MCP transport is required.</span>
+                  </div>
+                  <div class="health-item">
+                    <span>Aro tool inventory</span>
+                    <strong>${escapeHtml(aroToolStatus)}</strong>
+                    <span class="health-item-detail">${escapeHtml(aroToolReason)}</span>
+                  </div>
+                </div>
+                <p>${aroToolHealth.length} configured Aro tools present in this extension:</p>
+                <ul class="mcp-tool-list" aria-label="Configured Aro tool health">${aroTools}</ul>
               </section>
               <section class="metrics" aria-label="Verified routing outcome counts">${metrics}</section>
               <section class="section panel" aria-labelledby="recent-heading">
@@ -5333,6 +5426,38 @@ async function activate(context, {
           const timestamp = record.timestamp ? new Date(record.timestamp).toLocaleString() : "—";
           return `<tr><td>${timestamp}</td><td>${verdict}</td><td>${judge}</td><td>${agentJudged}</td><td>${model}</td><td>${domain}</td><td>${difficulty}</td><td>${request}</td></tr>`;
         }).join("");
+      const verdictLabels = [
+        ["approved", "Approved"],
+        ["needs_revision", "Needs Revision"],
+        ["rejected", "Rejected"],
+        ["needs_input", "Needs Input"],
+      ];
+      const topModelSampleTotal = metrics.topModels.reduce((sum, model) => sum + model.sampleCount, 0);
+      const topModelRows = metrics.topModels.length > 0
+        ? metrics.topModels.map((model) => {
+          const counts = verdictLabels.map(([verdict, label]) =>
+            `${label} ${model.byVerdict[verdict]}`).join(", ");
+          const sharePercent = topModelSampleTotal > 0
+            ? Math.round((model.sampleCount / topModelSampleTotal) * 100)
+            : 0;
+          const verdictPercent = (count) => Math.round((count / model.sampleCount) * 100);
+          const segments = verdictLabels.map(([verdict, label]) => {
+            const count = model.byVerdict[verdict];
+            if (count <= 0) return "";
+            const widthPercent = (count / model.sampleCount) * 100;
+            const text = `${count} · ${verdictPercent(count)}%`;
+            // Hide in-bar text on narrow segments to avoid overcrowding; the title keeps it available.
+            const barText = widthPercent >= 12 ? text : "";
+            return `<span class="verdict-segment ${verdict}" style="width: ${widthPercent}%" title="${escapeHtml(`${label}: ${text}`)}">${barText}</span>`;
+          }).join("");
+          return `<div class="model-chart-row">
+            <div class="model-chart-label"><strong>${escapeHtml(model.label)}</strong><span>${model.sampleCount} sample${model.sampleCount === 1 ? "" : "s"} · ${sharePercent}%</span></div>
+            <div class="verdict-bar" role="img" aria-label="${escapeHtml(`${model.label}: ${counts}`)}">${segments}</div>
+            <div class="verdict-counts">${verdictLabels.map(([verdict, label]) =>
+              `<span class="${verdict}">${escapeHtml(label)} <strong>${model.byVerdict[verdict]}</strong> · ${verdictPercent(model.byVerdict[verdict])}%</span>`).join("")}</div>
+          </div>`;
+        }).join("")
+        : '<p class="muted">No model attribution is available for the recorded verdicts.</p>';
 
       panel.webview.html = `<!doctype html>
         <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -5353,6 +5478,28 @@ async function activate(context, {
           tr:hover { background: var(--vscode-list-hoverBackground); }
           .muted { color: var(--vscode-descriptionForeground); }
           .defects { font-family: monospace; font-size: 11px; }
+          .model-chart { display: grid; gap: 14px; margin-top: 8px; padding: 14px; border: 1px solid var(--vscode-panel-border); border-radius: 6px; background: var(--vscode-editorWidget-background); }
+          .model-chart-row { min-width: 0; }
+          .model-chart-label { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 5px; }
+          .model-chart-label strong { overflow-wrap: anywhere; }
+          .model-chart-label span, .chart-note { color: var(--vscode-descriptionForeground); font-size: 11px; }
+          .verdict-bar { display: flex; width: 100%; min-height: 22px; overflow: hidden; border-radius: 3px; background: var(--vscode-input-background); }
+          .verdict-segment { display: inline-flex; align-items: center; justify-content: center; min-width: 0; overflow: hidden; color: var(--vscode-editor-background); font-size: 11px; font-weight: 600; }
+          .approved { background: var(--vscode-charts-green); }
+          .needs_revision { background: var(--vscode-charts-orange); }
+          .rejected { background: var(--vscode-charts-red); }
+          .needs_input { background: var(--vscode-charts-blue); }
+          .verdict-counts { display: flex; flex-wrap: wrap; gap: 5px 12px; margin-top: 5px; font-size: 11px; }
+          .verdict-counts span { display: inline-flex; align-items: center; gap: 4px; background: transparent; }
+          .verdict-counts span::before { width: 7px; height: 7px; border-radius: 50%; content: ""; background: currentColor; }
+          .verdict-counts .approved { color: var(--vscode-charts-green); }
+          .verdict-counts .needs_revision { color: var(--vscode-charts-orange); }
+          .verdict-counts .rejected { color: var(--vscode-charts-red); }
+          .verdict-counts .needs_input { color: var(--vscode-charts-blue); }
+          .recent-verdicts { margin-top: 18px; }
+          .recent-verdicts > summary { cursor: pointer; }
+          .recent-verdicts > summary h2 { display: inline-block; margin: 0 0 8px; }
+          .table-wrap { overflow-x: auto; }
           .actions { display: flex; gap: 8px; margin-top: 16px; }
           button { border: 0; border-radius: 4px; padding: 8px 14px; cursor: pointer; background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
           button:hover { background: var(--vscode-button-hoverBackground); }
@@ -5412,11 +5559,16 @@ async function activate(context, {
             <div class="metric"><span>Verified Rejected</span><strong>${metrics.verifiedModelMetrics?.byVerdict?.rejected || 0}</strong></div>
             <div class="metric"><span>Verified Needs Input</span><strong>${metrics.verifiedModelMetrics?.byVerdict?.needs_input || 0}</strong></div>
           </div>
-          <h2>Recent Verdicts</h2>
-          <table>
-            <thead><tr><th>Timestamp</th><th>Verdict</th><th>Judge</th><th>Agent judged</th><th>Model</th><th>Domain</th><th>Difficulty</th><th>Request</th></tr></thead>
-            <tbody>${verdictRows}</tbody>
-          </table>
+          <h2>Verdict Results by Top Models</h2>
+          <p class="chart-note">Models are ranked by verdict sample count. Up to five models with available model attribution are shown.</p>
+          <div class="model-chart" aria-label="Verdict results by top models">${topModelRows}</div>
+          <details class="recent-verdicts">
+            <summary><h2>Recent Verdicts</h2></summary>
+            <div class="table-wrap"><table>
+              <thead><tr><th>Timestamp</th><th>Verdict</th><th>Judge</th><th>Agent judged</th><th>Model</th><th>Domain</th><th>Difficulty</th><th>Request</th></tr></thead>
+              <tbody>${verdictRows}</tbody>
+            </table></div>
+          </details>
           <div class="actions">
             <button type="button" onclick="refresh()">Refresh</button>
             <button type="button" id="reset" onclick="clearAll()">Reset</button>
@@ -6271,7 +6423,7 @@ async function activate(context, {
         }).join("")
         : "";
       const capabilityPage = `<section class="view-page">
-        <div class="page-head"><div><h1>Capabilities</h1><p class="subtle">Enable providers or individual models, then declare where each model is suitable. Research all providers at once or use a provider's Research button. Declarations do not prove runtime availability.</p></div></div>
+        <div class="page-head"><div><h1>Capabilities</h1></div></div>
         <div class="capability-research">
           <button class="action primary" id="research-model-capabilities" aria-label="Research all capabilities"><span class="research-icon" aria-hidden="true"></span>Research all</button>
           <button class="action" id="refresh-models" ${modelInventoryStatus === "loading" ? "disabled" : ""}>Refresh</button>
@@ -6284,9 +6436,7 @@ async function activate(context, {
           <label class="field-label" for="capability-filter-difficulty">Difficulty</label>
           <select id="capability-filter-difficulty" aria-label="Filter models by difficulty" ${modelInventoryStatus === "loading" ? "disabled" : ""}>${capabilityFilterDifficultyOptions}</select>
         </div>
-        <p class="evidence-mode">Uses the currently selected VS Code Chat model (not a per-agent model setting). Automatically chains bounded batches for the selected scope; progress is saved and only comparable benchmark results rank candidates.</p>
         <p class="muted small">Difficulty: <span class="pill capability" data-difficulty="Easy">Easy</span><span class="pill capability" data-difficulty="Standard">Standard</span><span class="pill capability" data-difficulty="Complex">Complex</span></p>
-        <p class="scope-note">All detected models are Enabled by default. Workspace inherits Global defaults and may disable additional models, but cannot re-enable Globally disabled models. Capability declarations are independent suitability information; missing declarations mean unknown, not General.</p>
         ${fileLabel}
         ${workspaceEligibility}
         ${inventoryMessage}

@@ -2867,6 +2867,39 @@ function summarizeJudgeVerdicts(verdicts) {
   };
 }
 
+function summarizeTopJudgeModels(verdicts, limit = 5) {
+  const records = normalizeJudgeVerdictHistory(verdicts);
+  const models = new Map();
+  for (const record of records) {
+    const id = record.requestedModelVerifiedId
+      || record.resolvedModelId
+      || record.requestedModelId;
+    if (!id) continue;
+    const key = id;
+    if (!models.has(key)) {
+      models.set(key, {
+        id,
+        vendor: id === record.resolvedModelId
+          ? record.resolvedModelVendor
+          : undefined,
+        label: id,
+        sampleCount: 0,
+        byVerdict: Object.fromEntries(JUDGE_VERDICTS.map((verdict) => [verdict, 0])),
+      });
+    }
+    const model = models.get(key);
+    model.sampleCount += 1;
+    model.byVerdict[record.verdict] += 1;
+  }
+  const topLimit = Number.isInteger(limit) && limit > 0 ? limit : 5;
+  return [...models.values()]
+    .sort((left, right) =>
+      right.sampleCount - left.sampleCount
+      || left.label.localeCompare(right.label),
+    )
+    .slice(0, topLimit);
+}
+
 function summarizeJudgeMetrics(verdicts) {
   const records = normalizeJudgeVerdictHistory(verdicts);
   const verifiedRecords = records.filter(r => r.resolvedModelVerified === true);
@@ -2882,6 +2915,7 @@ function summarizeJudgeMetrics(verdicts) {
       scopeMetrics: { violationTypes: [], totalViolations: 0, topViolation: undefined },
       consistencyMetrics: { average: undefined, min: undefined, max: undefined, count: 0 },
       verifiedModelMetrics: { total: 0, byVerdict: { approved: 0, needs_revision: 0, rejected: 0, needs_input: 0 } },
+      topModels: [],
     };
   }
 
@@ -2985,6 +3019,7 @@ function summarizeJudgeMetrics(verdicts) {
       total: verifiedRecords.length,
       byVerdict: summarizeJudgeVerdicts(verifiedRecords),
     },
+    topModels: summarizeTopJudgeModels(records),
   };
 }
 
@@ -3321,82 +3356,140 @@ function getExtensionProviderName(extension, extensionId) {
   return extensionId;
 }
 
-function discoverCopilotPluginAgents(agentsById, disabledAgentIds, copilotHome) {
-  const disabled = new Set(disabledAgentIds);
+function discoverInstalledCopilotPlugins(
+  copilotHome = path.join(os.homedir(), ".copilot"),
+) {
   const installedPluginsDirectory = path.join(copilotHome, "installed-plugins");
-  try {
-    for (const marketplaceEntry of fs.readdirSync(installedPluginsDirectory, {
+  const plugins = [];
+  let unexpectedLayout = false;
+
+  for (const marketplaceEntry of fs.readdirSync(installedPluginsDirectory, {
+    withFileTypes: true,
+  })) {
+    if (!marketplaceEntry.isDirectory()) {
+      unexpectedLayout = true;
+      continue;
+    }
+    const marketplaceDirectory = path.join(
+      installedPluginsDirectory,
+      marketplaceEntry.name,
+    );
+    for (const pluginEntry of fs.readdirSync(marketplaceDirectory, {
       withFileTypes: true,
     })) {
-      if (!marketplaceEntry.isDirectory()) continue;
-      const marketplaceDirectory = path.join(
-        installedPluginsDirectory,
-        marketplaceEntry.name,
-      );
-      for (const pluginEntry of fs.readdirSync(marketplaceDirectory, {
-        withFileTypes: true,
-      })) {
-        if (!pluginEntry.isDirectory()) continue;
-        const pluginDirectory = path.join(marketplaceDirectory, pluginEntry.name);
-        const agentsDirectory = path.join(
-          pluginDirectory,
-          "com.github.copilot",
-          "agents",
+      if (!pluginEntry.isDirectory()) {
+        unexpectedLayout = true;
+        continue;
+      }
+      const directory = path.join(marketplaceDirectory, pluginEntry.name);
+      let manifest;
+      let manifestReadable = false;
+      try {
+        manifest = JSON.parse(
+          fs.readFileSync(path.join(directory, "plugin.json"), "utf8"),
         );
-        let provider = pluginEntry.name;
-        let sourceType = "Copilot plugin";
-        try {
-          const manifest = JSON.parse(
-            fs.readFileSync(path.join(pluginDirectory, "plugin.json"), "utf8"),
-          );
-          if (typeof manifest?.name === "string" && manifest.name.trim()) {
-            provider = manifest.name.trim();
-          }
-        } catch (error) {
-          if (error?.code !== "ENOENT" && !(error instanceof SyntaxError)) {
-            throw error;
-          }
+        manifestReadable = typeof manifest?.name === "string"
+          && manifest.name.trim().length > 0
+          && !Array.isArray(manifest);
+      } catch (error) {
+        if (error?.code !== "ENOENT" && !(error instanceof SyntaxError)) {
+          throw error;
         }
-        try {
-          for (const entry of fs.readdirSync(agentsDirectory, {
-            withFileTypes: true,
-          })) {
-            if (!entry.isFile() || !/\.(?:agent\.)?md$/i.test(entry.name)) continue;
-            const filePath = path.join(agentsDirectory, entry.name);
-            const source = fs.readFileSync(filePath, "utf8");
-            const id = getAgentId(entry.name);
-            if (!id || agentsById.has(id)) continue;
-            const name = getAgentDisplayName(parseAgentName(source, id), id);
+      }
+      if (!manifestReadable) unexpectedLayout = true;
+      plugins.push({
+        directory,
+        marketplace: marketplaceEntry.name,
+        name: manifestReadable ? manifest.name.trim() : pluginEntry.name,
+        manifest,
+        manifestReadable,
+      });
+    }
+  }
 
-            // Set provider string based on marketplace
-            let providerString = marketplaceEntry.name;
-            if (marketplaceEntry.name === "_direct") {
-              providerString = "_direct";
-            }
-            // Store plugin name as description for display purposes
-            const pluginDescription = provider;
+  return {
+    directory: installedPluginsDirectory,
+    plugins,
+    unexpectedLayout,
+  };
+}
 
-            agentsById.set(id, {
-              id,
-              name,
-              domain: getAgentDomain(id, source, name),
-              enabled: isAlwaysEnabled(id) || !disabled.has(id),
-              filePath,
-              source,
-              provider,
-              manageable: false,
-              provenance: `${sourceType} (${marketplaceEntry.name})`,
-              marketplace: marketplaceEntry.name,
-              plugin: provider,
-              sourceType,
-              runtimeStatus: "Installed",
-              providerDisplay: providerString,
-              description: pluginDescription,
-            });
-          }
-        } catch (error) {
-          if (error?.code !== "ENOENT") throw error;
+function getCopilotPluginInstallationStates(
+  pluginNames = ["aro-agents", "aro-skills"],
+  copilotHome = path.join(os.homedir(), ".copilot"),
+) {
+  let discovery;
+  try {
+    discovery = discoverInstalledCopilotPlugins(copilotHome);
+  } catch {
+    return Object.fromEntries(pluginNames.map((name) => [name, "Unknown"]));
+  }
+
+  return Object.fromEntries(pluginNames.map((name) => {
+    const installed = discovery.plugins.some((plugin) => (
+      plugin.manifestReadable && plugin.name === name
+    ));
+    return [
+      name,
+      installed ? "Installed"
+        : discovery.unexpectedLayout ? "Unknown" : "Missing",
+    ];
+  }));
+}
+
+function getCopilotPluginStateReason(state) {
+  if (state === "Missing") return "Plugin not installed";
+  if (state === "Unknown") return "Plugin state could not be verified";
+  return null;
+}
+
+function discoverCopilotPluginAgents(agentsById, disabledAgentIds, copilotHome) {
+  const disabled = new Set(disabledAgentIds);
+  try {
+    for (const plugin of discoverInstalledCopilotPlugins(copilotHome).plugins) {
+      const agentsDirectory = path.join(
+        plugin.directory,
+        "com.github.copilot",
+        "agents",
+      );
+      const provider = plugin.name;
+      const sourceType = "Copilot plugin";
+      try {
+        for (const entry of fs.readdirSync(agentsDirectory, {
+          withFileTypes: true,
+        })) {
+          if (!entry.isFile() || !/\.(?:agent\.)?md$/i.test(entry.name)) continue;
+          const filePath = path.join(agentsDirectory, entry.name);
+          const source = fs.readFileSync(filePath, "utf8");
+          const id = getAgentId(entry.name);
+          if (!id || agentsById.has(id)) continue;
+          const name = getAgentDisplayName(parseAgentName(source, id), id);
+
+          const providerString = plugin.marketplace === "_direct"
+            ? "_direct"
+            : plugin.marketplace;
+          const pluginDescription = provider;
+
+          agentsById.set(id, {
+            id,
+            name,
+            domain: getAgentDomain(id, source, name),
+            enabled: isAlwaysEnabled(id) || !disabled.has(id),
+            filePath,
+            source,
+            provider,
+            manageable: false,
+            provenance: `${sourceType} (${plugin.marketplace})`,
+            marketplace: plugin.marketplace,
+            plugin: provider,
+            sourceType,
+            runtimeStatus: "Installed",
+            providerDisplay: providerString,
+            description: pluginDescription,
+          });
         }
+      } catch (error) {
+        if (error?.code !== "ENOENT") throw error;
       }
     }
   } catch (error) {
@@ -3549,6 +3642,9 @@ module.exports = {
   groupAgentsByDomain,
   groupAgentsByProvider,
   getExtensionProviderName,
+  discoverInstalledCopilotPlugins,
+  getCopilotPluginInstallationStates,
+  getCopilotPluginStateReason,
   isAlwaysEnabled,
   normalizeModelCandidate,
   normalizeModelCandidateList,
@@ -3644,6 +3740,7 @@ module.exports = {
   normalizeJudgeContextRecord,
   getJudgeContextByRequestId,
   summarizeJudgeVerdicts,
+  summarizeTopJudgeModels,
   summarizeJudgeMetrics,
   summarizeModelJudgeEvidence,
   calculatePercentile,
