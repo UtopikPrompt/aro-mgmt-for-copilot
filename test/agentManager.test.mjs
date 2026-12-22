@@ -1570,6 +1570,7 @@ test("activation registers tree and commands without awaiting setContext", async
     developmentMode: true,
     isolateAgentDiscovery: true,
     openSettings: false,
+    modelInventoryPeriodicRefreshIntervalMs: 0,
     globalEntries: [[DISABLED_AGENTS_KEY, ["worker-two"]]],
     discoveredAgents: [
       { id: "worker-one", name: "Worker One", domain: "Engineering", enabled: true },
@@ -3444,6 +3445,7 @@ test("Model pages follow the requested tree and Health retains its Routing Insig
       "Marketplace",
       "Models",
       "Operations",
+      "Aro Plus",
     ]);
     const marketplace = rootItems[1];
     assert.equal(marketplace.iconPath.id, "globe");
@@ -3472,6 +3474,15 @@ test("Model pages follow the requested tree and Health retains its Routing Insig
       "Requests",
       "Routing Insights",
       "Judge Metrics",
+    ]);
+    assert.deepEqual(rootItems[4].children.map((item) => item.label), [
+      "Plus Overview",
+      "Plus Health",
+      "Plus Proposals",
+      "Plus Command Boundary",
+      "Plus Compatibility",
+      "Plus Readiness",
+      "Plus Failure Disposition",
     ]);
     assert.equal(
       harness.commands.has("aro-mgmt.openRoutingHealth"),
@@ -5206,6 +5217,9 @@ test("candidate pool edits save and reset restores inherited Global policy", asy
       difficulty: "complex",
     }).source, "none");
   } finally {
+    for (const subscription of context.subscriptions) {
+      subscription.dispose?.();
+    }
     delete require.cache[extensionPath];
     fs.rmSync(workspaceId, { recursive: true, force: true });
   }

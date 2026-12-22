@@ -249,7 +249,13 @@ async function activate(context, {
     MODEL_INVENTORY_PERIODIC_REFRESH_INTERVAL_MS,
 } = {}) {
   const output = vscode.window.createOutputChannel("Aro Management");
-  const openPlusPage = createPlusPage(vscode, context);
+  const openPlusPage = createPlusPage(vscode, context, "overview");
+  const openPlusHealth = createPlusPage(vscode, context, "health");
+  const openPlusProposals = createPlusPage(vscode, context, "proposals");
+  const openPlusCommandBoundary = createPlusPage(vscode, context, "command-boundary");
+  const openPlusCompatibility = createPlusPage(vscode, context, "compatibility");
+  const openPlusReadiness = createPlusPage(vscode, context, "readiness");
+  const openPlusFailureDisposition = createPlusPage(vscode, context, "failure-disposition");
   // Marketplace registration is an explicit configuration mutation. Do not
   // perform it during extension activation: VS Code plugin/marketplace refresh
   // can race active chat sessions and clear custom-agent selection.
@@ -329,7 +335,7 @@ async function activate(context, {
     );
   }
   let modelSettingsOpenSequence = 0;
-  const scheduledResearchContinuations = new Set();
+  const scheduledResearchContinuations = new Map();
   function logModelSettingsTiming(openId, label, openStartedAt) {
     if (!timingEnabled) return;
     try {
@@ -947,8 +953,11 @@ async function activate(context, {
 
   function scheduleModelCapabilityResearchAdvance(runId, batchId) {
     if (scheduledResearchContinuations.has(batchId)) return;
-    scheduledResearchContinuations.add(batchId);
-    setTimeout(() => {
+    for (const timeoutHandle of scheduledResearchContinuations.values()) {
+      clearTimeout(timeoutHandle);
+    }
+    scheduledResearchContinuations.clear();
+    const timeoutHandle = setTimeout(() => {
       advanceModelCapabilityResearchRun(runId, batchId)
         .catch(async (error) => {
           const run = getModelCapabilityResearchRun();
@@ -963,8 +972,13 @@ async function activate(context, {
             `Could not continue Model Capability Research: ${error.message}`,
           );
         })
-        .finally(() => scheduledResearchContinuations.delete(batchId));
+        .finally(() => {
+          if (scheduledResearchContinuations.get(batchId) === timeoutHandle) {
+            scheduledResearchContinuations.delete(batchId);
+          }
+        });
     }, 1000);
+    scheduledResearchContinuations.set(batchId, timeoutHandle);
   }
 
   function getScopedModelPreferences(scope) {
@@ -7500,12 +7514,20 @@ async function activate(context, {
         commandNode("Requests", "issue-opened", "aro-mgmt.openRequests", "Open Requests"),
         commandNode("Routing Insights", "graph", "aro-mgmt.openRoutingInsights", "Open Routing Insights"),
         commandNode("Judge Metrics", "graph", "aro-mgmt.openJudgeMetrics", "Open Judge Metrics"),
-        commandNode("Plus", "sparkle", "aro-mgmt.openPlus", "Open Plus"),
+      ]);
+      const aroPlus = sectionNode("Aro Plus", "sparkle", [
+        commandNode("Plus Overview", "home", "aro-mgmt.openPlus", "Open Plus Overview"),
+        commandNode("Plus Health", "pulse", "aro-mgmt.openPlusHealth", "Open Plus Health"),
+        commandNode("Plus Proposals", "list-tree", "aro-mgmt.openPlusProposals", "Open Plus Proposals"),
+        commandNode("Plus Command Boundary", "shield", "aro-mgmt.openPlusCommandBoundary", "Open Plus Command Boundary"),
+        commandNode("Plus Compatibility", "versions", "aro-mgmt.openPlusCompatibility", "Open Plus Compatibility"),
+        commandNode("Plus Readiness", "check", "aro-mgmt.openPlusReadiness", "Open Plus Readiness"),
+        commandNode("Plus Failure Disposition", "warning", "aro-mgmt.openPlusFailureDisposition", "Open Plus Failure Disposition"),
       ]);
       if (initialTreeFillStartedAt !== null) {
         endTiming("Initial agent tree getChildren fill", initialTreeFillStartedAt);
       }
-      return [agentInventory, marketplace, modelPolicy, operations];
+      return [agentInventory, marketplace, modelPolicy, operations, aroPlus];
     },
   };
 
@@ -7759,6 +7781,12 @@ async function activate(context, {
     vscode.commands.registerCommand("aro-mgmt.openMissingAgentRequests", openMissingAgentRequests),
     vscode.commands.registerCommand("aro-mgmt.openJudgeMetrics", openJudgeMetrics),
     vscode.commands.registerCommand("aro-mgmt.openPlus", openPlusPage),
+    vscode.commands.registerCommand("aro-mgmt.openPlusHealth", openPlusHealth),
+    vscode.commands.registerCommand("aro-mgmt.openPlusProposals", openPlusProposals),
+    vscode.commands.registerCommand("aro-mgmt.openPlusCommandBoundary", openPlusCommandBoundary),
+    vscode.commands.registerCommand("aro-mgmt.openPlusCompatibility", openPlusCompatibility),
+    vscode.commands.registerCommand("aro-mgmt.openPlusReadiness", openPlusReadiness),
+    vscode.commands.registerCommand("aro-mgmt.openPlusFailureDisposition", openPlusFailureDisposition),
     vscode.commands.registerCommand("aro-mgmt.openModelLearning", openRoutingInsights),
     vscode.commands.registerCommand("aro-mgmt.installAroAgents", () => installAroAgents(vscode)),
     vscode.commands.registerCommand("aro-mgmt.installAroSkills", () => installAroSkills(vscode)),
@@ -7827,6 +7855,14 @@ async function activate(context, {
       },
     });
   }
+  context.subscriptions.push({
+    dispose() {
+      for (const timeoutHandle of scheduledResearchContinuations.values()) {
+        clearTimeout(timeoutHandle);
+      }
+      scheduledResearchContinuations.clear();
+    },
+  });
   void applyAgentContextKeys();
 }
 

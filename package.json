@@ -50,7 +50,13 @@
     "onCommand:aro-mgmt.openMissingAgentRequests",
     "onCommand:aro-mgmt.openJudgeMetrics",
     "onCommand:aro-mgmt.openModelLearning",
-    "onCommand:aro-mgmt.openPlus"
+    "onCommand:aro-mgmt.openPlus",
+    "onCommand:aro-mgmt.openPlusHealth",
+    "onCommand:aro-mgmt.openPlusProposals",
+    "onCommand:aro-mgmt.openPlusCommandBoundary",
+    "onCommand:aro-mgmt.openPlusCompatibility",
+    "onCommand:aro-mgmt.openPlusReadiness",
+    "onCommand:aro-mgmt.openPlusFailureDisposition"
   ],
   "repository": {
     "type": "git",
@@ -185,8 +191,38 @@
       },
       {
         "command": "aro-mgmt.openPlus",
-        "title": "Aro Management: Open Plus",
+        "title": "Aro Management: Open Plus Overview",
         "icon": "$(sparkle)"
+      },
+      {
+        "command": "aro-mgmt.openPlusHealth",
+        "title": "Aro Management: Open Plus Health",
+        "icon": "$(pulse)"
+      },
+      {
+        "command": "aro-mgmt.openPlusProposals",
+        "title": "Aro Management: Open Plus Proposals",
+        "icon": "$(list-tree)"
+      },
+      {
+        "command": "aro-mgmt.openPlusCommandBoundary",
+        "title": "Aro Management: Open Plus Command Boundary",
+        "icon": "$(shield)"
+      },
+      {
+        "command": "aro-mgmt.openPlusCompatibility",
+        "title": "Aro Management: Open Plus Compatibility",
+        "icon": "$(versions)"
+      },
+      {
+        "command": "aro-mgmt.openPlusReadiness",
+        "title": "Aro Management: Open Plus Readiness",
+        "icon": "$(check)"
+      },
+      {
+        "command": "aro-mgmt.openPlusFailureDisposition",
+        "title": "Aro Management: Open Plus Failure Disposition",
+        "icon": "$(warning)"
       }
     ],
     "languageModelTools": [

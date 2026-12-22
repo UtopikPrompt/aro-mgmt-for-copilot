@@ -117,3 +117,53 @@ test("read only activates on explicit invocation and supports all extension stat
   });
   assert.equal(disabled.state, PLUS_STATES.DISABLED);
 });
+
+test("ready snapshots surface real Plus shell state and audit health", async () => {
+  const extension = {
+    isActive: true,
+    exports: provider({
+      getShellState: () => ({
+        operationalState: "permanently-inactive",
+        operationalActivation: false,
+        startupActivated: false,
+      }),
+      getShellAudit: () => ({
+        proposalMutation: false,
+        persistence: "none",
+      }),
+    }),
+  };
+  const ready = await readPlusIntegration({
+    extensions: { getExtension: () => extension },
+  });
+  assert.deepEqual(ready.shellStatus, {
+    operationalState: "permanently-inactive",
+    operationalActivation: false,
+    startupActivated: false,
+    proposalMutation: false,
+    persistence: "none",
+  });
+  assert.ok(Object.isFrozen(ready.shellStatus));
+});
+
+test("malformed shell health evidence is omitted instead of fabricated", async () => {
+  const extension = {
+    isActive: true,
+    exports: provider({
+      getShellState: () => ({
+        operationalState: " ",
+        operationalActivation: "yes",
+        startupActivated: true,
+      }),
+      getShellAudit: () => ({
+        proposalMutation: "no",
+        persistence: null,
+      }),
+    }),
+  };
+  const ready = await readPlusIntegration({
+    extensions: { getExtension: () => extension },
+  });
+  assert.equal(ready.state, PLUS_STATES.READY);
+  assert.equal(Object.hasOwn(ready, "shellStatus"), false);
+});

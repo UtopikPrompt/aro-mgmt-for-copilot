@@ -139,6 +139,41 @@ function classifyPlusPayload(info, payload) {
   });
 }
 
+function normalizeShellStatus(provider) {
+  let shellState = null;
+  let shellAudit = null;
+  try {
+    if (typeof provider.getShellState === "function") {
+      shellState = provider.getShellState();
+    }
+    if (typeof provider.getShellAudit === "function") {
+      shellAudit = provider.getShellAudit();
+    }
+  } catch {
+    return null;
+  }
+  if (!shellState || typeof shellState !== "object"
+    || typeof shellAudit !== "object"
+    || typeof shellState.operationalState !== "string"
+    || shellState.operationalState.length === 0
+    || shellState.operationalState.trim() !== shellState.operationalState
+    || typeof shellState.operationalActivation !== "boolean"
+    || typeof shellState.startupActivated !== "boolean"
+    || typeof shellAudit.proposalMutation !== "boolean"
+    || typeof shellAudit.persistence !== "string"
+    || shellAudit.persistence.length === 0
+    || shellAudit.persistence.trim() !== shellAudit.persistence) {
+    return null;
+  }
+  return cloneAndFreeze({
+    operationalState: shellState.operationalState,
+    operationalActivation: shellState.operationalActivation,
+    startupActivated: shellState.startupActivated,
+    proposalMutation: shellAudit.proposalMutation,
+    persistence: shellAudit.persistence,
+  });
+}
+
 function createPlusSnapshot(state, details = {}) {
   return cloneAndFreeze({ state, ...details });
 }
@@ -167,6 +202,10 @@ async function readPlusIntegration(vscodeApi) {
     const info = provider.getProviderInfo();
     const payload = provider.listProposals([]);
     const result = classifyPlusPayload(info, payload);
+    if (result.state === PLUS_STATES.READY) {
+      const shellStatus = normalizeShellStatus(provider);
+      if (shellStatus) return cloneAndFreeze({ ...result, shellStatus });
+    }
     return cloneAndFreeze(result);
   } catch {
     return createPlusSnapshot(PLUS_STATES.UNAVAILABLE);
@@ -184,6 +223,7 @@ module.exports = {
   classifyProviderInfo,
   classifyPlusFailure,
   classifyPlusPayload,
+  normalizeShellStatus,
   normalizeProposal,
   createPlusSnapshot,
   readPlusIntegration,

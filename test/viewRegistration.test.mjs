@@ -35,3 +35,9 @@ test("startup activation does not mutate marketplace configuration", () => {
     "activation must not trigger a plugin/marketplace configuration refresh",
   );
 });
+
+test("Plus page commands do not add a sidebar or extra view container", () => {
+  const viewIds = Object.keys(manifest.contributes.views || {});
+  assert.deepEqual(viewIds, ["aro-mgmt"]);
+  assert.equal(Object.hasOwn(manifest.contributes, "viewsContainers"), true);
+});

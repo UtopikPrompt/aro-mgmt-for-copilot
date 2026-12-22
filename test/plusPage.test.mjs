@@ -9,6 +9,8 @@ const {
 const {
   renderPlusHtml,
   renderState,
+  renderPageState,
+  PLUS_PAGE_IDS,
   handlePlusMessage,
   createPlusPage,
 } = require("../src/plusPage.js");
@@ -35,6 +37,57 @@ test("Plus page renders loading, failure, no-data, and proposal states", () => {
     }),
     /&lt;script&gt;/,
   );
+});
+
+test("Plus page renders accessible status cards and proposal hierarchy", () => {
+  const loading = renderState({ state: PLUS_STATES.LOADING });
+  assert.match(loading, /role="status"/);
+  assert.match(loading, /aria-live="polite"/);
+  assert.match(loading, /Refreshing Plus status/);
+
+  const unavailable = renderState({ state: PLUS_STATES.UNAVAILABLE });
+  assert.match(unavailable, /role="alert"/);
+  assert.match(unavailable, /status-card/);
+  assert.match(unavailable, /Refresh status/);
+
+  const ready = renderState({
+    state: PLUS_STATES.READY,
+    dataStatus: "READY",
+    proposals: [{ id: "p-1", state: "review", risk: "low" }],
+  });
+  assert.match(ready, /status-grid/);
+  assert.match(ready, /aria-labelledby="proposal-heading"/);
+  assert.match(ready, /<caption class="sr-only">Provider proposal summaries<\/caption>/);
+  assert.match(ready, /<th scope="col">Proposal<\/th>/);
+  assert.match(ready, /data-label="Proposal"/);
+  assert.match(ready, /read-only mode/);
+
+  const noData = renderState({
+    state: PLUS_STATES.READY,
+    dataStatus: "NO_DATA",
+    proposals: [],
+  });
+  assert.match(noData, /No proposals available/);
+  assert.match(noData, /Refresh status/);
+});
+
+test("Plus page surfaces shell state and audit without changing NO_DATA", () => {
+  const noData = renderState({
+    state: PLUS_STATES.READY,
+    dataStatus: "NO_DATA",
+    proposals: [],
+    shellStatus: {
+      operationalState: "permanently-inactive",
+      operationalActivation: false,
+      startupActivated: false,
+      proposalMutation: false,
+      persistence: "none",
+    },
+  });
+  assert.match(noData, /Shell health/);
+  assert.match(noData, /permanently-inactive/);
+  assert.match(noData, /Proposal mutation: disabled/);
+  assert.match(noData, /No proposals available/);
 });
 
 test("Plus page uses a nonce CSP and contains no provider links", () => {
@@ -74,14 +127,35 @@ test("Plus messages are strictly allowlisted and click-gated", async () => {
 test("Plus page reuses its panel instead of creating or activating again on reveal", async () => {
   let created = 0;
   let activations = 0;
+  let reveals = 0;
   let dispose;
+  let provider;
   const panel = {
-    reveal() {},
+    reveal() { reveals++; },
     webview: {
       onDidReceiveMessage() { return { dispose() {} }; },
       html: "",
     },
     onDidDispose(callback) { dispose = callback; },
+  };
+  provider = {
+    isActive: false,
+    exports: undefined,
+  };
+  provider.activate = async () => {
+    activations++;
+    provider.isActive = true;
+    provider.exports = {
+      apiVersion: "1.0.0",
+      supportedMajorVersions: [1],
+      getProviderInfo: () => ({
+        name: "aro-plus-for-copilot",
+        apiVersion: "1.0.0",
+        supportedMajorVersions: [1],
+      }),
+      listProposals: () => ({ status: "NO_DATA", proposals: [] }),
+    };
+    return provider.exports;
   };
   const vscode = {
     ViewColumn: { Active: 1 },
@@ -89,30 +163,37 @@ test("Plus page reuses its panel instead of creating or activating again on reve
       createWebviewPanel() { created++; return panel; },
     },
     extensions: {
-      getExtension() {
-        return {
-          isActive: false,
-          activate: async () => {
-            activations++;
-            return {
-              apiVersion: "1.0.0",
-              supportedMajorVersions: [1],
-              getProviderInfo: () => ({
-                name: "aro-plus-for-copilot",
-                apiVersion: "1.0.0",
-                supportedMajorVersions: [1],
-              }),
-              listProposals: () => ({ status: "NO_DATA", proposals: [] }),
-            };
-          },
-        };
-      },
+      getExtension() { return provider; },
     },
   };
   const open = createPlusPage(vscode, { subscriptions: [] });
   await open();
   await open();
   assert.equal(created, 1);
+  assert.equal(reveals, 1);
   assert.equal(activations, 1);
   dispose();
+});
+
+test("Plus dedicated pages use real snapshot states and preserve read-only boundaries", () => {
+  const ready = {
+    state: PLUS_STATES.READY,
+    dataStatus: "NO_DATA",
+    proposals: [],
+    provider: { name: "aro-plus-for-copilot", apiVersion: "1.2.3" },
+  };
+  assert.match(renderPageState(ready, PLUS_PAGE_IDS.HEALTH), /Shell health unavailable/);
+  assert.match(renderPageState(ready, PLUS_PAGE_IDS.PROPOSALS), /No proposals available/);
+  assert.match(renderPageState(ready, PLUS_PAGE_IDS.COMMAND_BOUNDARY), /never dispatches workers|never dispatches workers/i);
+  assert.match(renderPageState(ready, PLUS_PAGE_IDS.COMPATIBILITY), /Provider API accepted/);
+  const readiness = renderPageState(ready, PLUS_PAGE_IDS.READINESS);
+  assert.match(readiness, /Provider ready; proposal data unavailable/);
+  assert.match(readiness, /NO_DATA/);
+  assert.doesNotMatch(readiness, /proposal readiness is available/i);
+  assert.match(renderPageState(ready, PLUS_PAGE_IDS.FAILURE_DISPOSITION), /No failure disposition required/);
+  for (const pageId of Object.values(PLUS_PAGE_IDS)) {
+    const html = renderPlusHtml(ready, "fixed-nonce", pageId);
+    assert.match(html, /Content-Security-Policy/);
+    assert.match(html, /script-src 'nonce-fixed-nonce'/);
+  }
 });
