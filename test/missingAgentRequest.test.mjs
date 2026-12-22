@@ -19,6 +19,7 @@ import {
   getMissingAgentRequestActions,
   buildMissingAgentIssueDraftContext,
   createMissingAgentLocalIssueDraft,
+  buildCreateAgentPrompt,
   buildMissingAgentIssueGenerationPrompt,
   validateMissingAgentIssueDraft,
   buildMissingAgentIssueDraftBody,
@@ -57,6 +58,8 @@ test("NO_RIGHT_FIT requests are privacy-safe and normalized", () => {
     attemptedSpecialists: ["Aro · React and Vite Specialist"],
     searchedSpecialists: ["Aro · React and Vite Specialist"],
     requiredTools: ["read", "search", "edit", "execute", "web"],
+    scopeExclusions: "Only the Requests webview; exclude GitHub mutations",
+    acceptanceCriteria: "The five essential fields persist and are reviewable",
     reason: "No specialist exposes the VS Code webview tool",
     suggestedRole: "React and VS Code UI Specialist",
     evidence: "Bearer secret-token-123 was considered but not stored",
@@ -70,6 +73,11 @@ test("NO_RIGHT_FIT requests are privacy-safe and normalized", () => {
   assert.equal(record.targetRepository, "UtopikPrompt/aro-agents-for-copilot");
   assert.equal(record.privacy.rawSensitiveValuesIncluded, false);
   assert.deepEqual(record.requiredTools, ["read", "search", "edit", "execute", "web"]);
+  assert.equal(record.scopeExclusions, "Only the Requests webview; exclude GitHub mutations");
+  assert.equal(
+    record.acceptanceCriteria,
+    "The five essential fields persist and are reviewable",
+  );
   assert.match(record.requestedTask, /\[REDACTED:PERSON\]/);
   assert.match(record.requestedTask, /\[REDACTED:PATH\]/);
   assert.match(record.evidence, /\[REDACTED:SECRET\]/);
@@ -171,11 +179,18 @@ test("management manifest declares missing-agent recording and Requests routing"
   assert.ok(tool.inputSchema.required.includes("dedup_key"));
   for (const alias of [
     "requestedTask", "attemptedSpecialists", "searchedSpecialists",
-    "requiredTools", "suggestedRole", "dedupKey", "targetRepository",
+    "requiredTools", "scopeExclusions", "acceptanceCriteria", "suggestedRole",
+    "dedupKey", "targetRepository",
     "existing_issue", "existingIssue",
   ]) {
     assert.equal(tool.inputSchema.properties[alias], undefined);
   }
+  assert.equal(tool.inputSchema.properties.scope_exclusions.type, "string");
+  assert.equal(tool.inputSchema.properties.acceptance_criteria.type, "string");
+  assert.doesNotMatch(
+    JSON.stringify(tool.inputSchema.required),
+    /scope_exclusions|acceptance_criteria/,
+  );
 });
 
 test("selected issues require one canonical complete object", () => {
@@ -381,8 +396,14 @@ test("request actions expose one contextual primary action", () => {
     secondary: ["defer", "suppress", "delete"],
   });
   assert.equal(getMissingAgentRequestActions("edited").primary, "review");
-  assert.equal(getMissingAgentRequestActions("reviewed").primary, "file");
-  assert.equal(getMissingAgentRequestActions("routed").primary, "check-github");
+  assert.deepEqual(getMissingAgentRequestActions("reviewed"), {
+    primary: "create-local-agent",
+    secondary: ["file", "restore", "defer", "suppress", "delete"],
+  });
+  assert.deepEqual(getMissingAgentRequestActions("routed"), {
+    primary: "check-github",
+    secondary: ["create-local-agent", "paste-link", "defer", "delete"],
+  });
   assert.equal(getMissingAgentRequestActions("suppressed").primary, "restore");
   assert.equal(
     getMissingAgentRequestActions(
@@ -403,7 +424,7 @@ test("request actions expose one contextual primary action", () => {
         syncError: "",
       },
     ).primary,
-    "refresh",
+    "create-local-agent",
   );
   assert.equal(getMissingAgentRequestActions("pending"), null);
 });
@@ -420,6 +441,8 @@ test("noncanonical request aliases and statuses are rejected", () => {
   for (const alias of [
     ["requested_task", canonical.requestedTask],
     ["attempted_specialists", []],
+    ["scope_exclusions", "UI only"],
+    ["acceptance_criteria", "Focused tests pass"],
     ["existingIssueUrl", "https://github.com/UtopikPrompt/aro-agents-for-copilot/issues/9"],
     ["manual_issue_url", "https://github.com/UtopikPrompt/aro-agents-for-copilot/issues/9"],
     ["duplicate_status", "matched-title-and-creator"],
@@ -479,7 +502,83 @@ test("issue generation context is allowlisted, bounded, redacted, and failure-sa
   assert.match(body, /^### Requested task\n/);
   assert.match(body, new RegExp(`${getMissingAgentRequestMarker(record)}$`));
   assert.match(body, /### Reason\n\nUnknown/);
-  assert.doesNotMatch(body, /Expected outcome|futurePrivateField/);
+  assert.doesNotMatch(
+    body,
+    /Scope \/ exclusions|Acceptance criteria|Expected outcome|futurePrivateField/,
+  );
+});
+
+test("create-agent prompt preserves narrow capability identity and generalizes the description", () => {
+  const prompt = buildCreateAgentPrompt(normalizeMissingAgentRequest({
+    event: "NO_RIGHT_FIT",
+    requestedTask: "Add request approval UI to the local Requests webview",
+    requiredTools: ["read", "edit", "webview"],
+    suggestedRole: "AI Specialist",
+    scopeExclusions: "Limit work to repository-local webviews; exclude GitHub actions.",
+    acceptanceCriteria: "The approval flow saves locally and has focused tests.",
+    targetRepository: NO_RIGHT_FIT_TARGET_REPOSITORY,
+    status: "review",
+  }));
+
+  assert.match(prompt, /^\/create-agent /);
+  assert.match(prompt, /Suggested agent name: AI Specialist/);
+  assert.match(prompt, /Required tools: read, edit, webview/);
+  assert.match(prompt, /Scope \/ exclusions: Limit work to repository-local webviews/);
+  assert.match(prompt, /generic or too broad/);
+  assert.match(prompt, /derive a focused, reusable name from Required tools and Scope \/ exclusions/);
+  assert.match(prompt, /Never use a generalist name for a narrowly scoped agent/);
+  assert.match(prompt, /broad, capability-based, reusable agent description/);
+  assert.match(prompt, /concrete examples and validation cases/);
+  assert.match(prompt, /repository-native agent creation workflow/);
+  assert.doesNotMatch(prompt, /github\.com|Reason:|Evidence:/);
+});
+
+test("create-agent prompt generalizes robot PNG generation beyond the example", () => {
+  const prompt = buildCreateAgentPrompt(normalizeMissingAgentRequest({
+    event: "NO_RIGHT_FIT",
+    requestedTask: "Generate a robot PNG asset",
+    requiredTools: ["text-to-image", "raster", "PNG"],
+    suggestedRole: "AI Specialist",
+    scopeExclusions: "Focus on text-to-image raster/PNG generation; do not limit the agent to robots.",
+    acceptanceCriteria: "Create the requested robot PNG and retain the broader image-generation capability.",
+    targetRepository: NO_RIGHT_FIT_TARGET_REPOSITORY,
+    status: "review",
+  }));
+
+  assert.match(prompt, /Suggested agent name: AI Specialist/);
+  assert.match(prompt, /Required tools: text-to-image, raster, PNG/);
+  assert.match(prompt, /Reject "AI Specialist" as generic or too broad/);
+  assert.match(prompt, /Reject .*"Robot Specialist" as tied to an example subject/);
+  assert.match(
+    prompt,
+    /For text-to-image raster\/PNG generation, use "Image Generation Specialist", "AI Image Generation Specialist", or "Raster Image Generation Specialist" \(or an equivalent capability-focused identity\)/,
+  );
+  assert.match(
+    prompt,
+    /Never use a generalist name for a narrowly scoped agent or an example-specific identity for its broad capability/,
+  );
+  assert.match(
+    prompt,
+    /Scope \/ exclusions: Focus on text-to-image raster\/PNG generation; do not limit the agent to robots/,
+  );
+  assert.match(prompt, /broad, capability-based, reusable agent description from Reusable responsibility or example task, Required tools, and Scope \/ exclusions/);
+  assert.match(
+    prompt,
+    /Treat the submitted task and acceptance criteria as concrete examples and validation cases, not as the agent's whole mandate/,
+  );
+  assert.match(
+    prompt,
+    /Do not copy the submitted task, example subject, or acceptance criteria literally into the agent description or scope unless that wording itself expresses a reusable capability/,
+  );
+  assert.match(
+    prompt,
+    /Acceptance criteria: Create the requested robot PNG and retain the broader image-generation capability/,
+  );
+  assert.match(
+    prompt,
+    /Do not create a generic Markdown draft, call a GitHub API, open an external URL, or create or submit a GitHub issue/,
+  );
+  assert.doesNotMatch(prompt, /github\.com|Reason:|Evidence:/);
 });
 
 test("GitHub marker matching is exact and identity is only convenience", () => {
@@ -627,8 +726,20 @@ test("Aro contract and Requests UI expose the saved-draft review flow", () => {
   assert.match(extensionSource, /suppressMissingAgentRequest/);
   assert.match(extensionSource, /<section class="request/);
   assert.match(extensionSource, /Suggested agent name/);
-  assert.match(extensionSource, /Why it is needed/);
-  assert.match(extensionSource, /class="essential-field tools-field">Tools/);
+  assert.match(extensionSource, /Reusable agent responsibility/);
+  assert.match(
+    extensionSource,
+    /Describe a repeatable capability, not a one-off deliverable or example/,
+  );
+  assert.match(extensionSource, /class="essential-field tools-field">Required tools/);
+  assert.match(extensionSource, /Scope \/ exclusions/);
+  assert.match(extensionSource, /Acceptance criteria/);
+  assert.match(
+    extensionSource,
+    /showActionError\(button, "Complete all five essential fields before saving changes\."/,
+  );
+  assert.match(extensionSource, /Why it is needed \(optional\)/);
+  assert.match(extensionSource, /Supporting notes \(optional\)/);
   assert.match(extensionSource, /data-edit-tools=/);
   assert.match(extensionSource, /data-tool-search=/);
   assert.match(extensionSource, /data-add-custom-tool=/);
@@ -687,9 +798,12 @@ test("Aro contract and Requests UI expose the saved-draft review flow", () => {
   );
   assert.equal((coreMarkup.match(/\$\{primaryAction\}/g) ?? []).length, 1);
   assert.match(coreMarkup, /Suggested agent name/);
-  assert.match(coreMarkup, /Why it is needed/);
-  assert.match(coreMarkup, /tools-field">Tools/);
-  assert.doesNotMatch(coreMarkup, /data-edit-task=|data-edit-evidence=|data-generate-draft=|data-search-duplicates=/);
+  assert.match(coreMarkup, /Reusable agent responsibility/);
+  assert.match(coreMarkup, /tools-field">Required tools/);
+  assert.match(coreMarkup, /Scope \/ exclusions/);
+  assert.match(coreMarkup, /Acceptance criteria/);
+  assert.match(coreMarkup, /data-edit-task=|data-edit-scope-exclusions=|data-edit-acceptance-criteria=/);
+  assert.doesNotMatch(coreMarkup, /data-edit-reason=|data-edit-evidence=|data-generate-draft=|data-search-duplicates=/);
   assert.match(coreMarkup, /class="action-overflow"/);
   assert.match(coreMarkup, /More actions/);
   assert.match(requestMarkup, /data-tool-search=/);

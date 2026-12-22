@@ -155,10 +155,14 @@ async function installAroSkills(vscode) {
 }
 
 /**
- * Placeholder function for installing Aro plugins
+ * Register the Aro marketplace for plugin discovery.
+ * This is intentionally idempotent: repeated calls do not add duplicate entries.
+ * @param {vscode} vscode - VS Code API
+ * @returns {Promise<boolean>} Whether a new global entry was added
  */
-async function installAroPlugins() {
-  // Implementation would be provided by extension.js
+async function installAroPlugins(vscode) {
+  const { ensureMarketplaceRegistered } = require("./marketplaceDetection");
+  return ensureMarketplaceRegistered(vscode);
 }
 
 module.exports = {

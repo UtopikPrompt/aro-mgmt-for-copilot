@@ -76,6 +76,7 @@ const {
   summarizeMissingAgentRequests,
   getMissingAgentRequestActions,
   createMissingAgentLocalIssueDraft,
+  buildCreateAgentPrompt,
   buildMissingAgentIssueGenerationPrompt,
   validateMissingAgentIssueDraft,
   buildMissingAgentIssueDraftBody,
@@ -1421,6 +1422,8 @@ async function activate(context, {
           attemptedSpecialists: inputFields?.attempted_specialists,
           searchedSpecialists: inputFields?.searched_specialists,
           requiredTools: inputFields?.required_tools,
+          scopeExclusions: inputFields?.scope_exclusions,
+          acceptanceCriteria: inputFields?.acceptance_criteria,
           reason: inputFields?.reason,
           suggestedRole: inputFields?.suggested_role,
           evidence: inputFields?.evidence,
@@ -3492,14 +3495,14 @@ async function activate(context, {
         : undefined;
       const records = requestStore.records;
       const statusLabel = {
-        review: "For review",
-        edited: "Edited",
-        reviewed: "Reviewed",
-        deferred: "Deferred",
-        suppressed: "Suppressed",
+        review: "Local · For review",
+        edited: "Local · Edited",
+        reviewed: "Local · Reviewed",
+        deferred: "Local · Deferred",
+        suppressed: "Local · Suppressed",
         routed: "Local draft ready",
-        duplicate: "Existing issue",
-        dismissed: "No action",
+        duplicate: "Local · Existing issue linked",
+        dismissed: "Local · No action",
       };
       const rows = [...records].reverse().map((record) => {
         const isFocus = focusId === record.id;
@@ -3519,6 +3522,7 @@ async function activate(context, {
         const actionLabels = {
           review: "Review",
           file: "Open GitHub draft",
+          "create-local-agent": "Create local agent",
           "check-github": "Check GitHub",
           "paste-link": "Paste issue link",
           refresh: "Check for updates",
@@ -3533,6 +3537,7 @@ async function activate(context, {
         const iconPaths = {
           review: '<path d="m3.2 8 3 3 6.6-7"/>',
           file: '<path d="M4 3h5l3 3v7H4z"/><path d="M9 3v3h3M6 9h4M6 11h4"/>',
+          "create-local-agent": '<path d="M4 2.5h6l2 2v9H4z"/><path d="M10 2.5v2h2M6 7h4M6 9h4M6 11h3"/>',
           "open-draft": '<path d="M9 3h4v4"/><path d="m13 3-7 7"/><path d="M10 6H4v7h7v-3"/>',
           "check-github": '<path d="M2 8h2l2-4 3 8 2-4h3"/><circle cx="8" cy="8" r="6"/>',
           "paste-link": '<path d="M6 3h4v3H6z"/><path d="M5 4H3v9h10V4h-2"/>',
@@ -3550,7 +3555,15 @@ async function activate(context, {
             ${escapeHtml(actionLabels[action] ?? action)}
           </button>`;
         const primaryAction = actionButton(actionConfig.primary, true);
+        const explicitAdjacentAction = record.status === "reviewed"
+          ? actionConfig.secondary.find((action) =>
+            action === "file" || action === "refresh")
+          : record.status === "routed"
+            ? actionConfig.secondary.find((action) =>
+              action === "create-local-agent")
+            : null;
         const secondaryActions = actionConfig.secondary
+          .filter((action) => action !== explicitAdjacentAction)
           .map((action) => actionButton(action, false)).join("");
         const draftPreview = buildIssueTarget(record).body;
         const generatedDraftState = generatedDrafts.get(record.id);
@@ -3584,10 +3597,10 @@ async function activate(context, {
                 <label class="essential-field">Suggested agent name
                   <input data-edit-role="${escapeHtml(record.id)}" maxlength="300" value="${escapeHtml(record.suggestedRole)}">
                 </label>
-                <label class="essential-field">Why it is needed
-                  <textarea data-edit-reason="${escapeHtml(record.id)}" maxlength="1000">${escapeHtml(record.reason)}</textarea>
+                <label class="essential-field">Reusable agent responsibility
+                  <textarea data-edit-task="${escapeHtml(record.id)}" maxlength="500" placeholder="Describe a repeatable capability, not a one-off deliverable or example">${escapeHtml(record.requestedTask)}</textarea>
                 </label>
-                <label class="essential-field tools-field">Tools
+                <label class="essential-field tools-field">Required tools
                   <details class="tool-picker">
                     <summary>${record.requiredTools.length
             ? `${record.requiredTools.length} selected`
@@ -3603,9 +3616,17 @@ async function activate(context, {
                   <input type="hidden" data-edit-tools="${escapeHtml(record.id)}" value="${escapeHtml(record.requiredTools.join(", "))}">
                   <div class="selected-tools" data-selected-tools="${escapeHtml(record.id)}"></div>
                 </label>
+                <label class="essential-field">Scope / exclusions
+                  <textarea data-edit-scope-exclusions="${escapeHtml(record.id)}" maxlength="1000">${escapeHtml(record.scopeExclusions)}</textarea>
+                </label>
+                <label class="essential-field">Acceptance criteria
+                  <textarea data-edit-acceptance-criteria="${escapeHtml(record.id)}" maxlength="1000">${escapeHtml(record.acceptanceCriteria)}</textarea>
+                </label>
               </div>
               <div class="request-action-area">
-                <div class="action-group">${primaryAction}</div>
+                <div class="action-group">${primaryAction}${explicitAdjacentAction
+                  ? actionButton(explicitAdjacentAction)
+                  : ""}</div>
                 <details class="action-overflow"${requestStore.readOnly ? " hidden" : ""}>
                   <summary>More actions</summary>
                   <div class="overflow-actions">
@@ -3618,10 +3639,10 @@ async function activate(context, {
                 <summary data-request-details-summary aria-expanded="false">More details</summary>
                 <div class="details-content">
                   <div class="edit-form extra-fields">
-                    <label>What the agent should do
-                      <input data-edit-task="${escapeHtml(record.id)}" maxlength="500" value="${escapeHtml(record.requestedTask)}">
+                    <label>Why it is needed (optional)
+                      <textarea data-edit-reason="${escapeHtml(record.id)}" maxlength="1000">${escapeHtml(record.reason)}</textarea>
                     </label>
-                    <label>Supporting notes
+                    <label>Supporting notes (optional)
                       <textarea data-edit-evidence="${escapeHtml(record.id)}" maxlength="1500">${escapeHtml(record.evidence)}</textarea>
                     </label>
                   </div>
@@ -3786,7 +3807,7 @@ async function activate(context, {
                   ${requestStore.readOnly
                     ? `<p class="notice">${escapeHtml(requestStore.reason)} ${escapeHtml(requestStore.action)}</p>`
                     : ""}
-                  ${rows || '<p class="notice">No missing-agent requests.</p>'}`}
+                  ${rows || '<p class="notice">No agent requests saved locally.</p>'}`}
             </main>
             <script>
               const vscode = acquireVsCodeApi();
@@ -4002,9 +4023,19 @@ async function activate(context, {
                     const suggestedRole = document.querySelector('[data-edit-role="' + id + '"]')?.value;
                     const evidence = document.querySelector('[data-edit-evidence="' + id + '"]')?.value;
                     const requiredTools = document.querySelector('[data-edit-tools="' + id + '"]')?.value;
-                    if ([requestedTask, reason, suggestedRole, evidence, requiredTools]
+                    const scopeExclusions = document.querySelector('[data-edit-scope-exclusions="' + id + '"]')?.value;
+                    const acceptanceCriteria = document.querySelector('[data-edit-acceptance-criteria="' + id + '"]')?.value;
+                    if ([requestedTask, reason, suggestedRole, evidence, requiredTools,
+                      scopeExclusions, acceptanceCriteria]
                       .some((value) => typeof value !== "string")) {
                       showActionError(button, "The editable request fields could not be read. Refresh Requests and try Save changes again.");
+                      return;
+                    }
+                    if ([suggestedRole, requestedTask, requiredTools,
+                      scopeExclusions, acceptanceCriteria]
+                      .some((value) => !value.trim())
+                      || !requiredTools.split(",").some((tool) => tool.trim())) {
+                      showActionError(button, "Complete all five essential fields before saving changes.");
                       return;
                     }
                     vscode.postMessage({
@@ -4014,12 +4045,16 @@ async function activate(context, {
                       reason,
                       suggestedRole,
                       evidence,
-                      requiredTools
+                      requiredTools,
+                      scopeExclusions,
+                      acceptanceCriteria
                     });
                     return;
                   }
                   vscode.postMessage({
-                    type: action === "open-existing"
+                    type: action === "create-local-agent"
+                      ? "createLocalAgentFromMissingAgentRequest"
+                      : action === "open-existing"
                       ? "openExistingMissingAgentIssue"
                       : action === "open-draft"
                         ? "openMissingAgentIssueDraft"
@@ -4117,6 +4152,7 @@ async function activate(context, {
         "dismissMissingAgentRequest",
         "deleteMissingAgentRequest",
         "openExistingMissingAgentIssue",
+        "createLocalAgentFromMissingAgentRequest",
         "fileMissingAgentRequest",
         "openMissingAgentIssueDraft",
         "checkMissingAgentGitHub",
@@ -4154,6 +4190,7 @@ async function activate(context, {
         dismissMissingAgentRequest: "no-action",
         deleteMissingAgentRequest: "delete",
         openExistingMissingAgentIssue: "open-existing",
+        createLocalAgentFromMissingAgentRequest: "create-local-agent",
         fileMissingAgentRequest: "file",
         openMissingAgentIssueDraft: "open-draft",
         checkMissingAgentGitHub: "check-github",
@@ -4451,10 +4488,27 @@ async function activate(context, {
         return;
       }
       if (message.type === "editMissingAgentRequest") {
-        if (["requestedTask", "reason", "suggestedRole", "evidence", "requiredTools"]
+        if (["requestedTask", "suggestedRole", "requiredTools",
+          "scopeExclusions", "acceptanceCriteria"]
           .some((field) => typeof message[field] !== "string")) {
           void vscode.window.showWarningMessage(
             "The request changes were incomplete, so nothing was saved. Refresh Requests and submit all editable fields again.",
+          );
+          return;
+        }
+        if (["reason", "evidence"].some((field) =>
+          message[field] !== undefined && typeof message[field] !== "string")) {
+          void vscode.window.showWarningMessage(
+            "The optional request notes were invalid, so nothing was saved.",
+          );
+          return;
+        }
+        if ([message.suggestedRole, message.requestedTask, message.scopeExclusions,
+          message.acceptanceCriteria]
+          .some((field) => !field.trim())
+          || !message.requiredTools.split(",").some((tool) => tool.trim())) {
+          void vscode.window.showWarningMessage(
+            "Complete all five essential fields. Nothing was saved.",
           );
           return;
         }
@@ -4469,6 +4523,12 @@ async function activate(context, {
               reason: typeof message.reason === "string" ? message.reason : record.reason,
               suggestedRole: typeof message.suggestedRole === "string" ? message.suggestedRole : record.suggestedRole,
               evidence: typeof message.evidence === "string" ? message.evidence : record.evidence,
+              scopeExclusions: typeof message.scopeExclusions === "string"
+                ? message.scopeExclusions
+                : record.scopeExclusions,
+              acceptanceCriteria: typeof message.acceptanceCriteria === "string"
+                ? message.acceptanceCriteria
+                : record.acceptanceCriteria,
               requiredTools: typeof message.requiredTools === "string"
                 ? message.requiredTools.split(",").map((tool) => tool.trim()).filter(Boolean)
                 : record.requiredTools,
@@ -4545,6 +4605,17 @@ async function activate(context, {
         }, { warnReadOnly: true });
         void vscode.window.showInformationMessage(
           "Copied the locally selected issue URL. No GitHub refresh or mutation was performed.",
+        );
+        return;
+      }
+      if (message.type === "createLocalAgentFromMissingAgentRequest") {
+        await vscode.commands.executeCommand("workbench.action.chat.open", {
+          mode: "agent",
+          query: buildCreateAgentPrompt(found),
+          isPartialQuery: false,
+        });
+        void vscode.window.showInformationMessage(
+          "Started local agent creation from this request. No GitHub action was performed.",
         );
         return;
       }
@@ -7321,6 +7392,12 @@ async function activate(context, {
 
       const marketplace = sectionNode("Marketplace", "globe", [
         commandNode(
+          "Add Marketplace",
+          "add",
+          "aro-mgmt.addMarketplace",
+          "Add the Aro Marketplace",
+        ),
+        commandNode(
           "Browse Marketplace",
           "globe",
           "aro-mgmt.openMarketplace",
@@ -7593,6 +7670,20 @@ async function activate(context, {
     }),
     vscode.commands.registerCommand("aro-mgmt.openAgentCatalog", openAgentCatalog),
     vscode.commands.registerCommand("aro-mgmt.openAgentInventory", openAgentInventory),
+    vscode.commands.registerCommand("aro-mgmt.addMarketplace", async () => {
+      try {
+        const added = await ensureMarketplaceRegistered(vscode);
+        await vscode.window.showInformationMessage(
+          added
+            ? "Aro marketplace added."
+            : "Aro marketplace is already registered.",
+        );
+      } catch (error) {
+        await vscode.window.showErrorMessage(
+          `Could not add the Aro marketplace: ${error.message}`,
+        );
+      }
+    }),
     vscode.commands.registerCommand("aro-mgmt.openMarketplace", async () => {
       try {
         await ensureMarketplaceRegistered(vscode);

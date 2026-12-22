@@ -6,6 +6,7 @@ const MARKETPLACE_ALIASES = new Set([
   MARKETPLACE_TARGET.toLowerCase(), // Canonical source
   "utopikprompt/aro-marketplace", // Legacy alias for backward compatibility
 ]);
+let ensureMarketplaceRegistrationPromise = null;
 
 function normalizeMarketplaceRef(ref) {
   if (!ref) return null;
@@ -30,39 +31,52 @@ function normalizeMarketplaceRef(ref) {
 }
 
 async function ensureMarketplaceRegistered(vscode) {
-  const configuration = vscode.workspace.getConfiguration("chat");
-  const inspection = configuration.inspect("plugins.marketplaces");
-  const configuredValue = inspection
-    ? inspection.globalValue
-    : configuration.get("plugins.marketplaces");
-  const marketplaces = configuredValue === undefined
-    ? []
-    : configuredValue;
-
-  if (!Array.isArray(marketplaces)) {
-    throw new Error("The chat.plugins.marketplaces setting must be an array.");
+  if (ensureMarketplaceRegistrationPromise) {
+    await ensureMarketplaceRegistrationPromise;
+    return false;
   }
 
-  const configuredValues = inspection
-    ? [
-      inspection.globalValue,
-      inspection.workspaceValue,
-      inspection.workspaceFolderValue,
-    ]
-    : [configuration.get("plugins.marketplaces")];
-  const alreadyRegistered = configuredValues.some(
-    (value) => Array.isArray(value) && value.some(
-      (marketplace) => normalizeMarketplaceRef(marketplace) === MARKETPLACE_TARGET,
-    ),
-  );
-  if (alreadyRegistered) return false;
+  ensureMarketplaceRegistrationPromise = (async () => {
+    const configuration = vscode.workspace.getConfiguration("chat");
+    const inspection = configuration.inspect("plugins.marketplaces");
+    const configuredValue = inspection
+      ? inspection.globalValue
+      : configuration.get("plugins.marketplaces");
+    const marketplaces = configuredValue === undefined
+      ? []
+      : configuredValue;
 
-  await configuration.update(
-    "plugins.marketplaces",
-    [...marketplaces, MARKETPLACE_TARGET],
-    vscode.ConfigurationTarget.Global,
-  );
-  return true;
+    if (!Array.isArray(marketplaces)) {
+      throw new Error("The chat.plugins.marketplaces setting must be an array.");
+    }
+
+    const configuredValues = inspection
+      ? [
+        inspection.globalValue,
+        inspection.workspaceValue,
+        inspection.workspaceFolderValue,
+      ]
+      : [configuration.get("plugins.marketplaces")];
+    const alreadyRegistered = configuredValues.some(
+      (value) => Array.isArray(value) && value.some(
+        (marketplace) => normalizeMarketplaceRef(marketplace) === MARKETPLACE_TARGET,
+      ),
+    );
+    if (alreadyRegistered) return false;
+
+    await configuration.update(
+      "plugins.marketplaces",
+      [...marketplaces, MARKETPLACE_TARGET],
+      vscode.ConfigurationTarget.Global,
+    );
+    return true;
+  })();
+
+  try {
+    return await ensureMarketplaceRegistrationPromise;
+  } finally {
+    ensureMarketplaceRegistrationPromise = null;
+  }
 }
 
 async function checkMarketplaceRegistered(vscode, context, marketplaceKey, options = {}) {

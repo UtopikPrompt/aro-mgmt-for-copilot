@@ -42,6 +42,7 @@
     "onCommand:aro-mgmt.openModelCapabilityResearcherSettings",
     "onCommand:aro-mgmt.openAgentCatalog",
     "onCommand:aro-mgmt.openAgentInventory",
+    "onCommand:aro-mgmt.addMarketplace",
     "onCommand:aro-mgmt.openMarketplace",
     "onCommand:aro-mgmt.openRoutingHealth",
     "onCommand:aro-mgmt.openRoutingInsights",
@@ -113,6 +114,11 @@
         "command": "aro-mgmt.openMarketplace",
         "title": "Aro Management: Browse Marketplace",
         "icon": "$(globe)"
+      },
+      {
+        "command": "aro-mgmt.addMarketplace",
+        "title": "Aro Management: Add Marketplace",
+        "icon": "$(add)"
       },
       {
         "command": "aro-mgmt.openModelSettings",
@@ -325,7 +331,7 @@
         "toolReferenceName": "aroRecordMissingAgentRequest",
         "canBeReferencedInPrompt": true,
         "userDescription": "Store a privacy-safe NO_RIGHT_FIT missing-agent request for user review.",
-        "modelDescription": "Record a bounded NO_RIGHT_FIT missing-agent request in the workspace after a post-work fallback. Store only sanitized requested_task, attempted/searched specialists, required_tools, reason, suggested_role, evidence, dedup_key, privacy redactions, and target_repository. privacy.redactions must contain only SECRET, PERSON, PATH, CONTENT, or the corresponding bracketed marker values. Never infer the target repository or silently approve filing; do not create or comment on a GitHub issue. The only valid target_repository is UtopikPrompt/aro-agents-for-copilot. Deduplicate by dedup_key and show a review, edit, defer, suppress, or explicit issue-draft routing state. Read outcome, duplicate, panelOpened, focusRequested, and message from the result; say the panel opened and refreshed and focus was requested, never that focus was acknowledged. Explicitly report duplicates or actionable validation errors.",
+        "modelDescription": "Record a bounded NO_RIGHT_FIT missing-agent request in the workspace after a post-work fallback. Store only sanitized requested_task, attempted/searched specialists, required_tools, scope_exclusions, acceptance_criteria, reason, suggested_role, evidence, dedup_key, privacy redactions, and target_repository. privacy.redactions must contain only SECRET, PERSON, PATH, CONTENT, or the corresponding bracketed marker values. Never infer the target repository or silently approve filing; do not create or comment on a GitHub issue. The only valid target_repository is UtopikPrompt/aro-agents-for-copilot. Deduplicate by dedup_key and show a review, edit, defer, suppress, or explicit issue-draft routing state. Read outcome, duplicate, panelOpened, focusRequested, and message from the result; say the panel opened and refreshed and focus was requested, never that focus was acknowledged. Explicitly report duplicates or actionable validation errors.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -362,6 +368,14 @@
                 "type": "string",
                 "maxLength": 100
               }
+            },
+            "scope_exclusions": {
+              "type": "string",
+              "maxLength": 1000
+            },
+            "acceptance_criteria": {
+              "type": "string",
+              "maxLength": 1000
             },
             "reason": {
               "type": "string",
