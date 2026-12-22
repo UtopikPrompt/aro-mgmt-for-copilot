@@ -278,6 +278,12 @@ reason, evidence, deduplication key, target repository, and privacy redactions.
 Supported states are review, edited, reviewed, deferred, suppressed, routed,
 existing-issue duplicate, and dismissed/no-action.
 
+The Requests page can also create a request directly with **Create a local
+request**. **Save locally** persists it in the workspace with a clear local
+status and opens the existing review/edit flow. Local creation never opens,
+creates, or submits a GitHub issue. Opening a GitHub draft remains a separate
+action available only after review.
+
 Missing-agent recording reads, deduplicates, and writes the workspace store
 inside one extension-scoped transaction queue. The state is reread inside the
 queue, so concurrent requests cannot overwrite one another or both record the

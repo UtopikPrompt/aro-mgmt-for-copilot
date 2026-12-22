@@ -1960,6 +1960,31 @@ function createMissingAgentLocalIssueDraft(record) {
   };
 }
 
+function buildCreateAgentPrompt(record) {
+  const fields = buildMissingAgentIssueDraftContext(record);
+  const scopeExclusions = sanitizeMissingAgentText(
+    record?.scopeExclusions ?? "",
+    1000,
+  ) || "Unknown";
+  const acceptanceCriteria = sanitizeMissingAgentText(
+    record?.acceptanceCriteria ?? "",
+    1000,
+  ) || "Unknown";
+  return [
+    `/create-agent Create a repository-local custom agent from Aro Agent Request ${record?.id || "Unknown"}.`,
+    "",
+    `Suggested agent name: ${fields.suggestedRole}`,
+    `Reusable responsibility or example task: ${fields.requestedTask}`,
+    `Required tools: ${fields.requiredTools.join(", ")}`,
+    `Scope / exclusions: ${scopeExclusions}`,
+    `Acceptance criteria: ${acceptanceCriteria}`,
+    "",
+    "Use Suggested agent name as the capability-specific identity only when it already describes a reusable capability. Otherwise derive a focused, reusable name from Required tools and Scope / exclusions. Reject \"AI Specialist\" as generic or too broad and \"Robot Specialist\" as tied to an example subject. For text-to-image raster/PNG generation, use \"Image Generation Specialist\", \"AI Image Generation Specialist\", or \"Raster Image Generation Specialist\" (or an equivalent capability-focused identity). Never use a generalist name for a narrowly scoped agent or an example-specific identity for its broad capability.",
+    "Write a broad, capability-based, reusable agent description from Reusable responsibility or example task, Required tools, and Scope / exclusions so the agent matches future requests in the same capability. Treat the submitted task and acceptance criteria as concrete examples and validation cases, not as the agent's whole mandate. Do not copy the submitted task, example subject, or acceptance criteria literally into the agent description or scope unless that wording itself expresses a reusable capability.",
+    "Create an actual local agent artifact or complete the repository-native agent creation workflow. Keep the implementation and instructions within Scope / exclusions, and use Acceptance criteria to validate the concrete example. Do not create a generic Markdown draft, call a GitHub API, open an external URL, or create or submit a GitHub issue.",
+  ].join("\n");
+}
+
 function buildMissingAgentIssueGenerationPrompt(record) {
   const fields = buildMissingAgentIssueDraftContext(record);
   const allowlisted = {
@@ -2178,7 +2203,8 @@ function normalizeMissingAgentRequest(record) {
   if (!record || typeof record !== "object" || Array.isArray(record)) return null;
   const forbiddenAliases = [
     "requested_task", "attempted_specialists", "searched_specialists",
-    "required_tools", "suggested_role", "dedup_key", "target_repository",
+    "required_tools", "suggested_role", "scope_exclusions",
+    "acceptance_criteria", "dedup_key", "target_repository",
     "manualIssueUrl", "manual_issue_url", "existing_issue",
     "existingIssueUrl", "existing_issue_url", "duplicate_status",
   ];
@@ -2201,6 +2227,8 @@ function normalizeMissingAgentRequest(record) {
   const suggestedRole = sanitizeMissingAgentText(record.suggestedRole ?? "", 300);
   if (!suggestedRole) return null;
   const evidence = sanitizeMissingAgentText(record.evidence ?? "", 1500);
+  const scopeExclusions = sanitizeMissingAgentText(record.scopeExclusions ?? "", 1000);
+  const acceptanceCriteria = sanitizeMissingAgentText(record.acceptanceCriteria ?? "", 1000);
   const now = new Date().toISOString();
   const createdAt = normalizeMissingAgentTimestamp(record.createdAt, now);
   const updatedAt = normalizeMissingAgentTimestamp(record.updatedAt, createdAt);
@@ -2211,7 +2239,7 @@ function normalizeMissingAgentRequest(record) {
   const requiredTools = normalizeMissingAgentNameList(record.requiredTools);
 
   const redactions = new Set(detectMissingAgentRedactions(
-    `${requestedTask}\n${reason}\n${evidence}\n${suggestedRole}`,
+    `${requestedTask}\n${reason}\n${evidence}\n${suggestedRole}\n${scopeExclusions}\n${acceptanceCriteria}`,
   ));
   const privacyInput = record.privacy && typeof record.privacy === "object"
     ? record.privacy
@@ -2244,7 +2272,8 @@ function normalizeMissingAgentRequest(record) {
   const knownFields = new Set([
     "id", "event", "requestedTask", "attemptedSpecialists",
     "searchedSpecialists", "requiredTools", "reason", "suggestedRole",
-    "evidence", "dedupKey", "targetRepository", "privacy", "status",
+    "evidence", "scopeExclusions", "acceptanceCriteria", "dedupKey",
+    "targetRepository", "privacy", "status",
     "createdAt", "updatedAt", "reviewedAt", "suppressedAt", "deferredAt",
     "routedAt", "existingIssue", "issueDraft",
   ]);
@@ -2265,6 +2294,8 @@ function normalizeMissingAgentRequest(record) {
     reason,
     suggestedRole,
     evidence,
+    scopeExclusions,
+    acceptanceCriteria,
     dedupKey,
     targetRepository,
     privacy: {
@@ -2451,12 +2482,12 @@ function getMissingAgentRequestActions(status, existingIssue = null) {
     return { primary: "refresh", secondary: ["open-existing", "restore", "no-action", "delete"] };
   }
   if (normalized === "routed") {
-    return { primary: "check-github", secondary: ["paste-link", "defer", "delete"] };
+    return { primary: "check-github", secondary: ["create-local-agent", "paste-link", "defer", "delete"] };
   }
   if (normalized === "reviewed") {
     return hasSelectedIssue
-      ? { primary: "refresh", secondary: ["open-existing", "restore", "defer", "suppress", "delete"] }
-      : { primary: "file", secondary: ["restore", "defer", "suppress", "delete"] };
+      ? { primary: "create-local-agent", secondary: ["refresh", "open-existing", "restore", "defer", "suppress", "delete"] }
+      : { primary: "create-local-agent", secondary: ["file", "restore", "defer", "suppress", "delete"] };
   }
   return { primary: "restore", secondary };
 }
@@ -3591,6 +3622,7 @@ module.exports = {
   normalizeGitHubCreatorLogin,
   buildMissingAgentIssueDraftContext,
   createMissingAgentLocalIssueDraft,
+  buildCreateAgentPrompt,
   buildMissingAgentIssueGenerationPrompt,
   validateMissingAgentIssueDraft,
   buildMissingAgentIssueDraftBody,

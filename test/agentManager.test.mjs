@@ -422,7 +422,11 @@ async function openModelSettingsHarness({
         };
       },
       async openTextDocument(uri) {
-        const document = { uri };
+        const document = {
+          uri: Object.hasOwn(uri, "content")
+            ? { ...uri, scheme: "untitled" }
+            : uri,
+        };
         openedDocuments.push(document);
         return document;
       },
@@ -676,6 +680,149 @@ test("missing-agent tool records, deduplicates, and requests focus in the Reques
   await harness.dispose();
 });
 
+test("Requests reject blank edits and show a user-facing validation message", async () => {
+  const record = normalizeMissingAgentRequest({
+    event: "NO_RIGHT_FIT",
+    requestedTask: "Add a bounded request editing flow",
+    requiredTools: ["read", "edit"],
+    suggestedRole: "VS Code Requests Specialist",
+    scopeExclusions: "Keep GitHub behavior unchanged.",
+    acceptanceCriteria: "Blank edits are rejected and valid edits persist.",
+    targetRepository: NO_RIGHT_FIT_TARGET_REPOSITORY,
+    status: "review",
+  });
+  const harness = await openModelSettingsHarness({
+    openSettings: false,
+    workspaceEntries: [[MISSING_AGENT_REQUESTS_KEY, {
+      schemaVersion: 2,
+      records: [record],
+    }]],
+  });
+  await harness.commands.get("aro-mgmt.openRequests")();
+  const panel = harness.panels.find((entry) =>
+    entry.viewType === "aro-mgmt.requests");
+  assert.ok(panel);
+
+  const validEdit = {
+    type: "editMissingAgentRequest",
+    id: record.id,
+    suggestedRole: "Local Requests Specialist",
+    requestedTask: "Persist a valid request edit",
+    requiredTools: "read, edit",
+    scopeExclusions: "Limit changes to Requests.",
+    acceptanceCriteria: "All five essential fields remain populated.",
+    reason: "",
+    evidence: "",
+  };
+  for (const field of [
+    "suggestedRole",
+    "requestedTask",
+    "requiredTools",
+    "scopeExclusions",
+    "acceptanceCriteria",
+  ]) {
+    await panel.webview.receiveMessage({ ...validEdit, [field]: "  " });
+    assert.deepEqual(
+      harness.workspaceValues.get(MISSING_AGENT_REQUESTS_KEY).records,
+      [record],
+      `${field} remains unchanged after a blank edit`,
+    );
+  }
+  assert.equal(harness.warningMessages.length, 5);
+  for (const [message] of harness.warningMessages) {
+    assert.equal(message, "Complete all five essential fields. Nothing was saved.");
+  }
+  await harness.dispose();
+});
+
+test("Requests review and save existing requests without a local request form detour", async () => {
+  const record = normalizeMissingAgentRequest({
+    event: "NO_RIGHT_FIT",
+    requestedTask: "Add a local request creation flow",
+    requiredTools: ["read", "edit"],
+    suggestedRole: "VS Code Requests Specialist",
+    scopeExclusions: "Limit changes to the local Requests form; exclude GitHub mutations.",
+    acceptanceCriteria: "All five fields save, edit, and reach local agent creation.",
+    targetRepository: NO_RIGHT_FIT_TARGET_REPOSITORY,
+    status: "review",
+  });
+  const harness = await openModelSettingsHarness({
+    openSettings: false,
+    workspaceEntries: [[MISSING_AGENT_REQUESTS_KEY, {
+      schemaVersion: 2,
+      records: [record],
+    }]],
+  });
+  await harness.commands.get("aro-mgmt.openRequests")();
+  const panel = harness.panels.find((entry) =>
+    entry.viewType === "aro-mgmt.requests");
+  assert.ok(panel);
+  assert.doesNotMatch(panel.webview.html, /Create a local request/);
+  assert.doesNotMatch(panel.webview.html, /createLocalMissingAgentRequest/);
+  assert.doesNotMatch(panel.webview.html, /id="create-local-request"/);
+  for (const label of [
+    "Suggested agent name",
+    "Reusable agent responsibility",
+    "Required tools",
+    "Scope / exclusions",
+    "Acceptance criteria",
+  ]) {
+    assert.match(panel.webview.html, new RegExp(label));
+  }
+  assert.match(panel.webview.html, /Why it is needed \(optional\)/);
+  assert.match(panel.webview.html, /Supporting notes \(optional\)/);
+  const store = harness.workspaceValues.get(MISSING_AGENT_REQUESTS_KEY);
+  assert.equal(store.schemaVersion, 2);
+  assert.equal(store.records.length, 1);
+  assert.equal(store.records[0].status, "review");
+  assert.equal(store.records[0].targetRepository, NO_RIGHT_FIT_TARGET_REPOSITORY);
+  assert.deepEqual(store.records[0].requiredTools, ["read", "edit"]);
+  assert.equal(
+    store.records[0].scopeExclusions,
+    "Limit changes to the local Requests form; exclude GitHub mutations.",
+  );
+  assert.equal(
+    store.records[0].acceptanceCriteria,
+    "All five fields save, edit, and reach local agent creation.",
+  );
+  assert.equal(harness.externalUris.length, 0);
+  assert.match(panel.webview.html, /Local · For review/);
+
+  await panel.webview.receiveMessage({
+    type: "editMissingAgentRequest",
+    id: record.id,
+    suggestedRole: "Local Requests Specialist",
+    requestedTask: "Add and review a local request creation flow",
+    scopeExclusions: "Limit changes to Requests; keep issue routing unchanged.",
+    acceptanceCriteria: "All five fields remain editable and locally persisted.",
+    reason: "Review the request before choosing a GitHub action.",
+    requiredTools: "read, edit, webview",
+    evidence: "Edited locally before filing.",
+  });
+  const edited = harness.workspaceValues.get(MISSING_AGENT_REQUESTS_KEY)
+    .records.find((entry) => entry.id === record.id);
+  assert.equal(edited.status, "edited");
+  assert.equal(edited.suggestedRole, "Local Requests Specialist");
+  assert.equal(edited.scopeExclusions, "Limit changes to Requests; keep issue routing unchanged.");
+  assert.equal(
+    edited.acceptanceCriteria,
+    "All five fields remain editable and locally persisted.",
+  );
+  assert.equal(edited.reason, "Review the request before choosing a GitHub action.");
+  assert.equal(edited.evidence, "Edited locally before filing.");
+  assert.equal(harness.externalUris.length, 0);
+
+  await panel.webview.receiveMessage({
+    type: "reviewMissingAgentRequest",
+    id: record.id,
+  });
+  const reviewed = harness.workspaceValues.get(MISSING_AGENT_REQUESTS_KEY)
+    .records.find((entry) => entry.id === record.id);
+  assert.equal(reviewed.status, "reviewed");
+  assert.equal(harness.externalUris.length, 0);
+  await harness.dispose();
+});
+
 test("Requests detail buttons drive host handlers and visible state transitions", async () => {
   const record = normalizeMissingAgentRequest({
     event: "NO_RIGHT_FIT",
@@ -845,6 +992,8 @@ test("unlinked reviewed request opens the canonical GitHub draft only after the 
     attemptedSpecialists: ["Aro · Generalist"],
     searchedSpecialists: ["Aro · Generalist"],
     requiredTools: ["webview"],
+    scopeExclusions: "Limit the agent to repository-local webview work.",
+    acceptanceCriteria: "The agent provides the requested UI capability with focused tests.",
     reason: "No specialist exposes the required webview tool.",
     suggestedRole: "VS Code UI Specialist",
     evidence: "Roster and tool checks completed.",
@@ -880,6 +1029,149 @@ test("unlinked reviewed request opens the canonical GitHub draft only after the 
     .records.find((entry) => entry.id === record.id);
   assert.equal(updated.status, "routed");
   await harness.dispose();
+});
+
+test("draft-ready routed request keeps Create local agent beside GitHub check", async () => {
+  const record = normalizeMissingAgentRequest({
+    event: "NO_RIGHT_FIT",
+    requestedTask: "Add an unlisted VS Code capability locally",
+    attemptedSpecialists: ["Aro · Generalist"],
+    searchedSpecialists: ["Aro · Generalist"],
+    requiredTools: ["webview"],
+    scopeExclusions: "Limit the agent to repository-local webview work.",
+    acceptanceCriteria: "The agent provides the requested UI capability with focused tests.",
+    reason: "No specialist exposes the required webview tool.",
+    suggestedRole: "VS Code UI Specialist",
+    evidence: "Roster and tool checks completed.",
+    targetRepository: NO_RIGHT_FIT_TARGET_REPOSITORY,
+    status: "routed",
+  });
+  const commandCalls = [];
+  const harness = await openModelSettingsHarness({
+    openSettings: false,
+    executeCommand: async (...args) => commandCalls.push(args),
+    workspaceEntries: [[MISSING_AGENT_REQUESTS_KEY, {
+      schemaVersion: 2,
+      records: [record],
+    }]],
+  });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    throw new Error("The draft-ready create local agent action must not call GitHub APIs.");
+  };
+  try {
+    await harness.commands.get("aro-mgmt.openRequests")();
+    const panel = harness.panels.find((entry) =>
+      entry.viewType === "aro-mgmt.requests");
+    assert.ok(panel);
+    assert.match(
+      panel.webview.html,
+      /class="action primary" data-action="check-github"[^>]*>[^]*Check GitHub[^]*data-action="create-local-agent"[^>]*>[^]*Create local agent/,
+    );
+
+    const createLocalAgent = executeRequestsActionScript(panel.webview.html, panel, {
+      "[data-action]": { action: "create-local-agent", id: record.id },
+    });
+    await createLocalAgent.click("[data-action]");
+
+    assert.equal(
+      createLocalAgent.sent[0].type,
+      "createLocalAgentFromMissingAgentRequest",
+    );
+    const chatCall = commandCalls.find(([command]) =>
+      command === "workbench.action.chat.open");
+    assert.ok(chatCall);
+    assert.match(chatCall[1].query, /^\/create-agent /);
+  } finally {
+    globalThis.fetch = originalFetch;
+    await harness.dispose();
+  }
+});
+
+test("reviewed request can create a local agent without GitHub access", async () => {
+  const record = normalizeMissingAgentRequest({
+    event: "NO_RIGHT_FIT",
+    requestedTask: "Add an unlisted VS Code capability locally",
+    attemptedSpecialists: ["Aro · Generalist"],
+    searchedSpecialists: ["Aro · Generalist"],
+    requiredTools: ["webview"],
+    scopeExclusions: "Limit the agent to repository-local webview work.",
+    acceptanceCriteria: "The agent provides the requested UI capability with focused tests.",
+    reason: "No specialist exposes the required webview tool.",
+    suggestedRole: "VS Code UI Specialist",
+    evidence: "Roster and tool checks completed.",
+    targetRepository: NO_RIGHT_FIT_TARGET_REPOSITORY,
+    status: "reviewed",
+  });
+  const commandCalls = [];
+  const harness = await openModelSettingsHarness({
+    openSettings: false,
+    executeCommand: async (...args) => commandCalls.push(args),
+    workspaceEntries: [[MISSING_AGENT_REQUESTS_KEY, {
+      schemaVersion: 2,
+      records: [record],
+    }]],
+  });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    throw new Error("The create local agent action must not call GitHub APIs.");
+  };
+  try {
+    await harness.commands.get("aro-mgmt.openRequests")();
+    const panel = harness.panels.find((entry) =>
+      entry.viewType === "aro-mgmt.requests");
+    assert.ok(panel);
+    assert.match(
+      panel.webview.html,
+      /class="action primary" data-action="create-local-agent"[^>]*>[^]*Create local agent[^]*data-action="file"[^>]*>[^]*Open GitHub draft/,
+    );
+    assert.match(panel.webview.html, /Save changes/);
+
+    const createLocalAgent = executeRequestsActionScript(panel.webview.html, panel, {
+      "[data-action]": { action: "create-local-agent", id: record.id },
+    });
+    await createLocalAgent.click("[data-action]");
+
+    assert.equal(
+      createLocalAgent.sent[0].type,
+      "createLocalAgentFromMissingAgentRequest",
+    );
+    assert.equal(harness.externalUris.length, 0);
+    assert.equal(harness.openedDocuments.length, 0);
+    assert.equal(harness.shownDocuments.length, 0);
+    const chatCall = commandCalls.find(([command]) =>
+      command === "workbench.action.chat.open");
+    assert.ok(chatCall);
+    assert.equal(chatCall[1].mode, "agent");
+    assert.equal(chatCall[1].isPartialQuery, false);
+    assert.match(chatCall[1].query, /^\/create-agent /);
+    assert.match(chatCall[1].query, /Suggested agent name: VS Code UI Specialist/);
+    assert.match(chatCall[1].query, /Reusable responsibility or example task: Add an unlisted VS Code capability locally/);
+    assert.match(chatCall[1].query, /Required tools: webview/);
+    assert.match(
+      chatCall[1].query,
+      /Scope \/ exclusions: Limit the agent to repository-local webview work\./,
+    );
+    assert.match(
+      chatCall[1].query,
+      /Acceptance criteria: The agent provides the requested UI capability with focused tests\./,
+    );
+    assert.match(chatCall[1].query, /broad, capability-based, reusable agent description/);
+    assert.match(chatCall[1].query, /concrete examples and validation cases/);
+    assert.match(
+      chatCall[1].query,
+      /Never use a generalist name for a narrowly scoped agent/,
+    );
+    assert.doesNotMatch(chatCall[1].query, /Reason:|Evidence:/);
+    assert.match(chatCall[1].query, /Create an actual local agent artifact/);
+    assert.doesNotMatch(chatCall[1].query, /Open GitHub draft|github\.com/);
+    const stored = harness.workspaceValues.get(MISSING_AGENT_REQUESTS_KEY)
+      .records.find((entry) => entry.id === record.id);
+    assert.equal(stored.status, "reviewed");
+  } finally {
+    globalThis.fetch = originalFetch;
+    await harness.dispose();
+  }
 });
 
 test("missing-agent tool blocks malformed and future stores without mutation or success-shaped results", async () => {
@@ -1029,7 +1321,7 @@ test("missing-agent repair aborts when the latest state changed", async () => {
     harness.workspaceValues.has(MISSING_AGENT_REQUESTS_QUARANTINE_KEY),
     false,
   );
-  assert.match(panel.webview.html, /No missing-agent requests\./);
+  assert.match(panel.webview.html, /No agent requests saved locally\./);
   assert.equal(
     harness.warningMessages.some((args) =>
       String(args[0]).includes("changed while repair was pending")),
@@ -1370,6 +1662,8 @@ test("concurrent tool recording and Requests edit preserve latest request state"
     suggestedRole: "Concurrent UI initial Specialist",
     evidence: "Concurrent tool and webview regression coverage.",
     requiredTools: "edit, search",
+    scopeExclusions: "Keep the regression test local.",
+    acceptanceCriteria: "Concurrent updates preserve the latest saved request.",
   });
   const [recordingResult] = await Promise.all([recording, editing]);
   const recorded = parseLanguageModelToolResult(recordingResult);
@@ -1887,6 +2181,33 @@ test("Aro plugin installs target the Aro marketplace without extra prompts", asy
       value: ["UtopikPrompt/aro-marketplace"],
       target: 1,
     }]);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("Add Marketplace is idempotent and never opens Browse", async () => {
+  const executedCommands = [];
+  const harness = await openModelSettingsHarness({
+    openSettings: false,
+    isolateAgentDiscovery: true,
+    marketplaceEntries: ["UtopikPrompt/aro-marketplace"],
+    executeCommand: async (...args) => {
+      executedCommands.push(args);
+    },
+  });
+
+  try {
+    assert.ok(harness.commands.has("aro-mgmt.addMarketplace"));
+    await harness.commands.get("aro-mgmt.addMarketplace")();
+    await harness.commands.get("aro-mgmt.addMarketplace")();
+
+    assert.deepEqual(harness.configurationUpdates, []);
+    assert.deepEqual(executedCommands, []);
+    assert.deepEqual(harness.messages.slice(-2), [
+      "Aro marketplace is already registered.",
+      "Aro marketplace is already registered.",
+    ]);
   } finally {
     await harness.dispose();
   }
@@ -3422,16 +3743,17 @@ test("Model pages follow the requested tree and Health retains its Routing Insig
     const marketplace = rootItems[1];
     assert.equal(marketplace.iconPath.id, "globe");
     assert.deepEqual(marketplace.children.map((item) => item.label), [
+      "Add Marketplace",
       "Browse Marketplace",
       "Agents",
       "Skills",
     ]);
     assert.equal(
-      marketplace.children[0].command.command,
+      marketplace.children[1].command.command,
       "aro-mgmt.openMarketplace",
     );
     assert.equal(
-      marketplace.children[0].command.title,
+      marketplace.children[1].command.title,
       "Open Copilot Plugin Marketplace",
     );
     const routingHealth = rootItems[3].children.find((item) => item.label === "Health");

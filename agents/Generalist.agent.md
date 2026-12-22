@@ -97,6 +97,8 @@ Preferred structured shape:
   "attempted_specialists": ["<exact names>"],
   "searched_specialists": ["<exact names or all checked>"],
   "required_tools": ["<exact tool names or families>"],
+  "scope_exclusions": "<in-scope boundaries and explicit exclusions>",
+  "acceptance_criteria": "<observable completion criteria>",
   "reason": "<why no dedicated or generalist specialist fits>",
   "suggested_role": "<narrow missing agent role>",
   "evidence": "<routing/policy/tool/authorization checks>",
