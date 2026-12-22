@@ -197,3 +197,18 @@ test("Plus dedicated pages use real snapshot states and preserve read-only bound
     assert.match(html, /script-src 'nonce-fixed-nonce'/);
   }
 });
+
+test("Plus Proposals page includes a bounded process-local draft form", () => {
+  const snapshot = {
+    state: PLUS_STATES.READY,
+    dataStatus: "NO_DATA",
+    proposals: [],
+  };
+  const page = renderPlusHtml(snapshot, "fixed-nonce", PLUS_PAGE_IDS.PROPOSALS);
+  assert.match(page, /New Aro Plus proposal/);
+  assert.match(page, /process-local draft only/);
+  assert.match(page, /name="requestedChange"/);
+  assert.match(page, /name="evidence"/);
+  assert.match(page, /name="risk"/);
+  assert.match(page, /createProposal/);
+});

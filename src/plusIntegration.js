@@ -200,7 +200,7 @@ async function readPlusIntegration(vscodeApi) {
 
   try {
     const info = provider.getProviderInfo();
-    const payload = provider.listProposals([]);
+    const payload = provider.listProposals();
     const result = classifyPlusPayload(info, payload);
     if (result.state === PLUS_STATES.READY) {
       const shellStatus = normalizeShellStatus(provider);

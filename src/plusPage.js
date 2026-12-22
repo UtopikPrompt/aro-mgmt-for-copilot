@@ -80,6 +80,27 @@ function providerIdentityMarkup(snapshot) {
   return `<p>Provider: ${escapeHtml(snapshot.provider.name)} · API: ${escapeHtml(snapshot.provider.apiVersion)}</p>`;
 }
 
+function proposalFormMarkup() {
+  return `<section class="status-card proposal-form" aria-labelledby="proposal-create-heading">
+    <span class="status-label">Create draft</span>
+    <h2 id="proposal-create-heading">New Aro Plus proposal</h2>
+    <p>Creates a process-local draft only. It is not persisted, applied, approved, published, or activated.</p>
+    <div class="proposal-fields">
+      <label for="proposal-requested-change">Requested change</label>
+      <textarea id="proposal-requested-change" name="requestedChange" maxlength="500" rows="4" placeholder="Describe the concrete implementation change"></textarea>
+      <label for="proposal-evidence">Evidence</label>
+      <textarea id="proposal-evidence" name="evidence" maxlength="1000" rows="3" placeholder="Source files, tests, errors, or acceptance criteria"></textarea>
+      <label for="proposal-risk">Risk</label>
+      <select id="proposal-risk" name="risk">
+        <option value="low">Low</option>
+        <option value="medium">Medium</option>
+        <option value="high">High</option>
+      </select>
+    </div>
+    <div class="actions"><button type="button" class="action" data-action="createProposal">Create draft</button></div>
+  </section>`;
+}
+
 function renderPageState(snapshot, pageId) {
   if (pageId === PLUS_PAGE_IDS.OVERVIEW) return renderState(snapshot);
 
@@ -94,12 +115,12 @@ function renderPageState(snapshot, pageId) {
   if (pageId === PLUS_PAGE_IDS.PROPOSALS) {
     if (snapshot.state !== PLUS_STATES.READY) return renderState(snapshot);
     if (snapshot.dataStatus === "NO_DATA") {
-      return `<section class="status-card"><span class="status-label">No data</span><h2>No proposals available</h2><p>The real provider returned NO_DATA. Aro Management has not fabricated proposals.</p></section>`;
+      return `${proposalFormMarkup()}<section class="status-card"><span class="status-label">No data</span><h2>No proposals available</h2><p>The real provider returned NO_DATA. Aro Management has not fabricated proposals.</p></section>`;
     }
     const rows = (snapshot.proposals || []).map((proposal) =>
       `<tr><td data-label="Proposal"><code>${escapeHtml(proposal.id)}</code></td><td data-label="State">${escapeHtml(proposal.state)}</td><td data-label="Risk">${escapeHtml(proposal.risk)}</td></tr>`,
     ).join("");
-    return `<section class="proposal-section"><div class="section-head"><div><span class="section-kicker">Read-only</span><h2>Provider proposals</h2></div><p>Showing real provider summaries only.</p></div><div class="table-wrap"><table><thead><tr><th scope="col">Proposal</th><th scope="col">State</th><th scope="col">Risk</th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
+    return `${proposalFormMarkup()}<section class="proposal-section"><div class="section-head"><div><span class="section-kicker">Read-only</span><h2>Provider proposals</h2></div><p>Showing real process-local provider summaries only.</p></div><div class="table-wrap"><table><thead><tr><th scope="col">Proposal</th><th scope="col">State</th><th scope="col">Risk</th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
   }
 
   if (pageId === PLUS_PAGE_IDS.COMMAND_BOUNDARY) {
@@ -165,6 +186,11 @@ function renderPlusHtml(snapshot, nonce, pageId = PLUS_PAGE_IDS.OVERVIEW) {
     button:hover { border-color: var(--vscode-focusBorder); }
     button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
     .proposal-section { margin-top: 4px; }
+    .proposal-form { max-width: 720px; margin-bottom: 12px; }
+    .proposal-fields { display: grid; gap: 6px; margin-top: 12px; }
+    .proposal-fields label { color: var(--muted); font-size: 11px; font-weight: 600; }
+    .proposal-fields textarea, .proposal-fields select { width: 100%; min-height: 34px; padding: 8px; border: 1px solid var(--border); border-radius: 4px; color: var(--vscode-input-foreground); background: var(--vscode-input-background); font: inherit; }
+    .proposal-fields textarea { resize: vertical; }
     .section-head { display: flex; align-items: end; justify-content: space-between; gap: 16px; margin-bottom: 8px; }
     .section-head h2 { margin: 2px 0 0; }
     .section-head p { max-width: 440px; margin: 0; text-align: right; }
@@ -183,10 +209,17 @@ function renderPlusHtml(snapshot, nonce, pageId = PLUS_PAGE_IDS.OVERVIEW) {
   <main><h1>${escapeHtml(title)}</h1>${renderPageState(snapshot, pageId)}</main>
   <script nonce="${nonce}">
     const vscode = acquireVsCodeApi();
-    const allowed = new Set(["openExtensions", "openSettings", "openDocs", "retry"]);
+    const allowed = new Set(["openExtensions", "openSettings", "openDocs", "retry", "createProposal"]);
     document.addEventListener("click", (event) => {
       const button = event.target.closest("[data-action]");
       if (!button || !allowed.has(button.dataset.action)) return;
+      if (button.dataset.action === "createProposal") {
+        const requestedChange = document.getElementById("proposal-requested-change")?.value || "";
+        const evidence = document.getElementById("proposal-evidence")?.value || "";
+        const risk = document.getElementById("proposal-risk")?.value || "low";
+        vscode.postMessage({ type: "createProposal", requestedChange, evidence, risk });
+        return;
+      }
       vscode.postMessage({ type: button.dataset.action });
     });
   </script>
@@ -214,6 +247,18 @@ async function handlePlusMessage(message, { vscode, refresh }) {
     case "retry":
       await refresh();
       return true;
+    case "createProposal": {
+      const result = await vscode.commands.executeCommand(
+        "aro-plus.createProposal",
+        {
+          requestedChange: message.requestedChange,
+          evidence: message.evidence,
+          risk: message.risk,
+        },
+      );
+      if (result?.proposalId) await refresh();
+      return true;
+    }
     default:
       return false;
   }
