@@ -15,7 +15,6 @@ const {
   MODEL_INVENTORY_SNAPSHOT_KEY,
   normalizeModelInventorySelection,
   createModelInventorySnapshot,
-  readModelInventorySnapshot,
   readFreshModelInventorySnapshot,
 } = require("./modelInventorySnapshot");
 const {
@@ -142,6 +141,9 @@ const {
   normalizeModelPolicyMode,
   normalizeModelPolicyModes,
   resolveEffectiveModelAssignment,
+  modelRoutingPresentationState,
+  resolveConfiguredMatrixAssignment,
+  resolveDispatchModelAttribution,
   adaptiveModelRecommendation,
   getModelInputCost,
   resolveModelCostProfile,
@@ -188,36 +190,28 @@ function createModelPolicyInventoryCancellationError() {
   return error;
 }
 
-async function selectModelPolicyInventory({ selectModels, token, timeoutMs }) {
+async function waitForModelPolicyInventory(operation, token) {
   if (token?.isCancellationRequested) {
-    throw createModelPolicyInventoryCancellationError();
+    return Promise.reject(createModelPolicyInventoryCancellationError());
   }
-  let timer;
-  let cancellationListener;
-  const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => {
-      reject(new Error(`Model inventory request timed out after ${timeoutMs} ms.`));
-    }, timeoutMs);
+  if (!token) return operation;
+  return new Promise((resolve, reject) => {
+    let cancellationListener;
+    cancellationListener = token.onCancellationRequested?.(() => {
+      cancellationListener?.dispose?.();
+      reject(createModelPolicyInventoryCancellationError());
+    });
+    operation.then(
+      (value) => {
+        cancellationListener?.dispose?.();
+        resolve(value);
+      },
+      (error) => {
+        cancellationListener?.dispose?.();
+        reject(error);
+      },
+    );
   });
-  const cancellation = new Promise((_, reject) => {
-    if (!token) return;
-    const cancel = () => reject(createModelPolicyInventoryCancellationError());
-    if (token.isCancellationRequested) {
-      cancel();
-      return;
-    }
-    cancellationListener = token.onCancellationRequested?.(cancel);
-  });
-  try {
-    return await Promise.race([
-      Promise.resolve().then(selectModels),
-      timeout,
-      cancellation,
-    ]);
-  } finally {
-    clearTimeout(timer);
-    cancellationListener?.dispose?.();
-  }
 }
 
 function validatePublicResearchSources(sources) {
@@ -264,7 +258,6 @@ function validatePublicResearchSources(sources) {
 }
 
 async function activate(context, {
-  modelPolicyInventoryTimeoutMs = MODEL_POLICY_INVENTORY_TIMEOUT_MS,
   scheduleModelCapabilityResearchContinuation =
     (callback, delayMs) => setTimeout(callback, delayMs),
 } = {}) {
@@ -301,10 +294,7 @@ async function activate(context, {
     return vscode.lm.selectChatModels();
   }
   async function selectModelsForCapabilityResearch() {
-    const models = await selectModelPolicyInventory({
-      selectModels: selectModelsForDisplay,
-      timeoutMs: modelPolicyInventoryTimeoutMs,
-    });
+    const { models } = await refreshModelInventorySnapshot();
     if (!Array.isArray(models)) {
       throw new Error("The VS Code Chat model inventory response was not a list.");
     }
@@ -312,43 +302,198 @@ async function activate(context, {
       typeof model?.id === "string" && model.id
       && typeof model?.vendor === "string" && model.vendor.trim());
   }
-  let modelInventoryRefreshSequence = 0;
+  let modelInventoryGenerationSequence = 0;
   let modelInventorySnapshotWriteQueue = Promise.resolve();
   let activationModelInventoryRefreshPromise = null;
-  let sharedModelInventoryRefreshPromise = null;
-  async function performModelInventoryRefresh({ token } = {}) {
-    const requestId = ++modelInventoryRefreshSequence;
-    const selectedModels = await selectModelPolicyInventory({
-      selectModels: selectModelsForDisplay,
-      token,
-      timeoutMs: modelPolicyInventoryTimeoutMs,
-    });
-    const { identities, uniqueModels } =
-      normalizeModelInventorySelection(selectedModels);
-    const snapshot = createModelInventorySnapshot(identities);
+  let activeModelInventoryGeneration = null;
+  let terminalModelInventoryGeneration = null;
+  const modelInventorySettlementChanges = new vscode.EventEmitter();
+  context.subscriptions.push(modelInventorySettlementChanges);
+
+  function isActiveModelInventoryGeneration(generation) {
+    return activeModelInventoryGeneration === generation
+      && ["ACTIVE", "PENDING_LATE_ALLOWED"].includes(generation?.state);
+  }
+
+  function readStoredModelInventorySnapshot(value) {
+    // Migration only: older builds stored successful snapshots in this envelope.
+    const snapshot = value?.kind === "aro-mgmt.modelInventorySnapshotWrite.v1"
+      ? (value.status === "WRITE_STARTED" ? value.snapshot : undefined)
+      : value;
+    return readFreshModelInventorySnapshot(snapshot);
+  }
+
+  function readCurrentModelInventorySnapshot(value) {
+    if (activeModelInventoryGeneration) {
+      if (activeModelInventoryGeneration.state === "PENDING_LATE_ALLOWED") {
+        return {
+          inventoryStatus: "pending",
+          inventoryState: "PENDING_LATE_ALLOWED",
+          inventoryAgeMs: null,
+          pending: true,
+          lateAllowed: true,
+          reason: "The VS Code Chat model inventory request is still pending after 10 seconds.",
+        };
+      }
+      return readFreshModelInventorySnapshot(undefined);
+    }
+    const terminal = terminalModelInventoryGeneration;
+    if (terminal?.state === "REJECTED") {
+      return {
+        inventoryStatus: "unavailable",
+        inventoryState: "REJECTED",
+        inventoryAgeMs: null,
+        rejected: true,
+        reason: terminal.error?.message
+          ?? "The VS Code Chat model inventory request was rejected.",
+      };
+    }
+    return readStoredModelInventorySnapshot(value);
+  }
+
+  function settleModelInventoryGeneration(generation, state, value, error) {
+    if (!isActiveModelInventoryGeneration(generation)) return false;
+    generation.state = state;
+    terminalModelInventoryGeneration = generation;
+    activeModelInventoryGeneration = null;
+    clearTimeout(generation.timer);
+    if (error) {
+      generation.error = error;
+      if (!generation.waitersReleased) generation.reject(error);
+    } else {
+      generation.result = value;
+      if (!generation.waitersReleased) generation.resolve(value);
+    }
+    generation.waitersReleased = true;
+    if (state === "SUCCEEDED" || state === "REJECTED") {
+      modelInventorySettlementChanges.fire({
+        generationId: generation.id,
+        state,
+      });
+    }
+    return true;
+  }
+
+  function timeoutModelInventoryGeneration(generation) {
+    if (!isActiveModelInventoryGeneration(generation)
+      || generation.state !== "ACTIVE") return false;
+    generation.state = "PENDING_LATE_ALLOWED";
+    clearTimeout(generation.timer);
+    generation.result = {
+      pending: true,
+      lateAllowed: true,
+      state: "PENDING_LATE_ALLOWED",
+      models: [],
+    };
+    generation.resolve(generation.result);
+    generation.waitersReleased = true;
+    return true;
+  }
+
+  async function commitModelInventoryGeneration(generation, selectedModels) {
+    if (!isActiveModelInventoryGeneration(generation)) return;
+    let normalized;
+    try {
+      normalized = normalizeModelInventorySelection(selectedModels);
+    } catch (error) {
+      settleModelInventoryGeneration(generation, "REJECTED", undefined, error);
+      return;
+    }
+    if (!isActiveModelInventoryGeneration(generation)) return;
+    const snapshot = createModelInventorySnapshot(normalized.identities);
     const committed = await (modelInventorySnapshotWriteQueue =
       modelInventorySnapshotWriteQueue.catch(() => {}).then(async () => {
-        if (requestId !== modelInventoryRefreshSequence) return false;
+        if (!isActiveModelInventoryGeneration(generation)) return false;
         await context.workspaceState.update(MODEL_INVENTORY_SNAPSHOT_KEY, snapshot);
-        return requestId === modelInventoryRefreshSequence;
+        return isActiveModelInventoryGeneration(generation);
       }));
-    return { models: uniqueModels, snapshot, committed };
+    if (!committed || !isActiveModelInventoryGeneration(generation)) return;
+    settleModelInventoryGeneration(generation, "SUCCEEDED", {
+      models: normalized.uniqueModels,
+      snapshot,
+      committed: true,
+    });
   }
-  function refreshModelInventorySnapshot({ token, force = false } = {}) {
-    if (!token && !force && sharedModelInventoryRefreshPromise) {
-      return sharedModelInventoryRefreshPromise;
+
+  function startModelInventoryGeneration() {
+    const generation = {
+      id: ++modelInventoryGenerationSequence,
+      state: "ACTIVE",
+      deadlineAt: Date.now() + MODEL_POLICY_INVENTORY_TIMEOUT_MS,
+      timer: null,
+      error: null,
+      waitersReleased: false,
+      hostOperation: null,
+    };
+    generation.operation = new Promise((resolve, reject) => {
+      generation.resolve = resolve;
+      generation.reject = reject;
+    });
+    void generation.operation.catch(() => {});
+    activeModelInventoryGeneration = generation;
+    generation.timer = setTimeout(
+      () => timeoutModelInventoryGeneration(generation),
+      MODEL_POLICY_INVENTORY_TIMEOUT_MS,
+    );
+    let selection;
+    try {
+      selection = selectModelsForDisplay();
+    } catch (error) {
+      settleModelInventoryGeneration(generation, "REJECTED", undefined, error);
+      return generation;
     }
-    const refresh = performModelInventoryRefresh({ token });
-    if (!token) {
-      sharedModelInventoryRefreshPromise = refresh;
-      const clearSharedRefresh = () => {
-        if (sharedModelInventoryRefreshPromise === refresh) {
-          sharedModelInventoryRefreshPromise = null;
-        }
-      };
-      void refresh.then(clearSharedRefresh, clearSharedRefresh);
+    generation.hostOperation = Promise.resolve(selection);
+    generation.hostOperation.then(
+      (selectedModels) => {
+        void commitModelInventoryGeneration(generation, selectedModels)
+          .catch((error) =>
+            settleModelInventoryGeneration(generation, "REJECTED", undefined, error));
+      },
+      (error) => {
+        settleModelInventoryGeneration(generation, "REJECTED", undefined, error);
+      },
+    );
+    return generation;
+  }
+
+  function refreshModelInventorySnapshot({
+    token,
+    force = false,
+    explicitRefresh = false,
+  } = {}) {
+    if (token?.isCancellationRequested) {
+      return Promise.reject(createModelPolicyInventoryCancellationError());
     }
-    return refresh;
+    if (activeModelInventoryGeneration) {
+      return waitForModelPolicyInventory(
+        activeModelInventoryGeneration.operation,
+        token,
+      );
+    }
+    const terminal = terminalModelInventoryGeneration;
+    if (!force && terminal?.state === "SUCCEEDED") {
+      const inventory = readCurrentModelInventorySnapshot(
+        context.workspaceState.get(MODEL_INVENTORY_SNAPSHOT_KEY),
+      );
+      if (inventory.inventoryStatus === "cached-fresh"
+        && inventory.inventoryCheckedAt === terminal.result?.snapshot?.checkedAt) {
+        return waitForModelPolicyInventory(
+          Promise.resolve(terminal.result),
+          token,
+        );
+      }
+    }
+    if (terminal && !force && !explicitRefresh) {
+      return waitForModelPolicyInventory(
+        Promise.reject(
+          terminal.error
+            ?? new Error("Live model inventory refresh requires an explicit retry."),
+        ),
+        token,
+      );
+    }
+    const generation = startModelInventoryGeneration();
+    return waitForModelPolicyInventory(generation.operation, token);
   }
   const activationStartedAt = performance.now();
   const timingEnabled = Boolean(vscode.ExtensionMode)
@@ -409,6 +554,12 @@ async function activate(context, {
   let routingInsightsState = null;
   let missingAgentRequestsState = null;
   let judgeMetricsState = null;
+  modelInventorySettlementChanges.event(({ state }) => {
+    if (state !== "SUCCEEDED" && state !== "REJECTED") return;
+    modelSettingsState?.settleInventory?.();
+    routingInsightsState?.settleInventory?.();
+    routingHealthState?.settleInventory?.();
+  });
   const managementExtension = vscode.extensions.getExtension(MANAGEMENT_EXTENSION_ID);
   let missingAgentRequestQueue = Promise.resolve();
   const enqueueMissingAgentRequestTransaction = (transaction) => {
@@ -1790,25 +1941,34 @@ async function activate(context, {
   ) {
     if (!shouldNotify || !classification) return;
     if (classification.status === "needs-review" || classification.status === "ambiguous") {
-      if (typeof vscode.window.showWarningMessage !== "function") return;
-      const action = await vscode.window.showWarningMessage(
-        `${agent.name} needs classification review: ${classification.reason}`,
-        "Review",
-        "Override",
-      );
-      if (action) {
-        await openAgentCatalog({ filter: agent.id, override: action === "Override" ? agent.id : null });
+      const inventoryUnavailable =
+        classification.reason?.startsWith("classifier-inventory-error:");
+      const actions = inventoryUnavailable
+        ? ["Refresh inventory", "Override"]
+        : ["Override"];
+      const action = inventoryUnavailable
+        ? await vscode.window.showErrorMessage(
+          `${agent.name} was not automatically classified because the live Chat model inventory is unavailable. Refresh inventory to retry automatically.`,
+          ...actions,
+        )
+        : await vscode.window.showWarningMessage(
+          `${agent.name} could not be automatically classified safely: ${classification.reason}. You can optionally override it.`,
+          ...actions,
+        );
+      if (action === "Refresh inventory") {
+        await openModelSettings({ section: "matrix", refreshInventory: true });
+      } else if (action === "Override") {
+        await openAgentCatalog({ filter: agent.id, override: agent.id });
       }
       return;
     }
     if (!isVerifiedAgentClassification(classification)) return;
     const action = await vscode.window.showInformationMessage(
-      `${agent.name} was automatically classified as ${classification.domain} (${Math.round(classification.confidence * 100)}%).`,
-      "Review",
+      `${agent.name} was automatically classified and the ${classification.domain} domain was applied (${Math.round(classification.confidence * 100)}%).`,
       "Override",
     );
-    if (action) {
-      await openAgentCatalog({ filter: agent.id, override: action === "Override" ? agent.id : null });
+    if (action === "Override") {
+      await openAgentCatalog({ filter: agent.id, override: agent.id });
     }
   }
 
@@ -1872,6 +2032,8 @@ async function activate(context, {
 
   async function runAutomaticAgentClassification(agent, {
     explicit = false,
+    retryAfterInventoryRefresh = false,
+    inventoryModels = null,
   } = {}) {
     const sourceFingerprint = agentSourceFingerprint(agent);
     const declaredDomain = readAgentSourceModelPolicyDomain(agent.source);
@@ -1891,7 +2053,14 @@ async function activate(context, {
       configuredModelId,
       configuredPrompt,
     );
-    if (!explicit && prior?.sourceFingerprint === sourceFingerprint
+    if (retryAfterInventoryRefresh
+      && prior?.status === "auto-verified"
+      && prior.sourceFingerprint === sourceFingerprint
+      && prior.classifierFingerprint === configuredFingerprint) {
+      return prior;
+    }
+    if (!explicit && !retryAfterInventoryRefresh
+      && prior?.sourceFingerprint === sourceFingerprint
       && prior?.classifierFingerprint === configuredFingerprint) {
       return prior;
     }
@@ -1901,33 +2070,34 @@ async function activate(context, {
       catalogRevision: stableJsonFingerprint(catalogEntry ?? null),
     };
     let models = [];
-    try {
-      ({ models } = await refreshModelInventorySnapshot());
-    } catch (error) {
-      const fingerprint = currentAgentClassifierFingerprint(
-        configuredModelId,
-        configuredPrompt,
-      );
-      const failed = await commitAutomaticAgentClassification(agent, {
-        status: "needs-review",
-        source: "automatic",
-        reason:         `classifier-inventory-error: ${error?.message ?? error}`,
-        sourceFingerprint,
-        classifierFingerprint: fingerprint,
-        updatedAt: new Date().toISOString(),
-      }, expected);
-      if (!failed) return null;
-      await notifyAutomaticAgentClassification(
-        agent,
-        failed.classification,
-        failed.shouldNotify,
-      );
-      return failed.classification;
+    if (Array.isArray(inventoryModels)) {
+      models = inventoryModels;
+    } else {
+      try {
+        ({ models } = await refreshModelInventorySnapshot());
+      } catch (error) {
+        const fingerprint = currentAgentClassifierFingerprint(
+          configuredModelId,
+          configuredPrompt,
+        );
+        const failed = await commitAutomaticAgentClassification(agent, {
+          status: "needs-review",
+          source: "automatic",
+          reason: `classifier-inventory-error: ${error?.message ?? error}`,
+          sourceFingerprint,
+          classifierFingerprint: fingerprint,
+          updatedAt: new Date().toISOString(),
+        }, expected);
+        if (!failed) return null;
+        await notifyAutomaticAgentClassification(
+          agent,
+          failed.classification,
+          failed.shouldNotify,
+        );
+        return failed.classification;
+      }
     }
-    const model = configuredModelId
-      ? models.find((candidate) => candidate.id === configuredModelId)
-      : [...models].sort((left, right) =>
-        `${left.vendor}/${left.id}`.localeCompare(`${right.vendor}/${right.id}`))[0];
+    const model = models.find((candidate) => candidate.id === configuredModelId);
     if (!model) {
       const failed = await commitAutomaticAgentClassification(agent, {
         status: "needs-review",
@@ -1952,7 +2122,8 @@ async function activate(context, {
       model.id,
       configuredPrompt,
     );
-    if (!explicit && prior?.sourceFingerprint === sourceFingerprint
+    if (!explicit && !retryAfterInventoryRefresh
+      && prior?.sourceFingerprint === sourceFingerprint
       && prior?.classifierFingerprint === effectiveClassifierFingerprint) {
       return prior;
     }
@@ -2044,6 +2215,8 @@ async function activate(context, {
     agent = null,
     agents = null,
     explicit = false,
+    retryAfterInventoryRefresh = false,
+    inventoryModels = null,
   } = {}) {
     if (!context.globalState.get(AGENT_CATALOG_CLASSIFIER_MODEL_KEY, "")) {
       return Promise.resolve();
@@ -2054,7 +2227,11 @@ async function activate(context, {
       const previous = automaticAgentClassificationJobs.get(target.id)
         ?? Promise.resolve();
       const job = previous.catch(() => {}).then(() =>
-        runAutomaticAgentClassification(target, { explicit }));
+        runAutomaticAgentClassification(target, {
+          explicit,
+          retryAfterInventoryRefresh,
+          inventoryModels,
+        }));
       automaticAgentClassificationJobs.set(target.id, job);
       void job.finally(() => {
         if (automaticAgentClassificationJobs.get(target.id) === job) {
@@ -2065,6 +2242,24 @@ async function activate(context, {
         automaticAgentClassificationQueue.catch(() => {}).then(() => job);
     }
     return automaticAgentClassificationQueue;
+  }
+
+  async function retryAutomaticAgentClassificationAfterInventoryRefresh(models) {
+    const targets = discoverHostAgents().filter((agent) => {
+      const classification = resolveAgentClassification({
+        catalogEntry: getAgentCatalog()[agent.id],
+        declaredDomain: readAgentSourceModelPolicyDomain(agent.source),
+        sourceFingerprint: agentSourceFingerprint(agent),
+        classifierFingerprint: currentAgentClassifierFingerprint(),
+      });
+      return ["unknown", "needs-review", "ambiguous"].includes(classification.status);
+    });
+    if (targets.length === 0) return;
+    await scheduleAutomaticAgentClassification({
+      agents: targets,
+      retryAfterInventoryRefresh: true,
+      inventoryModels: models,
+    });
   }
 
   function registerAgentCatalogTools() {
@@ -2386,27 +2581,6 @@ async function activate(context, {
       runtimeExposed: candidate.runtimeExposed === true,
       runtimeExposureEvidence: candidate.runtimeExposureEvidence ?? null,
     };
-    if (!isVerifiedAgentClassification(candidate.classification)) {
-      return {
-        status: "blocked",
-        reason: candidate.classification?.status === "unknown"
-          ? "candidate-domain-unknown"
-          : "candidate-classification-unverified",
-        catalog: { agents: [{
-          ...entry,
-          classification: candidate.classification ?? null,
-        }], ambiguous: false, exact: true },
-      };
-    }
-    if (!entry.modelPolicyDomain || entry.modelPolicyDomain !== input.domain) {
-      return {
-        status: "blocked",
-        reason: entry.modelPolicyDomain
-          ? "candidate-domain-mismatch"
-          : "candidate-domain-unknown",
-        catalog: { agents: [entry], ambiguous: false, exact: true },
-      };
-    }
     return {
       status: "ready",
       candidate,
@@ -2512,6 +2686,9 @@ async function activate(context, {
                 input: {
                   domain: normalized.domain,
                   difficulty: normalized.difficulty,
+                  ...(normalized.excludeModels?.length
+                    ? { excludeModels: normalized.excludeModels }
+                    : {}),
                 },
               }));
             } catch (error) {
@@ -2537,6 +2714,23 @@ async function activate(context, {
               };
             }
             if (policy) {
+              const hasModelArgument =
+                typeof policy.modelArgument === "string"
+                && policy.modelArgument.length > 0;
+              const inventoryUnavailable =
+                policy.disabled !== true
+                && ["unavailable", "pending"].includes(policy.inventoryStatus)
+                && !hasModelArgument;
+              const effectivePolicy = { ...policy };
+              if (inventoryUnavailable) {
+                delete effectivePolicy.modelId;
+                delete effectivePolicy.vendor;
+                delete effectivePolicy.modelName;
+                delete effectivePolicy.modelArgument;
+                if (Array.isArray(effectivePolicy.candidates)) {
+                  effectivePolicy.candidates = [];
+                }
+              }
               result = {
                 status: "ready",
                 requestId,
@@ -2546,7 +2740,7 @@ async function activate(context, {
                 candidateAgentId: normalized.candidateAgentId,
                 candidateAgentName: normalized.candidateAgentName,
                 ...(normalized.reviewPhase ? { reviewPhase: normalized.reviewPhase } : {}),
-                policy,
+                policy: effectivePolicy,
                 catalog: candidateResult.catalog,
                 toolCoverage: candidateResult.toolCoverage,
                 attribution: {
@@ -2556,17 +2750,40 @@ async function activate(context, {
                   candidateAgentName: normalized.candidateAgentName,
                   source: "coordinator",
                 },
-                ...(typeof policy.modelArgument === "string" && policy.modelArgument
-                  ? { modelArgument: policy.modelArgument }
-                  : {
+                ...(inventoryUnavailable
+                  ? {
+                    modelOmissionReason: "inventory-unavailable-selected-chat",
+                    selectionDegraded: true,
+                    selectionMatrixApplied: false,
+                    selectionMode: "selected-chat-fallback",
+                    diagnostics: {
+                      modelSelection: "degraded-non-matrix",
+                      inventoryStatus: policy.inventoryStatus,
+                    ...(policy.inventoryStatus === "pending"
+                      ? { inventoryState: "PENDING_LATE_ALLOWED", lateAllowed: true }
+                      : {}),
+                    },
+                  }
+                  : hasModelArgument
+                    ? {
+                      modelArgument: policy.modelArgument,
+                      selectionMatrixApplied: policy.selectionMatrixApplied !== false,
+                      selectionMode: policy.selectionMode ?? "routing-matrix",
+                      selectionDegraded: policy.selectionDegraded === true,
+                      ...(policy.selectionLabel
+                        ? { selectionLabel: policy.selectionLabel }
+                        : {}),
+                      ...(policy.selectionReason
+                        ? { selectionReason: policy.selectionReason }
+                        : {}),
+                    }
+                    : {
                     modelOmissionReason: policy.disabled === true
                       ? "policy-disabled"
                       : policy.eligible === false
-                        ? policy.inventoryStatus === "unavailable"
-                          ? "inventory-unavailable"
-                          : "no-eligible-model"
+                        ? "no-eligible-model"
                         : "model-argument-unavailable",
-                  }),
+                    }),
               };
             }
           }
@@ -2657,11 +2874,10 @@ async function activate(context, {
           }
 
           const completionKey = `${input.requestId}|${input.type}|${reviewPhase ?? ""}`;
-          const modelId = preparedResult.policy?.modelId;
-          const modelAttribution = modelId ? {
-            requestedModelId: modelId,
-            requestedModelVerifiedId: modelId,
-          } : {};
+          const modelAttribution = resolveDispatchModelAttribution({
+            policy: preparedResult.policy,
+            modelArgument: preparedResult.modelArgument,
+          });
           let canonicalRecord;
           let current;
           let currentGlobal = [];
@@ -2698,6 +2914,10 @@ async function activate(context, {
               judgeName: prepared.candidateAgentName,
               requestedModelId: modelAttribution.requestedModelId,
               requestedModelVerifiedId: modelAttribution.requestedModelVerifiedId,
+              requestedModelVendor: modelAttribution.requestedModelVendor,
+              requestedModelArgument: modelAttribution.requestedModelArgument,
+              requestedModelVerified: modelAttribution.requestedModelVerified,
+              resolvedModelVerified: modelAttribution.resolvedModelVerified,
             });
             canonicalRecord = normalizeJudgeVerdictRecord({
               ...input,
@@ -2787,6 +3007,10 @@ async function activate(context, {
                 judgeName: prepared.candidateAgentName,
                 requestedModelId: modelAttribution.requestedModelId,
                 requestedModelVerifiedId: modelAttribution.requestedModelVerifiedId,
+                requestedModelVendor: modelAttribution.requestedModelVendor,
+                requestedModelArgument: modelAttribution.requestedModelArgument,
+                requestedModelVerified: modelAttribution.requestedModelVerified,
+                resolvedModelVerified: modelAttribution.resolvedModelVerified,
               })].slice(-100);
               await context.workspaceState.update(JUDGE_CONTEXT_KEY, nextContext);
             }
@@ -2826,7 +3050,19 @@ async function activate(context, {
               difficulty: prepared.difficulty,
               candidateAgentId: prepared.candidateAgentId,
               candidateAgentName: prepared.candidateAgentName,
-              modelRequested: Boolean(modelId),
+              modelRequested: Boolean(modelAttribution.requestedModelId),
+              requestedModelId: modelAttribution.requestedModelId,
+              requestedModelVendor: modelAttribution.requestedModelVendor,
+              requestedModelArgument: modelAttribution.requestedModelArgument,
+              requestedModelVerified: modelAttribution.requestedModelVerified,
+              resolvedModelVerified: modelAttribution.resolvedModelVerified,
+              selectionMode: preparedResult.selectionMode ?? (
+                preparedResult.modelArgument ? "routing-matrix" : "selected-chat"
+              ),
+              selectionDegraded: preparedResult.selectionDegraded === true,
+              ...(preparedResult.modelOmissionReason
+                ? { modelOmissionReason: preparedResult.modelOmissionReason }
+                : {}),
             },
           });
         });
@@ -2891,21 +3127,21 @@ async function activate(context, {
             // The activation refresh is best-effort; retain and read any prior snapshot.
           }
         }
-        let inventory = readFreshModelInventorySnapshot(
+        let inventory = readCurrentModelInventorySnapshot(
           context.workspaceState.get(MODEL_INVENTORY_SNAPSHOT_KEY),
         );
         if (inventory.inventoryStatus !== "cached-fresh") {
           try {
-            await refreshModelInventorySnapshot({ force: true });
+            await refreshModelInventorySnapshot();
           } catch {
             // A policy-time refresh is best-effort; retain and read any prior snapshot.
           }
-          inventory = readFreshModelInventorySnapshot(
+          inventory = readCurrentModelInventorySnapshot(
             context.workspaceState.get(MODEL_INVENTORY_SNAPSHOT_KEY),
           );
         }
         if (inventory.inventoryStatus !== "cached-fresh") {
-          return createLanguageModelToolResult({
+          const unavailableMetadata = {
             domain: resolvePolicyDomain(input.domain),
             difficulty: input.difficulty,
             configured: false,
@@ -2915,10 +3151,94 @@ async function activate(context, {
             ...(inventory.inventoryCheckedAt
               ? { inventoryCheckedAt: inventory.inventoryCheckedAt }
               : {}),
+            ...(inventory.inventoryStatus === "pending"
+              ? {
+                inventoryState: "PENDING_LATE_ALLOWED",
+                lateAllowed: true,
+              }
+              : inventory.inventoryState === "REJECTED"
+                ? { inventoryState: "REJECTED", rejected: true }
+                : {}),
             reason: inventory.reason,
             candidates: [],
             moreCandidatesAvailable: false,
+          };
+          const capabilities = getModelCapabilities();
+          const availabilityState = normalizeModelAvailabilityState(
+            context.workspaceState.get(MODEL_AVAILABILITY_KEY, {}),
+          );
+          const configured = resolveConfiguredMatrixAssignment({
+            policy,
+            target: {
+              domain: resolvePolicyDomain(input.domain),
+              difficulty: input.difficulty,
+            },
+            history: normalizeRoutingHistory(
+              context.workspaceState.get(ROUTING_HISTORY_KEY, []),
+            ),
+            capabilities,
+            capabilityRankings: getModelCapabilityRankings(),
+            preferences: getEffectiveModelPreferences("workspace"),
+            availabilityState,
+            excludeModels,
+            now: Date.now(),
           });
+          if (configured.eligible) {
+            const selected = configured.candidates?.[0] ?? configured;
+            const selectedAvailability = availabilityState[
+              `${selected.vendor}\u0000${selected.id}`
+            ];
+            if (selectedAvailability?.quarantinedUntil
+              && selectedAvailability.quarantinedUntil <= Date.now()
+              && !claimExpiredQuarantineProbe(availabilityState, selected, Date.now())) {
+              throw new Error("The selected model's quarantine probe was already claimed.");
+            }
+            const modelArgument = getAgentModelArgument(selected);
+            const capabilityDerived = configured.source === "capability";
+            return createLanguageModelToolResult({
+              ...unavailableMetadata,
+              configured: true,
+              eligible: true,
+              resolvedDifficulty: configured.difficulty,
+              source: configured.source,
+              modelId: selected.id,
+              vendor: selected.vendor,
+              modelName: selected.name ?? selected.id,
+              modelArgument,
+              candidates: (configured.candidates ?? [selected]).map((candidate) => ({
+                ...candidate,
+                modelArgument: getAgentModelArgument(candidate),
+                eligible: true,
+              })),
+              moreCandidatesAvailable: (configured.candidates?.length ?? 1) > 1,
+              rankBasis: configured.rankBasis,
+              selectionLabel: "configured-unverified",
+              selectionReason: inventory.inventoryStatus === "pending"
+                ? capabilityDerived
+                  ? "liveInventoryPending-exactCapability"
+                  : "liveInventoryPending"
+                : capabilityDerived
+                  ? "liveInventoryUnavailable-exactCapability"
+                  : "liveInventoryUnavailable",
+              selectionMatrixApplied: !capabilityDerived,
+              selectionMode: capabilityDerived
+                ? "capability-matrix"
+                : "configured-matrix",
+              selectionDegraded: true,
+              requestedModelVerified: false,
+              resolvedModelVerified: false,
+              ...(inventory.inventoryStatus === "pending"
+                ? {
+                  inventoryState: "PENDING_LATE_ALLOWED",
+                  lateAllowed: true,
+                }
+                : {}),
+              ...(configured.requestedDifficulty !== configured.difficulty
+                ? { fallbackFromDifficulty: configured.requestedDifficulty }
+                : {}),
+            });
+          }
+          return createLanguageModelToolResult(unavailableMetadata);
         }
         const available = inventory.models;
         const inventoryMetadata = {
@@ -5829,6 +6149,7 @@ async function activate(context, {
   async function openRoutingInsights() {
     if (routingInsightsState?.panel) {
       routingInsightsState.panel.reveal(vscode.ViewColumn.Active);
+      routingInsightsState.settleInventory?.();
       return;
     }
     const panel = vscode.window.createWebviewPanel(
@@ -5933,11 +6254,13 @@ async function activate(context, {
           </tr>`;
       }).join("");
       const effectivePreferences = getEffectiveModelPreferences(preferenceScope);
-      const eligibleTaskModels = new Set();
+      const eligibleTaskModels = new Map();
+      let disabledPolicyModels = [];
       let eligibilityError = null;
-      if (modelInventoryStatus === "loaded") {
+      if (["loaded", "pending", "error"].includes(modelInventoryStatus)) {
         try {
           const policy = getModelPolicy();
+          disabledPolicyModels = effectiveDisabledModels(policy);
           const capabilities = getModelCapabilities();
           const availabilityState = normalizeModelAvailabilityState(
             context.workspaceState.get(MODEL_AVAILABILITY_KEY, {}),
@@ -5946,7 +6269,7 @@ async function activate(context, {
           for (const row of modelGroups.values()) {
             const taskKey = `${row.domain}\u0000${row.difficulty}`;
             if (!assignments.has(taskKey)) {
-              assignments.set(taskKey, resolveEffectiveModelAssignment({
+              const resolveOptions = {
                 policy,
                 target: { domain: row.domain, difficulty: row.difficulty },
                 history,
@@ -5957,13 +6280,21 @@ async function activate(context, {
                 preferences: effectivePreferences,
                 eligibleModels: modelInventory,
                 availabilityState,
-              }));
+              };
+              assignments.set(taskKey, modelInventoryStatus === "loaded"
+                ? resolveEffectiveModelAssignment(resolveOptions)
+                : resolveConfiguredMatrixAssignment(resolveOptions));
             }
             const assignment = assignments.get(taskKey);
-            if (assignment.eligible && assignment.candidates.some((candidate) =>
-              candidate.id === row.modelId,
-            )) {
-              eligibleTaskModels.add(`${taskKey}\u0000${row.modelId}`);
+            const candidate = assignment.candidates.find((item) =>
+              item.id === row.modelId,
+            );
+            if (assignment.eligible && candidate) {
+              eligibleTaskModels.set(`${taskKey}\u0000${row.modelId}`, {
+                source: modelInventoryStatus === "loaded" ? "live" : "fallback",
+                inventoryStatus: modelInventoryStatus,
+                candidate,
+              });
             }
           }
         } catch (error) {
@@ -5984,15 +6315,35 @@ async function activate(context, {
             && preference.difficulty === row.difficulty,
           );
           const taskKey = `${row.domain}\u0000${row.difficulty}`;
-          const eligible = eligibleTaskModels.has(`${taskKey}\u0000${row.modelId}`);
+          const eligibleState = eligibleTaskModels.get(`${taskKey}\u0000${row.modelId}`);
+          const disabled = disabledPolicyModels.some((model) =>
+            model.id === row.modelId,
+          );
+          const presentation = modelRoutingPresentationState({
+            inventoryStatus: modelInventoryStatus,
+            candidateCount: 1,
+            eligibleCandidateCount: eligibleState ? 1 : 0,
+            disabled,
+            liveDetected: eligibleState?.source === "live",
+            modelRoutable: eligibleState?.source === "fallback",
+            executionProven: row.total > 0,
+          });
           const rankBasis = modelInventoryStatus === "loading"
             ? "Checking eligibility…"
-            : modelInventoryStatus === "error" || eligibilityError
-              ? "Eligibility unavailable"
-              : !eligible
-                ? "Not in eligible pool"
+            : modelInventoryStatus === "pending"
+              ? eligibleState
+                ? "Fallback routable · live inventory pending"
+                : presentation.route.label
+              : modelInventoryStatus === "error"
+                ? eligibleState
+                  ? "Fallback routable · inventory rejected"
+                  : presentation.route.label
+              : eligibilityError
+                ? "Eligibility unavailable"
+              : !eligibleState
+                ? presentation.route.label
                 : row.total >= learnedThreshold
-                  ? "Learned"
+                  ? "Learned · execution-proven"
                   : "Default · Low confidence";
           return `<tr>
             <td class="model-name">${escapeHtml(row.modelId)}</td>
@@ -6044,18 +6395,23 @@ async function activate(context, {
                   <button class="action" id="reset">Reset</button>
                 </div>
               </header>
+              ${modelInventoryStatus === "pending"
+                ? `<p class="notice" role="status"><strong>PENDING · Live model inventory is still resolving.</strong> Current live eligibility is separate from policy eligibility: an eligible configured or capability-derived fallback remains routable while the late provider result is pending. Its identity is not live-verified.</p>`
+                : modelInventoryStatus === "error"
+                ? `<p class="error" role="alert"><strong>REJECTED · Live model inventory unavailable.</strong> ${escapeHtml(modelInventoryError ?? "Unknown inventory error")}. An eligible configured or capability-derived fallback remains routable. If no modeled candidate qualifies, selected Chat remains distinct from a modeled route. <button class="action" id="refresh-inventory">Refresh inventory</button></p>`
+                : ""}
               ${eligibilityError ? `<p class="error" role="alert">Could not resolve current model eligibility: ${escapeHtml(eligibilityError)}</p>` : ""}
-              <div class="notice info"><strong>How ranking works.</strong> Verified outcomes inform Aro's learned order. With limited evidence, Aro uses a default order and shows that uncertainty. Manual task priority is managed in Routing Matrix.</div>
+              <div class="notice info"><strong>How ranking works.</strong> Execution-proven outcomes inform Aro's learned order; they do not establish a model's current live inventory state. With limited evidence, Aro uses a default order and shows that uncertainty. Manual task priority is managed in Routing Matrix.</div>
               <div class="table-wrap section"><table>
                 <thead><tr><th>Model</th><th>Task</th><th>Evidence</th><th>Rank basis</th><th>Preference</th></tr></thead>
                 <tbody>${rankingRows || '<tr><td colspan="5">No verified model-specific outcomes recorded.</td></tr>'}</tbody>
               </table></div>
               <section class="section">
-                <div class="section-head"><h2>Verified outcomes</h2></div>
+                <div class="section-head"><h2>Execution-proven outcomes</h2></div>
                 <div class="table-wrap"><table>
                   <thead>
                     <tr>
-                      <th>Verified model</th>
+                      <th>Execution-proven model</th>
                       <th>Domain</th>
                       <th>Difficulty</th>
                       <th>Total</th>
@@ -6096,6 +6452,9 @@ async function activate(context, {
               document.getElementById("reset").addEventListener("click", () => {
                 vscode.postMessage({ type: "resetRoutingInsights" });
               });
+              document.getElementById("refresh-inventory")?.addEventListener("click", () => {
+                vscode.postMessage({ type: "refreshInventory" });
+              });
               document.querySelectorAll("[data-action]").forEach((button) => {
                 button.addEventListener("click", () => {
                   vscode.postMessage({
@@ -6132,6 +6491,11 @@ async function activate(context, {
     });
 
     panel.webview.onDidReceiveMessage(async (message) => {
+      if (message.type !== "refreshInventory") return;
+      await refreshInventory({ force: true, explicitRefresh: true });
+    });
+
+    panel.webview.onDidReceiveMessage(async (message) => {
       if (message.type !== "feedbackAction"
         || !["ignore", "restore", "delete"].includes(message.action)
         || typeof message.id !== "string") return;
@@ -6158,14 +6522,59 @@ async function activate(context, {
       render();
     });
 
-    routingInsightsState = { panel, refresh: render };
+    function settleInventory() {
+      const inventory = readCurrentModelInventorySnapshot(
+        context.workspaceState.get(MODEL_INVENTORY_SNAPSHOT_KEY),
+      );
+      if (inventory.inventoryStatus === "cached-fresh") {
+        modelInventory = Array.isArray(inventory.models)
+          ? inventory.models.map(({ id, vendor }) => ({
+            id,
+            vendor,
+            name: id,
+          }))
+          : [];
+        modelInventoryStatus = "loaded";
+        modelInventoryError = null;
+      } else if (inventory.inventoryStatus === "pending"
+        || inventory.inventoryState === "PENDING_LATE_ALLOWED") {
+        modelInventoryStatus = "pending";
+        modelInventoryError = null;
+      } else if (activeModelInventoryGeneration) {
+        modelInventoryStatus = "loading";
+        modelInventoryError = null;
+      } else {
+        modelInventoryStatus = "error";
+        modelInventoryError = inventory.reason
+          ?? "The VS Code Chat model inventory is unavailable.";
+      }
+      render();
+    }
+
+    routingInsightsState = {
+      panel,
+      refresh: render,
+      settleInventory,
+    };
     panel.onDidDispose(() => {
       if (routingInsightsState?.panel === panel) routingInsightsState = null;
     });
-    render();
-    void (async () => {
+    async function refreshInventory({ force = false, explicitRefresh = false } = {}) {
+      modelInventoryStatus = "loading";
+      modelInventoryError = null;
+      if (routingInsightsState?.panel === panel) render();
       try {
-        const { models } = await refreshModelInventorySnapshot();
+        const refreshed = await refreshModelInventorySnapshot({
+          force,
+          explicitRefresh,
+        });
+        if (refreshed.pending === true) {
+          modelInventoryStatus = "pending";
+          modelInventoryError = null;
+          if (routingInsightsState?.panel === panel) render();
+          return;
+        }
+        const { models } = refreshed;
         if (!Array.isArray(models)) {
           throw new Error("The Chat model inventory response was not a list.");
         }
@@ -6180,12 +6589,21 @@ async function activate(context, {
             : model.id,
         }));
         modelInventoryStatus = "loaded";
+        try {
+          await retryAutomaticAgentClassificationAfterInventoryRefresh(modelInventory);
+        } catch (error) {
+          void vscode.window.showErrorMessage(
+            `Inventory refreshed, but automatic agent classification could not be completed: ${error?.message ?? error}. Retry after the inventory is available.`,
+          );
+        }
       } catch (error) {
         modelInventoryStatus = "error";
         modelInventoryError = error?.message ?? String(error);
       }
       if (routingInsightsState?.panel === panel) render();
-    })();
+    }
+    render();
+    void refreshInventory();
   }
 
   async function openRoutingHealth() {
@@ -6200,12 +6618,14 @@ async function activate(context, {
       vscode.ViewColumn.Active,
       { enableScripts: true, retainContextWhenHidden: true },
     );
+    let providerRefreshError = null;
+    let providerRefreshing = false;
 
     function render() {
       const history = normalizeRoutingHistory(
         context.workspaceState.get(ROUTING_HISTORY_KEY, []),
       );
-      const providerInventory = readFreshModelInventorySnapshot(
+      const providerInventory = readCurrentModelInventorySnapshot(
         context.workspaceState.get(MODEL_INVENTORY_SNAPSHOT_KEY),
       );
       const providerModels = Array.isArray(providerInventory.models)
@@ -6217,6 +6637,63 @@ async function activate(context, {
           .filter(Boolean),
       ).size;
       const providerInventoryFresh = providerInventory.inventoryStatus === "cached-fresh";
+      const providerInventoryPending =
+        providerInventory.inventoryStatus === "pending"
+        || providerInventory.inventoryState === "PENDING_LATE_ALLOWED";
+      const providerInventoryUnavailable =
+        (!providerInventoryFresh && !providerInventoryPending)
+        || providerRefreshError !== null;
+      const routingPolicy = getModelPolicy();
+      const routingCapabilities = getModelCapabilities();
+      const routingHistory = normalizeRoutingHistory(
+        context.workspaceState.get(ROUTING_HISTORY_KEY, []),
+      );
+      const routingAvailabilityState = normalizeModelAvailabilityState(
+        context.workspaceState.get(MODEL_AVAILABILITY_KEY, {}),
+      );
+      const routingTargets = getRoutingMatrixDomainNames(
+        discoverHostAgents(),
+        routingPolicy,
+      ).flatMap((domain) => ["easy", "standard", "complex"].map((difficulty) => ({
+        domain,
+        difficulty,
+      })));
+      const routingMatrixEnabled = isModelPolicyEnabled(routingPolicy);
+      const hasExactRoutingCandidate = (assignment) => {
+        if (!assignment?.eligible
+          || !["workspace", "domain", "capability"].includes(assignment.source)) {
+          return false;
+        }
+        const modelArgument = getAgentModelArgument(assignment);
+        return typeof modelArgument === "string" && modelArgument.length > 0;
+      };
+      const liveRoutingEligible = routingMatrixEnabled
+        && providerInventoryFresh
+        && routingTargets.some((target) => hasExactRoutingCandidate(
+          resolveEffectiveModelAssignment({
+            policy: routingPolicy,
+            target,
+            history: routingHistory,
+            capabilities: routingCapabilities,
+            capabilityRankings: getModelCapabilityRankings(),
+            preferences: getEffectiveModelPreferences("workspace"),
+            eligibleModels: providerModels,
+            availabilityState: routingAvailabilityState,
+          }),
+        ));
+      const fallbackRoutingEligible = routingMatrixEnabled
+        && !providerInventoryFresh
+        && routingTargets.some((target) => hasExactRoutingCandidate(
+          resolveConfiguredMatrixAssignment({
+            policy: routingPolicy,
+            target,
+            history: routingHistory,
+            capabilities: routingCapabilities,
+            capabilityRankings: getModelCapabilityRankings(),
+            preferences: getEffectiveModelPreferences("workspace"),
+            availabilityState: routingAvailabilityState,
+          }),
+        ));
       const formatInventoryAge = (ageMs) => {
         if (!Number.isFinite(ageMs) || ageMs < 0) return null;
         if (ageMs < 1_000) return "< 1 second";
@@ -6229,21 +6706,30 @@ async function activate(context, {
         const days = Math.floor(hours / 24);
         return `${days} day${days === 1 ? "" : "s"}`;
       };
-      const providerInventoryStatus = providerInventoryFresh
-        ? "Available"
-        : "Unavailable";
-      const providerInventoryDetail = providerInventoryFresh
+      const providerInventoryStatus = providerInventoryPending
+        ? "WARNING"
+        : !providerInventoryUnavailable
+          ? providerModels.length >= 1 ? "OPERATIONAL" : "WARNING"
+          : "REJECTED";
+      const providerInventoryDetail = providerInventoryPending
+        ? "VS Code is still resolving the all-provider Chat model inventory. Live-attested eligibility is unavailable; fallback eligibility is independently evaluated."
+        : !providerInventoryUnavailable
         ? `${providerModels.length} model${providerModels.length === 1 ? "" : "s"}, ${providerCount} provider${providerCount === 1 ? "" : "s"}; age ${formatInventoryAge(providerInventory.inventoryAgeMs) || "unknown"}${providerInventory.inventoryCheckedAt ? `; checked ${providerInventory.inventoryCheckedAt}` : ""}`
-        : `${providerInventory.reason || "Provider inventory is unavailable."}${Number.isFinite(providerInventory.inventoryAgeMs) ? ` Age ${formatInventoryAge(providerInventory.inventoryAgeMs) || "unknown"}.` : ""}`;
-      const routingMatrixStatus = providerInventoryFresh && providerModels.length >= 1
-        ? "Not affected"
-        : "Affected";
-      const routingMatrixDetail = routingMatrixStatus === "Not affected"
-        ? "Fresh provider inventory contains at least one detected model."
-        : providerInventoryFresh
-          ? "The fresh provider inventory is empty."
-          : "Provider inventory degradation may prevent model selection.";
-      const aroAgentsToolsDetail = "Aro agents and tools are unaffected by provider inventory degradation.";
+        : `${providerRefreshError || providerInventory.reason || "Provider inventory is unavailable."}${Number.isFinite(providerInventory.inventoryAgeMs) ? ` Age ${formatInventoryAge(providerInventory.inventoryAgeMs) || "unknown"}.` : ""} Live-attested eligibility is unavailable; fallback eligibility is independently evaluated.`;
+      const routingMatrixStatus = providerInventoryFresh
+        ? liveRoutingEligible
+          ? "OPERATIONAL · LIVE"
+          : "NO CANDIDATE / SELECTED CHAT"
+        : fallbackRoutingEligible
+          ? "OPERATIONAL · DEGRADED / FALLBACK ROUTABLE"
+          : "NO CANDIDATE / SELECTED CHAT";
+      const routingMatrixDetail = providerInventoryFresh
+        ? liveRoutingEligible
+          ? "Fresh provider inventory contains an eligible exact Routing Matrix candidate with a usable model argument."
+          : "No live-eligible exact Routing Matrix candidate is available. Dispatch uses the selected Chat model."
+        : fallbackRoutingEligible
+          ? "Live-attested eligibility is unavailable. Fallback eligibility was independently evaluated, and an eligible exact configured or capability-derived candidate has a usable model argument."
+          : "Live-attested eligibility is unavailable. Fallback eligibility was independently evaluated, but no exact candidate is eligible; dispatch uses the selected Chat model.";
       const verifiedEvents = verifiedRoutingHistory(history);
       const health = summarizeRoutingHistory(verifiedEvents);
       const metrics = [
@@ -6252,7 +6738,7 @@ async function activate(context, {
         ["Needs revision", health.needs_revision],
         ["Rejected", health.rejected],
         ["Needs input", health.needs_input],
-        ["Verified model resolution", health.resolvedModelVerified],
+        ["Execution-proven model resolution", health.resolvedModelVerified],
       ].map(([label, count]) => `
         <div class="metric">
           <span>${escapeHtml(label)}</span>
@@ -6312,6 +6798,19 @@ async function activate(context, {
         : aroToolStatus === "Unknown"
           ? "VS Code did not expose a tool inventory. Reload the window after Copilot Chat and Aro Management are active."
           : `${connectedAroToolCount} of ${aroToolHealth.length} configured Aro tools are exposed. Reload VS Code and check both extensions.`;
+      const aroAgentsToolsFailures = [
+        copilotChatState === "Missing" || copilotChatState === "Inactive"
+          ? `Copilot Chat is ${copilotChatState.toLowerCase()}` : null,
+        pluginStates["aro-agents"] === "Missing" ? "Aro Agents plugin is missing" : null,
+        pluginStates["aro-skills"] === "Missing" ? "Aro Skills plugin is missing" : null,
+        aroToolStatus === "Unavailable" ? "One or more Aro tools are unavailable" : null,
+      ].filter(Boolean);
+      const aroAgentsToolsStatus = aroAgentsToolsFailures.length
+        ? "FAILURE DETECTED"
+        : "UNCHANGED";
+      const aroAgentsToolsDetail = aroAgentsToolsFailures.length
+        ? `${aroAgentsToolsFailures.join("; ")}.`
+        : "Aro agents and tools are unchanged by live provider inventory availability.";
       const aroTools = aroToolHealth.map((tool) => `
         <li>
           <span>${escapeHtml(tool.label)}</span>
@@ -6322,8 +6821,8 @@ async function activate(context, {
         const details = [
           ["Judge verdict", record.judgeVerdict],
           ["Requested model", record.requestedModelId],
-          ["Verified model", record.requestedModelVerifiedId],
-          ["Resolved model verified", record.resolvedModelVerified ? "Yes" : "No"],
+          ["Execution-proven model", record.requestedModelVerifiedId || record.requestedModelId],
+          ["Resolved during execution", record.resolvedModelVerified ? "Yes" : "No"],
           ["Time", record.timestamp],
         ].map(([label, value]) => `
           <div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value || "Not recorded")}</dd></div>`)
@@ -6409,6 +6908,7 @@ async function activate(context, {
               .topbar { margin: -20px -20px 20px; padding: 8px 20px; border-bottom: 1px solid var(--vscode-panel-border); color: var(--vscode-descriptionForeground); }
               .page-header p, .health-item span { color: var(--vscode-descriptionForeground); }
               .notice { margin-bottom: 16px; padding: 10px 12px; border: 1px solid var(--vscode-panel-border); border-left: 3px solid var(--vscode-editorWarning-foreground); border-radius: 4px; color: var(--vscode-descriptionForeground); background: var(--vscode-editorWidget-background); }
+              .error { color: var(--vscode-errorForeground); }
               .health-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 16px 0 24px; }
               .health-item { min-width: 0; padding: 13px; border: 1px solid var(--vscode-panel-border); border-radius: 4px; background: var(--vscode-editorWidget-background); }
               .health-item strong { display: block; margin: 5px 0; }
@@ -6429,7 +6929,7 @@ async function activate(context, {
             <main class="page">
               <div class="topbar">Aro Management / Health</div>
               <header class="header page-header">
-                <div><h1>Health</h1><p>Policy candidates and runtime dispatch are separate. This page reports verified routing outcomes only.</p></div>
+                <div><h1>Health</h1><p>Inventory, policy eligibility, execution evidence, and current runtime state are separate. Historical execution proof does not establish a model's current live inventory status.</p></div>
                 <button class="action" id="routing-insights">Routing Insights</button>
               </header>
               <section class="panel services" aria-labelledby="services-heading">
@@ -6439,6 +6939,11 @@ async function activate(context, {
               </section>
               <section class="panel services" aria-labelledby="provider-inventory-heading">
                 <h2 id="provider-inventory-heading">Provider inventory and routing impact</h2>
+                ${providerInventoryPending
+                  ? `<p class="notice" role="status">WARNING · Live provider inventory is still resolving. Live-attested eligibility is unavailable; fallback eligibility is independently evaluated as ${escapeHtml(routingMatrixStatus)}. <button class="action" id="refresh-inventory" disabled>Waiting for provider inventory…</button></p>`
+                  : !providerInventoryUnavailable
+                    ? ""
+                    : `<p class="notice error" role="alert">REJECTED · Live provider inventory unavailable. ${escapeHtml(providerRefreshError || providerInventory.reason || "Unknown inventory error")}. Live-attested eligibility is unavailable; fallback eligibility is independently evaluated as ${escapeHtml(routingMatrixStatus)}. <button class="action" id="refresh-inventory" ${providerRefreshing ? "disabled" : ""}>${providerRefreshing ? "Refreshing…" : "Refresh inventory"}</button></p>`}
                 <div class="health-grid" aria-label="Provider inventory assessment">
                   <div class="health-item">
                     <span>Provider inventory</span>
@@ -6452,7 +6957,7 @@ async function activate(context, {
                   </div>
                   <div class="health-item">
                     <span>Aro agents/tools assessment</span>
-                    <strong>Unaffected</strong>
+                    <strong>${escapeHtml(aroAgentsToolsStatus)}</strong>
                     <span class="health-item-detail">${escapeHtml(aroAgentsToolsDetail)}</span>
                   </div>
                 </div>
@@ -6469,12 +6974,12 @@ async function activate(context, {
                 <p>${aroToolHealth.length} configured Aro tools present in this extension:</p>
                 <ul class="tool-list" aria-label="Configured Aro tool health">${aroTools}</ul>
               </section>
-              <section class="metrics" aria-label="Verified routing outcome counts">${metrics}</section>
+              <section class="metrics" aria-label="Execution-proven routing outcome counts">${metrics}</section>
               <section class="section panel" aria-labelledby="recent-heading">
-                <div class="section-head"><div><h2 id="recent-heading">Recent verified events</h2><p class="muted small">Only events with verified model resolution are shown.</p></div></div>
+                <div class="section-head"><div><h2 id="recent-heading">Recent execution-proven events</h2><p class="muted small">Only events with execution-time model resolution are shown; this is historical evidence, not current live verification.</p></div></div>
                 ${recentOutcomes
           ? `<ol class="outcomes">${recentOutcomes}</ol>`
-          : '<p class="empty">No verified dispatch events to show.</p>'}
+          : '<p class="empty">No execution-proven dispatch events to show.</p>'}
               </section>
             </main>
             <script>
@@ -6482,18 +6987,58 @@ async function activate(context, {
               document.getElementById("routing-insights").addEventListener("click", () => {
                 vscode.postMessage({ type: "openRoutingInsights" });
               });
+              document.getElementById("refresh-inventory")?.addEventListener("click", () => {
+                vscode.postMessage({ type: "refreshInventory" });
+              });
             </script>
           </body>
         </html>`;
     }
 
-    panel.webview.onDidReceiveMessage((message) => {
+    async function refreshInventory() {
+      if (providerRefreshing) return;
+      providerRefreshing = true;
+      providerRefreshError = null;
+      render();
+      try {
+        const refreshed = await refreshModelInventorySnapshot({
+          force: true,
+          explicitRefresh: true,
+        });
+        if (refreshed.pending !== true) {
+          const { models } = refreshed;
+          try {
+            await retryAutomaticAgentClassificationAfterInventoryRefresh(models);
+          } catch (error) {
+            void vscode.window.showErrorMessage(
+              `Inventory refreshed, but automatic agent classification could not be completed: ${error?.message ?? error}. Retry after the inventory is available.`,
+            );
+          }
+        }
+      } catch (error) {
+        providerRefreshError = error?.message ?? String(error);
+      } finally {
+        providerRefreshing = false;
+      }
+      if (routingHealthState?.panel === panel) render();
+    }
+
+    panel.webview.onDidReceiveMessage(async (message) => {
       if (message.type === "openRoutingInsights") {
         void openRoutingInsights();
+      } else if (message.type === "refreshInventory") {
+        await refreshInventory();
       }
     });
 
-    routingHealthState = { panel, refresh: render };
+    routingHealthState = {
+      panel,
+      refresh: render,
+      settleInventory() {
+        providerRefreshError = null;
+        render();
+      },
+    };
     panel.onDidChangeViewState((event) => {
       if (event.webviewPanel.visible) render();
     });
@@ -6783,6 +7328,9 @@ async function activate(context, {
       try {
         modelSettingsState.panel.reveal(vscode.ViewColumn.Active);
         await modelSettingsState.select(selection, requestedSection);
+        if (selection?.refreshInventory) {
+          await modelSettingsState.refreshInventory?.();
+        }
       } finally {
         endModelSettingsTiming(reopenStartedAt);
       }
@@ -6807,7 +7355,7 @@ async function activate(context, {
     } finally {
       endModelSettingsTiming(panelCreationTimer);
     }
-    const savedInventory = readModelInventorySnapshot(
+    const savedInventory = readStoredModelInventorySnapshot(
       context.workspaceState.get(MODEL_INVENTORY_SNAPSHOT_KEY),
     );
     let available = savedInventory.models?.map(({ vendor, id }) => ({
@@ -7142,12 +7690,23 @@ async function activate(context, {
               && allModelOptions.some((candidate) =>
                 candidate.id === model.id && candidate.vendor === model.vendor,
               );
-            if (!isModelEnabled(model, disabledModels) || !detected) {
+            if (!isModelEnabled(model, disabledModels)) {
               conflicts.push({
                 domain,
                 difficulty,
                 model,
                 inherited: localCandidates.length === 0,
+                reason: "disabled-by-policy",
+              });
+            } else if (modelInventoryStatus === "loaded"
+              && modelInventorySource === "live"
+              && !detected) {
+              conflicts.push({
+                domain,
+                difficulty,
+                model,
+                inherited: localCandidates.length === 0,
+                reason: "not-in-live-inventory",
               });
             }
           }
@@ -7202,6 +7761,21 @@ async function activate(context, {
       const routableModelIdentities = new Set(autoRoutableModelOptions().map((model) =>
         `${model.vendor}\u0000${model.id}`,
       ));
+      const degradedInventory = ["pending", "error"].includes(modelInventoryStatus);
+      const fallbackRoutableModelIdentities = new Set(degradedInventory
+        ? modelOptions.filter((model) =>
+          !isModelQuarantined(modelAvailabilityState, model),
+        ).map((model) => `${model.vendor}\u0000${model.id}`)
+        : []);
+      const executionProvenModelIdentities = new Set(
+        routingHistory.filter((record) => record.resolvedModelVerified === true)
+          .map((record) => {
+            const vendor = record.requestedModelVendor ?? record.resolvedModelVendor ?? "";
+            const id = record.requestedModelVerifiedId || record.requestedModelId;
+            return vendor && id ? `${vendor}\u0000${id}` : "";
+          })
+          .filter(Boolean),
+      );
       const globalDraft = isWorkspace ? savedScopeDraft("global") : activeDraft;
       const effectivePolicy = {
         domains: globalDraft.domains,
@@ -7283,23 +7857,29 @@ async function activate(context, {
                     ? "Default order · Low confidence"
                     : modelInventoryStatus === "loading"
                       ? "Checking candidate availability"
+                      : modelInventoryStatus === "pending"
+                        ? "Live candidate availability pending"
                       : modelInventoryStatus === "error"
                         ? "Candidate availability unavailable"
                         : modelInventoryStatus === "loaded"
                           ? "No eligible candidates"
                           : "Candidate availability unavailable";
-          const rankedCandidates = manualPool
-            ? poolCandidates.filter((candidate) =>
-              routableModelIdentities.has(`${candidate.vendor}\u0000${candidate.id}`)
-              && isModelEnabled(candidate, effectiveDisabled)
-              && !isModelQuarantined(modelAvailabilityState, candidate)
-              && normalizeModelCapabilities(modelCapabilities).some((entry) =>
-                entry.id === candidate.id
-                && entry.vendor === candidate.vendor
-                && entry.domain === domain
-                && entry.difficulty === difficulty,
-              ),
-            )
+          const displayRoutableModelIdentities = degradedInventory
+            ? fallbackRoutableModelIdentities
+            : routableModelIdentities;
+          const capabilityEligibleFallback = poolCandidates.filter((candidate) =>
+            displayRoutableModelIdentities.has(`${candidate.vendor}\u0000${candidate.id}`)
+            && isModelEnabled(candidate, effectiveDisabled)
+            && !isModelQuarantined(modelAvailabilityState, candidate)
+            && normalizeModelCapabilities(modelCapabilities).some((entry) =>
+              entry.id === candidate.id
+              && entry.vendor === candidate.vendor
+              && entry.domain === domain
+              && entry.difficulty === difficulty,
+            ),
+          );
+          const rankedCandidates = manualPool || degradedInventory
+            ? capabilityEligibleFallback
             : adaptive.candidates;
           const displayedIdentities = new Set(rankedCandidates.map((candidate) =>
             `${candidate.vendor}\u0000${candidate.id}`,
@@ -7321,26 +7901,25 @@ async function activate(context, {
               const stats = candidateStats.get(identityKey);
               const isRanked = displayedIdentities.has(identityKey);
               if (isRanked) eligibleRank += 1;
-              const status = isRanked
-                ? "Eligible in last inventory check"
-                : modelInventorySource === "configured"
-                  ? "Configured only · live availability unverified"
-                : modelInventoryStatus === "loading"
+              const status = !isModelEnabled(candidate, effectiveDisabled)
+                ? "Disabled by policy"
+                : isModelQuarantined(modelAvailabilityState, candidate)
+                  ? "Quarantined"
+                  : isRanked && degradedInventory
+                    ? `Fallback routable · live inventory ${modelInventoryStatus === "pending" ? "pending" : "rejected"}`
+                  : isRanked
+                    ? "Live-inventory routable"
+                    : modelInventoryStatus === "loading"
                   ? "Checking availability"
+                  : modelInventoryStatus === "pending"
+                    ? "Not eligible for fallback"
                   : modelInventoryStatus === "error"
-                    ? "Inventory unavailable"
+                    ? "Not eligible for fallback"
                     : !allModelOptions.some((model) =>
                       model.id === candidate.id && model.vendor === candidate.vendor,
                     )
-                      ? "Not detected"
-                      : !isModelEnabled(candidate, effectiveDisabled)
-                        ? "Disabled"
-                        : isModelQuarantined(
-                          modelAvailabilityState,
-                          candidate,
-                        )
-                          ? "Quarantined · synthetic status"
-                          : "Capability not declared";
+                      ? "Not in accepted live inventory"
+                      : "Capability not declared";
               const evidence = stats?.capabilityBenchmarkRank
                 ? `Benchmark #${stats.capabilityBenchmarkRank} · ${stats.capabilityBenchmark} ${stats.capabilityBenchmarkVersion} · ${stats.capabilityBenchmarkMetric} ${stats.capabilityBenchmarkScore} ${stats.capabilityBenchmarkScale}`
                 : stats?.exactSamples > 0
@@ -7377,13 +7956,15 @@ async function activate(context, {
               return `<li class="priority-item ${isRanked ? "" : "ineligible"}" draggable="${manualPool ? "true" : "false"}" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}" data-pool-index="${poolIndex}"><span class="priority-number">${isRanked ? eligibleRank : "—"}</span><span class="candidate-info"><strong>${escapeHtml(candidate.name ?? candidate.id)}</strong><span>${escapeHtml(candidate.vendor)} · ${escapeHtml(status)} · ${escapeHtml(evidence)}${downranked ? " · Downranked" : ""}</span></span><span class="priority-actions">${globalPreferenceControl}${workspacePreferenceControl}<button class="candidate-move" data-direction="-1" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}" data-pool-index="${poolIndex}" ${poolIndex <= 0 ? "disabled" : ""} aria-label="Move ${escapeHtml(candidate.name ?? candidate.id)} up" title="Move up">↑</button><button class="candidate-move" data-direction="1" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}" data-pool-index="${poolIndex}" ${poolIndex >= poolCandidates.length - 1 ? "disabled" : ""} aria-label="Move ${escapeHtml(candidate.name ?? candidate.id)} down" title="Move down">↓</button><button class="exclude-button candidate-remove" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}" aria-label="Remove ${escapeHtml(candidate.name ?? candidate.id)} from this candidate pool" title="Remove from candidate pool"><span class="exclude-icon" aria-hidden="true"></span></button></span></li>`;
             }).join("");
           const emptyPoolMessage = poolCandidates.length === 0
-            ? `<p class="empty-pool">No candidates. Aro will use the selected Chat model.</p>`
+            ? `<p class="empty-pool">No modeled candidates are configured for this task. This is distinct from disabled candidates; selected Chat remains available as the non-matrix host route.</p>`
             : modelInventoryStatus === "loading"
               ? `<p class="empty-pool">Checking candidate availability…</p>`
+                : modelInventoryStatus === "pending"
+                  ? `<p class="empty-pool">Live candidate availability is still pending; eligible configured or capability-derived fallback candidates remain routable as degraded and unverified identities.</p>`
               : modelInventoryStatus === "error"
-                ? `<p class="empty-pool">Candidate availability could not be checked. Refresh the detected model inventory.</p>`
+                  ? `<p class="empty-pool">Live candidate inventory was rejected; eligible configured or capability-derived fallback candidates remain routable. Candidates excluded by policy are shown separately.</p>`
                 : rankedCandidates.length === 0
-                  ? `<p class="empty-pool">No eligible candidates. Aro will use the selected Chat model.</p>`
+                    ? `<p class="empty-pool">No eligible modeled candidates. Disabled, quarantined, capability-missing, and absent candidates retain separate reasons; selected Chat remains the non-matrix host route.</p>`
                   : "";
           const poolSource = pool.source === "capability"
             ? "Derived from Model Capabilities"
@@ -7419,19 +8000,21 @@ async function activate(context, {
         ? hasInventory
           ? `<p class="inventory-state" role="status">Refreshing detected Copilot chat models. The saved model inventory remains editable.</p>`
           : `<p class="inventory-state" role="status">Loading detected Copilot chat models…</p>`
+        : modelInventoryStatus === "pending"
+          ? `<p class="inventory-state" role="status">PENDING · The all-provider Chat model inventory is still resolving. A late result remains allowed; eligible configured or capability-derived fallback candidates remain routable as degraded and unverified identities, not live routing successes.</p>`
         : modelInventoryStatus === "error"
           ? hasInventory
             ? modelInventorySource === "configured"
-              ? `<p class="inventory-state notice info" role="status">Live provider inventory unavailable — showing configured models for editing only. Routing availability is unverified. Use Refresh to retry.</p>`
-              : `<p class="inventory-state error" role="alert">Could not refresh detected models: ${escapeHtml((modelInventoryError ?? "Unknown error").replace(/\.+$/, ""))}. Showing the last saved inventory; model enablement remains editable. Use Refresh to retry.</p>`
-            : `<p class="inventory-state error" role="alert">Could not load detected models: ${escapeHtml((modelInventoryError ?? "Unknown error").replace(/\.+$/, ""))}. No inventory snapshot or configured identities are available. Use Refresh to retry.</p>`
+              ? `<p class="inventory-state error" role="alert">REJECTED · Live provider inventory unavailable: ${escapeHtml((modelInventoryError ?? "Unknown error").replace(/\.+$/, ""))}. Eligible configured or capability-derived fallback candidates remain routable with explicitly unverified identities; otherwise dispatch uses selected Chat. Use Refresh inventory to retry.</p>`
+              : `<p class="inventory-state error" role="alert">REJECTED · Live provider inventory could not be refreshed: ${escapeHtml((modelInventoryError ?? "Unknown error").replace(/\.+$/, ""))}. Saved identities are not live, but eligible configured or capability-derived fallback candidates remain routable with explicitly unverified identities. Use Refresh inventory to retry.</p>`
+            : `<p class="inventory-state error" role="alert">REJECTED · Detected models could not be loaded: ${escapeHtml((modelInventoryError ?? "Unknown error").replace(/\.+$/, ""))}. Eligible configured or capability-derived fallback candidates remain routable with explicitly unverified identities; otherwise dispatch uses selected Chat. Use Refresh to retry.</p>`
           : modelInventorySource === "stale" && hasInventory
             ? `<p class="inventory-state" role="status">Showing the last saved model inventory. Refresh to check for provider changes.</p>`
           : allModelOptions.length === 0
             ? `<p class="inventory-state" role="status">No detected chat models. An empty inventory does not imply access or permission; there are currently no models to offer for routing.</p>`
             : "";
       const conflictNotice = conflicts.length
-        ? `<div class="error" role="status"><p>${conflicts.length} Routing Matrix assignment${conflicts.length === 1 ? " refers" : "s refer"} to a disabled or unavailable model. The saved assignment is preserved and will not be offered for new routing. Choose an enabled model or explicitly clear the assignment if you want to repair it.</p><ul>${conflicts.map((conflict) => `<li>${escapeHtml(conflict.domain)} \u00b7 ${escapeHtml(conflict.difficulty)}: ${escapeHtml(conflict.model.name ?? conflict.model.id)}${conflict.inherited ? " (inherited Global)" : ""}</li>`).join("")}</ul><button class="action section-link" data-section="matrix">Open Routing Matrix</button></div>`
+        ? `<div class="error" role="status"><p>${conflicts.length} Routing Matrix assignment${conflicts.length === 1 ? " has" : "s have"} a live-policy conflict. Disabled candidates are policy exclusions; candidates absent from an accepted live inventory are a separate live conflict. Pending or rejected inventory alone does not conflict: eligible configured or capability-derived fallback candidates remain routable.</p><ul>${conflicts.map((conflict) => `<li>${escapeHtml(conflict.domain)} · ${escapeHtml(conflict.difficulty)}: ${escapeHtml(conflict.model.name ?? conflict.model.id)} · ${conflict.reason === "disabled-by-policy" ? "Disabled by policy" : "Absent from accepted live inventory"}${conflict.inherited ? " (inherited Global)" : ""}</li>`).join("")}</ul><button class="action section-link" data-section="matrix">Open Routing Matrix</button></div>`
         : "";
       const capabilityDomainOptions = [...capabilityDomainNames]
         .sort((left, right) => left.localeCompare(right))
@@ -7531,13 +8114,27 @@ async function activate(context, {
               const difficulty = `${capability.difficulty[0].toUpperCase()}${capability.difficulty.slice(1)}`;
               return `<span class="pill capability" data-difficulty="${difficulty}">${escapeHtml(capability.domain)} · ${difficulty}</span>`;
             }).join("");
+            const executionProven = executionProvenModelIdentities.has(
+              `${model.vendor}\u0000${model.id}`,
+            );
+            const liveDetected = modelInventoryStatus === "loaded"
+              && modelInventorySource === "live";
+            const runtimePresentation = modelRoutingPresentationState({
+              inventoryStatus: modelInventoryStatus,
+              candidateCount: 1,
+              eligibleCandidateCount: enabled ? 1 : 0,
+              disabled: !enabled,
+              liveDetected,
+              modelRoutable: degradedInventory && enabled,
+              executionProven,
+            });
             const enabledStatus = modelInventorySource === "configured"
               ? enabled
-                ? "Enabled in Chat policy · configured identity, live detection unverified"
-                : "Disabled in Chat policy · configured identity"
+                ? "Enabled in routing policy · configured identity remains eligible for fallback evaluation"
+                : "Disabled in routing policy · excluded independently of inventory"
               : enabled
-              ? "Enabled in Chat policy · agent routability is unverified"
-              : "Disabled in Chat policy · excluded from policy candidates";
+              ? "Enabled in routing policy · availability and execution evidence are shown separately"
+              : "Disabled in routing policy · excluded independently of inventory";
             const costProfile = resolveModelCostProfile(model);
             model.costProfile = costProfile;
             const matchesFilter = (!selectedCapabilityDomainFilter && !selectedCapabilityDifficultyFilter)
@@ -7582,7 +8179,9 @@ async function activate(context, {
               ${showLongContextColumn
                 ? `<td><span class="cost-value cost-long-context">${costProfile.longContext === null ? "—" : costProfile.longContext.toLocaleString(undefined, { maximumFractionDigits: 6 })}</span></td>`
                 : ""}
-              <td><span class="badge">Not verified</span></td>
+              <td><span class="badge">${escapeHtml(runtimePresentation.route.code === "disabled"
+                ? runtimePresentation.route.label
+                : runtimePresentation.identity.label)}</span></td>
             </tr>`;
           }).join("");
           const isProviderHidden = (Boolean(selectedCapabilityDomainFilter) || Boolean(selectedCapabilityDifficultyFilter)) && providerMatchingCount === 0;
@@ -7594,7 +8193,7 @@ async function activate(context, {
         <div class="page-head"><div><h1>Capabilities</h1></div></div>
         <div class="capability-research">
           <button class="action primary" id="research-model-capabilities" aria-label="Research all capabilities"><span class="research-icon" aria-hidden="true"></span>Research all</button>
-          <button class="action" id="refresh-models" ${modelInventoryStatus === "loading" ? "disabled" : ""}>Refresh</button>
+          <button class="action" id="refresh-models" ${modelInventoryStatus === "loading" ? "disabled" : ""}>Refresh inventory</button>
           <button class="action" id="clear-all-capabilities" ${modelCapabilities.length === 0 ? "disabled" : ""}>Clear all</button>
           <button class="action toolbar-end" id="researcher-settings">Research settings</button>
         </div>
@@ -8156,7 +8755,7 @@ async function activate(context, {
         return;
       }
       if (message.type === "refreshModels") {
-        await refreshModelInventory({ force: true });
+        await refreshModelInventory({ force: true, explicitRefresh: true });
         return;
       }
       if (message.type === "selectDomain") {
@@ -8505,7 +9104,11 @@ async function activate(context, {
     const readinessLogged = new Set();
     let firstVisibleHandshakeLogged = false;
     renderWithTiming("initial");
-    async function refreshModelInventory({ renderLoading = true, force = false } = {}) {
+    async function refreshModelInventory({
+      renderLoading = true,
+      force = false,
+      explicitRefresh = false,
+    } = {}) {
       const requestId = ++modelInventoryRequest;
       modelInventoryStatus = "loading";
       modelInventoryError = null;
@@ -8516,9 +9119,14 @@ async function activate(context, {
         openStartedAt,
       );
       let selectedModels;
+      let inventoryPending = false;
       let inventoryError = null;
       try {
-        const refreshed = await refreshModelInventorySnapshot({ force });
+        const refreshed = await refreshModelInventorySnapshot({
+          force,
+          explicitRefresh,
+        });
+        inventoryPending = refreshed.pending === true;
         selectedModels = refreshed.models;
       } catch (error) {
         inventoryError = error?.message ?? String(error);
@@ -8526,7 +9134,16 @@ async function activate(context, {
         endModelSettingsTiming(modelSelectionTimer);
       }
       if (requestId !== modelInventoryRequest || modelSettingsState?.panel !== panel) return;
-      if (inventoryError === null) {
+      if (inventoryPending) {
+        if (available.length === 0) {
+          available = configuredModelInventory();
+          modelInventorySource = available.length ? "configured" : "unavailable";
+        } else if (modelInventorySource !== "configured") {
+          modelInventorySource = "saved";
+        }
+        modelInventoryStatus = "pending";
+        modelInventoryError = null;
+      } else if (inventoryError === null) {
         available = selectedModels;
         modelInventoryStatus = "loaded";
         modelInventoryError = null;
@@ -8539,6 +9156,13 @@ async function activate(context, {
               `Could not initialize default model capabilities: ${error.message}`,
             );
           }
+        }
+        try {
+          await retryAutomaticAgentClassificationAfterInventoryRefresh(selectedModels);
+        } catch (error) {
+          void vscode.window.showErrorMessage(
+            `Inventory refreshed, but automatic agent classification could not be completed: ${error?.message ?? error}. Retry after the inventory is available.`,
+          );
         }
       } else {
         if (available.length === 0) {
@@ -8553,9 +9177,49 @@ async function activate(context, {
       if (timingEnabled) {
         logModelSettingsTiming(
           openId,
-          `selectChatModels result count=${available.length}${modelInventoryStatus === "error" ? " (failed)" : ""}`,
+          `selectChatModels result count=${available.length}${modelInventoryStatus === "pending" ? " (pending; late result allowed)" : modelInventoryStatus === "error" ? " (rejected)" : ""}`,
           openStartedAt,
         );
+      }
+      refreshModelOptions();
+      renderWithTiming("models-populated");
+      if (inventoryError !== null) {
+        void vscode.window.showErrorMessage(
+          `Live provider inventory rejected: ${inventoryError}. Saved or configured models remain editable but cannot be used as a live routing success. Refresh inventory to retry.`,
+          "Refresh inventory",
+        ).then((action) => {
+          if (action === "Refresh inventory" && modelSettingsState?.panel === panel) {
+            return refreshModelInventory({ force: true, explicitRefresh: true });
+          }
+          return undefined;
+        });
+      }
+    }
+    function settleInventory() {
+      const inventory = readCurrentModelInventorySnapshot(
+        context.workspaceState.get(MODEL_INVENTORY_SNAPSHOT_KEY),
+      );
+      if (inventory.inventoryStatus === "cached-fresh") {
+        available = Array.isArray(inventory.models)
+          ? inventory.models.map(({ vendor, id }) => ({
+            vendor,
+            id,
+            name: id,
+          }))
+          : [];
+        modelInventoryStatus = "loaded";
+        modelInventoryError = null;
+        modelInventorySource = "live";
+      } else {
+        if (available.length === 0) {
+          available = configuredModelInventory();
+          modelInventorySource = available.length ? "configured" : "unavailable";
+        } else if (modelInventorySource !== "configured") {
+          modelInventorySource = "saved";
+        }
+        modelInventoryStatus = "error";
+        modelInventoryError = inventory.reason
+          ?? "The VS Code Chat model inventory is unavailable.";
       }
       refreshModelOptions();
       renderWithTiming("models-populated");
@@ -8565,6 +9229,11 @@ async function activate(context, {
       panel,
       select: selectModelSettings,
       refresh: render,
+      settleInventory,
+      refreshInventory: () => refreshModelInventory({
+        force: true,
+        explicitRefresh: true,
+      }),
     };
     panel.onDidDispose(() => {
       if (modelSettingsState?.panel === panel) {

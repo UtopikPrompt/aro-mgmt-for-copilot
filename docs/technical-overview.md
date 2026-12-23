@@ -73,8 +73,12 @@ contracts and also accepts one flexible exact `selector` matching a
 disk/file ID or the frontmatter display name. Results add `diskAliases` and
 retain legacy `runtimeId`, `providerQualifiedId`, and compatibility alias
 fields for disk-derived identifiers. `runtimeExposed` and
-`runtimeExposureEvidence` are separate: no verified live agent inventory API is
-currently available, so disk discovery cannot fill them. Full results report a
+`runtimeExposureEvidence` are separate attestation metadata. No verified live
+agent inventory API is currently available, so disk discovery reports
+`runtimeExposed: false` and `runtimeExposureEvidence: null`. Those values are
+informational gaps, not evidence of runtime absence; Aro independently
+determines exposure, and preparation does not require either field to be true
+for the exact exposed candidate supplied by Aro. Full results report a
 content version plus `deploymentSkew` when
 the same canonical ID has multiple discovered versions. A missing canonical
 extension/source artifact is not treated as proof that a qualified runtime
@@ -104,16 +108,30 @@ Unknown agents may be classified by the configured model after discovery and
 catalog changes. Model results are accepted only as strict JSON, with exactly
 one canonical domain, confidence at least 0.85, and a margin of at least 0.15.
 Other results remain unknown/ambiguous or needs-review and are never used for
+dispatch policy. They remain available as candidate diagnostics during
 dispatch preparation. Per-agent work is serialized and the same source and
-classifier fingerprints are not retried implicitly. Failures can be retried
-explicitly or by changing either fingerprint. Successful and needs-review
-applications notify the user with Review and Override actions. The
+classifier fingerprints are not retried implicitly except after a successful
+live model-inventory refresh. That refresh automatically retries eligible
+unknown, needs-review, and ambiguous records and persists safe classifications
+that meet both thresholds; it never uses configured models as live-inventory
+fallback when selection fails. Failures can also be retried explicitly or by
+changing either fingerprint. Safe automatic applications notify the user that
+the domain was applied and offer an optional Override action, while unsafe or
+ambiguous results remain blocked. Inventory failures are reported as errors
+with a Refresh inventory action; the classification notification opens and
+refreshes the Routing Matrix, while inventory-facing panels refresh directly.
+Eligible classification records retry after a successful refresh. A successful
+refresh clears the error state and retries classification;
+configured or saved model identities remain editable during failure but are
+never treated as live/routable success. The
 Classification view exposes status, confidence, reason, method, fingerprints,
-timestamps, retry, clear, and canonical override controls.
+timestamps, retry, clear, and canonical override controls; no review or approval
+step is required for an accepted automatic classification.
 
-Dispatch preparation accepts only declared-verified, human-verified, or
-auto-verified canonical classifications. It continues to keep a display group
-separate from the model-policy domain and never falls back to General.
+Dispatch preparation keeps candidate classification and `modelPolicyDomain` as
+diagnostics. Verification status, unknown values, and candidate-domain
+mismatches do not block preparation; the canonical task `domain` supplied to
+prepare controls model policy and never falls back to General.
 
 Native Copilot plugin agents are discovered from `~/.copilot/installed-plugins/<marketplace>/<plugin>/com.github.copilot/agents/` and are labeled with:
 - `sourceType`: "Copilot plugin"
@@ -199,20 +217,57 @@ Matrix choices.
 
 The extension stores an identity-only model inventory snapshot in workspace
 state. It refreshes asynchronously on activation and after a Model Settings
-inventory refresh, with a bounded one-second check. A successful snapshot is
-used for 60 seconds and includes `checkedAt`; failed or timed-out refreshes
-preserve the previous successful snapshot. Policy lookup never starts a live
-VS Code model selection: it consumes only a fresh snapshot and reports
+inventory refresh. Each generation calls `vscode.lm.selectChatModels()` without
+a vendor scope so all exposed vendors participate. At 10 seconds, current
+waiters receive a `pending` / `PENDING_LATE_ALLOWED` result instead of an error:
+the single active host promise remains joined by later refreshes, and a late
+success may still normalize and write the raw identity-only snapshot through
+the serialized write queue, with current-generation guards before and after the
+write. The runtime policy does not treat the previous snapshot as fresh while
+that generation remains active or pending-late-allowed; inventory UI can show
+the separately read saved/last snapshot. A successful raw snapshot is used for
+60 seconds and includes `checkedAt`, including after extension restart. Legacy
+write envelopes are accepted for migration only when their contained snapshot
+passes the normal snapshot/freshness validation; the envelope marker and
+in-memory terminal generation do not establish success. An actual host
+rejection, including rejection after the pending transition, becomes terminal
+and unavailable. Failed refreshes preserve the previous successful snapshot.
+Policy lookup never starts a live VS
+Code model selection: it consumes only a fresh snapshot and reports
 `inventoryStatus: cached-fresh`, `inventoryAgeMs`, and `inventoryCheckedAt`.
-Missing, expired, or malformed snapshots report `unavailable` immediately. Use
-**Refresh inventory** to update the view and the snapshot.
+Missing, expired, or malformed snapshots report `unavailable` immediately.
+Pending inventory is diagnostic, not an error or timeout terminal state, and
+actual rejection is reported separately as rejected/unavailable. Configured
+identities may remain visible and editable, but while pending or unavailable
+they are routing candidates only through the bounded configured-unverified
+policy path; they are never described as live inventory matches. If live
+inventory is pending or unavailable, an effective explicit matrix cell is
+authoritative: a nonempty cell uses only its configured entries, and an explicit
+empty cell yields none. Only a truly absent cell may derive exact
+domain+difficulty capability candidates. A rejection remains an error with a
+retry action, while a successful late or explicit refresh clears the pending or
+rejected state and restores ordinary live matching.
 When no candidate is eligible, the policy result includes per-candidate
 exclusion statuses, which remain distinct from unavailable inventory.
+The management UI presents four independent dimensions rather than collapsing
+them into a blanket “not verified” label: accepted/pending/rejected live
+inventory, enabled/disabled policy state, modeled candidate eligibility, and
+historical execution evidence. An inventory rejection therefore does not make
+an otherwise eligible configured or capability-derived fallback unroutable.
+Likewise, an explicitly absent candidate pool is different from a pool whose
+candidates are disabled or otherwise excluded. “Execution-proven” means an
+outcome recorded a model identity during execution; it does not mean that the
+identity appears in the current live inventory. Health, Routing Insights,
+Routing Matrix, conflict notices, and Model Capabilities use those dimensions
+consistently and retain the selected-Chat host route as a distinct no-model
+fallback.
 
 `customendpoint` models remain visible and use the provider name shown in
-Capabilities for agent routing. An explicitly assigned model that policy
-reports unavailable is terminal: Aro stops with the policy reason and does not
-silently substitute another model.
+Capabilities for agent routing. Unavailable live inventory can still use an
+exact configured-matrix or capability-matrix `modelArgument` as degraded and
+unverified; selected Chat omission applies only when no modeled candidate
+exists. An explicitly assigned live candidate failure remains terminal only
+when a fresh live assignment was actually verified.
 
 ### Deterministic dispatch coordination
 
@@ -226,23 +281,57 @@ exposed candidate and remains responsible for that evidence.
 Preparation reuses the existing Routing Matrix resolver, exact discovered-agent
 catalog, and `evaluateAgentRouteTools` matcher. The matcher accepts exact tools,
 valid `family/*` declarations, and `*`; an explicit `tools: []` is tool-free and
-`null` is unknown. Missing, ambiguous, mismatched, unknown, or uncovered
-candidate evidence blocks. Runtime exposure is never implied by catalog output.
+`null` is unknown. Missing or ambiguous identity, exact-name mismatch, unknown
+tool declarations, and uncovered required tools block. Candidate classification
+is diagnostic only and its verification status or domain mismatch does not
+block. Runtime exposure is never implied by catalog output.
 
 The result is `ready` with exactly one of `modelArgument` or
 `modelOmissionReason`, plus canonical policy, catalog, tool-coverage, and
-attribution evidence. Disabled matrices and unavailable/no-eligible inventory
-may return a ready result with an omission reason. Policy resolver failures
-block. Aro passes the exact model argument as the top-level subagent parameter
-or omits the parameter when instructed.
+attribution evidence. A ready result is a hard transition: Aro must immediately
+invoke the exact selected worker or Judge as its next action with the prepared
+context. No interim `NO_RIGHT_FIT`, mode validation, catalog exposure
+interpretation, package reading, shell command, completion, substitute Judge, or
+domain work is permitted before that invocation. Preflight and final phases do
+not turn an assigned route into a stop. Any ready result with `modelArgument` is
+dispatchable with that exact value regardless of selection mode; provenance and
+degraded labels are reporting-only after dispatch. Disabled matrices and ordinary no-eligible inventory may
+return a ready result with their existing omission reasons. Enabled policy with
+pending, rejected, stale, malformed, or missing live inventory is also
+`ready` when a fallback candidate qualifies. For each requested/lower
+difficulty, Workspace replacement or Global inheritance determines the
+effective explicit cell. A nonempty explicit cell never receives derived
+additions; an explicit `[]` contributes none and fallback continues lower. A
+truly absent property derives candidates only from exact domain+difficulty
+capability declarations, followed by normalization, enablement, quarantine,
+exclusion, and preference/ranking. An explicit configured result returns the
+exact persisted `modelArgument` as `configured-unverified` /
+`liveInventoryUnavailable`, with `selectionMatrixApplied: true` and
+`selectionMode: configured-matrix`. An absent-cell capability result returns the
+exact canonical `modelArgument` as `configured-unverified` /
+`liveInventoryUnavailable-exactCapability`, with `selectionMatrixApplied: false`
+and `selectionMode: capability-matrix`. Capability-matrix is a valid
+capability-derived degraded selection, not a preparation failure. Both set
+requested/resolved verification false. Judge destinations and `reviewPhase`
+are phase metadata only and do not invalidate preparation readiness or the
+exact model assignment. If no modeled candidate exists and no configured or
+capability-derived candidate qualifies anywhere, the existing
+`inventory-unavailable-selected-chat` omission remains. Policy resolver failures
+still block.
 
 `aroCompleteDispatch` is discriminated by `type: "routing"` or
-`type: "judge"`. A request ID must already have a ready preparation. Callers
-cannot supply model identity. The coordinator enriches existing canonical
+`type: "judge"`. A request ID must already have a ready preparation, and the
+corresponding worker or Judge invocation must actually have returned. Completion
+is forbidden before that return; callers cannot supply model identity or
+fabricate worker findings. The coordinator enriches existing canonical
 Routing History, Judge Context, and workspace/global Judge Verdict stores from
 the saved preparation. Dedupe identity is request ID, type, and review phase:
 an exact repeat is recorded as a duplicate, while conflicting data is blocked.
-The legacy recording tools remain registered and retain their existing
+When preparation omitted a model, completion does not synthesize requested or
+resolved model identity from policy history or configured data. For configured
+fallback it persists the requested model id, vendor, and canonical argument,
+but never a `requestedModelVerifiedId`, resolved identity, or true verification
+flag. The legacy recording tools remain registered and retain their existing
 contracts.
 
 The legacy `aroEvaluateAgentRouteTools` tool also remains registered for direct
@@ -257,15 +346,16 @@ call the worker without it.
 An ordinary missing-policy or no-eligible-candidate result may omit `model` and
 use the currently selected VS Code Chat model. A returned candidate or
 requested parameter does not prove which model the runtime resolved. Aro must
-not claim resolution without verified runtime evidence.
+not claim resolution without verified runtime evidence. Inventory degradation
+is transparently labeled as a selected-Chat fallback and not as exact
+domain/difficulty routing. On SSH or another remote window, omitted `model`
+delegates to the selected Chat model of the active remote extension host; there
+is no fallback probe against a local UI host.
 
-Automatic fallback is allowed after an explicit failed task-tool invocation
-for an agent verified as side-effect-free: either tool-free (`tools: []`) or
-read-only (only read/search tools, with instructions prohibiting execution,
-edits, and further delegation). Aro may request and try each remaining
-eligible candidate once without asking the user to approve already-listed
-models. For other agents, fallback remains limited to typed failures proving
-no tools ran. Never retry after a tool-capable worker action or an ambiguous
+Automatic model fallback is allowed only after a typed host pre-start failure
+that explicitly proves no worker tools ran. Aro supplies every attempted exact
+vendor/id in `excludeModels` and may try the next prepared candidate. Never
+retry after a tool-capable worker action or an ambiguous
 failure. Availability errors must not affect quality ranking.
 
 The current Copilot task failure and hook events do not provide a verified
@@ -337,6 +427,12 @@ cancellation leave state unchanged.
 ## Routing outcomes and user feedback
 
 The Routing Insights view summarizes verified outcome evidence and rank preferences.
+
+In this view, “execution-proven” is deliberately not interchangeable with
+“live-verified.” Historical resolved identity can inform learning while the
+current inventory remains pending or rejected. Pending and rejected inventory
+states can still show a separately eligible configured fallback; a disabled
+model or an absent modeled candidate is reported as a distinct exclusion.
 
 ![Routing Insights view](images/learning.png)
 
@@ -514,7 +610,7 @@ chat agents.
 
 | Family | Surfaces | E2E assertions (*proposed*) |
 | --- | --- | --- |
-| Routing | `aroGetModelPolicy`, `aroSetModelPreference`, `aroRecordModelAvailabilityObservation`; Routing Matrix global and workspace controls; Routing Health | Eligible result carries the exact `modelArgument`; matrix off returns `disabled: true` without inventory; unavailable is terminal |
+| Routing | `aroGetModelPolicy`, `aroSetModelPreference`, `aroRecordModelAvailabilityObservation`; Routing Matrix global and workspace controls; Routing Health | Eligible result carries the exact `modelArgument`; unavailable live inventory can still use an exact configured-matrix or capability-matrix `modelArgument` as degraded/unverified, and selected Chat omission applies only when no modeled candidate exists; an explicitly assigned live candidate failure is terminal only after a fresh live assignment was verified; matrix off returns `disabled: true` without inventory |
 | Catalog | `aroGetAgentCatalog` (unfiltered, `ids`, `name`, `selector`), `aroUpdateAgentCatalog`, Agents tree (`aro-mgmt.agentManagement`), `openAgentCatalog`, `openAgentInventory` | Workspace and user agents are read-only; group disablement keeps individual preferences |
 | Capabilities | Model Capabilities panel; `aro-model-capabilities` v1 import and export; `researchModelCapabilities`, `resumeModelCapabilityResearch`, `stopModelCapabilityResearch`; `aroGetModelCapabilityResearchContext`, `aroApplyModelCapabilityResearch` | Import preview changes nothing; cancel leaves state unchanged; research reads only mocked sources |
 | Settings | `openModelSettings`, `openModelCapabilityResearcherSettings`; `aroMgmt.agentDisabled.*` `when` clauses; Routing Matrix settings | Changes persist only in the temporary profile; disabling one chat agent leaves Aro enabled |

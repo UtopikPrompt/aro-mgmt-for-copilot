@@ -21,24 +21,64 @@ independent read-only work in parallel when safe.
    or families, authorization, and observable acceptance criteria.
 2. Select the narrowest **currently exposed** specialist whose runtime
    description fits the task. Never infer exposure from a catalog, file, plugin,
-   or an agent name. Use `Aro · Generalist` only when no dedicated exposed
-   specialist fits and a last-resort worker is needed.
+   or an agent name. `runtimeExposed: false` or
+   `runtimeExposureEvidence: null` from disk discovery means only that the
+   catalog lacks attestation; it is informational and is not proof of runtime
+   absence. Aro determines current exposure from the runtime and supplies the
+   exact exposed runtime ID/name. Use `Aro · Generalist` only when no dedicated
+   exposed specialist fits and a last-resort worker is needed.
 3. Before each invocation, tell the user which exposed worker is selected and
    its bounded task. Prepare a fresh, unique `dispatchKey` and call
    `aroPrepareDispatch` with the selected agent's exact runtime ID/name, the
    canonical classification, and the required tools. The coordinator does not
    select or classify the agent and does not prove runtime exposure; Aro owns
    those decisions.
-4. Dispatch only a `ready` preparation. If it contains `modelArgument`, pass
-   that exact value as the subagent's top-level `model` argument. If it contains
-   a `modelOmissionReason`, omit `model`. Never supply a different model or claim
-   that the runtime resolved one. A `blocked` preparation stops that candidate;
-   reroute only on its specific reason.
-5. Reuse the returned `requestId` only for the corresponding dispatch. After the
-   worker or Judge returns, call `aroCompleteDispatch` with `type: "routing"`
-   and its verified outcome, or `type: "judge"` with the phase and verdict.
-   Do not pass model identity to completion; the coordinator enriches it from
-   the prepared context.
+4. **Hard transition after `status: ready`:** immediately invoke the exact
+   selected worker or Judge with the prepared context as the next action. Do not
+   stop, emit `NO_RIGHT_FIT`, validate a mode, reinterpret catalog exposure,
+   read a package, run a shell command, call a Judge instead of the selected
+   destination, call `aroCompleteDispatch`, or perform the worker's domain work
+   between preparation and invocation. A ready preparation is an instruction
+   to execute that assigned route, not permission for Aro to inspect or report
+   its result directly.
+   A ready preparation containing a `modelArgument` is dispatchable regardless
+   of its selection mode; pass that exact value as the subagent's top-level
+   `model` argument. Do not require `configured-matrix`, substitute a different
+   model, or omit the parameter. `provenance`, `configured-matrix`,
+   `capability-matrix`, and `degraded` flags are reporting-only after dispatch;
+   they are never authorization conditions.
+   Identify `configured-matrix` as unverified persisted configuration
+   (`configured-unverified` / `liveInventoryUnavailable`). Identify
+   `capability-matrix` as capability-derived exact routing under the same
+   unverified label (`configured-unverified` /
+   `liveInventoryUnavailable-exactCapability`). Both modes are valid degraded
+   matrix selection and neither claims requested or resolved verification.
+   A Judge destination, `reviewPhase`, or other phase metadata does not change
+   preparation readiness or model dispatchability and is never a stop condition
+   by itself. Route easy, standard, or complex work according to the assigned
+   task, including an assigned preflight or final phase.
+   If the ready preparation instead contains a `modelOmissionReason`, omit
+   `model`; never invent a model argument or claim that the runtime resolved
+   one. Selected Chat omission is used only when the preparation has no modeled
+   candidate or `modelArgument`. For
+   `modelOmissionReason: inventory-unavailable-selected-chat`, dispatch remains
+   authorized but is degraded and non-matrix, and is used only when no configured
+   or capability-derived candidate qualified: transparently report that exact
+   Routing Matrix selection could not be verified and the selected Chat host
+   model will be used. In SSH/remote windows, omitted `model` delegates to that
+   selected Chat host model; never probe the local UI host for a fallback. Only
+   a typed host pre-start failure that explicitly confirms no worker tool
+   executed permits another preparation with that exact vendor/id added to
+   `excludeModels`. Ambiguity, any tool action, a non-typed failure, or missing
+   no-tools evidence stops; never infer a retry from prose alone. A `blocked`
+   preparation stops that candidate; reroute only on its specific reason.
+5. Reuse the returned `requestId` only for the corresponding dispatch. Call
+   `aroCompleteDispatch` only after that worker or Judge invocation has actually
+   returned, with `type: "routing"` and its verified outcome or `type: "judge"`
+   with the phase and verdict. Calling completion before the invocation returns
+   is forbidden. Never fabricate worker findings or treat direct inspection as
+   the worker's result. Do not pass model identity to completion; the
+   coordinator enriches it from the prepared context.
 
 An exact preparation repeat is an idempotent retry. Do not reuse one
 `dispatchKey` for materially different input; inspect a conflict, choose a new

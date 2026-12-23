@@ -519,6 +519,24 @@ function normalizeDispatchRequiredTools(value) {
   return normalized.sort();
 }
 
+function normalizeDispatchExcludedModels(value) {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > 100) return null;
+  const normalized = [];
+  const seen = new Set();
+  for (const entry of value) {
+    const vendor = normalizeDispatchText(entry?.vendor);
+    const id = normalizeDispatchText(entry?.id);
+    if (!vendor || !id) return null;
+    const key = `${vendor}\u0000${id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    normalized.push({ vendor, id });
+  }
+  return normalized.sort((left, right) =>
+    `${left.vendor}/${left.id}`.localeCompare(`${right.vendor}/${right.id}`));
+}
+
 function normalizeDispatchPrepareInput(input) {
   if (!input || typeof input !== "object" || Array.isArray(input)) return null;
   const allowed = new Set([
@@ -528,6 +546,7 @@ function normalizeDispatchPrepareInput(input) {
     "domain",
     "difficulty",
     "requiredTools",
+    "excludeModels",
     "reviewPhase",
   ]);
   if (Object.keys(input).some((key) => !allowed.has(key))) return null;
@@ -537,13 +556,15 @@ function normalizeDispatchPrepareInput(input) {
   const domain = resolveModelPolicyDomain(input.domain);
   const difficulty = DIFFICULTIES.includes(input.difficulty) ? input.difficulty : null;
   const requiredTools = normalizeDispatchRequiredTools(input.requiredTools);
+  const excludeModels = normalizeDispatchExcludedModels(input.excludeModels);
   const reviewPhase = input.reviewPhase === undefined
     ? undefined
     : ["preflight", "final"].includes(input.reviewPhase)
       ? input.reviewPhase
       : null;
   if (!dispatchKey || !candidateAgentId || !candidateAgentName || !domain
-    || !difficulty || requiredTools === null || reviewPhase === null) {
+    || !difficulty || requiredTools === null || excludeModels === null
+    || reviewPhase === null) {
     return null;
   }
   return {
@@ -553,6 +574,7 @@ function normalizeDispatchPrepareInput(input) {
     domain,
     difficulty,
     requiredTools,
+    ...(excludeModels.length ? { excludeModels } : {}),
     ...(reviewPhase ? { reviewPhase } : {}),
   };
 }
@@ -947,7 +969,7 @@ function resolveModelPolicy(policy, target) {
     : "standard";
   const workspaceScope = target?.workspacePolicy ?? normalized.workspacePolicy;
   const workspaceDomainMap = target?.domain ? workspaceScope?.domains?.[target.domain] : null;
-  if (workspaceDomainMap?.[difficulty]) {
+  if (workspaceDomainMap && Object.hasOwn(workspaceDomainMap, difficulty)) {
     const candidates = normalizeModelCandidateList(workspaceDomainMap[difficulty]);
     return {
       source: "workspace",
@@ -958,7 +980,7 @@ function resolveModelPolicy(policy, target) {
     };
   }
   const domainMap = target?.domain ? normalized.domains[target.domain] : null;
-  if (domainMap?.[difficulty]) {
+  if (domainMap && Object.hasOwn(domainMap, difficulty)) {
     const candidates = normalizeModelCandidateList(domainMap[difficulty]);
     return {
       source: "domain",
@@ -1819,6 +1841,7 @@ function resolveExactEffectiveModelAssignment({
   eligibleModels: detectedModels = [],
   availabilityState = {},
   now = Date.now(),
+  rankConfiguredCandidates = false,
 }) {
   const normalized = normalizeModelPolicy(policy);
   const assignment = resolveModelCandidatePool(normalized, target, capabilities);
@@ -1857,13 +1880,21 @@ function resolveExactEffectiveModelAssignment({
           reason: "No eligible model is available for the current policy.",
         };
       }
+      const orderedCandidates = rankConfiguredCandidates
+        ? rankCandidatesByPreference(
+          capabilityDeclaredCandidates,
+          preferences,
+          target?.domain,
+          assignment.difficulty,
+        )
+        : capabilityDeclaredCandidates;
       return {
         ...assignment,
-        ...capabilityDeclaredCandidates[0],
+        ...orderedCandidates[0],
         source: assignment.source,
         configured: true,
         eligible: true,
-        candidates: capabilityDeclaredCandidates,
+        candidates: orderedCandidates,
         rankBasis: "manual",
       };
     }
@@ -1944,6 +1975,144 @@ function resolveEffectiveModelAssignment(options) {
   return {
     ...resolved,
     requestedDifficulty,
+  };
+}
+
+function modelRoutingPresentationState({
+  inventoryStatus = "unknown",
+  matrixEnabled = true,
+  candidateCount = 0,
+  eligibleCandidateCount = 0,
+  disabled = false,
+  liveDetected = false,
+  modelRoutable = false,
+  executionProven = false,
+} = {}) {
+  const inventory = inventoryStatus === "loaded" || inventoryStatus === "cached-fresh"
+    ? {
+      code: "live-verified",
+      label: "Live inventory accepted",
+    }
+    : inventoryStatus === "pending"
+      ? { code: "pending", label: "Live inventory pending" }
+      : inventoryStatus === "error" || inventoryStatus === "rejected"
+        ? { code: "rejected", label: "Live inventory rejected" }
+        : { code: "unavailable", label: "Live inventory unavailable" };
+  let route;
+  if (!matrixEnabled) {
+    route = { code: "matrix-disabled", label: "Routing Matrix disabled" };
+  } else if (disabled) {
+    route = { code: "disabled", label: "Disabled by policy" };
+  } else if (candidateCount === 0) {
+    route = { code: "no-candidate", label: "No modeled candidate" };
+  } else if (eligibleCandidateCount === 0) {
+    route = { code: "no-eligible-candidate", label: "No eligible candidate" };
+  } else if (liveDetected) {
+    route = { code: "live-routable", label: "Live-inventory routable" };
+  } else if (modelRoutable) {
+    route = { code: "fallback-routable", label: "Configured fallback routable" };
+  } else {
+    route = { code: "unresolved", label: "Routing eligibility unresolved" };
+  }
+  return {
+    inventory,
+    route,
+    identity: {
+      liveVerified: liveDetected && inventory.code === "live-verified",
+      executionProven,
+      label: executionProven
+        ? liveDetected && inventory.code === "live-verified"
+          ? "Execution-proven and live-detected"
+          : "Execution-proven; current live identity not established"
+        : liveDetected && inventory.code === "live-verified"
+          ? "Live-detected; execution not proven"
+          : "Current live identity not established",
+    },
+  };
+}
+
+function resolveConfiguredMatrixAssignment({
+  policy,
+  target,
+  history = [],
+  judgeHistory = [],
+  capabilities = [],
+  capabilityRankings = [],
+  preferences = [],
+  availabilityState = {},
+  excludeModels = [],
+  now = Date.now(),
+}) {
+  const requestedDifficulty = ["easy", "standard", "complex"].includes(
+    target?.difficulty,
+  ) ? target.difficulty : "standard";
+  const fallbackOrder = ["complex", "standard", "easy"];
+  const startIndex = fallbackOrder.indexOf(requestedDifficulty);
+  const excluded = new Set((Array.isArray(excludeModels) ? excludeModels : [])
+    .map((model) => `${model?.vendor}\u0000${model?.id}`));
+  const normalized = normalizeModelPolicy(policy);
+
+  for (const difficulty of fallbackOrder.slice(startIndex)) {
+    const exactTarget = { ...target, difficulty };
+    const assignment = resolveModelCandidatePool(normalized, exactTarget, capabilities);
+    if (assignment.source === "none") continue;
+    const candidateModels = normalizeModelCandidateList(assignment.candidates)
+      .filter((candidate) =>
+        !excluded.has(`${candidate.vendor}\u0000${candidate.id}`));
+    if (candidateModels.length === 0) continue;
+    const resolved = resolveExactEffectiveModelAssignment({
+      policy: normalized,
+      target: exactTarget,
+      history,
+      judgeHistory,
+      capabilities,
+      capabilityRankings,
+      preferences,
+      eligibleModels: candidateModels,
+      availabilityState,
+      now,
+      rankConfiguredCandidates: true,
+    });
+    if (!resolved?.eligible) continue;
+    return {
+      ...resolved,
+      requestedDifficulty,
+      ...(difficulty !== requestedDifficulty
+        ? { fallbackFromDifficulty: requestedDifficulty }
+        : {}),
+    };
+  }
+  return {
+    source: "none",
+    difficulty: requestedDifficulty,
+    requestedDifficulty,
+    configured: false,
+    eligible: false,
+    candidates: [],
+    reason: "No fallback matrix candidate is eligible for this task.",
+  };
+}
+
+function resolveDispatchModelAttribution({ policy, modelArgument } = {}) {
+  if (typeof modelArgument !== "string" || !modelArgument
+    || typeof policy?.modelId !== "string" || !policy.modelId
+    || typeof policy?.vendor !== "string" || !policy.vendor) {
+    return {
+      requestedModelVerified: false,
+      resolvedModelVerified: false,
+    };
+  }
+  const requestedModelVerified = policy.requestedModelVerified !== false
+    && !["configured-matrix", "capability-matrix"].includes(policy.selectionMode);
+  return {
+    requestedModelId: policy.modelId,
+    requestedModelVendor: policy.vendor,
+    requestedModelArgument: modelArgument,
+    requestedModelVerified,
+    ...(requestedModelVerified
+      ? { requestedModelVerifiedId: policy.modelId }
+      : {}),
+    resolvedModelVerified: false,
   };
 }
 
@@ -2879,9 +3048,17 @@ function normalizeRoutingRecord(record) {
     outcome,
     requestId: typeof record.requestId === "string" ? record.requestId : "",
     requestedModelId: typeof record.requestedModelId === "string" ? record.requestedModelId : "",
+    requestedModelVendor: typeof record.requestedModelVendor === "string"
+      ? record.requestedModelVendor
+      : "",
+    requestedModelArgument: typeof record.requestedModelArgument === "string"
+      ? record.requestedModelArgument
+      : "",
+    requestedModelVerified: record.requestedModelVerified === true,
     requestedModelVerifiedId: typeof record.requestedModelVerifiedId === "string"
       ? record.requestedModelVerifiedId
-      : typeof record.resolvedModelId === "string"
+      : record.requestedModelVerified !== false
+        && typeof record.resolvedModelId === "string"
         ? record.resolvedModelId
         : "",
     resolvedModelVerified: record.resolvedModelVerified === true,
@@ -3005,6 +3182,16 @@ function normalizeJudgeVerdictRecord(record, contextRecord) {
   let requestedModelVerifiedId = typeof record.requestedModelVerifiedId === "string" && record.requestedModelVerifiedId.trim()
     ? record.requestedModelVerifiedId.trim()
     : contextRecord?.requestedModelVerifiedId;
+  const requestedModelVendor = typeof record.requestedModelVendor === "string"
+    && record.requestedModelVendor.trim()
+    ? record.requestedModelVendor.trim()
+    : contextRecord?.requestedModelVendor;
+  const requestedModelArgument = typeof record.requestedModelArgument === "string"
+    && record.requestedModelArgument.trim()
+    ? record.requestedModelArgument.trim()
+    : contextRecord?.requestedModelArgument;
+  const requestedModelVerified = record.requestedModelVerified === true
+    || contextRecord?.requestedModelVerified === true;
 
   // Reject model fields if they equal Judge, any judge/agent ID, or "unknown"
   if (judgeIdentityValues.has(requestedModelId) || requestedModelId === "unknown" || requestedModelId === record.agentId) {
@@ -3118,6 +3305,9 @@ function normalizeJudgeVerdictRecord(record, contextRecord) {
     resolvedModelVerified,
     requestedModelId,
     requestedModelVerifiedId,
+    requestedModelVendor,
+    requestedModelArgument,
+    requestedModelVerified,
     judgedAgentId,
     judgedAgentName,
     domain,
@@ -3174,6 +3364,15 @@ function normalizeJudgeContextRecord(record) {
   let requestedModelVerifiedId = typeof record.requestedModelVerifiedId === "string" && record.requestedModelVerifiedId.trim()
     ? record.requestedModelVerifiedId.trim()
     : undefined;
+  const requestedModelVendor = typeof record.requestedModelVendor === "string"
+    && record.requestedModelVendor.trim()
+    ? record.requestedModelVendor.trim()
+    : undefined;
+  const requestedModelArgument = typeof record.requestedModelArgument === "string"
+    && record.requestedModelArgument.trim()
+    ? record.requestedModelArgument.trim()
+    : undefined;
+  const requestedModelVerified = record.requestedModelVerified === true;
 
   const judgedAgentId = typeof record.judgedAgentId === "string" && record.judgedAgentId.trim()
     ? record.judgedAgentId.trim()
@@ -3207,6 +3406,9 @@ function normalizeJudgeContextRecord(record) {
     resolvedModelVerified,
     requestedModelId,
     requestedModelVerifiedId,
+    requestedModelVendor,
+    requestedModelArgument,
+    requestedModelVerified,
     judgedAgentId,
     judgedAgentName,
     judgeId,
@@ -4308,6 +4510,9 @@ module.exports = {
   resolveModelPolicyMode,
   resolveAutoModelAssignment,
   resolveEffectiveModelAssignment,
+  modelRoutingPresentationState,
+  resolveConfiguredMatrixAssignment,
+  resolveDispatchModelAttribution,
   adaptiveModelRecommendation,
   getModelInputCost,
   resolveModelCostProfile,

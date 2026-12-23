@@ -87,23 +87,81 @@ model omission reason. For enabled policy, the lookup consumes only a fresh
 identity-only inventory snapshot populated asynchronously on activation and
 Model Settings refresh. After the activation refresh wait, an enabled policy
 lookup that finds missing, stale, malformed, or unavailable inventory performs
-one forced inventory revalidation, waits for the existing timeout and sequence
-guards, then re-reads the snapshot. No candidate selection is performed live at
-the policy boundary: a successful revalidation can make the saved snapshot fresh
-and enable normal Routing Matrix eligibility, while failure preserves the existing
-snapshot and returns `inventoryStatus: unavailable`. Disabled matrices do not
+one forced inventory revalidation and re-reads the snapshot. The unscoped
+`vscode.lm.selectChatModels()` host request covers all vendors. At 10 seconds it
+becomes `PENDING_LATE_ALLOWED`, releases the current policy/UI waiters with a
+pending result, and retains exactly one active host promise. Later refreshes join
+that generation rather than starting another. A late success still normalizes
+and writes the raw snapshot through current-generation guards before and after
+the serialized write. Pending or active runtime policy never treats the prior
+saved snapshot as fresh, although inventory-facing UI may show it separately as
+the last saved inventory. Restarted readers validate the raw snapshot normally.
+For migration only, legacy write envelopes are unwrapped only when the contained
+snapshot passes the existing snapshot/freshness validator; no in-memory
+generation state is required, and no envelope marker itself establishes
+freshness or success. No
+candidate selection is performed live at the policy boundary: a successful
+revalidation can make the saved snapshot fresh and enable normal Routing Matrix
+eligibility. Actual host rejection preserves the existing snapshot and is
+terminal `REJECTED` / `inventoryStatus: unavailable`; only that rejection, not
+the pending transition, is presented as an error. Disabled matrices do not
 invoke host inventory refresh. A successful `aroGetModelPolicy` result with
 `inventoryStatus: unavailable` is model inventory unavailability, not a
 policy-tool read or validation failure. Aro still dispatches the selected
 worker without a `model` parameter when the matrix is disabled. Policy read and validation failures block preparation.
 
 Preparation is `ready` with either the exact `modelArgument` or a
-`modelOmissionReason`; Aro must not invent either value. If the agent tool
-cannot accept the required `model` parameter, Aro must stop
-that dispatch rather than invoke the worker without the assignment. If policy
-returns no eligible model for an ordinary reason, Aro omits the parameter and
-uses the currently selected VS Code Chat model. An explicit assignment reported
-unavailable is terminal; Aro does not substitute another candidate.
+`modelOmissionReason`; Aro must not invent either value. `status: ready` is a
+hard transition: Aro's immediate next action is the exact selected worker or
+Judge invocation with the prepared context. Before that invocation, Aro must
+not emit `NO_RIGHT_FIT`, validate the mode, reinterpret catalog runtime
+exposure, read package files, run shell commands, call another Judge, complete
+the dispatch, or perform domain work. A preflight or final phase remains an
+assigned route and never converts readiness into a stop. A ready preparation
+containing `modelArgument` is dispatchable with that exact top-level model
+argument regardless of whether the selection mode is `configured-matrix` or
+`capability-matrix`; provenance and degraded labels are reporting-only after
+dispatch, not authorization conditions. A fresh inventory first
+selects an exact live matrix candidate. If inventory is pending or rejected,
+enabled policy resolves each requested/lower difficulty's effective cell.
+Workspace replaces Global for the same cell, an unset Workspace cell inherits
+Global, and an explicit empty cell contributes zero candidates before fallback
+continues. A nonempty explicit cell uses only its configured candidates. Only a
+truly absent effective cell derives candidates from exact domain+difficulty
+capability declarations. Candidates then receive the existing normalization,
+enablement, quarantine, exclusion, and preference/ranking checks. Configured
+fallback supplies the exact persisted `modelArgument`, `vendor`, and `modelId`;
+it is labeled `configured-unverified` / `liveInventoryUnavailable`, uses
+`selectionMatrixApplied: true` and `selectionMode: configured-matrix`.
+Capability-derived fallback uses the exact canonical `modelArgument`, is labeled
+`configured-unverified` / `liveInventoryUnavailable-exactCapability`, and uses
+`selectionMatrixApplied: false` and `selectionMode: capability-matrix`.
+Pending policy uses the corresponding `liveInventoryPending` and
+`liveInventoryPending-exactCapability` reasons. These values remain degraded
+and unverified; no configured identity is promoted to a live match before a
+late or explicit refresh succeeds.
+Capability-matrix transparently denotes capability-derived degraded routing and
+is not a failure. Both keep requested and resolved verification false. The
+Judge destination and `reviewPhase` are phase metadata only; they do not
+invalidate a ready preparation or prevent the assigned preflight, final, or
+ordinary dispatch. The
+catalog's disk-derived `runtimeExposed: false` /
+`runtimeExposureEvidence: null` values are informational only; Aro decides
+runtime exposure and preparation does not require attestation from disk
+discovery for the exact exposed runtime candidate. Completion persists that
+requested identity without `requestedModelVerifiedId` or a resolved identity.
+
+If no modeled candidate or `modelArgument` exists because no configured or
+capability-derived candidate qualifies anywhere in the fallback order,
+preparation retains
+`modelOmissionReason: inventory-unavailable-selected-chat`; Aro dispatches
+without `model` and the active Chat host selects its model. In SSH/remote
+windows this remains host-local, with no local UI-host probe. If the agent tool
+cannot accept a required `model`, stop rather than omit it. Only a typed host
+pre-start/no-tools failure allows the next candidate through another prepare
+with the exact prior vendor/id in `excludeModels`; ambiguity, tool action, or
+untyped prose stops. Ordinary no-candidate results keep the existing selected
+Chat omission. A fresh-inventory explicit unavailability remains terminal.
 
 ## Request classes and review gates
 
@@ -197,11 +255,14 @@ hypotheses. Aro narrates results in its own voice, naming each returned worker
 and quoting a relevant excerpt instead of repeating the full reply by default.
 Reports use contextual titles when useful; simple answers need no report.
 Required disclosures, evidence and user-requested artifacts remain complete.
-Aro completes every prepared request through `aroCompleteDispatch` with a
-discriminated routing or Judge payload. The coordinator enriches canonical
-stores from preparation; Aro supplies no model identity. Exact duplicates reuse
-the existing record, while a conflicting repeat is blocked. Optional legacy
-management and feedback tools remain available outside Aro's thin allowlist.
+Aro completes a prepared request through `aroCompleteDispatch` with a
+discriminated routing or Judge payload only after the corresponding worker or
+Judge invocation actually returned. Completion before that return is forbidden,
+and Aro may not substitute fabricated findings or direct inspection. The
+coordinator enriches canonical stores from preparation; Aro supplies no model
+identity. Exact duplicates reuse the existing record, while a conflicting repeat
+is blocked. Optional legacy management and feedback tools remain available
+outside Aro's thin allowlist.
 The contribution exposes one top-level object schema for registered-tool
 compatibility; runtime validation then enforces the `type: "routing"` or
 `type: "judge"` field set, required fields, and exact review-phase identity.
