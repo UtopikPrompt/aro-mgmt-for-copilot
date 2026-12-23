@@ -17,7 +17,6 @@ const RENAMED_AGENT_IDS = {
   DocumentationSuiteGenerator: "DocumentationSpecialist",
   FastApiSpecialist: "FastAPISpecialist",
   FrameworkDiagnostician: "FrameworkDiagnosticsSpecialist",
-  Generalist: "GeneralCodingSpecialist",
   GitWorkflowAgent: "GitAndPullRequestSpecialist",
   GithubAgent: "GitHubIssuesAndProjectsSpecialist",
   GraphQLTRPCAgent: "GraphQLAndTRPCSpecialist",
@@ -76,6 +75,19 @@ const DISABLED_CONTEXT_PREFIX = "aroMgmt.agentDisabled.";
 const MODEL_POLICY_KEY = "aro-mgmt.modelPolicy.v1";
 const MODEL_POLICY_MODE_KEY = "aro-mgmt.modelPolicyMode.v1";
 const MODEL_POLICY_MODES = ["auto", "manual"];
+const MODEL_POLICY_DOMAINS = Object.freeze([
+  "General",
+  "Code",
+  "Infrastructure",
+  "Data",
+  "Security",
+  "Business",
+  "Architecture",
+  "Research",
+  "Content",
+  "AI",
+  "Orchestrator",
+]);
 const DIFFICULTIES = ["easy", "standard", "complex"];
 const MODEL_PREFERENCES_KEY = "aro-mgmt.modelPreferences.v1";
 const MODEL_CAPABILITIES_KEY = "aro-mgmt.modelCapabilities.v1";
@@ -85,6 +97,27 @@ const AGENT_CATALOG_KEY = "aro-mgmt.agentCatalog.v1";
 const AGENT_CATALOG_CLASSIFIER_MODEL_KEY = "aro-mgmt.agentCatalogClassifierModel";
 const AGENT_CATALOG_CLASSIFIER_PROMPT_KEY = "aro-mgmt.agentCatalogClassifierPrompt";
 const AGENT_CATALOG_SHOW_ARO_KEY = "aro-mgmt.agentCatalog.showAro";
+const AGENT_CLASSIFICATION_SCHEMA_VERSION = 1;
+const AGENT_CLASSIFICATION_STATUSES = Object.freeze([
+  "unknown",
+  "ambiguous",
+  "needs-review",
+  "declared-verified",
+  "human-verified",
+  "auto-verified",
+]);
+const AGENT_CLASSIFICATION_VERIFIED_STATUSES = Object.freeze([
+  "declared-verified",
+  "human-verified",
+  "auto-verified",
+]);
+const AGENT_CLASSIFICATION_METHODS = Object.freeze([
+  "declared",
+  "human",
+  "auto",
+]);
+const AGENT_CLASSIFICATION_MIN_CONFIDENCE = 0.85;
+const AGENT_CLASSIFICATION_MIN_MARGIN = 0.15;
 const ROUTING_HISTORY_KEY = "aro-mgmt.routingHistory.v1";
 const USER_FEEDBACK_KEY = "aro-mgmt.userFeedback.v1";
 const MODEL_AVAILABILITY_KEY = "aro-mgmt.modelAvailability.v1";
@@ -184,6 +217,69 @@ function getAgentId(agentPath) {
     .replace(/\.md$/i, "");
 }
 
+function getAgentFilename(agentPath) {
+  return path.basename(agentPath.replace(/\\/g, "/"));
+}
+
+function createDiscoveredAgentIdentity(agent, {
+  runtimeId = null,
+  providerQualifiedId = null,
+  filePath = agent?.filePath ?? null,
+  aliases = [],
+} = {}) {
+  const fileId = typeof filePath === "string" && filePath
+    ? getAgentId(filePath)
+    : agent?.id ?? null;
+  const filename = typeof filePath === "string" && filePath
+    ? getAgentFilename(filePath)
+    : null;
+  const canonicalId = agent?.id || fileId;
+  const identityAliases = [
+    runtimeId,
+    providerQualifiedId,
+    ...aliases,
+  ].filter((alias) => typeof alias === "string" && alias.trim().length > 0);
+  return {
+    ...agent,
+    id: canonicalId,
+    ...(canonicalId ? { canonicalId } : {}),
+    ...(runtimeId ? { runtimeId } : {}),
+    ...(fileId ? { fileId } : {}),
+    ...(filename ? { filename } : {}),
+    ...(providerQualifiedId ? { providerQualifiedId } : {}),
+    ...(identityAliases.length
+      ? { aliases: [...new Set(identityAliases)] }
+      : {}),
+  };
+}
+
+function getExactAgentIdentityMatches(agents, selector) {
+  if (typeof selector !== "string" || !Array.isArray(agents)) return [];
+  const matches = agents.filter((agent) => [
+    agent?.id,
+    agent?.canonicalId,
+    agent?.runtimeId,
+    agent?.fileId,
+    agent?.filename,
+    agent?.providerQualifiedId,
+    ...(Array.isArray(agent?.aliases) ? agent.aliases : []),
+  ].includes(selector));
+  if (matches.length > 0) return matches;
+  return agents.filter((agent) => agent?.name === selector);
+}
+
+function resolveExactAgentIdentity(agents, selector) {
+  const matches = getExactAgentIdentityMatches(agents, selector);
+  return {
+    status: matches.length === 0
+      ? "not-found"
+      : matches.length === 1
+        ? "exact"
+        : "ambiguous",
+    matches,
+  };
+}
+
 function migrateAgentIds(agentIds) {
   if (!Array.isArray(agentIds)) return [];
   return [...new Set(agentIds.map((id) => RENAMED_AGENT_IDS[id] ?? id))];
@@ -191,7 +287,7 @@ function migrateAgentIds(agentIds) {
 
 function migrateAgentCatalog(catalog) {
   if (!catalog || typeof catalog !== "object" || Array.isArray(catalog)) return catalog;
-  let migrated = catalog;
+  let migrated = migrateAgentCatalogRecords(catalog);
   for (const [oldId, newId] of Object.entries(RENAMED_AGENT_IDS)) {
     if (!Object.hasOwn(migrated, oldId)) continue;
     if (migrated === catalog) migrated = { ...catalog };
@@ -199,6 +295,293 @@ function migrateAgentCatalog(catalog) {
     delete migrated[oldId];
   }
   return migrated;
+}
+
+function normalizeAgentClassificationRecord(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const status = AGENT_CLASSIFICATION_STATUSES.includes(value.status)
+    ? value.status
+    : "unknown";
+  const method = AGENT_CLASSIFICATION_METHODS.includes(value.method)
+    ? value.method
+    : null;
+  const domain = MODEL_POLICY_DOMAINS.includes(value.domain) ? value.domain : null;
+  const confidence = typeof value.confidence === "number"
+    && Number.isFinite(value.confidence)
+    && value.confidence >= 0
+    && value.confidence <= 1
+    ? value.confidence
+    : null;
+  const text = (candidate, maxLength = 2000) =>
+    typeof candidate === "string" && candidate.trim()
+    && candidate.trim().length <= maxLength
+      ? candidate.trim()
+      : null;
+  const evidence = text(value.evidence);
+  const reason = text(value.reason);
+  const source = text(value.source, 300);
+  const sourceFingerprint = text(value.sourceFingerprint, 128);
+  const classifierFingerprint = text(value.classifierFingerprint, 128);
+  const notificationFingerprint = text(value.notificationFingerprint, 300);
+  const updatedAt = Number.isNaN(Date.parse(value.updatedAt))
+    ? null
+    : new Date(value.updatedAt).toISOString();
+  const verified = AGENT_CLASSIFICATION_VERIFIED_STATUSES.includes(status);
+  if (verified && (!domain || !method)) return null;
+  return {
+    schemaVersion: AGENT_CLASSIFICATION_SCHEMA_VERSION,
+    status,
+    ...(domain ? { domain } : {}),
+    ...(method ? { method } : {}),
+    ...(source ? { source } : {}),
+    ...(confidence !== null ? { confidence } : {}),
+    ...(typeof value.margin === "number" && Number.isFinite(value.margin)
+      && value.margin >= 0 && value.margin <= 1 ? { margin: value.margin } : {}),
+    ...(evidence ? { evidence } : {}),
+    ...(reason ? { reason } : {}),
+    ...(sourceFingerprint ? { sourceFingerprint } : {}),
+    ...(classifierFingerprint ? { classifierFingerprint } : {}),
+    ...(notificationFingerprint ? { notificationFingerprint } : {}),
+    ...(updatedAt ? { updatedAt } : {}),
+  };
+}
+
+function isVerifiedAgentClassification(value) {
+  const record = normalizeAgentClassificationRecord(value);
+  return Boolean(
+    record
+    && AGENT_CLASSIFICATION_VERIFIED_STATUSES.includes(record.status)
+    && MODEL_POLICY_DOMAINS.includes(record.domain)
+    && (record.status !== "auto-verified"
+      || (record.confidence >= AGENT_CLASSIFICATION_MIN_CONFIDENCE
+        && record.margin >= AGENT_CLASSIFICATION_MIN_MARGIN)),
+  );
+}
+
+function createLegacyHumanClassification(entry, updatedAt = null) {
+  const domain = resolveModelPolicyDomain(entry?.modelPolicyDomain);
+  if (!domain) return null;
+  return normalizeAgentClassificationRecord({
+    schemaVersion: AGENT_CLASSIFICATION_SCHEMA_VERSION,
+    status: "human-verified",
+    method: "human",
+    domain,
+    source: "legacy",
+    reason: "Migrated from a persisted canonical domain without provenance.",
+    ...(updatedAt ? { updatedAt } : {}),
+  });
+}
+
+function migrateAgentCatalogRecords(catalog) {
+  if (!catalog || typeof catalog !== "object" || Array.isArray(catalog)) return catalog;
+  let migrated = catalog;
+  for (const [id, entry] of Object.entries(catalog)) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const classification = normalizeAgentClassificationRecord(entry.classification)
+      ?? createLegacyHumanClassification(entry);
+    if (!classification) continue;
+    const next = {
+      ...entry,
+      classification,
+      modelPolicyDomain: classification.domain,
+    };
+    if (JSON.stringify(next) !== JSON.stringify(entry)) {
+      if (migrated === catalog) migrated = { ...catalog };
+      migrated[id] = next;
+    }
+  }
+  return migrated;
+}
+
+function resolveAgentClassification({
+  catalogEntry = null,
+  declaredDomain = null,
+  sourceFingerprint = null,
+  classifierFingerprint = null,
+} = {}) {
+  const human = normalizeAgentClassificationRecord(catalogEntry?.classification);
+  if (human?.status === "human-verified") return human;
+  const declared = resolveModelPolicyDomain(declaredDomain);
+  if (declared) {
+    return normalizeAgentClassificationRecord({
+      schemaVersion: AGENT_CLASSIFICATION_SCHEMA_VERSION,
+      status: "declared-verified",
+      method: "declared",
+      domain: declared,
+      source: "frontmatter",
+      ...(sourceFingerprint ? { sourceFingerprint } : {}),
+    });
+  }
+  const automatic = normalizeAgentClassificationRecord(catalogEntry?.classification);
+  if (automatic?.status === "auto-verified"
+    && (!sourceFingerprint || automatic.sourceFingerprint === sourceFingerprint)
+    && (!classifierFingerprint
+      || automatic.classifierFingerprint === classifierFingerprint)) {
+    return automatic;
+  }
+  return normalizeAgentClassificationRecord(
+    automatic?.status === "needs-review" || automatic?.status === "ambiguous"
+      ? automatic
+      : { status: "unknown" },
+  );
+}
+
+function evaluateAgentRouteTools(input) {
+  const MAX_TOOLS = 100;
+  const MAX_TOOL_LENGTH = 300;
+  const invalid = {
+    valid: false,
+    fullyCovered: false,
+    declarationKnown: false,
+    declaredTools: null,
+    requiredTools: [],
+    matchedTools: [],
+    missingTools: [],
+    reason: "invalid-input",
+  };
+  if (!input || typeof input !== "object" || Array.isArray(input)) return { ...invalid };
+
+  const normalizeToolList = (tools, { allowNull = false } = {}) => {
+    if (tools === null && allowNull) return null;
+    if (!Array.isArray(tools) || tools.length > MAX_TOOLS) return undefined;
+    const normalized = [];
+    const seen = new Set();
+    for (const tool of tools) {
+      if (typeof tool !== "string" || tool.length > MAX_TOOL_LENGTH) {
+        return undefined;
+      }
+      const normalizedTool = tool.trim();
+      if (!normalizedTool) continue;
+      if (seen.has(normalizedTool)) continue;
+      seen.add(normalizedTool);
+      normalized.push(normalizedTool);
+    }
+    return normalized;
+  };
+
+  const declaredTools = normalizeToolList(input.declaredTools, { allowNull: true });
+  const requiredInput = input.requiredTools ?? [];
+  const requiredTools = normalizeToolList(requiredInput);
+  if (declaredTools === undefined || requiredTools === undefined) return { ...invalid };
+
+  const declarationCovers = (declaration, requirement) => {
+    if (declaration === "*") return true;
+    if (declaration === requirement) return true;
+    if (!declaration.endsWith("/*")) return false;
+    const declarationPrefix = declaration.slice(0, -1);
+    if (requirement.startsWith(declarationPrefix)) return true;
+    return false;
+  };
+
+  const matchedTools = [];
+  const missingTools = [];
+  for (const requirement of requiredTools) {
+    if (declaredTools?.some((declaration) =>
+      declarationCovers(declaration, requirement))) {
+      matchedTools.push(requirement);
+    } else {
+      missingTools.push(requirement);
+    }
+  }
+
+  return {
+    valid: true,
+    fullyCovered: declaredTools !== null && missingTools.length === 0,
+    declarationKnown: declaredTools !== null,
+    declaredTools,
+    requiredTools,
+    matchedTools,
+    missingTools,
+    reason: declaredTools === null ? "unknown-declaration" : "evaluated",
+  };
+}
+
+const DISPATCH_COORDINATOR_KEY = "aro-mgmt.dispatchCoordinator.v1";
+const DISPATCH_COMPLETION_TYPES = ["routing", "judge"];
+
+function normalizeDispatchText(value, maxLength = 300) {
+  if (typeof value !== "string") return null;
+  const normalized = value.trim();
+  return normalized && normalized.length <= maxLength ? normalized : null;
+}
+
+function normalizeDispatchRequiredTools(value) {
+  if (!Array.isArray(value) || value.length > 100) return null;
+  const normalized = [];
+  const seen = new Set();
+  for (const entry of value) {
+    const tool = normalizeDispatchText(entry);
+    if (!tool) return null;
+    if (seen.has(tool)) continue;
+    seen.add(tool);
+    normalized.push(tool);
+  }
+  return normalized.sort();
+}
+
+function normalizeDispatchPrepareInput(input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+  const allowed = new Set([
+    "dispatchKey",
+    "candidateAgentId",
+    "candidateAgentName",
+    "domain",
+    "difficulty",
+    "requiredTools",
+    "reviewPhase",
+  ]);
+  if (Object.keys(input).some((key) => !allowed.has(key))) return null;
+  const dispatchKey = normalizeDispatchText(input.dispatchKey);
+  const candidateAgentId = normalizeDispatchText(input.candidateAgentId);
+  const candidateAgentName = normalizeDispatchText(input.candidateAgentName);
+  const domain = resolveModelPolicyDomain(input.domain);
+  const difficulty = DIFFICULTIES.includes(input.difficulty) ? input.difficulty : null;
+  const requiredTools = normalizeDispatchRequiredTools(input.requiredTools);
+  const reviewPhase = input.reviewPhase === undefined
+    ? undefined
+    : ["preflight", "final"].includes(input.reviewPhase)
+      ? input.reviewPhase
+      : null;
+  if (!dispatchKey || !candidateAgentId || !candidateAgentName || !domain
+    || !difficulty || requiredTools === null || reviewPhase === null) {
+    return null;
+  }
+  return {
+    dispatchKey,
+    candidateAgentId,
+    candidateAgentName,
+    domain,
+    difficulty,
+    requiredTools,
+    ...(reviewPhase ? { reviewPhase } : {}),
+  };
+}
+
+function stableJsonFingerprint(value) {
+  return crypto.createHash("sha256")
+    .update(JSON.stringify(value))
+    .digest("hex");
+}
+
+function createDispatchRequestId(preparedInput) {
+  return `aro-dispatch-${stableJsonFingerprint(preparedInput).slice(0, 32)}`;
+}
+
+function normalizeDispatchCoordinatorStore(value) {
+  const store = value && typeof value === "object" && !Array.isArray(value)
+    ? value
+    : {};
+  const preparations = store.preparations
+    && typeof store.preparations === "object"
+    && !Array.isArray(store.preparations)
+    ? { ...store.preparations }
+    : {};
+  const completions = store.completions
+    && typeof store.completions === "object"
+    && !Array.isArray(store.completions)
+    ? { ...store.completions }
+    : {};
+  return { schemaVersion: 1, preparations, completions };
 }
 
 function getDisabledContextKey(agentId) {
@@ -878,20 +1261,6 @@ function resolveModelPolicyMode(modes, target) {
   if (normalized.system) return { source: "system", mode: normalized.system };
   return { source: "default", mode: "auto" };
 }
-
-const MODEL_POLICY_DOMAINS = [
-  "General",
-  "Code",
-  "Infrastructure",
-  "Data",
-  "Security",
-  "Business",
-  "Architecture",
-  "Research",
-  "Content",
-  "AI",
-  "Orchestrator",
-];
 
 function modelPreferenceKey({ vendor, id, domain, difficulty }) {
   return JSON.stringify([vendor, id, domain, difficulty]);
@@ -3360,33 +3729,35 @@ function discoverInstalledCopilotPlugins(
   copilotHome = path.join(os.homedir(), ".copilot"),
 ) {
   const installedPluginsDirectory = path.join(copilotHome, "installed-plugins");
+  fs.readdirSync(installedPluginsDirectory, { withFileTypes: true });
+  return discoverCopilotPluginPackages(installedPluginsDirectory, 2);
+}
+
+function discoverCopilotPluginPackages(directory, marketplaceDepth = 2) {
   const plugins = [];
   let unexpectedLayout = false;
-
-  for (const marketplaceEntry of fs.readdirSync(installedPluginsDirectory, {
-    withFileTypes: true,
-  })) {
-    if (!marketplaceEntry.isDirectory()) {
-      unexpectedLayout = true;
-      continue;
+  const visit = (currentDirectory, depth) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(currentDirectory, { withFileTypes: true });
+    } catch (error) {
+      if (error?.code === "ENOENT" || error?.code === "ENOTDIR") return;
+      throw error;
     }
-    const marketplaceDirectory = path.join(
-      installedPluginsDirectory,
-      marketplaceEntry.name,
-    );
-    for (const pluginEntry of fs.readdirSync(marketplaceDirectory, {
-      withFileTypes: true,
-    })) {
-      if (!pluginEntry.isDirectory()) {
+    for (const entry of entries) {
+      if (entry.isDirectory()) {
+        visit(path.join(currentDirectory, entry.name), depth + 1);
+        continue;
+      }
+      if (entry.name !== "plugin.json" || depth > marketplaceDepth + 1) {
         unexpectedLayout = true;
         continue;
       }
-      const directory = path.join(marketplaceDirectory, pluginEntry.name);
       let manifest;
       let manifestReadable = false;
       try {
         manifest = JSON.parse(
-          fs.readFileSync(path.join(directory, "plugin.json"), "utf8"),
+          fs.readFileSync(path.join(currentDirectory, entry.name), "utf8"),
         );
         manifestReadable = typeof manifest?.name === "string"
           && manifest.name.trim().length > 0
@@ -3397,21 +3768,63 @@ function discoverInstalledCopilotPlugins(
         }
       }
       if (!manifestReadable) unexpectedLayout = true;
+      const relative = path.relative(directory, currentDirectory);
+      const segments = relative ? relative.split(path.sep) : [];
       plugins.push({
-        directory,
-        marketplace: marketplaceEntry.name,
-        name: manifestReadable ? manifest.name.trim() : pluginEntry.name,
+        directory: currentDirectory,
+        marketplace: segments.length > 1 ? segments[0] : "_direct",
+        name: manifestReadable
+          ? manifest.name.trim()
+          : path.basename(currentDirectory),
         manifest,
         manifestReadable,
       });
     }
-  }
+  };
+  visit(directory, 0);
 
   return {
-    directory: installedPluginsDirectory,
+    directory,
     plugins,
     unexpectedLayout,
   };
+}
+
+function discoverSyncedCopilotPluginPackages(directory) {
+  const plugins = [];
+  const readDirectories = (candidate) => {
+    try {
+      return fs.readdirSync(candidate, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory());
+    } catch (error) {
+      if (error?.code === "ENOENT" || error?.code === "ENOTDIR") return [];
+      throw error;
+    }
+  };
+  for (const sync of readDirectories(directory)) {
+    for (const nonce of readDirectories(path.join(directory, sync.name))) {
+      const pluginDirectory = path.join(directory, sync.name, nonce.name);
+      const manifestPath = path.join(pluginDirectory, ".plugin", "plugin.json");
+      let manifest;
+      try {
+        manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+      } catch (error) {
+        if (error?.code === "ENOENT" || error instanceof SyntaxError) continue;
+        throw error;
+      }
+      plugins.push({
+        directory: pluginDirectory,
+        marketplace: sync.name,
+        name: typeof manifest?.name === "string" && manifest.name.trim()
+          ? manifest.name.trim()
+          : nonce.name,
+        manifest,
+        manifestReadable: true,
+        synced: true,
+      });
+    }
+  }
+  return plugins;
 }
 
 function getCopilotPluginInstallationStates(
@@ -3443,17 +3856,52 @@ function getCopilotPluginStateReason(state) {
   return null;
 }
 
-function discoverCopilotPluginAgents(agentsById, disabledAgentIds, copilotHome) {
+function recordDiscoveredAgent(collection, agent) {
+  const sameIdentity = (existing) => (
+    existing.runtimeId === agent.runtimeId
+    && existing.filePath === agent.filePath
+  );
+  if (Array.isArray(collection)) {
+    if (!collection.some(sameIdentity)) collection.push(agent);
+    return;
+  }
+  if (typeof collection?.set !== "function") return;
+  if ([...collection.values()].some(sameIdentity)) return;
+  const key = collection.has(agent.id) ? (agent.runtimeId || agent.filePath) : agent.id;
+  collection.set(key, agent);
+}
+
+function discoverCopilotPluginAgents(
+  agentsById,
+  disabledAgentIds,
+  pluginRoots,
+) {
   const disabled = new Set(disabledAgentIds);
-  try {
-    for (const plugin of discoverInstalledCopilotPlugins(copilotHome).plugins) {
-      const agentsDirectory = path.join(
-        plugin.directory,
-        "com.github.copilot",
-        "agents",
-      );
-      const provider = plugin.name;
-      const sourceType = "Copilot plugin";
+  const roots = typeof pluginRoots === "string"
+    ? [{
+      directory: path.join(pluginRoots, "installed-plugins"),
+      marketplaceDepth: 2,
+    }]
+    : pluginRoots ?? [];
+  for (const pluginRoot of roots) {
+    const standardDiscovery = discoverCopilotPluginPackages(
+      pluginRoot.directory,
+      pluginRoot.marketplaceDepth ?? 2,
+    );
+    const plugins = [
+      ...standardDiscovery.plugins,
+      ...(pluginRoot.layout === "synced"
+        ? discoverSyncedCopilotPluginPackages(pluginRoot.directory)
+        : []),
+    ];
+    for (const plugin of plugins) {
+      const agentsDirectory = plugin.synced
+        ? path.join(plugin.directory, "agents")
+        : path.join(plugin.directory, "com.github.copilot", "agents");
+      const provider = plugin.synced ? "VS Code Synced Data" : plugin.name;
+      const sourceType = plugin.synced
+        ? "VS Code Synced Data"
+        : "Copilot plugin";
       try {
         for (const entry of fs.readdirSync(agentsDirectory, {
           withFileTypes: true,
@@ -3462,7 +3910,7 @@ function discoverCopilotPluginAgents(agentsById, disabledAgentIds, copilotHome) 
           const filePath = path.join(agentsDirectory, entry.name);
           const source = fs.readFileSync(filePath, "utf8");
           const id = getAgentId(entry.name);
-          if (!id || agentsById.has(id)) continue;
+          if (!id) continue;
           const name = getAgentDisplayName(parseAgentName(source, id), id);
 
           const providerString = plugin.marketplace === "_direct"
@@ -3470,7 +3918,12 @@ function discoverCopilotPluginAgents(agentsById, disabledAgentIds, copilotHome) 
             : plugin.marketplace;
           const pluginDescription = provider;
 
-          agentsById.set(id, {
+          const runtimeId = plugin.synced ? null : `${provider}:${id}`;
+          const providerQualifiedId = plugin.synced ? null : runtimeId;
+          const slashAlias = plugin.synced
+            ? `VS Code Synced Data/${id}`
+            : `${provider}/${id}`;
+          recordDiscoveredAgent(agentsById, createDiscoveredAgentIdentity({
             id,
             name,
             domain: getAgentDomain(id, source, name),
@@ -3479,29 +3932,112 @@ function discoverCopilotPluginAgents(agentsById, disabledAgentIds, copilotHome) 
             source,
             provider,
             manageable: false,
-            provenance: `${sourceType} (${plugin.marketplace})`,
+            provenance: plugin.synced
+              ? "VS Code Synced Data"
+              : `${sourceType} (${plugin.marketplace})`,
             marketplace: plugin.marketplace,
             plugin: provider,
             sourceType,
-            runtimeStatus: "Installed",
+            runtimeStatus: plugin.synced
+              ? "Discovered on disk"
+              : "Installed",
             providerDisplay: providerString,
             description: pluginDescription,
-          });
+          }, {
+            runtimeId,
+            providerQualifiedId,
+            filePath,
+            aliases: [
+              slashAlias,
+              ...(plugin.synced ? [`VS Code Synced Data:${id}`] : []),
+            ],
+          }));
         }
       } catch (error) {
         if (error?.code !== "ENOENT") throw error;
-      }
+        }
     }
-  } catch (error) {
-    if (error?.code !== "ENOENT") throw error;
   }
+}
+
+function getHostAgentDiscoveryRoots(vscode, copilotHome, options = {}) {
+  const pluginRoots = [{
+    directory: path.join(copilotHome, "installed-plugins"),
+    marketplaceDepth: 2,
+    source: "Copilot installed plugins",
+  }];
+  const syncedAgentDirectories = [];
+  const extensionStoragePath = typeof options.extensionGlobalStoragePath === "string"
+    ? options.extensionGlobalStoragePath
+    : typeof options.globalStorageUri?.fsPath === "string"
+      ? options.globalStorageUri.fsPath
+      : null;
+  if (extensionStoragePath) {
+    const globalStorageDirectory = path.dirname(extensionStoragePath);
+    const copilotStorageDirectory = path.join(
+        globalStorageDirectory,
+        "github.copilot-chat",
+    );
+    const userDataDirectory = path.dirname(globalStorageDirectory);
+    pluginRoots.push({
+        directory: path.join(copilotStorageDirectory, "agentPlugins"),
+        marketplaceDepth: 2,
+        layout: "synced",
+        source: "VS Code agent plugin sync cache",
+    });
+    syncedAgentDirectories.push(
+        {
+          directory: path.join(copilotStorageDirectory, "agents"),
+          source: "VS Code Synced Data",
+        },
+        {
+          directory: path.join(userDataDirectory, "sync", "agents"),
+          source: "VS Code Synced Data",
+        },
+        {
+          directory: path.join(userDataDirectory, "prompts"),
+          source: "VS Code Synced Data",
+        },
+    );
+  }
+  for (const root of options.agentPluginRoots ?? []) {
+    if (typeof root === "string") {
+        pluginRoots.push({ directory: root, marketplaceDepth: 2, source: root });
+    } else if (typeof root?.directory === "string") {
+        pluginRoots.push({ ...root });
+    }
+  }
+  for (const root of options.syncedAgentRoots ?? []) {
+    if (typeof root === "string") {
+        syncedAgentDirectories.push({ directory: root, source: "VS Code Synced Data" });
+    } else if (typeof root?.directory === "string") {
+        syncedAgentDirectories.push({ ...root });
+    }
+  }
+  return {
+    pluginRoots: pluginRoots.filter(
+        (root, index, roots) => roots.findIndex(
+          (candidate) => path.resolve(candidate.directory) === path.resolve(root.directory),
+        ) === index,
+    ),
+    syncedAgentDirectories: syncedAgentDirectories.filter(
+        (root, index, roots) => roots.findIndex(
+          (candidate) => path.resolve(candidate.directory) === path.resolve(root.directory),
+        ) === index,
+    ),
+  };
 }
 
 function getAgents(
   vscode,
   disabledAgentIds = [],
   copilotHome = path.join(os.homedir(), ".copilot"),
+  options = {},
 ) {
+  if (copilotHome && typeof copilotHome === "object") {
+    options = copilotHome;
+    copilotHome = path.join(os.homedir(), ".copilot");
+  }
   const knownSources = [
     {
       extensionId: MANAGEMENT_EXTENSION_ID,
@@ -3525,18 +4061,24 @@ function getAgents(
   }
   const sources = [...sourcesById.values()];
   const disabled = new Set(disabledAgentIds);
-  const agentsById = new Map();
+  const discoveredAgents = [];
 
   for (const { extension, extensionId, providerName } of sources) {
     const provider = providerName || getExtensionProviderName(extension, extensionId);
     const contributions = extension.packageJSON?.contributes?.chatAgents ?? [];
     for (const { path: agentPath } of contributions) {
       const id = getAgentId(agentPath);
-      if (agentsById.has(id)) continue;
+      if (!id) continue;
       const filePath = path.join(extension.extensionPath, agentPath);
       const source = fs.readFileSync(filePath, "utf8");
       const name = getAgentDisplayName(parseAgentName(source, id), id);
-      agentsById.set(id, {
+      const manifestName = typeof extension.packageJSON?.name === "string"
+        && extension.packageJSON.name.trim()
+        ? extension.packageJSON.name.trim()
+        : extensionId.split(".").slice(1).join(".") || extensionId;
+      const runtimeId = `${manifestName}:${id}`;
+      const slashAlias = `${extensionId}/${id}`;
+      recordDiscoveredAgent(discoveredAgents, createDiscoveredAgentIdentity({
         id,
         name,
         domain: getAgentDomain(id, source, name),
@@ -3547,7 +4089,14 @@ function getAgents(
         manageable: true,
         provenance: `${provider} extension`,
         runtimeStatus: "Configured",
-      });
+        sourceType: "Extension",
+        extensionId,
+      }, {
+        runtimeId,
+        providerQualifiedId: runtimeId,
+        filePath,
+        aliases: [slashAlias, `${manifestName}/${id}`],
+      }));
     }
   }
 
@@ -3558,9 +4107,29 @@ function getAgents(
   }
   externalDirectories.push(userAgentsDirectory);
 
-  discoverCopilotPluginAgents(agentsById, disabledAgentIds, copilotHome);
+  const hostRoots = getHostAgentDiscoveryRoots(vscode, copilotHome, options);
+  discoverCopilotPluginAgents(
+    discoveredAgents,
+    disabledAgentIds,
+    hostRoots.pluginRoots,
+  );
 
-  for (const directory of externalDirectories) {
+  const standaloneAgentDirectories = [
+    ...externalDirectories.map((directory, index) => ({
+      directory,
+      provider: index < externalDirectories.length - 1 ? "Workspace" : "User",
+      sourceType: index < externalDirectories.length - 1
+        ? "Workspace agent"
+        : "User agent",
+    })),
+    ...hostRoots.syncedAgentDirectories.map((root) => ({
+      ...root,
+      provider: "VS Code Synced Data",
+      sourceType: "VS Code Synced Data",
+    })),
+  ];
+  for (const root of standaloneAgentDirectories) {
+    const { directory } = root;
     try {
       for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
         if (!entry.isFile() || !/\.(?:agent\.)?md$/i.test(entry.name)) continue;
@@ -3568,11 +4137,11 @@ function getAgents(
         const source = fs.readFileSync(filePath, "utf8");
         const id = getAgentId(entry.name);
         if (!id) continue;
-        if (agentsById.has(id)) continue;
-        const workspaceAgent = externalDirectories.indexOf(directory)
-          < externalDirectories.length - 1;
         const name = getAgentDisplayName(parseAgentName(source, id), id);
-        agentsById.set(id, {
+        const provider = root.provider;
+        const runtimeId = null;
+        const slashAlias = `${provider}/${id}`;
+        recordDiscoveredAgent(discoveredAgents, createDiscoveredAgentIdentity({
           id,
           name,
           domain: getAgentDomain(id, source, name),
@@ -3580,16 +4149,56 @@ function getAgents(
           filePath,
           source,
           manageable: false,
-          provenance: workspaceAgent ? "Workspace agent" : "User agent",
+          provenance: root.sourceType,
+          provider,
+          sourceType: root.sourceType,
           runtimeStatus: "Discovered on disk",
-        });
+          discoveryRoot: directory,
+        }, {
+          runtimeId,
+          providerQualifiedId: null,
+          filePath,
+          aliases: [
+            slashAlias,
+            `VS Code Synced Data/${id}`,
+            `VS Code Synced Data:${id}`,
+            `${provider}:${id}`,
+          ],
+        }));
       }
     } catch (error) {
       if (error?.code !== "ENOENT") throw error;
     }
   }
 
-  return [...agentsById.values()].sort((left, right) => {
+  const agentsByCanonicalId = new Map();
+  for (const agent of discoveredAgents) {
+    const group = agentsByCanonicalId.get(agent.canonicalId) ?? [];
+    group.push(agent);
+    agentsByCanonicalId.set(agent.canonicalId, group);
+  }
+  for (const group of agentsByCanonicalId.values()) {
+    const versions = [...new Set(group.map((agent) => (
+      crypto.createHash("sha256").update(agent.source ?? "").digest("hex")
+    )))];
+    const skewed = group.length > 1 && versions.length > 1;
+    for (const agent of group) {
+      agent.runtimeIdentityAvailable = false;
+      agent.runtimeExposed = false;
+      agent.runtimeExposureEvidence = null;
+      agent.canonicalSourceAvailable = group.some(
+        (candidate) => candidate.sourceType === "Extension"
+          && candidate.canonicalId === agent.canonicalId,
+      );
+      agent.deploymentSkew = skewed;
+      agent.sourceVersion = crypto.createHash("sha256")
+        .update(agent.source ?? "")
+        .digest("hex")
+        .slice(0, 12);
+    }
+  }
+
+  return discoveredAgents.sort((left, right) => {
     if (left.domain !== right.domain) return left.domain.localeCompare(right.domain);
     return left.name.localeCompare(right.name);
   });
@@ -3609,6 +4218,12 @@ module.exports = {
   AGENT_CATALOG_CLASSIFIER_MODEL_KEY,
   AGENT_CATALOG_CLASSIFIER_PROMPT_KEY,
   AGENT_CATALOG_SHOW_ARO_KEY,
+  AGENT_CLASSIFICATION_SCHEMA_VERSION,
+  AGENT_CLASSIFICATION_STATUSES,
+  AGENT_CLASSIFICATION_VERIFIED_STATUSES,
+  AGENT_CLASSIFICATION_METHODS,
+  AGENT_CLASSIFICATION_MIN_CONFIDENCE,
+  AGENT_CLASSIFICATION_MIN_MARGIN,
   MODEL_CAPABILITIES_KEY,
   MODEL_CAPABILITY_RANKINGS_KEY,
   MODEL_CAPABILITY_RESEARCH_PROGRESS_KEY,
@@ -3632,9 +4247,22 @@ module.exports = {
   NO_RIGHT_FIT_TARGET_REPOSITORY,
   MISSING_AGENT_REQUEST_STATES,
   DIFFICULTIES,
+  DISPATCH_COORDINATOR_KEY,
+  DISPATCH_COMPLETION_TYPES,
   getAgentId,
+  getExactAgentIdentityMatches,
+  resolveExactAgentIdentity,
+  evaluateAgentRouteTools,
+  normalizeDispatchPrepareInput,
+  stableJsonFingerprint,
+  createDispatchRequestId,
+  normalizeDispatchCoordinatorStore,
   migrateAgentIds,
   migrateAgentCatalog,
+  migrateAgentCatalogRecords,
+  normalizeAgentClassificationRecord,
+  isVerifiedAgentClassification,
+  resolveAgentClassification,
   getAgents,
   getDisabledContextKey,
   getAgentDisplayName,
@@ -3642,6 +4270,7 @@ module.exports = {
   groupAgentsByDomain,
   groupAgentsByProvider,
   getExtensionProviderName,
+  getHostAgentDiscoveryRoots,
   discoverInstalledCopilotPlugins,
   getCopilotPluginInstallationStates,
   getCopilotPluginStateReason,

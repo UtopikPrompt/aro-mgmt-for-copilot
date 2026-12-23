@@ -34,6 +34,8 @@ const requiredTools = [
   "aroRecordMissingAgentRequest",
   "aroGetModelCapabilityResearchContext",
   "aroApplyModelCapabilityResearch",
+  "aroPrepareDispatch",
+  "aroCompleteDispatch",
 ];
 const requiredAgents = [
   { path: "./agents/Aro.agent.md", when: undefined },
@@ -45,6 +47,13 @@ const requiredAgents = [
     when: "!aroMgmt.agentDisabled.ModelCapabilityResearcher",
   },
 ];
+const requiredAgentDomains = {
+  "./agents/Aro.agent.md": "Orchestrator",
+  "./agents/Generalist.agent.md": "General",
+  "./agents/PreflightJudge.agent.md": "Orchestrator",
+  "./agents/QualityJudge.agent.md": "Orchestrator",
+  "./agents/ModelCapabilityResearcher.agent.md": "Research",
+};
 const tools = manifest.contributes?.languageModelTools ?? [];
 const agents = manifest.contributes?.chatAgents ?? [];
 const agentCatalogTool = tools.find((entry) => entry.name === "aroGetAgentCatalog");
@@ -61,8 +70,6 @@ if (
   || /aroRecordJudgeVerdict/.test(preflightJudgeAgent)
   || /aroBeginJudgeContext/.test(qualityJudgeAgent)
   || /aroRecordJudgeVerdict/.test(qualityJudgeAgent)
-  || !aroAgent.includes("aroBeginJudgeContext")
-  || !aroAgent.includes("aroRecordJudgeVerdict")
   || /tools:\s*\[[^\]]*(?:edit|execute|delegate)/i.test(preflightJudgeAgent)
   || /tools:\s*\[[^\]]*(?:edit|execute|delegate)/i.test(qualityJudgeAgent)
 ) {
@@ -82,9 +89,48 @@ if (
   || !modelPolicyTool?.modelDescription?.includes(
     "use the provider name shown in Capabilities as the middle segment of the modelArgument",
   )
-  || !/missing or ambiguous catalog results must not skip\s+the Routing Matrix lookup\./.test(aroAgent)
 ) {
   console.error("Aro must resolve canonical task-domain policy and use the Capabilities provider name for customendpoint routing.");
+  process.exit(1);
+}
+const aroTools = aroAgent.match(/^tools:\s*\[(.*)\]$/m)?.[1] ?? "";
+const aroToolNames = [...aroTools.matchAll(/"([^"]+)"|\b(agent)\b/g)]
+  .map((match) => match[1] ?? match[2]);
+if (JSON.stringify(aroToolNames) !== JSON.stringify([
+  "agent",
+  "UtopikPrompt.aro-mgmt-for-copilot/aroPrepareDispatch",
+  "UtopikPrompt.aro-mgmt-for-copilot/aroCompleteDispatch",
+  "UtopikPrompt.aro-mgmt-for-copilot/aroRecordMissingAgentRequest",
+])) {
+  console.error("Aro must use only agent, dispatch coordinator, and missing-request tools.");
+  process.exit(1);
+}
+const prepareTool = tools.find((entry) => entry.name === "aroPrepareDispatch");
+const completeTool = tools.find((entry) => entry.name === "aroCompleteDispatch");
+if (
+  !prepareTool
+  || prepareTool.inputSchema?.additionalProperties !== false
+  || JSON.stringify(prepareTool.inputSchema?.required) !== JSON.stringify([
+    "dispatchKey",
+    "candidateAgentId",
+    "candidateAgentName",
+    "domain",
+    "difficulty",
+    "requiredTools",
+  ])
+  || JSON.stringify(prepareTool.inputSchema?.properties?.domain?.enum)
+  !== JSON.stringify(MODEL_POLICY_DOMAINS)
+  || completeTool?.inputSchema?.type !== "object"
+  || completeTool.inputSchema.additionalProperties !== false
+  || JSON.stringify(completeTool.inputSchema.required) !== JSON.stringify([
+    "requestId",
+    "type",
+  ])
+  || JSON.stringify(completeTool.inputSchema.properties?.type?.enum)
+  !== JSON.stringify(["routing", "judge"])
+  || !completeTool.modelDescription?.includes("caller-supplied model identity")
+) {
+  console.error("Invalid deterministic dispatch coordinator contribution.");
   process.exit(1);
 }
 const catalogIdsSchema = agentCatalogTool?.inputSchema?.properties?.ids;
@@ -118,19 +164,25 @@ if (
   )
   || !agentCatalogTool.modelDescription?.includes("exact, case-sensitive display-name match")
   || !agentCatalogTool.modelDescription?.includes(
-    "flexible exact lookup by runtime/file ID first, then exact frontmatter display name",
+    "flexible exact lookup by disk/file ID first, then exact frontmatter display name",
   )
   || !agentCatalogTool.modelDescription?.includes("Duplicate exact names are explicitly marked ambiguous")
   || !agentCatalogTool.modelDescription?.includes("Provide at most one selector")
   || !agentCatalogTool.modelDescription?.includes(
     "Declared tools and catalog membership do not prove current Copilot runtime exposure",
   )
+  || !agentCatalogTool.modelDescription?.includes("diskAliases")
+  || !agentCatalogTool.modelDescription?.includes("runtimeExposed")
   || !agentCatalogTool.modelDescription?.includes("Unknown selectors never trigger a full result")
   || !agentCatalogTool.modelDescription?.includes(
     "an empty array means explicitly tool-free, while null means its declaration is unavailable",
   )
 ) {
   console.error("aroGetAgentCatalog must preserve legacy selectors and bound flexible exact lookup.");
+  process.exit(1);
+}
+if (manifest.extensionKind !== undefined) {
+  console.error("Agent discovery must follow the active host instead of forcing extensionKind.");
   process.exit(1);
 }
 const feedbackTool = tools.find((entry) => entry.name === "aroRecordUserFeedback");
@@ -172,6 +224,14 @@ for (const expected of requiredAgents) {
     console.error(`Unexpected enablement condition for ${expected.path}`);
     process.exit(1);
   }
+  const source = fs.readFileSync(expected.path.slice(2), "utf8");
+  const frontmatter = source.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] ?? "";
+  const domain = frontmatter.match(/^modelPolicyDomain:\s*(\S+)\s*$/m)?.[1];
+  if (domain !== requiredAgentDomains[expected.path]
+    || !MODEL_POLICY_DOMAINS.includes(domain)) {
+    console.error(`Invalid modelPolicyDomain for ${expected.path}: ${domain ?? "missing"}`);
+    process.exit(1);
+  }
 }
 for (const tool of requiredTools) {
   if (!tools.some((entry) => entry.name === tool)) {
@@ -199,6 +259,8 @@ for (const activationEvent of [
   "onCommand:aro-mgmt.openRoutingInsights",
   "onCommand:aro-mgmt.openRequests",
   "onLanguageModelTool:aroRecordMissingAgentRequest",
+  "onLanguageModelTool:aroPrepareDispatch",
+  "onLanguageModelTool:aroCompleteDispatch",
   "onCommand:aro-mgmt.researchModelCapabilities",
   "onCommand:aro-mgmt.openModelCapabilityResearcherSettings",
   "onLanguageModelTool:aroRecordUserFeedback",

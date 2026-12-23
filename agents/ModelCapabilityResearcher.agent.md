@@ -3,6 +3,7 @@ name: "Model Capability Researcher"
 description: "Researches public model evidence online and adds or refreshes evidence-backed model capability declarations and comparable benchmark rankings in Aro Management when explicitly requested."
 user-invocable: false
 tools: [read, search, web, "UtopikPrompt.aro-mgmt-for-copilot/aroGetModelCapabilityResearchContext", "UtopikPrompt.aro-mgmt-for-copilot/aroApplyModelCapabilityResearch"]
+modelPolicyDomain: Research
 ---
 
 # Model Capability Researcher

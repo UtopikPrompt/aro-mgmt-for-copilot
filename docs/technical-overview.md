@@ -51,12 +51,42 @@ Diagnostics and health checks are available from the Command Palette.
 
 The inventory includes agents contributed by real VS Code extensions and agents
 discovered from workspace `.github/agents` and user `~/.copilot/agents`
-locations. Configured agents are distinguished from discovered agents.
+locations. Configured agents are distinguished from discovered agents. On SSH
+and other remote windows, discovery runs entirely in the active extension host:
+paths are derived from that host's home, workspace, and extension
+`globalStorage` location. Copilot Chat's remote
+`globalStorage/.../agentPlugins/<sync>/<nonce>/.plugin/plugin.json` cache with
+sibling `<nonce>/agents/*.agent.md`, the host `prompts` and sync-agent locations, and
+`~/.copilot/installed-plugins` are merged with extension contributions. The
+extension does not probe a local UI host or guess a desktop profile path when
+the active extension host is remote.
+
+Provider-shaped colon identifiers and legacy slash IDs are retained as exact
+disk compatibility aliases. `VS Code Synced Data` remains the provider for
+synced records. Canonical IDs, file IDs, filenames, and these disk aliases are
+not claims of live runtime exposure. Ambiguity is reported only when an exact selector maps to
+multiple discovered records; names and aliases are never fuzzy-matched.
 Discovery and catalog metadata do not prove an agent is currently exposed to
 the Copilot runtime; Aro routes only to workers exposed by the runtime.
 `aroGetAgentCatalog` keeps its unfiltered, `ids`, and exact `name` response
 contracts and also accepts one flexible exact `selector` matching a
-runtime/file ID or the frontmatter display name.
+disk/file ID or the frontmatter display name. Results add `diskAliases` and
+retain legacy `runtimeId`, `providerQualifiedId`, and compatibility alias
+fields for disk-derived identifiers. `runtimeExposed` and
+`runtimeExposureEvidence` are separate: no verified live agent inventory API is
+currently available, so disk discovery cannot fill them. Full results report a
+content version plus `deploymentSkew` when
+the same canonical ID has multiple discovered versions. A missing canonical
+extension/source artifact is not treated as proof that a qualified runtime
+record is absent. Opaque `vscode-agent-*` IDs are blocked unless a future
+verified live inventory API supplies an exact, unique ID/name attestation.
+Dispatch currently accepts no unverified attestation field and does not persist
+blocked opaque requests.
+
+The manifest intentionally does not force `extensionKind: workspace`: the
+implementation already uses a host-aware discovery abstraction and follows the
+extension host selected by VS Code. This keeps existing UI-capable behavior
+while ensuring remote discovery is not replaced by local-UI fallback.
 
 Agent display groups are discovered from catalog data. Classification keeps a
 human-readable display domain separate from `modelPolicyDomain`. Model-policy
@@ -64,6 +94,26 @@ domains must exactly match the canonical registry:
 
 `General`, `Code`, `Infrastructure`, `Data`, `Security`, `Business`,
 `Architecture`, `Research`, `Content`, `AI`, or `Orchestrator`.
+Classifications are versioned records with a status, method, provenance,
+confidence/evidence, and source/classifier fingerprints. Legacy canonical
+catalog domains without provenance migrate as human-verified. An exact
+frontmatter declaration is declared-verified; an explicit human override has
+highest precedence and remains active until cleared.
+
+Unknown agents may be classified by the configured model after discovery and
+catalog changes. Model results are accepted only as strict JSON, with exactly
+one canonical domain, confidence at least 0.85, and a margin of at least 0.15.
+Other results remain unknown/ambiguous or needs-review and are never used for
+dispatch preparation. Per-agent work is serialized and the same source and
+classifier fingerprints are not retried implicitly. Failures can be retried
+explicitly or by changing either fingerprint. Successful and needs-review
+applications notify the user with Review and Override actions. The
+Classification view exposes status, confidence, reason, method, fingerprints,
+timestamps, retry, clear, and canonical override controls.
+
+Dispatch preparation accepts only declared-verified, human-verified, or
+auto-verified canonical classifications. It continues to keep a display group
+separate from the model-policy domain and never falls back to General.
 
 Native Copilot plugin agents are discovered from `~/.copilot/installed-plugins/<marketplace>/<plugin>/com.github.copilot/agents/` and are labeled with:
 - `sourceType`: "Copilot plugin"
@@ -164,9 +214,41 @@ Capabilities for agent routing. An explicitly assigned model that policy
 reports unavailable is terminal: Aro stops with the policy reason and does not
 silently substitute another model.
 
-### Dispatch parameter and runtime boundary
+### Deterministic dispatch coordination
 
-When policy returns an eligible candidate, Aro must pass its exact
+`aroPrepareDispatch` is the only ordinary Aro gateway for policy, exact catalog,
+and tool-coverage resolution. Its normalized input tuple creates a stable
+request ID. Exact repeats return the saved result; a reused `dispatchKey` with
+different input blocks as a conflict. The coordinator does not classify the
+task, select a specialist, or infer runtime exposure. Aro supplies a currently
+exposed candidate and remains responsible for that evidence.
+
+Preparation reuses the existing Routing Matrix resolver, exact discovered-agent
+catalog, and `evaluateAgentRouteTools` matcher. The matcher accepts exact tools,
+valid `family/*` declarations, and `*`; an explicit `tools: []` is tool-free and
+`null` is unknown. Missing, ambiguous, mismatched, unknown, or uncovered
+candidate evidence blocks. Runtime exposure is never implied by catalog output.
+
+The result is `ready` with exactly one of `modelArgument` or
+`modelOmissionReason`, plus canonical policy, catalog, tool-coverage, and
+attribution evidence. Disabled matrices and unavailable/no-eligible inventory
+may return a ready result with an omission reason. Policy resolver failures
+block. Aro passes the exact model argument as the top-level subagent parameter
+or omits the parameter when instructed.
+
+`aroCompleteDispatch` is discriminated by `type: "routing"` or
+`type: "judge"`. A request ID must already have a ready preparation. Callers
+cannot supply model identity. The coordinator enriches existing canonical
+Routing History, Judge Context, and workspace/global Judge Verdict stores from
+the saved preparation. Dedupe identity is request ID, type, and review phase:
+an exact repeat is recorded as a duplicate, while conflicting data is blocked.
+The legacy recording tools remain registered and retain their existing
+contracts.
+
+The legacy `aroEvaluateAgentRouteTools` tool also remains registered for direct
+diagnostics, but Aro's thin prompt does not choreograph it separately.
+
+When preparation returns an eligible candidate, Aro must pass its exact
 `modelArgument` as the top-level `model` parameter on the subagent invocation.
 Mentioning a model in the prompt does not apply the assignment. If the exposed
 agent tool cannot accept the parameter, Aro must stop that dispatch rather than

@@ -14,11 +14,11 @@ flowchart TD
     Request["Receive request"]
     Scope["Define scope and acceptance criteria"]
     Classify["Classify task type risk and difficulty"]
-    Policy["Resolve policy for each worker invocation"]
-    Candidate{"Eligible model returned?"}
+    Prepare["aroPrepareDispatch for selected exposed candidate"]
+    Candidate{"Preparation ready?"}
     Assign["Pass exact model argument"]
-    Selected["Use current Chat model"]
-    StopPolicy["Stop and report policy reason"]
+    Selected["Omit model when omission reason is returned"]
+    StopPolicy["Reroute or report blocked reason"]
     Worker["Choose exposed worker and tell user"]
     Type{"Request type?"}
     ProposalOnly["Produce proposal without execution"]
@@ -40,14 +40,14 @@ flowchart TD
     Partial["Try safe partial routes"]
     Request --> Scope
     Scope --> Classify
-    Classify --> Policy
-    Policy --> Candidate
+    Classify --> Worker
+    Worker --> Prepare
+    Prepare --> Candidate
     Candidate -->|Yes| Assign
-    Candidate -->|No eligible candidate| Selected
-    Candidate -->|Explicit assignment unavailable| StopPolicy
-    Assign --> Worker
-    Selected --> Worker
-    Worker --> Type
+    Candidate -->|Ready without model| Selected
+    Candidate -->|Blocked| StopPolicy
+    Assign --> Type
+    Selected --> Type
     Type -->|Proposal only| ProposalOnly
     ProposalOnly --> Report
     Type -->|Easy read-only or authorized local| Easy
@@ -74,17 +74,16 @@ flowchart TD
 ```
 
 The diagram is a high-level view. Aro identifies bounded subtasks and their
-dependencies before dispatch. Independent subtasks can go to suitable
-specialists in parallel; dependent subtasks run in order. Aro then integrates
-the returned work against the original acceptance criteria. Before **each
-worker invocation**, including specialists and Judge, Aro classifies that
-scoped subtask's canonical domain and difficulty, resolves the applicable
-Routing Matrix policy, and passes the selected model as the top-level `model`
-parameter when a candidate is returned. Policy is resolved separately for
-each invocation.
+dependencies, classifies each scoped task, and selects only from currently
+exposed runtime agents. For every invocation, including Judge,
+`aroPrepareDispatch` consumes the exact selected ID/name, canonical domain,
+difficulty, required tools, and a unique dispatch key. It deterministically
+reuses the same request ID for an exact normalized repeat and blocks a
+dispatch-key conflict. It does not perform Aro's classification or selection
+and never infers runtime exposure.
 
-When the matrix is disabled, the lookup returns `disabled: true` without an
-inventory check. For enabled policy, the lookup consumes only a fresh
+When the matrix is disabled, preparation is ready with a disabled policy and a
+model omission reason. For enabled policy, the lookup consumes only a fresh
 identity-only inventory snapshot populated asynchronously on activation and
 Model Settings refresh. After the activation refresh wait, an enabled policy
 lookup that finds missing, stale, malformed, or unavailable inventory performs
@@ -96,10 +95,11 @@ snapshot and returns `inventoryStatus: unavailable`. Disabled matrices do not
 invoke host inventory refresh. A successful `aroGetModelPolicy` result with
 `inventoryStatus: unavailable` is model inventory unavailability, not a
 policy-tool read or validation failure. Aro still dispatches the selected
-worker without a `model` parameter when the matrix is disabled. Policy read and
-validation errors remain blockers.
+worker without a `model` parameter when the matrix is disabled. Policy read and validation failures block preparation.
 
-If the agent tool cannot accept the required `model` parameter, Aro must stop
+Preparation is `ready` with either the exact `modelArgument` or a
+`modelOmissionReason`; Aro must not invent either value. If the agent tool
+cannot accept the required `model` parameter, Aro must stop
 that dispatch rather than invoke the worker without the assignment. If policy
 returns no eligible model for an ordinary reason, Aro omits the parameter and
 uses the currently selected VS Code Chat model. An explicit assignment reported
@@ -182,9 +182,9 @@ with its own inspection or synthesis.
 ## Dispatch, execution, and reporting
 
 Before each worker call, Aro briefly identifies the exposed worker and bounded
-task. Aro selects workers only from agents exposed by the runtime; a catalog
-entry is management metadata, not proof of runtime exposure. If no suitable
-worker covers the whole request, Aro decomposes it into the smallest
+task. Aro selects workers only from agents exposed by the runtime; preparation
+catalog evidence is not proof of runtime exposure. If no suitable worker covers
+the whole request, Aro decomposes it into the smallest
 independently useful subtasks and routes each subset only to a worker with
 verified tools for that subset. It returns all verified partial findings before
 reporting an irreducible blocker. A bare refusal is not an acceptable outcome
@@ -197,8 +197,14 @@ hypotheses. Aro narrates results in its own voice, naming each returned worker
 and quoting a relevant excerpt instead of repeating the full reply by default.
 Reports use contextual titles when useful; simple answers need no report.
 Required disclosures, evidence and user-requested artifacts remain complete.
-It records observed routing outcomes after worker or Judge
-outcomes; optional user feedback is collected only with explicit opt-in.
+Aro completes every prepared request through `aroCompleteDispatch` with a
+discriminated routing or Judge payload. The coordinator enriches canonical
+stores from preparation; Aro supplies no model identity. Exact duplicates reuse
+the existing record, while a conflicting repeat is blocked. Optional legacy
+management and feedback tools remain available outside Aro's thin allowlist.
+The contribution exposes one top-level object schema for registered-tool
+compatibility; runtime validation then enforces the `type: "routing"` or
+`type: "judge"` field set, required fields, and exact review-phase identity.
 
 Explicit Routing Matrix pools resolve in their manually ordered array order;
 eligibility removes unavailable entries without changing that rank. The model

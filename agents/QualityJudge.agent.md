@@ -5,6 +5,7 @@ description: "Independently judges completed Aro implementations against authori
 user-invocable: false
 disable-model-invocation: false
 tools: [ read, search ]
+modelPolicyDomain: Orchestrator
 model-policy: preferred
 ---
 

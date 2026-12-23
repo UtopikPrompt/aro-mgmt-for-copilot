@@ -26,6 +26,9 @@
     "onLanguageModelTool:aroRecordModelAvailabilityObservation",
     "onLanguageModelTool:aroGetModelCapabilityResearchContext",
     "onLanguageModelTool:aroApplyModelCapabilityResearch",
+    "onLanguageModelTool:aroPrepareDispatch",
+    "onLanguageModelTool:aroCompleteDispatch",
+    "onLanguageModelTool:aroEvaluateAgentRouteTools",
     "onLanguageModelTool:aroGetAgentCatalog",
     "onLanguageModelTool:aroUpdateAgentCatalog",
     "onLanguageModelTool:aroRecordRoutingOutcome",
@@ -670,12 +673,244 @@
         }
       },
       {
+        "name": "aroPrepareDispatch",
+        "displayName": "Prepare Aro dispatch",
+        "toolReferenceName": "aroPrepareDispatch",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Resolve the deterministic policy, exact catalog, and tool-coverage gates for a selected exposed agent.",
+        "modelDescription": "Prepare exactly one already selected, runtime-exposed candidate without selecting, classifying, or inferring exposure. The normalized dispatch tuple produces a stable requestId. Exact repeats return the same result; reuse of dispatchKey with different input conflicts. Returns ready with modelArgument or a model omission reason, or blocked for missing, ambiguous, mismatched, unknown, conflicting, or policy-unavailable evidence. Provider-shaped IDs and compatibility aliases discovered on disk are disk aliases, not runtime exposure evidence. Opaque vscode-agent-* IDs are blocked because this contribution has no verified live inventory attestation schema; they are not persisted. The caller remains responsible for canonical task classification and choosing the exposed specialist.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "dispatchKey": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 300
+            },
+            "candidateAgentId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 300
+            },
+            "candidateAgentName": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 300
+            },
+            "domain": {
+              "type": "string",
+              "enum": [
+                "General",
+                "Code",
+                "Infrastructure",
+                "Data",
+                "Security",
+                "Business",
+                "Architecture",
+                "Research",
+                "Content",
+                "AI",
+                "Orchestrator"
+              ]
+            },
+            "difficulty": {
+              "type": "string",
+              "enum": [
+                "easy",
+                "standard",
+                "complex"
+              ]
+            },
+            "requiredTools": {
+              "type": "array",
+              "maxItems": 100,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 300
+              }
+            },
+            "reviewPhase": {
+              "type": "string",
+              "enum": [
+                "preflight",
+                "final"
+              ]
+            }
+          },
+          "required": [
+            "dispatchKey",
+            "candidateAgentId",
+            "candidateAgentName",
+            "domain",
+            "difficulty",
+            "requiredTools"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "aroCompleteDispatch",
+        "displayName": "Complete Aro dispatch",
+        "toolReferenceName": "aroCompleteDispatch",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Record one routing outcome or Judge verdict for a prepared dispatch without caller-supplied model identity.",
+        "modelDescription": "Complete a ready dispatch using its existing requestId. The coordinator enriches canonical routing or Judge stores from prepare context and records no caller-supplied model identity. Completion is discriminated by type=routing or type=judge. Deduplication is exact by requestId, type, and reviewPhase; exact repeats are duplicates and conflicting repeats are blocked. A Judge completion requires reviewPhase.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 300
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "routing",
+                "judge"
+              ]
+            },
+            "reviewPhase": {
+              "type": "string",
+              "enum": [
+                "preflight",
+                "final"
+              ]
+            },
+            "outcome": {
+              "type": "string",
+              "enum": [
+                "approved",
+                "needs_revision",
+                "rejected",
+                "needs_input"
+              ]
+            },
+            "judgeVerdict": {
+              "type": "string",
+              "maxLength": 300
+            },
+            "verdict": {
+              "type": "string",
+              "enum": [
+                "approved",
+                "needs_revision",
+                "rejected",
+                "needs_input"
+              ]
+            },
+            "confidence": {
+              "type": "string",
+              "enum": [
+                "low",
+                "medium",
+                "high"
+              ]
+            },
+            "latencyMs": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "revisionCount": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "isConverged": {
+              "type": "boolean"
+            },
+            "evidenceCompleteness": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "defectCategories": {
+              "type": "array",
+              "maxItems": 9,
+              "items": {
+                "type": "string"
+              }
+            },
+            "scopeViolations": {
+              "type": "array",
+              "maxItems": 7,
+              "items": {
+                "type": "string"
+              }
+            },
+            "consistencyScore": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "acceptanceCriteriaMet": {
+              "type": "boolean"
+            },
+            "judgedAgentId": {
+              "type": "string",
+              "maxLength": 300
+            },
+            "judgedAgentName": {
+              "type": "string",
+              "maxLength": 300
+            }
+          },
+          "required": [
+            "requestId",
+            "type"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "aroEvaluateAgentRouteTools",
+        "displayName": "Evaluate Aro agent route tools",
+        "toolReferenceName": "aroEvaluateAgentRouteTools",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Evaluate whether a declared agent tool list covers a bounded set of required tools or tool families.",
+        "modelDescription": "Purely compare normalized declared agent tools with normalized required tools. Exact declarations, wildcard families ending in /*, and * are supported. An empty declaration is explicitly tool-free; null is an unknown declaration and does not verify coverage. This tool does not prove runtime exposure, determine task classification or model policy, select a specialist, or authorize dispatch.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "declaredTools": {
+              "oneOf": [
+                {
+                  "type": "array",
+                  "maxItems": 100,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 300
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "requiredTools": {
+              "type": "array",
+              "maxItems": 100,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 300
+              }
+            }
+          },
+          "required": [
+            "declaredTools"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
         "name": "aroGetAgentCatalog",
         "displayName": "Read Aro agent catalog",
         "toolReferenceName": "aroGetAgentCatalog",
         "canBeReferencedInPrompt": true,
         "userDescription": "Read display groups and canonical model-policy domains for discovered agents.",
-        "modelDescription": "Read the management catalog of extension, workspace, and user agents. Results include each agent's declared tools: an empty array means explicitly tool-free, while null means its declaration is unavailable. Omit all selectors for the legacy full result. The legacy ids selector returns matching {id, modelPolicyDomain, tools} entries in discovered-agent order, and the legacy name selector performs an exact, case-sensitive display-name match. Use selector for flexible exact lookup by runtime/file ID first, then exact frontmatter display name. Unknown selectors never trigger a full result. Duplicate exact names are explicitly marked ambiguous. Provide at most one selector. Use modelPolicyDomain for routing policy; domain is only a human-readable display group. Declared tools and catalog membership do not prove current Copilot runtime exposure.",
+        "modelDescription": "Read the management catalog of extension, workspace, user, and VS Code synced agents. Results include each agent's declared tools: an empty array means explicitly tool-free, while null means its declaration is unavailable. Omit all selectors for the legacy full result. The legacy ids selector returns matching {id, modelPolicyDomain, tools} entries in discovered-agent order, and the legacy name selector performs an exact, case-sensitive display-name match. Results add diskAliases plus legacy runtimeId/providerQualifiedId fields as disk-derived compatibility identifiers when available. Use selector for flexible exact lookup by disk/file ID first, then exact frontmatter display name. Unknown selectors never trigger a full result. Duplicate exact names are explicitly marked ambiguous. Provide at most one selector. Use modelPolicyDomain for routing policy; domain is only a human-readable display group. Declared tools and catalog membership do not prove current Copilot runtime exposure. runtimeExposed and runtimeExposureEvidence distinguish actual runtime inventory attestation from disk discovery; the current source has no verified live inventory API, so disk identities do not prove runtime exposure.",
         "inputSchema": {
           "type": "object",
           "properties": {

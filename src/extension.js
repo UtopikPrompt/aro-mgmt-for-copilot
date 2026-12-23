@@ -31,6 +31,14 @@ const {
   DISABLED_AGENTS_KEY,
   DISABLED_AGENT_GROUPS_KEY,
   getAgentId,
+  evaluateAgentRouteTools,
+  DISPATCH_COORDINATOR_KEY,
+  DISPATCH_COMPLETION_TYPES,
+  normalizeDispatchPrepareInput,
+  stableJsonFingerprint,
+  createDispatchRequestId,
+  normalizeDispatchCoordinatorStore,
+  resolveExactAgentIdentity,
   getAgents,
   getDisabledContextKey,
   groupAgentsByDomain,
@@ -43,6 +51,11 @@ const {
   AGENT_CATALOG_CLASSIFIER_MODEL_KEY,
   AGENT_CATALOG_CLASSIFIER_PROMPT_KEY,
   AGENT_CATALOG_SHOW_ARO_KEY,
+  AGENT_CLASSIFICATION_SCHEMA_VERSION,
+  AGENT_CLASSIFICATION_VERIFIED_STATUSES,
+  normalizeAgentClassificationRecord,
+  isVerifiedAgentClassification,
+  resolveAgentClassification,
   MODEL_CAPABILITIES_KEY,
   MODEL_CAPABILITY_RANKINGS_KEY,
   MODEL_CAPABILITY_RESEARCH_PROGRESS_KEY,
@@ -155,6 +168,19 @@ const DEFAULT_MODEL_CAPABILITY_RESEARCH_PROMPT = [
   "Routing uses comparable benchmark order only as a default; verified routing outcomes and user preferences take precedence, and incomparable results stay tied.",
 ].join("\n");
 const MAX_MODEL_CAPABILITY_RESEARCH_PROMPT_LENGTH = 8000;
+const AGENT_CLASSIFICATION_CLASSIFIER_VERSION = 1;
+const AGENT_CLASSIFICATION_MIN_CONFIDENCE = 0.85;
+const AGENT_CLASSIFICATION_MIN_MARGIN = 0.15;
+const AGENT_CLASSIFICATION_MAX_RESPONSE_LENGTH = 16_000;
+const DEFAULT_AGENT_CLASSIFICATION_PROMPT = [
+  "Classify one VS Code agent into exactly one canonical domain.",
+  `The canonical domain enum is exactly: ${MODEL_POLICY_DOMAINS.join(", ")}.`,
+  "Use only the supplied id, name, description, tools, provenance, and source.",
+  "Return one JSON object and no other text with exactly these properties:",
+  '{"domain":"canonical domain","confidence":0.0,"margin":0.0,"evidence":"brief evidence","reason":"brief decision reason"}',
+  "confidence and margin must be numbers from 0 through 1. margin is the score gap to the runner-up.",
+  "Do not invent a domain or include markdown, comments, or additional properties.",
+].join("\n");
 
 function createModelPolicyInventoryCancellationError() {
   const error = new Error("Model inventory request was cancelled.");
@@ -242,7 +268,27 @@ async function activate(context, {
   scheduleModelCapabilityResearchContinuation =
     (callback, delayMs) => setTimeout(callback, delayMs),
 } = {}) {
+  let agentCatalogMutationQueue = Promise.resolve();
+
+  function withAgentCatalogMutation(mutation) {
+    const job = agentCatalogMutationQueue
+      .catch(() => {})
+      .then(() => mutation());
+    agentCatalogMutationQueue = job.catch(() => {});
+    return job;
+  }
+
   const output = vscode.window.createOutputChannel("Aro Management");
+  function discoverHostAgents(
+    disabledAgents = context.globalState.get(DISABLED_AGENTS_KEY, []),
+  ) {
+    return getAgents(
+      vscode,
+      disabledAgents,
+      undefined,
+      { extensionGlobalStoragePath: context.globalStorageUri?.fsPath },
+    );
+  }
   try {
     await ensureMarketplaceRegistered(vscode);
   } catch (error) {
@@ -535,7 +581,8 @@ async function activate(context, {
     capabilities: context.globalState.get(MODEL_CAPABILITIES_KEY),
   });
   if (JSON.stringify(cleanedDomainState.catalog) !== JSON.stringify(storedAgentCatalog)) {
-    await context.globalState.update(AGENT_CATALOG_KEY, cleanedDomainState.catalog);
+    await withAgentCatalogMutation(() =>
+      context.globalState.update(AGENT_CATALOG_KEY, cleanedDomainState.catalog));
   }
   if (JSON.stringify(cleanedDomainState.policy) !== JSON.stringify(
     context.globalState.get(MODEL_POLICY_KEY),
@@ -557,7 +604,7 @@ async function activate(context, {
   const agentDiscoveryStartedAt = startTiming("Agent discovery");
   let discoveredAgents = [];
   try {
-    discoveredAgents = applyAgentCatalog(getAgents(vscode, disabledAgents));
+    discoveredAgents = applyAgentCatalog(discoverHostAgents(disabledAgents));
   } catch {
     discoveredAgents = [
       ...(managementExtension?.packageJSON?.contributes?.chatAgents ?? []),
@@ -1221,6 +1268,68 @@ async function activate(context, {
     return catalog && typeof catalog === "object" ? catalog : {};
   }
 
+  function currentAgentClassifierFingerprint(modelId = context.globalState.get(
+    AGENT_CATALOG_CLASSIFIER_MODEL_KEY,
+    "",
+  ), prompt = context.globalState.get(
+    AGENT_CATALOG_CLASSIFIER_PROMPT_KEY,
+    DEFAULT_AGENT_CLASSIFICATION_PROMPT,
+  )) {
+    return stableJsonFingerprint({
+      version: AGENT_CLASSIFICATION_CLASSIFIER_VERSION,
+      modelId: typeof modelId === "string" ? modelId : "",
+      prompt: typeof prompt === "string" && prompt.trim()
+        ? prompt.trim()
+        : DEFAULT_AGENT_CLASSIFICATION_PROMPT,
+    });
+  }
+
+  function agentSourceFingerprint(agent) {
+    return stableJsonFingerprint({
+      id: agent?.id ?? "",
+      name: agent?.name ?? "",
+      source: agent?.source ?? "",
+      tools: readAgentSourceTools(agent?.source),
+    });
+  }
+
+  function parseAutomaticAgentClassification(text) {
+    if (typeof text !== "string" || text.length > AGENT_CLASSIFICATION_MAX_RESPONSE_LENGTH) {
+      return { valid: false, reason: "classifier-response-invalid" };
+    }
+    let result;
+    try {
+      result = JSON.parse(text);
+    } catch {
+      return { valid: false, reason: "classifier-response-malformed" };
+    }
+    const allowed = new Set(["domain", "confidence", "margin", "evidence", "reason"]);
+    if (!result || typeof result !== "object" || Array.isArray(result)
+      || Object.keys(result).length !== allowed.size
+      || Object.keys(result).some((key) => !allowed.has(key))
+      || !MODEL_POLICY_DOMAINS.includes(result.domain)
+      || typeof result.confidence !== "number" || !Number.isFinite(result.confidence)
+      || result.confidence < 0 || result.confidence > 1
+      || typeof result.margin !== "number" || !Number.isFinite(result.margin)
+      || result.margin < 0 || result.margin > 1
+      || typeof result.evidence !== "string" || result.evidence.length > 2000
+      || typeof result.reason !== "string" || result.reason.length > 2000) {
+      return { valid: false, reason: "classifier-response-malformed" };
+    }
+    const accepted = result.confidence >= AGENT_CLASSIFICATION_MIN_CONFIDENCE
+      && result.margin >= AGENT_CLASSIFICATION_MIN_MARGIN;
+    return {
+      valid: true,
+      accepted,
+      result,
+      reason: accepted
+        ? "automatic-threshold-met"
+        : result.confidence < AGENT_CLASSIFICATION_MIN_CONFIDENCE
+          ? "confidence-below-threshold"
+          : "margin-below-threshold",
+    };
+  }
+
   function getRoutingMatrixDomainNames(agents = [], policy = null) {
     const globalPolicy = normalizeModelPolicy(
       context.globalState.get(MODEL_POLICY_KEY),
@@ -1262,11 +1371,9 @@ async function activate(context, {
     const catalog = getAgentCatalog();
     const defaultInstructions = [
       "Classify these VS Code agents into concise human-readable domains.",
-      `The complete modelPolicyDomain registry is exactly: ${MODEL_POLICY_DOMAINS.join(", ")}.`,
-      "Also assign a separate modelPolicyDomain from that exact registry. Do not use the display domain as a substitute.",
-      "Choose the closest supported modelPolicyDomain; use General when no narrower domain is justified. Return the exact spelling and case. Never invent, alias, or alter a modelPolicyDomain.",
+      "Do not assign, infer, or alter modelPolicyDomain. Canonical model policy comes only from an exact discovered frontmatter seed or an explicit persisted catalog override.",
       "Return a JSON object with exactly this shape:",
-      '{"entries":[{"id":"agent-id","domain":"Display domain","modelPolicyDomain":"Canonical model-policy domain","description":"Short evidence summary","source":"Aro"}]}',
+      '{"entries":[{"id":"agent-id","domain":"Display domain","description":"Short evidence summary","source":"Aro"}]}',
       "Do not include markdown, comments, or agents not in the inventory.",
       "Preserve the agent id exactly.",
     ].join("\n");
@@ -1275,8 +1382,8 @@ async function activate(context, {
         ? customPrompt.trim()
         : defaultInstructions,
       "Output requirements: return only a valid JSON object with exactly this shape:",
-      '{"entries":[{"id":"agent-id","domain":"Display domain","modelPolicyDomain":"Canonical model-policy domain","description":"Short evidence summary","source":"Aro"}]}',
-      `Every modelPolicyDomain must exactly match one value in this registry: ${MODEL_POLICY_DOMAINS.join(", ")}. Keep domain and modelPolicyDomain separate.`,
+      '{"entries":[{"id":"agent-id","domain":"Display domain","description":"Short evidence summary","source":"Aro"}]}',
+      "Never return modelPolicyDomain; the caller resolves it from deterministic evidence.",
       "Preserve each agent id exactly and do not include agents outside the inventory.",
       JSON.stringify({
         inventory,
@@ -1320,14 +1427,13 @@ async function activate(context, {
         throw new Error("Classifier returned an invalid or unexpected agent entry.");
       }
       seenIds.add(entry.id);
-      const modelPolicyDomain = resolveModelPolicyDomain(entry.modelPolicyDomain);
-      if (!modelPolicyDomain) {
-        throw new Error(`Classifier returned a noncanonical model-policy domain for ${entry.id}.`);
-      }
+      const modelPolicyDomain = resolveModelPolicyDomain(
+        inventory.find((agent) => agent.id === entry.id)?.modelPolicyDomain,
+      );
       return {
         id: entry.id,
         domain: entry.domain.trim(),
-        modelPolicyDomain,
+        ...(modelPolicyDomain ? { modelPolicyDomain } : {}),
         description: typeof entry.description === "string" ? entry.description : "",
         source: "Aro",
       };
@@ -1341,6 +1447,16 @@ async function activate(context, {
       .match(/^description:\s*(.*)$/m)?.[1]
       ?.replace(/^["']|["']$/g, "")
       .trim() ?? "";
+  }
+
+  function readAgentSourceModelPolicyDomain(source) {
+    if (typeof source !== "string") return null;
+    const frontmatter = source.match(
+      /^---\s*\r?\n([\s\S]*?)\r?\n---(?:\s*\r?\n|$)/,
+    )?.[1] ?? "";
+    const declared = frontmatter
+      .match(/^modelPolicyDomain:\s*(\S+)\s*$/m)?.[1];
+    return resolveModelPolicyDomain(declared);
   }
 
   function readAgentSourceTools(source) {
@@ -1358,6 +1474,8 @@ async function activate(context, {
       new vscode.LanguageModelTextPart(JSON.stringify(value)),
     ]);
   }
+
+  let invokeRegisteredModelPolicy;
 
   function registerRoutingTools() {
     const routingTool = vscode.lm.registerTool("aroRecordRoutingOutcome", {
@@ -1589,34 +1707,395 @@ async function activate(context, {
 
   function applyAgentCatalog(agents) {
     const catalog = getAgentCatalog();
+    const classifierFingerprint = currentAgentClassifierFingerprint();
     return agents.map((agent) => {
       const entry = catalog[agent.id];
       const provider = agent.manageable === false
-        ? (agent.provenance === "Workspace agent" ? "Workspace" : "User")
+        ? (agent.provider
+          || (agent.provenance === "Workspace agent" ? "Workspace" : "User"))
         : agent.provider || "Other";
+      const sourceModelPolicyDomain = readAgentSourceModelPolicyDomain(agent.source);
+      const sourceFingerprint = agentSourceFingerprint(agent);
+      const classification = resolveAgentClassification({
+        catalogEntry: entry,
+        declaredDomain: sourceModelPolicyDomain,
+        sourceFingerprint,
+        classifierFingerprint,
+      });
       const domain = entry && typeof entry.domain === "string" && entry.domain.trim()
         ? entry.domain.trim()
-        : agent.domain || "Miscellaneous";
-      const modelPolicyDomain = resolveModelPolicyDomain(entry?.modelPolicyDomain);
-      if (!entry || typeof entry.domain !== "string" || !entry.domain.trim()) {
-        return {
-          ...agent,
-          provider,
-          domain,
-          modelPolicyDomain,
-        };
-      }
+        : classification?.domain ?? agent.domain ?? "Miscellaneous";
+      const modelPolicyDomain = isVerifiedAgentClassification(classification)
+        ? classification.domain
+        : null;
       return {
         ...agent,
         domain,
-        modelPolicyDomain,
+        classification,
+        sourceFingerprint,
+        classifierFingerprint,
+        ...(modelPolicyDomain ? { modelPolicyDomain } : {
+          modelPolicyDomain: null,
+        }),
         provider,
       };
     });
   }
 
+  let automaticAgentClassificationQueue = Promise.resolve();
+  const automaticAgentClassificationJobs = new Map();
+
+  async function setAgentClassificationOverride(agentId, domain) {
+    const agent = discoverHostAgents().find((candidate) => candidate.id === agentId);
+    if (!agent) throw new Error("The agent is no longer discovered.");
+    const canonical = resolveModelPolicyDomain(domain);
+    if (domain !== null && !canonical) {
+      throw new Error("The override domain must be canonical.");
+    }
+    return withAgentCatalogMutation(async () => {
+      const catalog = { ...getAgentCatalog() };
+      const existing = catalog[agentId] && typeof catalog[agentId] === "object"
+        ? { ...catalog[agentId] }
+        : {};
+      if (domain === null) {
+        delete existing.classification;
+        delete existing.modelPolicyDomain;
+      } else {
+        const classification = normalizeAgentClassificationRecord({
+          schemaVersion: AGENT_CLASSIFICATION_SCHEMA_VERSION,
+          status: "human-verified",
+          method: "human",
+          domain: canonical,
+          source: "manual-override",
+          sourceFingerprint: agentSourceFingerprint(agent),
+          reason: "Explicit human override.",
+          updatedAt: new Date().toISOString(),
+        });
+        existing.classification = classification;
+        existing.modelPolicyDomain = classification.domain;
+      }
+      catalog[agentId] = existing;
+      await context.globalState.update(AGENT_CATALOG_KEY, catalog);
+      treeChanges.fire();
+      agentCatalogState?.refresh?.();
+      agentInventoryState?.refresh?.();
+      return existing.classification ?? null;
+    });
+  }
+
+  async function notifyAutomaticAgentClassification(
+    agent,
+    classification,
+    shouldNotify = true,
+  ) {
+    if (!shouldNotify || !classification) return;
+    if (classification.status === "needs-review" || classification.status === "ambiguous") {
+      if (typeof vscode.window.showWarningMessage !== "function") return;
+      const action = await vscode.window.showWarningMessage(
+        `${agent.name} needs classification review: ${classification.reason}`,
+        "Review",
+        "Override",
+      );
+      if (action) {
+        await openAgentCatalog({ filter: agent.id, override: action === "Override" ? agent.id : null });
+      }
+      return;
+    }
+    if (!isVerifiedAgentClassification(classification)) return;
+    const action = await vscode.window.showInformationMessage(
+      `${agent.name} was automatically classified as ${classification.domain} (${Math.round(classification.confidence * 100)}%).`,
+      "Review",
+      "Override",
+    );
+    if (action) {
+      await openAgentCatalog({ filter: agent.id, override: action === "Override" ? agent.id : null });
+    }
+  }
+
+  async function commitAutomaticAgentClassification(agent, classification, expected) {
+    return withAgentCatalogMutation(async () => {
+      const latestAgent = discoverHostAgents()
+        .find((candidate) => candidate.id === agent.id);
+      if (!latestAgent) return null;
+      const latestCatalogEntry = getAgentCatalog()[agent.id] ?? null;
+      const latestClassification =
+        normalizeAgentClassificationRecord(latestCatalogEntry?.classification);
+      if (latestClassification?.status === "human-verified"
+        || latestClassification?.status === "declared-verified") {
+        return null;
+      }
+      if (readAgentSourceModelPolicyDomain(latestAgent.source)) return null;
+      if (agentSourceFingerprint(latestAgent) !== expected.sourceFingerprint) {
+        return null;
+      }
+      if (currentAgentClassifierFingerprint()
+        !== expected.classifierFingerprint) {
+        return null;
+      }
+      if (stableJsonFingerprint(latestCatalogEntry)
+        !== expected.catalogRevision) {
+        return null;
+      }
+      const failureClassification = classification.status === "needs-review"
+        || classification.status === "ambiguous";
+      const notificationFingerprint = failureClassification
+        ? `${classification.sourceFingerprint}:${classification.classifierFingerprint}`
+        : null;
+      const persisted = normalizeAgentClassificationRecord({
+        ...classification,
+        ...(notificationFingerprint ? { notificationFingerprint } : {}),
+      });
+      if (!persisted) return null;
+      const catalog = { ...getAgentCatalog() };
+      const existing = latestCatalogEntry
+        && typeof latestCatalogEntry === "object"
+        ? latestCatalogEntry
+        : {};
+      catalog[agent.id] = {
+        ...existing,
+        ...(persisted.domain ? { modelPolicyDomain: persisted.domain } : {}),
+        classification: persisted,
+      };
+      if (!persisted.domain) delete catalog[agent.id].modelPolicyDomain;
+      await context.globalState.update(AGENT_CATALOG_KEY, catalog);
+      treeChanges.fire();
+      agentCatalogState?.refresh?.();
+      agentInventoryState?.refresh?.();
+      return {
+        classification: persisted,
+        shouldNotify: !notificationFingerprint
+          || latestClassification?.notificationFingerprint
+            !== notificationFingerprint,
+      };
+    });
+  }
+
+  async function runAutomaticAgentClassification(agent, {
+    explicit = false,
+  } = {}) {
+    const sourceFingerprint = agentSourceFingerprint(agent);
+    const declaredDomain = readAgentSourceModelPolicyDomain(agent.source);
+    const catalogEntry = getAgentCatalog()[agent.id];
+    const prior = normalizeAgentClassificationRecord(catalogEntry?.classification);
+    if (prior?.status === "human-verified" || declaredDomain) return prior;
+    const configuredModelId = context.globalState.get(
+      AGENT_CATALOG_CLASSIFIER_MODEL_KEY,
+      "",
+    );
+    const configuredPrompt = context.globalState.get(
+      AGENT_CATALOG_CLASSIFIER_PROMPT_KEY,
+      DEFAULT_AGENT_CLASSIFICATION_PROMPT,
+    );
+    if (!configuredModelId) return prior;
+    const configuredFingerprint = currentAgentClassifierFingerprint(
+      configuredModelId,
+      configuredPrompt,
+    );
+    if (!explicit && prior?.sourceFingerprint === sourceFingerprint
+      && prior?.classifierFingerprint === configuredFingerprint) {
+      return prior;
+    }
+    const expected = {
+      sourceFingerprint,
+      classifierFingerprint: configuredFingerprint,
+      catalogRevision: stableJsonFingerprint(catalogEntry ?? null),
+    };
+    let models = [];
+    try {
+      ({ models } = await refreshModelInventorySnapshot());
+    } catch (error) {
+      const fingerprint = currentAgentClassifierFingerprint(
+        configuredModelId,
+        configuredPrompt,
+      );
+      const failed = await commitAutomaticAgentClassification(agent, {
+        status: "needs-review",
+        source: "automatic",
+        reason:         `classifier-inventory-error: ${error?.message ?? error}`,
+        sourceFingerprint,
+        classifierFingerprint: fingerprint,
+        updatedAt: new Date().toISOString(),
+      }, expected);
+      if (!failed) return null;
+      await notifyAutomaticAgentClassification(
+        agent,
+        failed.classification,
+        failed.shouldNotify,
+      );
+      return failed.classification;
+    }
+    const model = configuredModelId
+      ? models.find((candidate) => candidate.id === configuredModelId)
+      : [...models].sort((left, right) =>
+        `${left.vendor}/${left.id}`.localeCompare(`${right.vendor}/${right.id}`))[0];
+    if (!model) {
+      const failed = await commitAutomaticAgentClassification(agent, {
+        status: "needs-review",
+        source: "automatic",
+        reason: "No classifier model is available.",
+        sourceFingerprint,
+        classifierFingerprint: currentAgentClassifierFingerprint(
+          configuredModelId,
+          configuredPrompt,
+        ),
+        updatedAt: new Date().toISOString(),
+      }, expected);
+      if (!failed) return null;
+      await notifyAutomaticAgentClassification(
+        agent,
+        failed.classification,
+        failed.shouldNotify,
+      );
+      return failed.classification;
+    }
+    const effectiveClassifierFingerprint = currentAgentClassifierFingerprint(
+      model.id,
+      configuredPrompt,
+    );
+    if (!explicit && prior?.sourceFingerprint === sourceFingerprint
+      && prior?.classifierFingerprint === effectiveClassifierFingerprint) {
+      return prior;
+    }
+    const prompt = [
+      typeof configuredPrompt === "string" && configuredPrompt.trim()
+        ? configuredPrompt.trim()
+        : DEFAULT_AGENT_CLASSIFICATION_PROMPT,
+      JSON.stringify({
+        id: agent.id,
+        name: agent.name,
+        description: readAgentSourceDescription(agent.source),
+        tools: readAgentSourceTools(agent.source),
+        provenance: agent.provenance ?? null,
+        source: agent.source ?? "",
+      }),
+    ].join("\n\n");
+    let classification;
+    let text = "";
+    const cancellation = new vscode.CancellationTokenSource();
+    try {
+      const response = await model.sendRequest(
+        [vscode.LanguageModelChatMessage.User(prompt)],
+        {},
+        cancellation.token,
+      );
+      for await (const chunk of response.text) {
+        text += typeof chunk === "string" ? chunk : chunk.value ?? "";
+        if (text.length > AGENT_CLASSIFICATION_MAX_RESPONSE_LENGTH) break;
+      }
+      const parsed = parseAutomaticAgentClassification(text);
+      classification = parsed.accepted
+        ? {
+          schemaVersion: AGENT_CLASSIFICATION_SCHEMA_VERSION,
+          status: "auto-verified",
+          method: "auto",
+          domain: parsed.result.domain,
+          confidence: parsed.result.confidence,
+          margin: parsed.result.margin,
+          evidence: parsed.result.evidence,
+          reason: parsed.result.reason,
+          source: "automatic",
+          sourceFingerprint,
+          classifierFingerprint: effectiveClassifierFingerprint,
+          updatedAt: new Date().toISOString(),
+        }
+        : {
+          schemaVersion: AGENT_CLASSIFICATION_SCHEMA_VERSION,
+          status: parsed.valid ? "ambiguous" : "needs-review",
+          source: "automatic",
+          ...(parsed.valid ? {
+            confidence: parsed.result.confidence,
+            margin: parsed.result.margin,
+            evidence: parsed.result.evidence,
+          } : {}),
+          reason: parsed.reason,
+          sourceFingerprint,
+          classifierFingerprint: effectiveClassifierFingerprint,
+          updatedAt: new Date().toISOString(),
+        };
+    } catch (error) {
+      classification = {
+        schemaVersion: AGENT_CLASSIFICATION_SCHEMA_VERSION,
+        status: "needs-review",
+        source: "automatic",
+        reason: `classifier-error: ${error?.message ?? error}`,
+        sourceFingerprint,
+        classifierFingerprint: effectiveClassifierFingerprint,
+        updatedAt: new Date().toISOString(),
+      };
+    } finally {
+      cancellation.dispose();
+    }
+    expected.classifierFingerprint = effectiveClassifierFingerprint;
+    const committed = await commitAutomaticAgentClassification(
+      agent,
+      classification,
+      expected,
+    );
+    if (!committed) return null;
+    await notifyAutomaticAgentClassification(
+      agent,
+      committed.classification,
+      committed.shouldNotify,
+    );
+    return committed.classification;
+  }
+
+  function scheduleAutomaticAgentClassification({
+    agent = null,
+    agents = null,
+    explicit = false,
+  } = {}) {
+    if (!context.globalState.get(AGENT_CATALOG_CLASSIFIER_MODEL_KEY, "")) {
+      return Promise.resolve();
+    }
+    const targets = agents ?? (agent ? [agent] : discoverHostAgents());
+    for (const target of targets) {
+      if (!target?.id) continue;
+      const previous = automaticAgentClassificationJobs.get(target.id)
+        ?? Promise.resolve();
+      const job = previous.catch(() => {}).then(() =>
+        runAutomaticAgentClassification(target, { explicit }));
+      automaticAgentClassificationJobs.set(target.id, job);
+      void job.finally(() => {
+        if (automaticAgentClassificationJobs.get(target.id) === job) {
+          automaticAgentClassificationJobs.delete(target.id);
+        }
+      });
+      automaticAgentClassificationQueue =
+        automaticAgentClassificationQueue.catch(() => {}).then(() => job);
+    }
+    return automaticAgentClassificationQueue;
+  }
+
   function registerAgentCatalogTools() {
+    const getCatalogIdentity = (agent, includeExposure = false) => ({
+      ...(includeExposure ? {
+        diskAliases: [...new Set([
+          agent.runtimeId,
+          agent.providerQualifiedId,
+          ...(Array.isArray(agent.aliases) ? agent.aliases : []),
+        ].filter(Boolean))],
+      } : {}),
+      ...(agent.runtimeId ? { runtimeId: agent.runtimeId } : {}),
+      ...(agent.providerQualifiedId
+        ? { providerQualifiedId: agent.providerQualifiedId }
+        : {}),
+      ...(Array.isArray(agent.aliases) && agent.aliases.length
+        ? { aliases: [...agent.aliases] }
+        : {}),
+      ...(includeExposure ? {
+        runtimeExposed: agent.runtimeExposed === true,
+        runtimeExposureEvidence: agent.runtimeExposureEvidence ?? null,
+      } : {}),
+    });
     return [
+      vscode.lm.registerTool("aroEvaluateAgentRouteTools", {
+        async invoke(invocation = {}) {
+          return createLanguageModelToolResult(
+            evaluateAgentRouteTools(invocation.input),
+          );
+        },
+      }),
       vscode.lm.registerTool("aroGetAgentCatalog", {
         async invoke(invocation = {}) {
           const input = invocation?.input;
@@ -1667,7 +2146,7 @@ async function activate(context, {
             throw new Error("Invalid agent catalog selector.");
           }
           const agents = applyAgentCatalog(
-            getAgents(vscode, context.globalState.get(DISABLED_AGENTS_KEY, [])),
+            discoverHostAgents(),
           );
           if (hasIds) {
             const requestedIds = new Set(ids);
@@ -1678,6 +2157,7 @@ async function activate(context, {
                   id: agent.id,
                   modelPolicyDomain: agent.modelPolicyDomain,
                   tools: readAgentSourceTools(agent.source),
+                  ...getCatalogIdentity(agent),
                 })),
             });
           }
@@ -1689,6 +2169,7 @@ async function activate(context, {
                 name: agent.name,
                 modelPolicyDomain: agent.modelPolicyDomain,
                 tools: readAgentSourceTools(agent.source),
+                ...getCatalogIdentity(agent),
               }));
             return createLanguageModelToolResult({
               agents: matches,
@@ -1696,22 +2177,14 @@ async function activate(context, {
             });
           }
           if (hasSelector) {
-            const idMatch = agents.find((agent) => (
-              agent.id === selector
-              || agent.runtimeId === selector
-              || agent.fileId === selector
-              || (typeof agent.filePath === "string"
-                && path.basename(agent.filePath).replace(/\.agent\.md$/i, "") === selector)
-            ));
-            const matches = idMatch
-              ? [idMatch]
-              : agents.filter((agent) => agent.name === selector);
+            const { matches } = resolveExactAgentIdentity(agents, selector);
             return createLanguageModelToolResult({
               agents: matches.map((agent) => ({
                 id: agent.id,
                 name: agent.name,
                 modelPolicyDomain: agent.modelPolicyDomain,
                 tools: readAgentSourceTools(agent.source),
+                ...getCatalogIdentity(agent),
               })),
               ...(matches.length > 1 ? { ambiguous: true } : {}),
             });
@@ -1726,6 +2199,19 @@ async function activate(context, {
               description: agent.source?.match(/^---[\s\S]*?description:\s*(.+)$/m)?.[1]?.trim() ?? "",
               tools: readAgentSourceTools(agent.source),
               catalogEntry: catalog[agent.id] ?? null,
+              ...getCatalogIdentity(agent, true),
+              ...(typeof agent.runtimeIdentityAvailable === "boolean"
+                ? { runtimeIdentityAvailable: agent.runtimeIdentityAvailable }
+                : {}),
+              ...(typeof agent.canonicalSourceAvailable === "boolean"
+                ? { canonicalSourceAvailable: agent.canonicalSourceAvailable }
+                : {}),
+              ...(typeof agent.deploymentSkew === "boolean"
+                ? { deploymentSkew: agent.deploymentSkew }
+                : {}),
+              ...(agent.sourceVersion
+                ? { sourceVersion: agent.sourceVersion }
+                : {}),
             })),
           });
         },
@@ -1733,30 +2219,46 @@ async function activate(context, {
       vscode.lm.registerTool("aroUpdateAgentCatalog", {
         async invoke({ input }) {
           if (!Array.isArray(input.entries)) throw new Error("Invalid catalog entries.");
-          const next = { ...getAgentCatalog() };
-          for (const entry of input.entries) {
-            if (!entry || typeof entry.id !== "string" || !entry.id) continue;
-            if (typeof entry.domain !== "string" || !entry.domain.trim()) continue;
-            const existing = next[entry.id] ?? {};
-            const policy = getModelPolicy();
-            let modelPolicyDomain = existing.modelPolicyDomain;
-            if (entry.modelPolicyDomain !== undefined) {
-              modelPolicyDomain = resolveModelPolicyDomain(entry.modelPolicyDomain);
-              if (!modelPolicyDomain) {
-                throw new Error(`Noncanonical model policy domain: ${entry.modelPolicyDomain}`);
+          const updated = await withAgentCatalogMutation(async () => {
+            const next = { ...getAgentCatalog() };
+            for (const entry of input.entries) {
+              if (!entry || typeof entry.id !== "string" || !entry.id) continue;
+              if (typeof entry.domain !== "string" || !entry.domain.trim()) continue;
+              const existing = next[entry.id] ?? {};
+              let modelPolicyDomain = existing.modelPolicyDomain;
+              if (entry.modelPolicyDomain !== undefined) {
+                modelPolicyDomain = resolveModelPolicyDomain(entry.modelPolicyDomain);
+                if (!modelPolicyDomain) {
+                  throw new Error(`Noncanonical model policy domain: ${entry.modelPolicyDomain}`);
+                }
               }
+              modelPolicyDomain = resolveModelPolicyDomain(modelPolicyDomain);
+              next[entry.id] = {
+                domain: entry.domain.trim(),
+                description: typeof entry.description === "string" ? entry.description : "",
+                source: typeof entry.source === "string" ? entry.source : "Aro",
+                ...(modelPolicyDomain ? { modelPolicyDomain } : {}),
+                ...(modelPolicyDomain ? {
+                  classification: normalizeAgentClassificationRecord({
+                    schemaVersion: AGENT_CLASSIFICATION_SCHEMA_VERSION,
+                    status: "human-verified",
+                    method: "human",
+                    domain: modelPolicyDomain,
+                    source: "catalog-tool-override",
+                    reason: "Explicit catalog override.",
+                    updatedAt: new Date().toISOString(),
+                  }),
+                } : {}),
+              };
             }
-            modelPolicyDomain = resolveModelPolicyDomain(modelPolicyDomain);
-            next[entry.id] = {
-              domain: entry.domain.trim(),
-              description: typeof entry.description === "string" ? entry.description : "",
-              source: typeof entry.source === "string" ? entry.source : "Aro",
-              ...(modelPolicyDomain ? { modelPolicyDomain } : {}),
-            };
-          }
-          await context.globalState.update(AGENT_CATALOG_KEY, next);
-          treeChanges.fire();
-          return createLanguageModelToolResult({ updated: Object.keys(next).length });
+            await context.globalState.update(AGENT_CATALOG_KEY, next);
+            treeChanges.fire();
+            agentCatalogState?.refresh?.();
+            agentInventoryState?.refresh?.();
+            return Object.keys(next).length;
+          });
+          void scheduleAutomaticAgentClassification();
+          return createLanguageModelToolResult({ updated });
         },
       }),
     ];
@@ -1792,8 +2294,556 @@ async function activate(context, {
     return `${model.vendor}/${model.id}`;
   }
 
+  let dispatchCoordinatorQueue = Promise.resolve();
+  function enqueueDispatchCoordinatorTransaction(transaction) {
+    const result = dispatchCoordinatorQueue.then(transaction, transaction);
+    dispatchCoordinatorQueue = result.then(() => undefined, () => undefined);
+    return result;
+  }
+
+  function readToolResultValue(result) {
+    const value = result?.content?.[0]?.value;
+    if (typeof value !== "string") throw new Error("The internal tool result was unavailable.");
+    return JSON.parse(value);
+  }
+
+  function completionFingerprint(record) {
+    const { timestamp: _timestamp, ...stableRecord } = record ?? {};
+    return stableJsonFingerprint(stableRecord);
+  }
+
+  function normalizePrepareCatalogResult(input) {
+    const agents = applyAgentCatalog(
+      discoverHostAgents(),
+    );
+    const identity = resolveExactAgentIdentity(agents, input.candidateAgentId);
+    if (identity.status === "not-found") {
+      return {
+        status: "blocked",
+        reason: "candidate-not-found",
+        catalog: { agents: [], ambiguous: false, exact: false },
+      };
+    }
+    if (identity.status === "ambiguous") {
+      return {
+        status: "blocked",
+        reason: "candidate-ambiguous",
+        catalog: {
+          agents: identity.matches.map(({ id, name, runtimeId,
+            providerQualifiedId, aliases }) => ({
+            id,
+            name,
+            ...(runtimeId ? { runtimeId } : {}),
+            ...(providerQualifiedId ? { providerQualifiedId } : {}),
+            ...(Array.isArray(aliases) && aliases.length
+              ? { aliases: [...aliases] }
+              : {}),
+          })),
+          ambiguous: true,
+          exact: false,
+        },
+      };
+    }
+    const candidate = identity.matches[0];
+    if (candidate.name !== input.candidateAgentName) {
+      return {
+        status: "blocked",
+        reason: "candidate-name-mismatch",
+        catalog: {
+          agents: [{
+            id: candidate.id,
+            name: candidate.name,
+            modelPolicyDomain: candidate.modelPolicyDomain ?? null,
+            tools: readAgentSourceTools(candidate.source),
+            ...(candidate.runtimeId ? { runtimeId: candidate.runtimeId } : {}),
+            ...(candidate.providerQualifiedId
+              ? { providerQualifiedId: candidate.providerQualifiedId }
+              : {}),
+            ...(Array.isArray(candidate.aliases) && candidate.aliases.length
+              ? { aliases: [...candidate.aliases] }
+              : {}),
+            runtimeExposed: candidate.runtimeExposed === true,
+            runtimeExposureEvidence: candidate.runtimeExposureEvidence ?? null,
+          }],
+          ambiguous: false,
+          exact: false,
+        },
+      };
+    }
+    const entry = {
+      id: candidate.id,
+      name: candidate.name,
+      modelPolicyDomain: candidate.modelPolicyDomain ?? null,
+      classification: candidate.classification ?? null,
+      tools: readAgentSourceTools(candidate.source),
+      ...(candidate.runtimeId ? { runtimeId: candidate.runtimeId } : {}),
+      ...(candidate.providerQualifiedId
+        ? { providerQualifiedId: candidate.providerQualifiedId }
+        : {}),
+      ...(Array.isArray(candidate.aliases) && candidate.aliases.length
+        ? { aliases: [...candidate.aliases] }
+        : {}),
+      runtimeExposed: candidate.runtimeExposed === true,
+      runtimeExposureEvidence: candidate.runtimeExposureEvidence ?? null,
+    };
+    if (!isVerifiedAgentClassification(candidate.classification)) {
+      return {
+        status: "blocked",
+        reason: candidate.classification?.status === "unknown"
+          ? "candidate-domain-unknown"
+          : "candidate-classification-unverified",
+        catalog: { agents: [{
+          ...entry,
+          classification: candidate.classification ?? null,
+        }], ambiguous: false, exact: true },
+      };
+    }
+    if (!entry.modelPolicyDomain || entry.modelPolicyDomain !== input.domain) {
+      return {
+        status: "blocked",
+        reason: entry.modelPolicyDomain
+          ? "candidate-domain-mismatch"
+          : "candidate-domain-unknown",
+        catalog: { agents: [entry], ambiguous: false, exact: true },
+      };
+    }
+    return {
+      status: "ready",
+      candidate,
+      catalog: { agents: [entry], ambiguous: false, exact: true },
+      toolCoverage: evaluateAgentRouteTools({
+        declaredTools: entry.tools,
+        requiredTools: input.requiredTools,
+      }),
+    };
+  }
+
+  function registerDispatchCoordinatorTools() {
+    const prepareTool = vscode.lm.registerTool("aroPrepareDispatch", {
+      async invoke({ input }) {
+        const normalized = normalizeDispatchPrepareInput(input);
+        if (!normalized) {
+          return createLanguageModelToolResult({
+            status: "blocked",
+            reason: "invalid-input",
+          });
+        }
+        if (/^vscode-agent-/i.test(normalized.candidateAgentId)) {
+          return createLanguageModelToolResult({
+            status: "blocked",
+            requestId: createDispatchRequestId(normalized),
+            dispatchKey: normalized.dispatchKey,
+            reason: "opaque-runtime-id-attestation-required",
+            runtimeAttestation: {
+              supplied: false,
+              accepted: false,
+              source: "No verified live agent inventory API is available.",
+            },
+            catalog: { agents: [], ambiguous: false, exact: false },
+          });
+        }
+        const result = await enqueueDispatchCoordinatorTransaction(async () => {
+          const store = normalizeDispatchCoordinatorStore(
+            context.workspaceState.get(DISPATCH_COORDINATOR_KEY),
+          );
+          const requestId = createDispatchRequestId(normalized);
+          const inputFingerprint = stableJsonFingerprint(normalized);
+          const exact = store.preparations[requestId];
+          if (exact?.inputFingerprint === inputFingerprint) return exact.result;
+          const conflicting = Object.values(store.preparations).find((entry) =>
+            entry?.input?.dispatchKey === normalized.dispatchKey
+            && entry.inputFingerprint !== inputFingerprint,
+          );
+          if (conflicting) {
+            return {
+              status: "blocked",
+              reason: "dispatch-key-conflict",
+              dispatchKey: normalized.dispatchKey,
+            };
+          }
+
+          const candidateResult = normalizePrepareCatalogResult(normalized);
+          let result;
+          if (candidateResult.status === "blocked") {
+            result = {
+              status: "blocked",
+              requestId,
+              dispatchKey: normalized.dispatchKey,
+              reason: candidateResult.reason,
+              catalog: candidateResult.catalog,
+              toolCoverage: evaluateAgentRouteTools({
+                declaredTools: candidateResult.catalog.agents?.[0]?.tools ?? null,
+                requiredTools: normalized.requiredTools,
+              }),
+              attribution: {
+                domain: normalized.domain,
+                difficulty: normalized.difficulty,
+                candidateAgentId: normalized.candidateAgentId,
+                candidateAgentName: normalized.candidateAgentName,
+                source: "coordinator",
+              },
+            };
+          } else if (!candidateResult.toolCoverage.declarationKnown
+            || !candidateResult.toolCoverage.fullyCovered) {
+            result = {
+              status: "blocked",
+              requestId,
+              dispatchKey: normalized.dispatchKey,
+              reason: candidateResult.toolCoverage.declarationKnown
+                ? "tool-coverage-incomplete"
+                : "tool-declaration-unknown",
+              catalog: candidateResult.catalog,
+              toolCoverage: candidateResult.toolCoverage,
+              attribution: {
+                domain: normalized.domain,
+                difficulty: normalized.difficulty,
+                candidateAgentId: normalized.candidateAgentId,
+                candidateAgentName: normalized.candidateAgentName,
+                source: "coordinator",
+              },
+            };
+          } else {
+            let policy;
+            try {
+              if (typeof invokeRegisteredModelPolicy !== "function") {
+                throw new Error("Model policy resolver is unavailable.");
+              }
+              policy = readToolResultValue(await invokeRegisteredModelPolicy({
+                input: {
+                  domain: normalized.domain,
+                  difficulty: normalized.difficulty,
+                },
+              }));
+            } catch (error) {
+              result = {
+                status: "blocked",
+                requestId,
+                dispatchKey: normalized.dispatchKey,
+                reason: "policy-unavailable",
+                policy: {
+                  domain: normalized.domain,
+                  difficulty: normalized.difficulty,
+                  message: error?.message ?? "Model policy could not be resolved.",
+                },
+                catalog: candidateResult.catalog,
+                toolCoverage: candidateResult.toolCoverage,
+                attribution: {
+                  domain: normalized.domain,
+                  difficulty: normalized.difficulty,
+                  candidateAgentId: normalized.candidateAgentId,
+                  candidateAgentName: normalized.candidateAgentName,
+                  source: "coordinator",
+                },
+              };
+            }
+            if (policy) {
+              result = {
+                status: "ready",
+                requestId,
+                dispatchKey: normalized.dispatchKey,
+                domain: normalized.domain,
+                difficulty: normalized.difficulty,
+                candidateAgentId: normalized.candidateAgentId,
+                candidateAgentName: normalized.candidateAgentName,
+                ...(normalized.reviewPhase ? { reviewPhase: normalized.reviewPhase } : {}),
+                policy,
+                catalog: candidateResult.catalog,
+                toolCoverage: candidateResult.toolCoverage,
+                attribution: {
+                  domain: normalized.domain,
+                  difficulty: normalized.difficulty,
+                  candidateAgentId: normalized.candidateAgentId,
+                  candidateAgentName: normalized.candidateAgentName,
+                  source: "coordinator",
+                },
+                ...(typeof policy.modelArgument === "string" && policy.modelArgument
+                  ? { modelArgument: policy.modelArgument }
+                  : {
+                    modelOmissionReason: policy.disabled === true
+                      ? "policy-disabled"
+                      : policy.eligible === false
+                        ? policy.inventoryStatus === "unavailable"
+                          ? "inventory-unavailable"
+                          : "no-eligible-model"
+                        : "model-argument-unavailable",
+                  }),
+              };
+            }
+          }
+          store.preparations[requestId] = {
+            input: normalized,
+            inputFingerprint,
+            result,
+          };
+          const entries = Object.entries(store.preparations);
+          if (entries.length > 200) {
+            store.preparations = Object.fromEntries(entries.slice(-200));
+          }
+          await context.workspaceState.update(DISPATCH_COORDINATOR_KEY, store);
+          return createLanguageModelToolResult(result);
+        });
+        return result?.content
+          ? result
+          : createLanguageModelToolResult(result);
+      },
+    });
+
+    const completeTool = vscode.lm.registerTool("aroCompleteDispatch", {
+      async invoke({ input }) {
+        return enqueueDispatchCoordinatorTransaction(async () => {
+          if (!input || typeof input !== "object" || Array.isArray(input)
+            || typeof input.requestId !== "string"
+            || !DISPATCH_COMPLETION_TYPES.includes(input.type)) {
+            return createLanguageModelToolResult({
+              status: "blocked",
+              reason: "invalid-input",
+            });
+          }
+          const store = normalizeDispatchCoordinatorStore(
+            context.workspaceState.get(DISPATCH_COORDINATOR_KEY),
+          );
+          const preparation = store.preparations[input.requestId];
+          if (!preparation || preparation.result?.status !== "ready") {
+            return createLanguageModelToolResult({
+              status: "blocked",
+              reason: "request-id-not-prepared",
+              requestId: input.requestId,
+            });
+          }
+
+          const prepared = preparation.input;
+          const preparedResult = preparation.result;
+          const allowedRouting = new Set([
+            "requestId", "type", "outcome", "judgeVerdict", "reviewPhase",
+          ]);
+          const allowedJudge = new Set([
+            "requestId", "type", "reviewPhase", "verdict", "confidence",
+            "latencyMs", "revisionCount", "isConverged", "evidenceCompleteness",
+            "defectCategories", "scopeViolations", "consistencyScore",
+            "acceptanceCriteriaMet", "judgedAgentId", "judgedAgentName",
+          ]);
+          const allowed = input.type === "routing" ? allowedRouting : allowedJudge;
+          if (Object.keys(input).some((key) => !allowed.has(key))) {
+            return createLanguageModelToolResult({
+              status: "blocked",
+              reason: "unsupported-completion-field",
+              requestId: input.requestId,
+            });
+          }
+          const reviewPhase = input.reviewPhase === undefined
+            ? prepared.reviewPhase
+            : input.reviewPhase;
+          if (prepared.reviewPhase && reviewPhase !== prepared.reviewPhase) {
+            return createLanguageModelToolResult({
+              status: "blocked",
+              reason: "review-phase-conflict",
+              requestId: input.requestId,
+            });
+          }
+          if (reviewPhase !== undefined
+            && !["preflight", "final"].includes(reviewPhase)) {
+            return createLanguageModelToolResult({
+              status: "blocked",
+              reason: "invalid-review-phase",
+              requestId: input.requestId,
+            });
+          }
+          if (input.type === "judge" && !reviewPhase) {
+            return createLanguageModelToolResult({
+              status: "blocked",
+              reason: "missing-review-phase",
+              requestId: input.requestId,
+            });
+          }
+
+          const completionKey = `${input.requestId}|${input.type}|${reviewPhase ?? ""}`;
+          const modelId = preparedResult.policy?.modelId;
+          const modelAttribution = modelId ? {
+            requestedModelId: modelId,
+            requestedModelVerifiedId: modelId,
+          } : {};
+          let canonicalRecord;
+          let current;
+          let currentGlobal = [];
+          if (input.type === "routing") {
+            canonicalRecord = normalizeRoutingRecord({
+              timestamp: new Date().toISOString(),
+              requestId: input.requestId,
+              domain: prepared.domain,
+              difficulty: prepared.difficulty,
+              agentId: prepared.candidateAgentId,
+              workerName: prepared.candidateAgentName,
+              judgeVerdict: input.judgeVerdict ?? "",
+              outcome: input.outcome,
+              ...modelAttribution,
+            });
+            if (!["approved", "needs_revision", "rejected", "needs_input"].includes(input.outcome)
+              || typeof input.judgeVerdict !== "undefined"
+                && (typeof input.judgeVerdict !== "string"
+                  || input.judgeVerdict.length > 300)) {
+              canonicalRecord = null;
+            }
+            current = normalizeRoutingHistory(
+              context.workspaceState.get(ROUTING_HISTORY_KEY, []),
+            );
+          } else {
+            const contextRecord = normalizeJudgeContextRecord({
+              requestId: input.requestId,
+              timestamp: new Date().toISOString(),
+              domain: prepared.domain,
+              difficulty: prepared.difficulty,
+              judgedAgentId: input.judgedAgentId,
+              judgedAgentName: input.judgedAgentName,
+              judgeId: prepared.candidateAgentId,
+              judgeName: prepared.candidateAgentName,
+              requestedModelId: modelAttribution.requestedModelId,
+              requestedModelVerifiedId: modelAttribution.requestedModelVerifiedId,
+            });
+            canonicalRecord = normalizeJudgeVerdictRecord({
+              ...input,
+              requestId: input.requestId,
+              reviewPhase,
+              timestamp: new Date().toISOString(),
+              agentId: prepared.candidateAgentId,
+              workerName: prepared.candidateAgentName,
+              judgeId: prepared.candidateAgentId,
+              judgeName: prepared.candidateAgentName,
+              judgedAgentId: input.judgedAgentId,
+              judgedAgentName: input.judgedAgentName,
+            }, contextRecord);
+            current = normalizeJudgeVerdictHistory(
+              context.workspaceState.get(JUDGE_VERDICTS_KEY, []),
+            );
+            currentGlobal = normalizeJudgeVerdictHistory(
+              context.globalState.get(JUDGE_VERDICTS_GLOBAL_KEY, []),
+            );
+          }
+          if (!canonicalRecord) {
+            return createLanguageModelToolResult({
+              status: "blocked",
+              reason: "invalid-completion",
+              requestId: input.requestId,
+            });
+          }
+
+          const expectedFingerprint = completionFingerprint(canonicalRecord);
+          const existingCompletion = store.completions[completionKey];
+          if (existingCompletion) {
+            const exact = existingCompletion.fingerprint === expectedFingerprint;
+            return createLanguageModelToolResult({
+              status: exact ? "recorded" : "blocked",
+              recorded: exact,
+              duplicate: exact,
+              reason: exact ? "exact-duplicate" : "completion-conflict",
+              requestId: input.requestId,
+              type: input.type,
+              ...(reviewPhase ? { reviewPhase } : {}),
+            });
+          }
+
+          const existingCanonical = input.type === "routing"
+            ? current.find((record) => record.requestId === input.requestId)
+            : [...current, ...currentGlobal].find((record) =>
+              record.requestId === input.requestId
+              && record.reviewPhase === reviewPhase,
+            );
+          let existingCanonicalDuplicate = false;
+          if (existingCanonical) {
+            const exact = completionFingerprint(existingCanonical) === expectedFingerprint;
+            if (!exact) {
+              return createLanguageModelToolResult({
+                status: "blocked",
+                recorded: false,
+                reason: "completion-conflict",
+                requestId: input.requestId,
+              });
+            }
+            existingCanonicalDuplicate = true;
+          }
+
+          if (input.type === "routing") {
+            if (!existingCanonical) {
+              await context.workspaceState.update(
+                ROUTING_HISTORY_KEY,
+                [...current, canonicalRecord].slice(-100),
+              );
+              routingHealthState?.refresh?.();
+            }
+          } else {
+            const contextRecords = context.workspaceState.get(JUDGE_CONTEXT_KEY, []);
+            const existingContext = getJudgeContextByRequestId(
+              contextRecords,
+              input.requestId,
+            );
+            if (!existingContext) {
+              const nextContext = [...contextRecords, normalizeJudgeContextRecord({
+                requestId: input.requestId,
+                timestamp: canonicalRecord.timestamp,
+                domain: prepared.domain,
+                difficulty: prepared.difficulty,
+                judgedAgentId: input.judgedAgentId,
+                judgedAgentName: input.judgedAgentName,
+                judgeId: prepared.candidateAgentId,
+                judgeName: prepared.candidateAgentName,
+                requestedModelId: modelAttribution.requestedModelId,
+                requestedModelVerifiedId: modelAttribution.requestedModelVerifiedId,
+              })].slice(-100);
+              await context.workspaceState.update(JUDGE_CONTEXT_KEY, nextContext);
+            }
+            if (!existingCanonical) {
+              const nextWorkspace = [...current, canonicalRecord].slice(-100);
+              await context.workspaceState.update(JUDGE_VERDICTS_KEY, nextWorkspace);
+              await context.globalState.update(
+                JUDGE_VERDICTS_GLOBAL_KEY,
+                [...currentGlobal, canonicalRecord].slice(-100),
+              );
+              judgeMetricsState?.refresh?.();
+            }
+          }
+          store.completions[completionKey] = {
+            fingerprint: expectedFingerprint,
+            result: {
+              requestId: input.requestId,
+              type: input.type,
+              ...(reviewPhase ? { reviewPhase } : {}),
+            },
+          };
+          const completionEntries = Object.entries(store.completions);
+          if (completionEntries.length > 500) {
+            store.completions = Object.fromEntries(completionEntries.slice(-500));
+          }
+          await context.workspaceState.update(DISPATCH_COORDINATOR_KEY, store);
+          return createLanguageModelToolResult({
+            status: "recorded",
+            recorded: true,
+            duplicate: existingCanonicalDuplicate,
+            reason: existingCanonicalDuplicate ? "exact-duplicate" : "recorded",
+            requestId: input.requestId,
+            type: input.type,
+            ...(reviewPhase ? { reviewPhase } : {}),
+            attribution: {
+              domain: prepared.domain,
+              difficulty: prepared.difficulty,
+              candidateAgentId: prepared.candidateAgentId,
+              candidateAgentName: prepared.candidateAgentName,
+              modelRequested: Boolean(modelId),
+            },
+          });
+        });
+      },
+    });
+    return vscode.Disposable
+      ? vscode.Disposable.from(prepareTool, completeTool)
+      : {
+        dispose() {
+          prepareTool.dispose?.();
+          completeTool.dispose?.();
+        },
+      };
+  }
+
   function registerModelPolicyTool() {
-    return vscode.lm.registerTool("aroGetModelPolicy", {
+    const provider = {
       prepareInvocation({ input }) {
         return {
           invocationMessage: `Reading model policy for ${input.domain ?? "system"} / ${input.difficulty}`,
@@ -2049,7 +3099,9 @@ async function activate(context, {
             : {}),
         });
       },
-    });
+    };
+    invokeRegisteredModelPolicy = provider.invoke;
+    return vscode.lm.registerTool("aroGetModelPolicy", provider);
   }
 
   function registerModelPreferenceTool() {
@@ -2589,7 +3641,7 @@ async function activate(context, {
       let inventoryError = null;
       try {
         agents = applyAgentCatalog(
-          getAgents(vscode, context.globalState.get(DISABLED_AGENTS_KEY, [])),
+          discoverHostAgents(),
         ).filter((agent) => agent.id !== "Aro"
           || context.globalState.get(AGENT_CATALOG_SHOW_ARO_KEY, false) === true);
       } catch (error) {
@@ -2821,7 +3873,7 @@ async function activate(context, {
         && typeof message.provider === "string"
         && typeof message.enabled === "boolean") {
         const group = groupAgentsByProvider(
-          getAgents(vscode, context.globalState.get(DISABLED_AGENTS_KEY, [])),
+          discoverHostAgents(),
         ).find((candidate) => candidate.name === message.provider);
         if (!group) {
           void vscode.window.showErrorMessage("This agent group is no longer available.");
@@ -2843,10 +3895,8 @@ async function activate(context, {
         || typeof message.enabled !== "boolean") return;
       let agent;
       try {
-        agent = getAgents(
-          vscode,
-          context.globalState.get(DISABLED_AGENTS_KEY, []),
-        ).find((candidate) => candidate.id === message.id);
+        agent = discoverHostAgents()
+          .find((candidate) => candidate.id === message.id);
       } catch (error) {
         void vscode.window.showErrorMessage(
           `Could not update agent availability: ${error.message}`,
@@ -2879,9 +3929,14 @@ async function activate(context, {
     render();
   }
 
-  async function openAgentCatalog() {
+  async function openAgentCatalog(options = {}) {
     if (agentCatalogState?.panel) {
+      agentCatalogState.filter = typeof options?.filter === "string" ? options.filter : "";
+      agentCatalogState.overrideAgentId = typeof options?.override === "string"
+        ? options.override
+        : null;
       agentCatalogState.panel.reveal(vscode.ViewColumn.Active);
+      agentCatalogState.refresh?.();
       return;
     }
     const panel = vscode.window.createWebviewPanel(
@@ -2895,16 +3950,9 @@ async function activate(context, {
       AGENT_CATALOG_CLASSIFIER_MODEL_KEY,
       "",
     );
-    const defaultClassifierPrompt = [
-      "Classify these VS Code agents into concise human-readable domains.",
-      `The complete modelPolicyDomain registry is exactly: ${MODEL_POLICY_DOMAINS.join(", ")}.`,
-      "Also assign a separate modelPolicyDomain from that exact registry. Do not use the display domain as a substitute.",
-      "Choose the closest supported modelPolicyDomain; use General when no narrower domain is justified. Return the exact spelling and case. Never invent, alias, or alter a modelPolicyDomain.",
-      "Use agent names, descriptions, tools, and provenance as evidence.",
-    ].join("\n");
     let classifierPrompt = context.globalState.get(
       AGENT_CATALOG_CLASSIFIER_PROMPT_KEY,
-      defaultClassifierPrompt,
+      DEFAULT_AGENT_CLASSIFICATION_PROMPT,
     );
 
     function render() {
@@ -2918,6 +3966,36 @@ async function activate(context, {
           `<option value="${escapeHtml(model.id)}" ${model.id === classifierModelId ? "selected" : ""}>${escapeHtml(model.name ?? model.id)} (${escapeHtml(model.vendor)})</option>`,
         )
         .join("");
+      const filter = agentCatalogState?.filter
+        ?? (typeof options?.filter === "string" ? options.filter : "");
+      const overrideAgentId = agentCatalogState?.overrideAgentId
+        ?? (typeof options?.override === "string" ? options.override : null);
+      let classifiedAgents = [];
+      try {
+        classifiedAgents = applyAgentCatalog(discoverHostAgents());
+      } catch {
+        classifiedAgents = [];
+      }
+      const classificationRows = classifiedAgents
+        .filter((agent) => !filter
+          || `${agent.id} ${agent.name}`.toLowerCase().includes(filter.toLowerCase()))
+        .map((agent) => {
+          const classification = normalizeAgentClassificationRecord(agent.classification)
+            ?? { status: "unknown" };
+          const domain = classification.domain ?? "";
+          const optionsHtml = `<option value="">Needs review</option>${MODEL_POLICY_DOMAINS
+            .map((candidate) =>
+              `<option value="${escapeHtml(candidate)}" ${candidate === domain ? "selected" : ""}>${escapeHtml(candidate)}</option>`)
+            .join("")}`;
+          return `<tr data-classification-row data-agent="${escapeHtml(agent.id)}">
+            <td><strong>${escapeHtml(agent.name)}</strong><br><span class="muted">${escapeHtml(agent.id)}</span></td>
+            <td><span class="badge">${escapeHtml(classification.status)}</span><br>${classification.confidence === undefined ? "" : `${Math.round(classification.confidence * 100)}%`}</td>
+            <td>${escapeHtml(domain || "Unverified")}<br><span class="muted">${escapeHtml(classification.method || "—")}</span></td>
+            <td>${escapeHtml(classification.reason || "—")}<br><span class="muted">${escapeHtml(classification.evidence || "No evidence")}</span></td>
+            <td><span class="fingerprint">Source ${escapeHtml(classification.sourceFingerprint || "—")}</span><br><span class="fingerprint">Classifier ${escapeHtml(classification.classifierFingerprint || "—")}</span><br><span class="muted">${escapeHtml(classification.updatedAt || "Not classified")}</span></td>
+            <td><select data-domain-override>${optionsHtml}</select><div class="row-actions"><button class="action" data-override>Override</button><button class="action" data-clear>Clear</button><button class="action" data-retry>Retry</button></div></td>
+          </tr>`;
+        }).join("");
 
       panel.webview.html = `<!doctype html>
         <html>
@@ -2970,6 +4048,13 @@ async function activate(context, {
               .action.primary { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
               .action.danger { background: var(--vscode-inputValidation-errorBackground); color: var(--vscode-errorForeground); border: 1px solid var(--vscode-inputValidation-errorBorder); }
               .catalog-actions { display: flex; gap: 8px; margin-top: 14px; }
+              .classification-table { width: 100%; border-collapse: collapse; margin-top: 18px; }
+              .classification-table th, .classification-table td { padding: 9px; border-bottom: 1px solid var(--vscode-widget-border); text-align: left; vertical-align: top; }
+              .classification-table th { color: var(--vscode-descriptionForeground); }
+              .muted, .fingerprint { color: var(--vscode-descriptionForeground); font-size: 11px; word-break: break-word; }
+              .badge { display: inline-block; padding: 2px 6px; border-radius: 8px; background: var(--vscode-badge-background); color: var(--vscode-badge-foreground); }
+              .row-actions { display: flex; gap: 5px; margin-top: 6px; }
+              .row-actions .action { min-height: 25px; padding: 3px 7px; }
               .visibility-setting {
                 display: flex;
                 align-items: center;
@@ -3012,6 +4097,10 @@ async function activate(context, {
                 <button class="action" id="reset-prompt">Reset prompt</button>
                 <button class="action" id="classify" ${availableModels.length ? "" : "disabled"}>Classify catalog</button>
               </div>
+              <table class="classification-table">
+                <thead><tr><th>Agent</th><th>Status / confidence</th><th>Domain / method</th><th>Reason / evidence</th><th>Fingerprints / updated</th><th>Actions</th></tr></thead>
+                <tbody>${classificationRows || '<tr><td colspan="6">No matching agents.</td></tr>'}</tbody>
+              </table>
             </main>
             <script>
               const vscode = acquireVsCodeApi();
@@ -3037,6 +4126,24 @@ async function activate(context, {
               document.getElementById("reset-prompt").addEventListener("click", () => {
                 vscode.postMessage({ type: "resetPrompt" });
               });
+              document.querySelectorAll("[data-classification-row]").forEach((row) => {
+                row.querySelector("[data-override]").addEventListener("click", () => vscode.postMessage({
+                  type: "override",
+                  id: row.dataset.agent,
+                  domain: row.querySelector("[data-domain-override]").value || null,
+                }));
+                row.querySelector("[data-clear]").addEventListener("click", () => vscode.postMessage({
+                  type: "clearOverride",
+                  id: row.dataset.agent,
+                }));
+                row.querySelector("[data-retry]").addEventListener("click", () => vscode.postMessage({
+                  type: "retryClassification",
+                  id: row.dataset.agent,
+                }));
+                if (${JSON.stringify(overrideAgentId)} === row.dataset.agent) {
+                  row.querySelector("[data-domain-override]").focus();
+                }
+              });
             </script>
           </body>
         </html>`;
@@ -3057,21 +4164,50 @@ async function activate(context, {
         classifierPrompt = typeof message.prompt === "string" ? message.prompt : "";
         await context.globalState.update(AGENT_CATALOG_CLASSIFIER_MODEL_KEY, classifierModelId);
         await context.globalState.update(AGENT_CATALOG_CLASSIFIER_PROMPT_KEY, classifierPrompt);
+        void scheduleAutomaticAgentClassification();
         render();
         void vscode.window.showInformationMessage("Saved Agent Catalog settings.");
         return;
       }
       if (message.type === "resetPrompt") {
-        classifierPrompt = defaultClassifierPrompt;
+        classifierPrompt = DEFAULT_AGENT_CLASSIFICATION_PROMPT;
         await context.globalState.update(AGENT_CATALOG_CLASSIFIER_PROMPT_KEY, classifierPrompt);
+        void scheduleAutomaticAgentClassification();
         render();
+        return;
+      }
+      if (message.type === "override") {
+        try {
+          await setAgentClassificationOverride(message.id, message.domain);
+        } catch (error) {
+          void vscode.window.showErrorMessage(`Could not override classification: ${error.message}`);
+        }
+        render();
+        return;
+      }
+      if (message.type === "clearOverride") {
+        try {
+          await setAgentClassificationOverride(message.id, null);
+          void scheduleAutomaticAgentClassification({
+            agent: discoverHostAgents().find((candidate) => candidate.id === message.id),
+            explicit: true,
+          });
+        } catch (error) {
+          void vscode.window.showErrorMessage(`Could not clear classification: ${error.message}`);
+        }
+        render();
+        return;
+      }
+      if (message.type === "retryClassification") {
+        const agent = discoverHostAgents().find((candidate) => candidate.id === message.id);
+        if (agent) void scheduleAutomaticAgentClassification({ agent, explicit: true });
         return;
       }
       if (message.type === "classify") {
         let targets;
         try {
           targets = applyAgentCatalog(
-            getAgents(vscode, context.globalState.get(DISABLED_AGENTS_KEY, [])),
+            discoverHostAgents(),
           );
         } catch {
           targets = [];
@@ -3081,36 +4217,20 @@ async function activate(context, {
           return;
         }
         try {
-          const entries = await vscode.window.withProgress(
-            { location: vscode.ProgressLocation.Notification, title: "Classifying agent domains", cancellable: false },
-            () => classifyAgentsWithLanguageModel(
-              targets,
-              message.modelId,
-              typeof message.prompt === "string" ? message.prompt : classifierPrompt,
-            ),
-          );
-          if (entries.length === 0) throw new Error("The classifier returned no valid entries.");
-          const catalog = getAgentCatalog();
-          for (const entry of entries) {
-            const existing = catalog[entry.id];
-            catalog[entry.id] = {
-              domain: entry.domain,
-              modelPolicyDomain: entry.modelPolicyDomain,
-              description: entry.description,
-              source: typeof existing?.source === "string" && existing.source.trim() ? existing.source.trim() : "Aro",
-            };
-          }
-          await context.globalState.update(AGENT_CATALOG_KEY, catalog);
           await context.globalState.update(AGENT_CATALOG_CLASSIFIER_MODEL_KEY, message.modelId);
           await context.globalState.update(
             AGENT_CATALOG_CLASSIFIER_PROMPT_KEY,
             typeof message.prompt === "string" ? message.prompt : classifierPrompt,
           );
+          await vscode.window.withProgress(
+            { location: vscode.ProgressLocation.Notification, title: "Classifying agent domains", cancellable: false },
+            () => scheduleAutomaticAgentClassification({ agents: targets, explicit: true }),
+          );
           classifierModelId = message.modelId;
           classifierPrompt = typeof message.prompt === "string" ? message.prompt : classifierPrompt;
           treeChanges.fire();
           render();
-          void vscode.window.showInformationMessage(`Classified ${entries.length} agent${entries.length === 1 ? "" : "s"}.`);
+          void vscode.window.showInformationMessage(`Classified ${targets.length} agent${targets.length === 1 ? "" : "s"}.`);
         } catch (error) {
           void vscode.window.showErrorMessage(`Could not classify the agent catalog: ${error.message}`);
         }
@@ -3130,7 +4250,7 @@ async function activate(context, {
       }
       render();
     })();
-    agentCatalogState = { panel };
+    agentCatalogState = { panel, filter: "", overrideAgentId: null, refresh: render };
     panel.onDidDispose(() => {
       if (agentCatalogState?.panel === panel) agentCatalogState = null;
     });
@@ -3343,7 +4463,7 @@ async function activate(context, {
       }
 
       try {
-        for (const agent of getAgents(vscode, context.globalState.get(DISABLED_AGENTS_KEY, []))) {
+        for (const agent of discoverHostAgents()) {
           for (const toolName of readAgentSourceTools(agent.source) ?? []) add(toolName);
         }
       } catch {
@@ -5085,6 +6205,45 @@ async function activate(context, {
       const history = normalizeRoutingHistory(
         context.workspaceState.get(ROUTING_HISTORY_KEY, []),
       );
+      const providerInventory = readFreshModelInventorySnapshot(
+        context.workspaceState.get(MODEL_INVENTORY_SNAPSHOT_KEY),
+      );
+      const providerModels = Array.isArray(providerInventory.models)
+        ? providerInventory.models
+        : [];
+      const providerCount = new Set(
+        providerModels
+          .map((model) => typeof model?.vendor === "string" ? model.vendor.trim() : "")
+          .filter(Boolean),
+      ).size;
+      const providerInventoryFresh = providerInventory.inventoryStatus === "cached-fresh";
+      const formatInventoryAge = (ageMs) => {
+        if (!Number.isFinite(ageMs) || ageMs < 0) return null;
+        if (ageMs < 1_000) return "< 1 second";
+        const seconds = Math.floor(ageMs / 1_000);
+        if (seconds < 60) return `${seconds} second${seconds === 1 ? "" : "s"}`;
+        const minutes = Math.floor(seconds / 60);
+        if (minutes < 60) return `${minutes} minute${minutes === 1 ? "" : "s"}`;
+        const hours = Math.floor(minutes / 60);
+        if (hours < 24) return `${hours} hour${hours === 1 ? "" : "s"}`;
+        const days = Math.floor(hours / 24);
+        return `${days} day${days === 1 ? "" : "s"}`;
+      };
+      const providerInventoryStatus = providerInventoryFresh
+        ? "Available"
+        : "Unavailable";
+      const providerInventoryDetail = providerInventoryFresh
+        ? `${providerModels.length} model${providerModels.length === 1 ? "" : "s"}, ${providerCount} provider${providerCount === 1 ? "" : "s"}; age ${formatInventoryAge(providerInventory.inventoryAgeMs) || "unknown"}${providerInventory.inventoryCheckedAt ? `; checked ${providerInventory.inventoryCheckedAt}` : ""}`
+        : `${providerInventory.reason || "Provider inventory is unavailable."}${Number.isFinite(providerInventory.inventoryAgeMs) ? ` Age ${formatInventoryAge(providerInventory.inventoryAgeMs) || "unknown"}.` : ""}`;
+      const routingMatrixStatus = providerInventoryFresh && providerModels.length >= 1
+        ? "Not affected"
+        : "Affected";
+      const routingMatrixDetail = routingMatrixStatus === "Not affected"
+        ? "Fresh provider inventory contains at least one detected model."
+        : providerInventoryFresh
+          ? "The fresh provider inventory is empty."
+          : "Provider inventory degradation may prevent model selection.";
+      const aroAgentsToolsDetail = "Aro agents and tools are unaffected by provider inventory degradation.";
       const verifiedEvents = verifiedRoutingHistory(history);
       const health = summarizeRoutingHistory(verifiedEvents);
       const metrics = [
@@ -5257,13 +6416,13 @@ async function activate(context, {
               .services { margin-bottom: 24px; }
               .services h2 { margin-bottom: 4px; }
               .services p { margin: 0; color: var(--vscode-descriptionForeground); }
-              .mcp-summary { align-items: stretch; margin-bottom: 10px; }
-              .mcp-tool-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 10px 0 0; padding: 0; list-style: none; }
-              .mcp-tool-list li { display: flex; justify-content: space-between; gap: 12px; padding: 8px 10px; border: 1px solid var(--vscode-panel-border); border-radius: 4px; background: var(--vscode-editor-background); }
-              .mcp-tool-list span { min-width: 0; }
-              .mcp-tool-list strong { flex: 0 0 auto; }
+              .tool-summary { align-items: stretch; margin-bottom: 10px; grid-template-columns: repeat(1, minmax(0, 1fr)); }
+              .tool-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 10px 0 0; padding: 0; list-style: none; }
+              .tool-list li { display: flex; justify-content: space-between; gap: 12px; padding: 8px 10px; border: 1px solid var(--vscode-panel-border); border-radius: 4px; background: var(--vscode-editor-background); }
+              .tool-list span { min-width: 0; }
+              .tool-list strong { flex: 0 0 auto; }
               @media (max-width: 640px) { .health-grid { grid-template-columns: 1fr; } }
-              @media (max-width: 760px) { .mcp-tool-list { grid-template-columns: 1fr; } }
+              @media (max-width: 760px) { .tool-list { grid-template-columns: 1fr; } }
             </style>
           </head>
           <body>
@@ -5273,25 +6432,34 @@ async function activate(context, {
                 <div><h1>Health</h1><p>Policy candidates and runtime dispatch are separate. This page reports verified routing outcomes only.</p></div>
                 <button class="action" id="routing-insights">Routing Insights</button>
               </header>
-              <section class="health-grid" aria-label="Runtime verification status">
-                <div class="health-item"><span>Model identity</span><strong>Not verified</strong><span>Requested model may differ from resolved model.</span></div>
-                <div class="health-item"><span>Failure signal</span><strong>Not connected</strong><span>Free-form errors are not used for retries.</span></div>
-                <div class="health-item"><span>Automatic retry</span><strong>Not active</strong><span>Candidate ranking alone does not retry dispatch.</span></div>
-              </section>
               <section class="panel services" aria-labelledby="services-heading">
                 <h2 id="services-heading">Aro services state</h2>
                 <p>Native plugin states are read from the Copilot installed-plugin store.</p>
                 <div class="health-grid" aria-label="Aro services state">${services}</div>
               </section>
-              <section class="panel services" aria-labelledby="mcp-health-heading">
-                <h2 id="mcp-health-heading">Aro MCP health</h2>
-                <p>MCP transport and Aro's configured Copilot tools are reported separately.</p>
-                <div class="health-grid mcp-summary" aria-label="Aro MCP health summary">
+              <section class="panel services" aria-labelledby="provider-inventory-heading">
+                <h2 id="provider-inventory-heading">Provider inventory and routing impact</h2>
+                <div class="health-grid" aria-label="Provider inventory assessment">
                   <div class="health-item">
-                    <span>Aro MCP server</span>
-                    <strong>Unavailable</strong>
-                    <span class="health-item-detail">This extension contributes no MCP server. Configure one in VS Code only if an MCP transport is required.</span>
+                    <span>Provider inventory</span>
+                    <strong>${escapeHtml(providerInventoryStatus)}</strong>
+                    <span class="health-item-detail">${escapeHtml(providerInventoryDetail)}</span>
                   </div>
+                  <div class="health-item">
+                    <span>Routing Matrix impact</span>
+                    <strong>${escapeHtml(routingMatrixStatus)}</strong>
+                    <span class="health-item-detail">${escapeHtml(routingMatrixDetail)}</span>
+                  </div>
+                  <div class="health-item">
+                    <span>Aro agents/tools assessment</span>
+                    <strong>Unaffected</strong>
+                    <span class="health-item-detail">${escapeHtml(aroAgentsToolsDetail)}</span>
+                  </div>
+                </div>
+              </section>
+              <section class="panel services" aria-labelledby="language-model-tools-heading">
+                <h2 id="language-model-tools-heading">Aro Language Model Tools</h2>
+                <div class="health-grid tool-summary" aria-label="Aro Language Model Tools summary">
                   <div class="health-item">
                     <span>Aro tool inventory</span>
                     <strong>${escapeHtml(aroToolStatus)}</strong>
@@ -5299,7 +6467,7 @@ async function activate(context, {
                   </div>
                 </div>
                 <p>${aroToolHealth.length} configured Aro tools present in this extension:</p>
-                <ul class="mcp-tool-list" aria-label="Configured Aro tool health">${aroTools}</ul>
+                <ul class="tool-list" aria-label="Configured Aro tool health">${aroTools}</ul>
               </section>
               <section class="metrics" aria-label="Verified routing outcome counts">${metrics}</section>
               <section class="section panel" aria-labelledby="recent-heading">
@@ -5669,7 +6837,7 @@ async function activate(context, {
       openStartedAt,
     );
     try {
-      agents = applyAgentCatalog(getAgents(vscode, disabledAgents));
+      agents = applyAgentCatalog(discoverHostAgents(disabledAgents));
     } catch {
       agents = [];
     } finally {
@@ -7480,7 +8648,7 @@ async function activate(context, {
 
       try {
         applyAgentCatalog(
-          getAgents(vscode, context.globalState.get(DISABLED_AGENTS_KEY, [])),
+          discoverHostAgents(),
         );
       } catch (error) {
         const unavailable = new vscode.TreeItem(
@@ -7671,6 +8839,7 @@ async function activate(context, {
     registerModelCapabilityResearchTools(),
     registerRoutingTools(),
     ...registerAgentCatalogTools(),
+    registerDispatchCoordinatorTools(),
     vscode.commands.registerCommand("aro-mgmt.openModelSettings", openModelSettings),
     vscode.commands.registerCommand("aro-mgmt.openModelCapabilities", (selection) =>
       openModelSettings({ ...selection, section: "capabilities" })),
@@ -7851,6 +9020,7 @@ async function activate(context, {
     }),
     vscode.commands.registerCommand("aro-mgmt.retryAgentDiscovery", () => {
       treeChanges.fire();
+      void scheduleAutomaticAgentClassification();
     }),
     vscode.commands.registerCommand("aro-mgmt.openRoutingHealth", openRoutingHealth),
     vscode.commands.registerCommand("aro-mgmt.openRoutingInsights", openRoutingInsights),
@@ -7907,6 +9077,7 @@ async function activate(context, {
     }),
   );
   endTiming("Tree provider and command registration", registrationStartedAt);
+  void scheduleAutomaticAgentClassification();
   logTiming("Activation complete");
 
   let activationPolicyEnabled = false;
