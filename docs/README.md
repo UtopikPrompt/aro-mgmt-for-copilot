@@ -1,0 +1,50 @@
+# Aro Management documentation
+
+- **Audience:** Users, operators, reviewers, and contributors.
+- **Owner:** Aro Management maintainers.
+- **Status:** Current documentation index.
+- **Source of truth:** Focused pages below; normative workflow links to [Approved Aro execution flow](approved-execution-flow.md).
+- **Related links:** [Technical overview](technical-overview.md), [Repository README](../README.md), [Aro Evolution roadmap](self-improvement-roadmap.md).
+
+Labels used by the documentation:
+
+- **Current** — observed in the checked-in implementation.
+- **Contract** — required behavior for consumers and orchestrators.
+- **Implementation gap** — documented contract not yet fully enforced.
+- **Proposed** — approved direction or plan, not implemented behavior.
+
+## Start here
+
+- [Technical overview](technical-overview.md) — concise status map and links.
+- [Approved Aro execution flow](approved-execution-flow.md) — authoritative lifecycle and verdict workflow.
+- [Canonical source](canonical-source.md) — canonical marketplace source.
+
+## Architecture and contracts
+
+- [System architecture](architecture/system-architecture.md)
+- [Runtime contracts and state](architecture/runtime-contracts-and-state.md)
+
+## Agents and models
+
+- [Agent inventory and classification](agents/agent-inventory-and-classification.md)
+- [Model routing](models/model-routing.md)
+- [Model capability research](models/model-capability-research.md)
+
+## Operations
+
+- [Routing observability and feedback](operations/routing-observability-and-feedback.md)
+- [Diagnostics and health](operations/diagnostics-and-health.md)
+- [Troubleshooting](operations/troubleshooting.md)
+
+## Requests, trust, and validation
+
+- [Missing-agent requests](requests/missing-agent-requests.md)
+- [Privacy and security](security/privacy-and-security.md)
+- [Testing and validation](testing/testing-and-validation.md)
+
+## Future work
+
+- [Aro Evolution roadmap](self-improvement-roadmap.md) is the authority for
+  proposed extension splitting, governed evolution, memory, MCP, knowledge
+  sharing, fine-tuning, and rollback.
+

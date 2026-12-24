@@ -5,13 +5,30 @@ routing, research model capabilities, and review routing outcomes.
 
 ![Aro Management for Copilot banner](resources/banner.jpg)
 
-> **🛠️ Aro Marketplace** 📦
-> Discover and install agents and skills from the official repository.
+> **🛠️ Aro Marketplace** </br>
+> 📦 Discover and install agents and skills from the official repository.</br>
 > 🔗 <a href="https://github.com/UtopikPrompt/aro-marketplace">Explore the Aro Marketplace ↗</a>
 
 ## How Aro works
 
-Aro coordinates specialist agents to execute tasks efficiently. It selects the right routing and model policy for each request, breaks work into bounded tasks, and reconciles results. For high-stakes or complex tasks, Aro invokes the phase-specific **Aro · Preflight Judge** before execution and **Aro · Quality Judge** after execution.
+Aro is a thin coordinator: it frames and routes work, while the selected
+specialist owns the bounded plan and execution. Above-easy, multi-domain,
+high-stakes/high-precision, uncertain, or consequential requests trigger
+competitive read-only planning with the same evidence and criteria for every
+candidate. The **Aro · Preflight Judge** approves one exact plan; the
+**Aro · Quality Judge** reviews the actual returned result when a final gate
+applies.
+
+After a `ready` preparation, Aro immediately invokes the exact selected
+worker/model route and does not call completion before that invocation
+returns. Model precedence is live, configured, exact capability, then active
+host; degraded routes remain explicitly unverified and remote/SSH host
+fallback is host-local. Current implementation does not yet enforce the
+model-capability-only ranking rule described by the authoritative flow.
+
+See [Approved Aro execution flow](docs/approved-execution-flow.md) for the
+authoritative workflow and verdict contracts. The other summaries and agent
+instructions link to that source of truth.
 
 Aro Management also contributes **Aro · Generalist** as a built-in last-resort
 worker, so Aro can fall back to it when the specialist Agent Plugin is not
@@ -44,6 +61,7 @@ use the selected Chat model and existing matrix settings are retained.
 
 ## Documentation
 
-- [Technical overview](docs/technical-overview.md) — routing, model policy, capability research, and runtime boundaries.
-- [Aro execution flow](docs/approved-execution-flow.md) — request classes, approval gates, and review process.
+- [Documentation hub](docs/README.md) — focused architecture, model, operations, security, and testing guides.
+- [Technical overview](docs/technical-overview.md) — concise status landing page and documentation map.
+- [Approved Aro execution flow](docs/approved-execution-flow.md) — authoritative planning, approval, routing, execution, and completion workflow.
 - [Aro Evolution roadmap](docs/self-improvement-roadmap.md) — complete implementation plan for governed agent evolution, memory, MCP, knowledge sharing, fine-tuning, and rollback.
