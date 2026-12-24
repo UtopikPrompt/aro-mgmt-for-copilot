@@ -29,6 +29,20 @@ redaction summary, and assert that raw sensitive values are excluded.
 allowlisted context. GitHub preview/search/link operations use bounded saved
 fields and explicit user actions.
 
+**Current:** development regression callbacks use no bearer secret. The visible
+Chat handoff contains only non-secret run, correlation, and request IDs plus
+instructions to call the Management-owned completion tool. The extension-owned
+correlation registry requires the exact active typed tuple before a 30-minute
+expiry and writes terminal state atomically, rejecting duplicate, late,
+cancelled, expired, or mismatched callbacks.
+
+**Known limitation:** VS Code language-model tool input is model-authored and
+visible in Chat context, so no secure hidden challenge or one-time capability
+can be passed through that API without exposing it. Callback evidence is
+therefore explicitly `coordinator-attested`, not host-observed and not
+caller-authenticated. A caller with the visible tuple can attempt a callback;
+this contract authenticates only the active workflow linkage, not the caller.
+
 ## Outbound actions
 
 **Contract:** GitHub mutations and automatic issue submission are not

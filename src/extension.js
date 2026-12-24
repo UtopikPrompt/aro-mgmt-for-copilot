@@ -492,6 +492,68 @@ async function activate(context, {
   const activationStartedAt = performance.now();
   const timingEnabled = Boolean(vscode.ExtensionMode)
     && context.extensionMode === vscode.ExtensionMode.Development;
+  const loadedManifest = context.extension?.packageJSON ?? {};
+  const loadedCommands = loadedManifest.contributes?.commands ?? [];
+  const loadedTools = loadedManifest.contributes?.languageModelTools ?? [];
+  const loadedActivationEvents = loadedManifest.activationEvents ?? [];
+  const { createRegressionStatusView } = require("./regressionStatusView");
+  const regressionStatusView = createRegressionStatusView({ vscode });
+  const regressionContributionIds = {
+    openCommand: ["aro-mgmt", "openRegressionRunner"].join("."),
+    runCommand: ["aro-mgmt", "runRegression"].join("."),
+    completionTool: ["aroComplete", "RegressionAttempt"].join(""),
+  };
+  const regressionContributionsLoaded = timingEnabled
+    && loadedCommands.some(({ command }) => command === regressionContributionIds.runCommand)
+    && loadedTools.some(({ name }) => name === regressionContributionIds.completionTool)
+    && loadedActivationEvents.includes(`onCommand:${regressionContributionIds.runCommand}`)
+    && loadedActivationEvents.includes(
+      `onLanguageModelTool:${regressionContributionIds.completionTool}`,
+    );
+  let regressionRunner = null;
+  let regressionView = null;
+  const regressionToolRegistrations = [];
+  if (regressionContributionsLoaded) {
+    const { createRegressionRunner } = require("./regressionRunner");
+    const { createRegressionView } = require("./regressionView");
+    regressionRunner = createRegressionRunner({
+      stateStore: context.workspaceState,
+      catalogPath: path.join(context.extensionPath, "docs", "testing", "regression-prompts.md"),
+      async handoff(query) {
+        output.appendLine("[Aro Management regression] handoff begin.");
+        try {
+          await vscode.commands.executeCommand("workbench.action.chat.newChat");
+          await vscode.commands.executeCommand("workbench.action.chat.open", {
+            mode: "agent",
+            query,
+            isPartialQuery: false,
+          });
+          output.appendLine("[Aro Management regression] handoff accepted.");
+          return { accepted: true, outcome: "HANDOFF_ACCEPTED" };
+        } catch {
+          output.appendLine(
+            "[Aro Management regression] ERROR handoff failed: Chat command pair did not complete.",
+          );
+          throw new Error("Regression Chat handoff command failed.");
+        }
+      },
+    });
+    regressionView = createRegressionView({
+      vscode,
+      context,
+      runner: regressionRunner,
+      runCommandId: regressionContributionIds.runCommand,
+    });
+    regressionToolRegistrations.push(
+      vscode.lm.registerTool(regressionContributionIds.completionTool, {
+        async invoke({ input }) {
+          const result = await regressionRunner.complete(input);
+          regressionView.refresh();
+          return createLanguageModelToolResult(result);
+        },
+      }),
+    );
+  }
   function logTiming(label) {
     if (!timingEnabled) return;
     output.appendLine(
@@ -9062,12 +9124,30 @@ async function activate(context, {
           "Open Routing Matrix",
         ),
       ]);
-      const operations = sectionNode("Operations", "tools", [
+      const operationChildren = [
         commandNode("Health", "pulse", "aro-mgmt.openRoutingHealth", "Open Health"),
         commandNode("Requests", "issue-opened", "aro-mgmt.openRequests", "Open Requests"),
         commandNode("Routing Insights", "graph", "aro-mgmt.openRoutingInsights", "Open Routing Insights"),
         commandNode("Judge Metrics", "graph", "aro-mgmt.openJudgeMetrics", "Open Judge Metrics"),
-      ]);
+      ];
+      operationChildren.push(
+        (() => {
+          const title = regressionRunner
+            ? "Open Regression Runner"
+            : "Open Regression Status";
+          const node = commandNode(
+            "Regression",
+            "beaker",
+            regressionRunner
+              ? regressionContributionIds.openCommand
+              : "aro-mgmt.openRegressionStatus",
+            title,
+          );
+          node.tooltip = title;
+          return node;
+        })(),
+      );
+      const operations = sectionNode("Operations", "tools", operationChildren);
       if (initialTreeFillStartedAt !== null) {
         endTiming("Initial agent tree getChildren fill", initialTreeFillStartedAt);
       }
@@ -9151,6 +9231,48 @@ async function activate(context, {
     registerRoutingTools(),
     ...registerAgentCatalogTools(),
     registerDispatchCoordinatorTools(),
+    ...regressionToolRegistrations,
+    vscode.commands.registerCommand(
+      "aro-mgmt.openRegressionStatus",
+      () => regressionStatusView.show(),
+    ),
+    ...(regressionRunner ? [
+      vscode.commands.registerCommand(
+        regressionContributionIds.openCommand,
+        () => regressionView.show(),
+      ),
+      vscode.commands.registerCommand(regressionContributionIds.runCommand, async (options) => {
+        try {
+          const result = await regressionRunner.begin({
+            catalogId: options?.catalogId,
+            runId: options?.runId,
+            batchId: options?.batchId,
+            preflight: options?.preflight,
+            explicitConfirmation: options?.explicitConfirmation,
+          });
+          if (result.outcome !== "HANDOFF_ACCEPTED") {
+            const reason = result.errors?.join(" ") || "Regression handoff was not accepted.";
+            output.appendLine(
+              "[Aro Management regression] ERROR handoff failed: runner rejected the handoff.",
+            );
+            regressionView.refresh();
+            return { accepted: false, outcome: result.outcome, reason };
+          }
+          regressionView.refresh();
+          return { accepted: true, outcome: "HANDOFF_ACCEPTED" };
+        } catch {
+          output.appendLine(
+            "[Aro Management regression] ERROR handoff failed: runner did not return an accepted result.",
+          );
+          regressionView.refresh();
+          return {
+            accepted: false,
+            outcome: "HANDOFF_FAILED",
+            reason: "Regression Chat handoff failed.",
+          };
+        }
+      }),
+    ] : []),
     vscode.commands.registerCommand("aro-mgmt.openModelSettings", openModelSettings),
     vscode.commands.registerCommand("aro-mgmt.openModelCapabilities", (selection) =>
       openModelSettings({ ...selection, section: "capabilities" })),

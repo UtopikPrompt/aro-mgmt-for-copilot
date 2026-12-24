@@ -44,7 +44,8 @@
     "onCommand:aro-mgmt.openRoutingHealth",
     "onCommand:aro-mgmt.openRoutingInsights",
     "onCommand:aro-mgmt.openRequests",
-    "onCommand:aro-mgmt.openJudgeMetrics"
+    "onCommand:aro-mgmt.openJudgeMetrics",
+    "onCommand:aro-mgmt.openRegressionStatus"
   ],
   "repository": {
     "type": "git",
@@ -53,6 +54,8 @@
   "scripts": {
     "test": "node --test --test-concurrency=4 --test-timeout=30000 test/*.test.mjs",
     "lint": "node scripts/validate.mjs",
+    "dev:prepare": "node scripts/dev-host/prepare.mjs",
+    "dev:clean": "node scripts/dev-host/prepare.mjs --clean",
     "sync-release": "node scripts/sync-release-version.mjs",
     "package": "vsce package"
   },
@@ -81,6 +84,11 @@
       {
         "command": "aro-mgmt.openDiagnostics",
         "title": "Aro Management: Open Diagnostics"
+      },
+      {
+        "command": "aro-mgmt.openRegressionStatus",
+        "title": "Aro Management: Open Regression Status",
+        "icon": "$(beaker)"
       },
       {
         "command": "aro-mgmt.runHealthCheck",

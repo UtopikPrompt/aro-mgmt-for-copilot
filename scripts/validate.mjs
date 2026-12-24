@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { createRequire } from "node:module";
+import { mergeManifests } from "./dev-host/prepare.mjs";
 
 const require = createRequire(import.meta.url);
 const {
@@ -15,6 +16,10 @@ const {
 } = require("../src/phase2Cleanup.js");
 
 const manifest = JSON.parse(fs.readFileSync("package.json", "utf8"));
+const regressionContributions = JSON.parse(
+  fs.readFileSync("scripts/dev-host/regression-contributions.json", "utf8"),
+);
+const developmentManifest = mergeManifests(manifest, regressionContributions);
 const dependencies = manifest.extensionDependencies ?? [];
 const commands = manifest.contributes?.commands ?? [];
 const requiredCommands = [
@@ -32,6 +37,7 @@ const requiredCommands = [
   "aro-mgmt.openRoutingHealth",
   "aro-mgmt.openRoutingInsights",
   "aro-mgmt.openRequests",
+  "aro-mgmt.openRegressionStatus",
 ];
 const requiredTools = [
   "aroGetModelPolicy",
@@ -138,6 +144,61 @@ if (JSON.stringify(aroToolNames) !== JSON.stringify([
 }
 const prepareTool = tools.find((entry) => entry.name === "aroPrepareDispatch");
 const completeTool = tools.find((entry) => entry.name === "aroCompleteDispatch");
+const regressionCompleteTool = developmentManifest.contributes?.languageModelTools?.find(
+  (entry) => entry.name === "aroCompleteRegressionAttempt",
+);
+const regressionStatusCommand = commands.find(
+  (entry) => entry.command === "aro-mgmt.openRegressionStatus",
+);
+const regressionIds = [
+  "aroMgmt.regression.enabled",
+  "aro-mgmt.openRegressionRunner",
+  "aro-mgmt.runRegression",
+  "aroCompleteRegressionAttempt",
+];
+if (regressionIds.some((id) => JSON.stringify(manifest).includes(id))) {
+  console.error("Production manifest must not contain development regression contribution IDs.");
+  process.exit(1);
+}
+if (
+  !regressionStatusCommand
+  || commands.filter((entry) => entry.command === "aro-mgmt.openRegressionStatus").length !== 1
+  || !manifest.activationEvents?.includes("onCommand:aro-mgmt.openRegressionStatus")
+) {
+  console.error("Production regression status contribution must be static and unique.");
+  process.exit(1);
+}
+if (
+  !regressionContributions.activationEvents?.includes(
+    "onLanguageModelTool:aroCompleteRegressionAttempt",
+  )
+  || !regressionContributions.activationEvents?.includes("onCommand:aro-mgmt.runRegression")
+  || !regressionContributions.activationEvents?.includes(
+    "onCommand:aro-mgmt.openRegressionRunner",
+  )
+  || !regressionContributions.contributes?.commands?.some(
+    (entry) => entry.command === "aro-mgmt.runRegression",
+  )
+  || !regressionContributions.contributes?.commands?.some(
+    (entry) => entry.command === "aro-mgmt.openRegressionRunner",
+  )
+  || Object.keys(regressionContributions.contributes ?? {}).some(
+    (name) => !["commands", "languageModelTools"].includes(name),
+  )
+  || !regressionCompleteTool
+) {
+  console.error("Development regression contribution fragment is incomplete.");
+  process.exit(1);
+}
+try {
+  mergeManifests(developmentManifest, regressionContributions);
+  console.error("Development overlay merge did not reject duplicate contribution IDs.");
+  process.exit(1);
+} catch (error) {
+  if (!error?.message?.includes("Duplicate")) {
+    throw error;
+  }
+}
 if (
   !prepareTool
   || prepareTool.inputSchema?.additionalProperties !== false
@@ -183,6 +244,20 @@ if (
   )
 ) {
   console.error("Invalid deterministic dispatch coordinator contribution.");
+  process.exit(1);
+}
+
+if (
+  regressionCompleteTool?.inputSchema?.additionalProperties !== false
+  || JSON.stringify(Object.keys(regressionCompleteTool?.inputSchema?.properties ?? {}).sort())
+    !== JSON.stringify(["correlationId", "evidence", "requestId", "result", "runId"])
+  || JSON.stringify(regressionCompleteTool?.inputSchema?.required)
+    !== JSON.stringify(["runId", "correlationId", "requestId", "result", "evidence"])
+  || !regressionCompleteTool?.modelDescription?.includes("non-secret workflow linkage")
+  || !regressionCompleteTool?.modelDescription?.includes("coordinator-attested")
+  || /callbackToken|callbackChallenge/.test(JSON.stringify(regressionCompleteTool))
+) {
+  console.error("Invalid bounded regression completion correlation contract.");
   process.exit(1);
 }
 
@@ -395,15 +470,100 @@ for (const path of [
 }
 
 const launch = JSON.parse(fs.readFileSync(".vscode/launch.json", "utf8"));
+const tasks = JSON.parse(fs.readFileSync(".vscode/tasks.json", "utf8"));
 const legacyExtension = "UtopikPrompt.agent-roster-for-copilot-chat";
+const overlayDevelopmentPath =
+  "--extensionDevelopmentPath=${userHome}/.cache/aro-mgmt-for-copilot/dev-host";
+const neutralWorkspaceUri =
+  "--folder-uri=file://${userHome}/.cache/aro-mgmt-for-copilot/dev-workspace";
 for (const configuration of launch.configurations ?? []) {
+  const developmentPaths = configuration.args?.filter(
+    (argument) => argument.startsWith("--extensionDevelopmentPath="),
+  ) ?? [];
+  const workspaceUris = configuration.args?.filter(
+    (argument) => argument.startsWith("--folder-uri="),
+  ) ?? [];
   if (
     configuration.type !== "extensionHost"
     || !configuration.args?.includes(`--disable-extension=${legacyExtension}`)
+    || configuration.preLaunchTask !== "Aro Management: Prepare Development Host"
+    || developmentPaths.length !== 1
+    || developmentPaths[0] !== overlayDevelopmentPath
+    || workspaceUris.length !== 1
+    || workspaceUris[0] !== neutralWorkspaceUri
+    || configuration.args?.some((argument) => argument.startsWith("--file-uri="))
+    || JSON.stringify(configuration.outFiles) !== JSON.stringify(["${workspaceFolder}/src/**/*.js"])
   ) {
-    console.error(`Extension Host launch configuration must disable ${legacyExtension}.`);
+    console.error(
+      `Extension Host launch configurations must use the overlay and neutral workspace only.`,
+    );
     process.exit(1);
   }
+}
+if (!tasks.tasks?.some(
+  (task) => task.label === "Aro Management: Prepare Development Host"
+    && task.command === "npm run dev:prepare",
+)) {
+  console.error("Missing development overlay preparation task.");
+  process.exit(1);
+}
+const extensionSource = fs.readFileSync("src/extension.js", "utf8");
+const modulePreamble = extensionSource.slice(0, extensionSource.indexOf("async function activate"));
+if (
+  modulePreamble.includes("./regressionRunner")
+  || modulePreamble.includes("./regressionView")
+  || extensionSource.includes("getConfiguration().get(\"aroMgmt.regression.enabled\"")
+  || !extensionSource.includes("loadedManifest = context.extension?.packageJSON")
+  || !extensionSource.includes("const { createRegressionRunner } = require(\"./regressionRunner\")")
+  || !extensionSource.includes("const { createRegressionStatusView } = require(\"./regressionStatusView\")")
+  || !extensionSource.includes('timingEnabled\n    && loadedCommands.some(({ command }) => command === regressionContributionIds.runCommand)')
+  || !extensionSource.includes("regressionRunner\n              ? regressionContributionIds.openCommand")
+  || !extensionSource.includes(': "aro-mgmt.openRegressionStatus"')
+  || !extensionSource.includes('node.tooltip = title')
+  || !extensionSource.includes('vscode.commands.registerCommand(\n      "aro-mgmt.openRegressionStatus"')
+) {
+  console.error(
+    "Production regression status must remain static while executable modules require dev contributions.",
+  );
+  process.exit(1);
+}
+const statusViewSource = fs.readFileSync("src/regressionStatusView.js", "utf8");
+if (
+  !statusViewSource.includes("<h1>Regression runner unavailable</h1>")
+  || /(?:require|from)\s*\(?\s*["'][^"']*regression(?:Runner|Schema|View)/.test(statusViewSource)
+  || /\bvscode\.lm\b|\bregisterTool\b|\brunRegression\b/.test(statusViewSource)
+) {
+  console.error("Regression status view must be a safe, non-executable production surface.");
+  process.exit(1);
+}
+const vscodeIgnore = fs.readFileSync(".vscodeignore", "utf8").split(/\r?\n/);
+for (const path of [
+  "src/regressionRunner.js",
+  "src/regressionSchema.js",
+  "src/regressionView.js",
+]) {
+  if (!vscodeIgnore.includes(path)) {
+    console.error(`Production package must exclude ${path}.`);
+    process.exit(1);
+  }
+}
+if (
+  vscodeIgnore.includes("src/regressionStatusView.js")
+  && !vscodeIgnore.includes("!src/regressionStatusView.js")
+) {
+  console.error("Production package must include the regression status module.");
+  process.exit(1);
+}
+const runnerGuide = fs.readFileSync("docs/testing/regression-runner.md", "utf8");
+if (
+  !runnerGuide.includes("npm run dev:prepare")
+  || !runnerGuide.includes("npm run dev:clean")
+  || !runnerGuide.includes("production")
+  || !runnerGuide.includes("live source")
+  || !runnerGuide.includes("Regression status")
+) {
+  console.error("Regression runner guide must document the disposable dev overlay workflow.");
+  process.exit(1);
 }
 
 console.log(`Validated management extension dependencies and ${commands.length} commands.`);

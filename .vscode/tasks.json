@@ -2,6 +2,15 @@
   "version": "2.0.0",
   "tasks": [
     {
+      "label": "Aro Management: Prepare Development Host",
+      "type": "shell",
+      "command": "npm run dev:prepare",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": []
+    },
+    {
       "label": "Aro Management: Test",
       "type": "shell",
       "command": "npm test",

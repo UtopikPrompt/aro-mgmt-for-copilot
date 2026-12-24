@@ -5,9 +5,11 @@
       "name": "Debug Aro Management Extension",
       "type": "extensionHost",
       "request": "launch",
+      "preLaunchTask": "Aro Management: Prepare Development Host",
       "args": [
         "--disable-extension=UtopikPrompt.agent-roster-for-copilot-chat",
-        "--extensionDevelopmentPath=${workspaceFolder}"
+        "--extensionDevelopmentPath=${userHome}/.cache/aro-mgmt-for-copilot/dev-host",
+        "--folder-uri=file://${userHome}/.cache/aro-mgmt-for-copilot/dev-workspace"
       ],
       "outFiles": [
         "${workspaceFolder}/src/**/*.js"
@@ -17,9 +19,11 @@
       "name": "Debug Aro Management Extension (trace warnings)",
       "type": "extensionHost",
       "request": "launch",
+      "preLaunchTask": "Aro Management: Prepare Development Host",
       "args": [
         "--disable-extension=UtopikPrompt.agent-roster-for-copilot-chat",
-        "--extensionDevelopmentPath=${workspaceFolder}"
+        "--extensionDevelopmentPath=${userHome}/.cache/aro-mgmt-for-copilot/dev-host",
+        "--folder-uri=file://${userHome}/.cache/aro-mgmt-for-copilot/dev-workspace"
       ],
       "env": {
         "NODE_OPTIONS": "--trace-warnings"

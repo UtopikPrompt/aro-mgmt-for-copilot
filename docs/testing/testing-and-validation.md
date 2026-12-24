@@ -6,6 +6,32 @@
 - **Source of truth:** `package.json`, `scripts/validate.mjs`, `.github/workflows/ci.yml`, and `.vscode/launch.json`.
 - **Related links:** [Technical overview](../technical-overview.md), [System architecture](../architecture/system-architecture.md), [Approved execution flow](../approved-execution-flow.md), [Roadmap testing plan](../self-improvement-roadmap.md#test-strategy).
 
+**Current manual validation:** use the [manual regression prompt catalog](regression-prompts.md)
+for reusable, human-assessed orchestration scenarios. It is not an executable
+test suite or a substitute for observed implementation evidence.
+
+**Current production status:** **Operations > Regression** always opens a
+packaged, non-executable status view with the development setup instructions.
+It can open the documentation and copy setup steps, but cannot run, finalize, or
+export regression attempts.
+
+**Current development-only handoff:** the [real/no-mock regression runner](regression-runner.md)
+can hand 20 catalog scenarios to real Chat and retain only structured,
+coordinator-attested evidence. It is enabled only by the disposable development
+manifest overlay (`npm run dev:prepare`) and is statically absent from production;
+`HANDOFF_ACCEPTED` and a management-tool callback are not host-observed
+execution proof, and no callback remains `UNKNOWN`. The callback handoff has no
+bearer secret; visible non-secret IDs correlate an active tuple for 30 minutes.
+Because current VS Code Chat tool input has no hidden channel, callbacks remain
+coordinator-attested and are not caller authentication.
+
+The production manifest is the static release source. Executable regression
+contributions exist only in `scripts/dev-host/regression-contributions.json`;
+F5 prepares an atomic cache overlay with links to live source.
+`npm run dev:clean` removes it. The safe status command is present in both
+production and development manifests; it is not used to detect or activate the
+runner.
+
 ## Current validation
 
 **Current:** `npm test` runs

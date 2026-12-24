@@ -41,6 +41,8 @@ Labels used by the documentation:
 - [Missing-agent requests](requests/missing-agent-requests.md)
 - [Privacy and security](security/privacy-and-security.md)
 - [Testing and validation](testing/testing-and-validation.md)
+- [Regression status and runner](testing/regression-runner.md) — production-safe status and development-only executable workflow
+- [Manual regression prompts](testing/regression-prompts.md)
 
 ## Future work
 

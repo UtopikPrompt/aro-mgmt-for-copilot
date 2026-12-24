@@ -47,6 +47,7 @@ focused request for the smallest needed decision.
 - **Model routing** — Organize model candidates for different kinds of work.
 - **Model capabilities** — Declare model strengths or research all providers or one selected provider with the Model Capability Researcher.
 - **Routing Insights** — Review routing outcomes and optional user feedback under Operations.
+- **Regression status** — Production exposes an Operations status page with development setup instructions. The real/no-mock runner, run command, and completion tool exist only in the disposable development overlay. See [the runner guide](docs/testing/regression-runner.md).
 - **Requests** — Review privacy-safe `NO_RIGHT_FIT` and missing-agent requests. GitHub actions are click-gated, and nothing is created, submitted, or commented on automatically. See [Missing-agent requests](docs/technical-overview.md#missing-agent-requests).
 - **Built-in diagnostics** — Check extension setup and quickly share diagnostic information.
 - **Marketplace** — Install Aro plugins directly from the Agents view from the canonical repository `UtopikPrompt/aro-marketplace`.
@@ -65,6 +66,7 @@ assignments.
 ## Documentation
 
 - [Documentation hub](docs/README.md) — focused architecture, model, operations, security, and testing guides.
+- [Regression runner](docs/testing/regression-runner.md) — production status, development setup, and real Chat handoff contract.
 - [Technical overview](docs/technical-overview.md) — concise status landing page and documentation map.
 - [Approved Aro execution flow](docs/approved-execution-flow.md) — authoritative planning, approval, routing, execution, and completion workflow.
 - [Aro Evolution roadmap](docs/self-improvement-roadmap.md) — complete implementation plan for governed agent evolution, memory, MCP, knowledge sharing, fine-tuning, and rollback.
