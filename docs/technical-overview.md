@@ -18,7 +18,7 @@ invocation, completion, and Judge gates, use the
 | Extension architecture and boundaries | **Current** | [System architecture](architecture/system-architecture.md) |
 | State formats and runtime contracts | **Current / Contract** | [Runtime contracts and state](architecture/runtime-contracts-and-state.md) |
 | Agent discovery and classification | **Current** | [Agent inventory and classification](agents/agent-inventory-and-classification.md) |
-| Model selection and dispatch | **Current / Implementation gap** | [Model routing](models/model-routing.md) and [Approved execution flow](approved-execution-flow.md#4-model-and-worker-routing) |
+| Model selection and dispatch | **Current / Contract** | [Model routing](models/model-routing.md) and [Approved execution flow](approved-execution-flow.md#4-model-and-worker-routing) |
 | Capability research and transfer | **Current** | [Model capability research](models/model-capability-research.md) |
 | Outcome evidence and feedback | **Current / Proposed** | [Routing observability and feedback](operations/routing-observability-and-feedback.md) |
 | Diagnostics, health, and repair | **Current** | [Diagnostics and health](operations/diagnostics-and-health.md) and [Troubleshooting](operations/troubleshooting.md) |
@@ -42,11 +42,11 @@ exposed specialists may be dispatched, and a `ready` preparation immediately
 leads to the exact worker or Judge invocation. Completion is recorded only
 after that invocation returns.
 
-**Implementation gap:** the approved model-ranking contract permits only
-model-capability evidence to affect rank. The current routing code can also use
-historical outcomes, cost, and saved preferences. This repository's
-documentation records the gap; it does not claim that source or schema were
-fixed.
+**Current:** explicit configured order is preserved, and automatically derived
+candidates rank only from capability evidence and comparable benchmark
+rankings. Dispatch lifecycle records require exact plan approval and
+coordinator-attested invocation returns; that attestation is not host-observed
+proof.
 
 **Proposed:** extension-host end-to-end testing and the broader evolution
 architecture are future work. Their status and authority are documented in the
@@ -92,6 +92,6 @@ Privacy constraints are in [Privacy and security](security/privacy-and-security.
 ## Canonical references
 
 - [Approved execution flow](approved-execution-flow.md) — authoritative lifecycle, routing, and verdict contracts.
-- [Canonical source](canonical-source.md) — canonical and compatibility marketplace references.
+- [Canonical source](canonical-source.md) — canonical marketplace references.
 - [Aro Evolution roadmap](self-improvement-roadmap.md) — authoritative proposed future architecture and implementation handoff.
 - [Documentation hub](README.md) — audience-oriented documentation index.

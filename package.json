@@ -22,20 +22,14 @@
     "onStartupFinished",
     "onView:aro-mgmt.agentManagement",
     "onLanguageModelTool:aroGetModelPolicy",
-    "onLanguageModelTool:aroSetModelPreference",
-    "onLanguageModelTool:aroRecordModelAvailabilityObservation",
     "onLanguageModelTool:aroGetModelCapabilityResearchContext",
     "onLanguageModelTool:aroApplyModelCapabilityResearch",
     "onLanguageModelTool:aroPrepareDispatch",
     "onLanguageModelTool:aroCompleteDispatch",
     "onLanguageModelTool:aroEvaluateAgentRouteTools",
-    "onLanguageModelTool:aroGetAgentCatalog",
     "onLanguageModelTool:aroUpdateAgentCatalog",
-    "onLanguageModelTool:aroRecordRoutingOutcome",
     "onLanguageModelTool:aroRecordUserFeedback",
     "onLanguageModelTool:aroRecordMissingAgentRequest",
-    "onLanguageModelTool:aroBeginJudgeContext",
-    "onLanguageModelTool:aroRecordJudgeVerdict",
     "onCommand:aro-mgmt.openDiagnostics",
     "onCommand:aro-mgmt.runHealthCheck",
     "onCommand:aro-mgmt.copyDiagnostics",
@@ -50,9 +44,7 @@
     "onCommand:aro-mgmt.openRoutingHealth",
     "onCommand:aro-mgmt.openRoutingInsights",
     "onCommand:aro-mgmt.openRequests",
-    "onCommand:aro-mgmt.openMissingAgentRequests",
-    "onCommand:aro-mgmt.openJudgeMetrics",
-    "onCommand:aro-mgmt.openModelLearning"
+    "onCommand:aro-mgmt.openJudgeMetrics"
   ],
   "repository": {
     "type": "git",
@@ -179,81 +171,12 @@
         "icon": "$(issue-opened)"
       },
       {
-        "command": "aro-mgmt.openMissingAgentRequests",
-        "title": "Aro Management: Open Missing-Agent Requests",
-        "icon": "$(issue-opened)"
-      },
-      {
         "command": "aro-mgmt.openJudgeMetrics",
         "title": "Aro Management: Open Judge Metrics",
         "icon": "$(law)"
-      },
-      {
-        "command": "aro-mgmt.openModelLearning",
-        "title": "Aro Management: Open Routing Insights (compatibility alias)",
-        "icon": "$(graph)"
       }
     ],
     "languageModelTools": [
-      {
-        "name": "aroRecordRoutingOutcome",
-        "displayName": "Record Aro routing outcome",
-        "toolReferenceName": "aroRecordRoutingOutcome",
-        "canBeReferencedInPrompt": true,
-        "userDescription": "Record a verified Aro worker or Judge outcome.",
-        "modelDescription": "Store a bounded routing outcome for workspace-level health reporting. Do not store prompt or response content.",
-        "inputSchema": {
-          "type": "object",
-          "properties": {
-            "difficulty": {
-              "type": "string",
-              "enum": [
-                "easy",
-                "standard",
-                "complex"
-              ]
-            },
-            "domain": {
-              "type": "string"
-            },
-            "agentId": {
-              "type": "string"
-            },
-            "workerName": {
-              "type": "string"
-            },
-            "judgeVerdict": {
-              "type": "string"
-            },
-            "outcome": {
-              "type": "string",
-              "enum": [
-                "approved",
-                "needs_revision",
-                "rejected",
-                "needs_input"
-              ]
-            },
-            "requestedModelId": {
-              "type": "string"
-            },
-            "requestedModelVerifiedId": {
-              "type": "string"
-            },
-            "resolvedModelId": {
-              "type": "string"
-            },
-            "resolvedModelVerified": {
-              "type": "boolean"
-            }
-          },
-          "required": [
-            "difficulty",
-            "outcome"
-          ],
-          "additionalProperties": false
-        }
-      },
       {
         "name": "aroRecordUserFeedback",
         "displayName": "Record optional Aro feedback",
@@ -444,241 +367,12 @@
         }
       },
       {
-        "name": "aroBeginJudgeContext",
-        "displayName": "Begin Aro Judge context",
-        "toolReferenceName": "aroBeginJudgeContext",
-        "canBeReferencedInPrompt": true,
-        "userDescription": "Begin a Judge context with attribution for subsequent verdict recording.",
-        "modelDescription": "Store bounded Judge context including requestId, judged agent identity, and model attribution for later enrichment of aroRecordJudgeVerdict. Do not store prompt, response, source code, or secrets. Only the specified bounded fields are recorded.",
-        "inputSchema": {
-          "type": "object",
-          "properties": {
-            "requestId": {
-              "type": "string",
-              "maxLength": 300
-            },
-            "judgedAgentId": {
-              "type": "string",
-              "maxLength": 300
-            },
-            "judgedAgentName": {
-              "type": "string",
-              "maxLength": 300
-            },
-            "judgeId": {
-              "type": "string",
-              "maxLength": 300
-            },
-            "judgeName": {
-              "type": "string",
-              "maxLength": 300
-            },
-            "domain": {
-              "type": "string",
-              "maxLength": 300
-            },
-            "difficulty": {
-              "type": "string",
-              "enum": [
-                "easy",
-                "standard",
-                "complex"
-              ]
-            },
-            "resolvedModelId": {
-              "type": "string",
-              "maxLength": 300
-            },
-            "resolvedModelVendor": {
-              "type": "string",
-              "maxLength": 300
-            },
-            "resolvedModelVerified": {
-              "type": "boolean"
-            },
-            "requestedModelId": {
-              "type": "string",
-              "maxLength": 300
-            },
-            "requestedModelVerifiedId": {
-              "type": "string",
-              "maxLength": 300
-            }
-          },
-          "required": [
-            "requestId"
-          ],
-          "additionalProperties": false
-        }
-      },
-      {
-        "name": "aroRecordJudgeVerdict",
-        "displayName": "Record Aro Judge verdict",
-        "toolReferenceName": "aroRecordJudgeVerdict",
-        "canBeReferencedInPrompt": true,
-        "userDescription": "Record a bounded Aro Judge verdict for workspace-level metrics.",
-        "modelDescription": "Aro-only write tool for bounded judge verdict metadata used by the workspace-level Judge Metrics panel. Repeated requestId plus reviewPhase submissions are idempotent. Do not store prompt, response, source code, or secrets. Only the specified bounded fields are recorded.",
-        "inputSchema": {
-          "type": "object",
-          "properties": {
-            "timestamp": {
-              "type": "string",
-              "format": "date-time"
-            },
-            "requestId": {
-              "type": "string",
-              "maxLength": 300
-            },
-            "agentId": {
-              "type": "string",
-              "maxLength": 300
-            },
-            "workerName": {
-              "type": "string",
-              "maxLength": 300
-            },
-            "domain": {
-              "type": "string",
-              "maxLength": 300
-            },
-            "difficulty": {
-              "type": "string",
-              "enum": [
-                "easy",
-                "standard",
-                "complex"
-              ]
-            },
-            "reviewPhase": {
-              "type": "string",
-              "enum": [
-                "preflight",
-                "implementation",
-                "review",
-                "final"
-              ]
-            },
-            "verdict": {
-              "type": "string",
-              "enum": [
-                "approved",
-                "needs_revision",
-                "rejected",
-                "needs_input"
-              ]
-            },
-            "confidence": {
-              "type": "string",
-              "enum": [
-                "low",
-                "medium",
-                "high"
-              ]
-            },
-            "latencyMs": {
-              "type": "number",
-              "minimum": 0
-            },
-            "revisionCount": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "isConverged": {
-              "type": "boolean"
-            },
-            "evidenceCompleteness": {
-              "type": "number",
-              "minimum": 0,
-              "maximum": 100
-            },
-            "defectCategories": {
-              "type": "array",
-              "items": {
-                "type": "string",
-                "enum": [
-                  "evidence_gap",
-                  "quality_issue",
-                  "scope_violation",
-                  "contract_violation",
-                  "process_violation",
-                  "security_issue",
-                  "performance_issue",
-                  "correctness_issue",
-                  "completeness_issue"
-                ]
-              }
-            },
-            "scopeViolations": {
-              "type": "array",
-              "items": {
-                "type": "string",
-                "enum": [
-                  "read_only_violation",
-                  "write_without_permission",
-                  "unauthorized_tool_use",
-                  "out_of_scope_operation",
-                  "data_access_violation",
-                  "resource_modification"
-                ]
-              }
-            },
-            "consistencyScore": {
-              "type": "number",
-              "minimum": 0,
-              "maximum": 100
-            },
-            "acceptanceCriteriaMet": {
-              "type": "boolean"
-            },
-            "resolvedModelId": {
-              "type": "string",
-              "maxLength": 300
-            },
-            "resolvedModelVendor": {
-              "type": "string",
-              "maxLength": 300
-            },
-            "resolvedModelVerified": {
-              "type": "boolean"
-            },
-            "requestedModelId": {
-              "type": "string",
-              "maxLength": 300
-            },
-            "requestedModelVerifiedId": {
-              "type": "string",
-              "maxLength": 300
-            },
-            "judgedAgentId": {
-              "type": "string",
-              "maxLength": 300
-            },
-            "judgedAgentName": {
-              "type": "string",
-              "maxLength": 300
-            },
-            "judgeId": {
-              "type": "string",
-              "maxLength": 300
-            },
-            "judgeName": {
-              "type": "string",
-              "maxLength": 300
-            }
-          },
-          "required": [
-            "verdict"
-          ],
-          "additionalProperties": false
-        }
-      },
-      {
         "name": "aroPrepareDispatch",
         "displayName": "Prepare Aro dispatch",
         "toolReferenceName": "aroPrepareDispatch",
         "canBeReferencedInPrompt": true,
         "userDescription": "Resolve the deterministic policy, exact catalog, and tool-coverage gates for a selected exposed agent.",
-        "modelDescription": "Prepare exactly one Aro-selected, currently runtime-exposed candidate without selecting, classifying, or inferring exposure. The normalized dispatch tuple produces a stable requestId. Exact repeats return the same result; reuse of dispatchKey with different input conflicts. Catalog runtimeExposed=false and runtimeExposureEvidence=null are informational disk-discovery gaps, not proof of runtime absence, and are not preparation gates after Aro supplies the exact exposed runtime candidate. A status=ready result is a hard transition: the exact selected worker or Judge must be invoked immediately with the prepared context, with no interim NO_RIGHT_FIT, mode or exposure interpretation, package reading, shell command, Judge substitution, completion, or domain work. A ready result containing modelArgument must be dispatched with that exact top-level model value regardless of selectionMode, configured-matrix/capability-matrix, provenance, or degraded flags; those labels are reporting-only. Capability-matrix is capability-derived exact routing under inventory degradation, not a preparation failure. Judge destinations and reviewPhase are phase metadata only: they do not invalidate a ready preparation or its modelArgument. The exact modelArgument may come from a fresh live matrix match or, only while live inventory is unavailable or timed out, an eligible configured/capability fallback. Explicit Workspace/Global matrix cells are authoritative: nonempty cells use only those candidates, and explicit empty cells yield none before lower-difficulty fallback. Only a truly absent effective cell derives exact domain+difficulty capability declarations. Configured fallback is labeled configured-unverified/liveInventoryUnavailable, keeps selectionMatrixApplied=true and selectionMode=configured-matrix. Capability fallback is labeled configured-unverified/liveInventoryUnavailable-exactCapability, uses selectionMatrixApplied=false and selectionMode=capability-matrix. Both set requested and resolved verification false and preserve the exact canonical modelArgument. They are subject to task fallback, workspace scope, enablement, quarantine, saved ranking/preferences, exact capability declarations, and excludeModels. With no eligible configured or capability-derived candidate, inventory failure returns the selected-Chat omission. Missing or ambiguous candidate identity, exact-name mismatch, unknown or uncovered tool evidence, conflicting input, and policy-unavailable evidence can block. Candidate classification and modelPolicyDomain are diagnostic only; the prepare input domain controls task policy. Provider-shaped IDs and compatibility aliases discovered on disk are disk aliases, not runtime exposure evidence. Opaque vscode-agent-* IDs are blocked because this contribution has no verified live inventory attestation schema; they are not persisted. The caller remains responsible for canonical task classification and choosing the exposed specialist.",
+        "modelDescription": "Prepare exactly one lifecycle envelope for an Aro-selected, currently runtime-exposed candidate without selecting, classifying, or inferring exposure. purpose distinguishes planning, preflight, execution, and final. planningMode distinguishes independent single and competitive planning. Preflight references an exact planId and SHA-256 planFingerprint. Execution requires the exact recorded approved preflight request, plan, worker identity, and approved model-route fingerprint; it cannot substitute worker or route. Final requires the recorded worker completion request and exact workerResultHash. The normalized tuple produces a stable requestId; exact repeats are idempotent and changed dispatchKey reuse conflicts. A ready preparation immediately invokes that exact route. A modelArgument must be passed exactly; omission uses only the supplied omission reason. Requested identity, live inventory verification, and resolved runtime identity are separate evidence. No persisted routing history, Judge outcome, cost, or feedback may rerank a candidate. Explicit configured order is preserved; capability-derived candidates are ordered only by capability evidence and comparable benchmark rankings. Catalog runtime exposure gaps are informational, not proof of absence. Tool, identity, policy, approval, and completion-link conflicts block. This coordinator records attestations supplied by Aro and never claims host-observed invocation proof.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -760,6 +454,52 @@
                 "preflight",
                 "final"
               ]
+            },
+            "purpose": {
+              "type": "string",
+              "enum": [
+                "planning",
+                "preflight",
+                "execution",
+                "final"
+              ],
+              "description": "Exact lifecycle purpose of this invocation."
+            },
+            "planningMode": {
+              "type": "string",
+              "enum": [
+                "single",
+                "competitive"
+              ],
+              "description": "Whether the plan came from one worker or independent competitive planning."
+            },
+            "planId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "description": "Stable identity of the exact plan submitted for review or approved for execution."
+            },
+            "planFingerprint": {
+              "type": "string",
+              "pattern": "^[a-fA-F0-9]{64}$",
+              "description": "SHA-256 fingerprint of the exact canonical plan envelope."
+            },
+            "preflightApprovalRequestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 300,
+              "description": "Recorded preflight-judge completion that approved the execution worker and route."
+            },
+            "workerCompletionRequestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 300,
+              "description": "Recorded routing completion whose returned result is submitted to final review."
+            },
+            "workerResultHash": {
+              "type": "string",
+              "pattern": "^[a-fA-F0-9]{64}$",
+              "description": "SHA-256 of the worker-return result linked from preparation into final review."
             }
           },
           "required": [
@@ -768,9 +508,61 @@
             "candidateAgentName",
             "domain",
             "difficulty",
-            "requiredTools"
+            "requiredTools",
+            "purpose",
+            "planningMode"
           ],
-          "additionalProperties": false
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "purpose": {
+                    "const": "preflight"
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "reviewPhase",
+                  "planId",
+                  "planFingerprint"
+                ]
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "purpose": {
+                    "const": "execution"
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "planId",
+                  "planFingerprint",
+                  "preflightApprovalRequestId"
+                ]
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "purpose": {
+                    "const": "final"
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "reviewPhase",
+                  "workerCompletionRequestId",
+                  "workerResultHash"
+                ]
+              }
+            }
+          ]
         }
       },
       {
@@ -779,7 +571,7 @@
         "toolReferenceName": "aroCompleteDispatch",
         "canBeReferencedInPrompt": true,
         "userDescription": "Record one routing outcome or Judge verdict for a prepared dispatch without caller-supplied model identity.",
-        "modelDescription": "Complete a ready dispatch using its existing requestId only after the corresponding worker or Judge invocation actually returned. Before that return, completion is forbidden. The coordinator enriches canonical routing or Judge stores from prepare context and records no caller-supplied model identity. Completion is discriminated by type=routing or type=judge. Deduplication is exact by requestId, type, and reviewPhase; exact repeats are duplicates and conflicting repeats are blocked. A Judge completion requires reviewPhase.",
+        "modelDescription": "Complete a ready dispatch only after the corresponding invocation has returned and Aro explicitly supplies invocationReturnAttestation=coordinator-attested plus a SHA-256 workerResultHash of the returned payload. This attestation is coordinator input and is not host-observed proof. The coordinator enriches canonical records from preparation and accepts no caller-supplied model identity. Judge causeClasses use the canonical verdict-cause enum; only bounded modelCapabilityEvidence may influence later capability ranking. Preflight approval stores its exact plan and approved worker/model route. Routing completions persist lifecycle purpose, plan references, approved preflight linkage, worker identity, and route fingerprint. Final preparation accepts only an execution completion whose approved plan, worker, route, and result hash match. Final canonical history and completion storage retain that immutable linkage plus normalized causes and bounded capability evidence; deduplication includes all retained fields, and conflicting repeats are blocked.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -810,10 +602,6 @@
                 "rejected",
                 "needs_input"
               ]
-            },
-            "judgeVerdict": {
-              "type": "string",
-              "maxLength": 300
             },
             "verdict": {
               "type": "string",
@@ -877,13 +665,163 @@
             "judgedAgentName": {
               "type": "string",
               "maxLength": 300
+            },
+            "invocationReturnAttestation": {
+              "type": "string",
+              "const": "coordinator-attested",
+              "description": "Explicit Aro coordinator input attesting return; not host-observed proof."
+            },
+            "workerResultHash": {
+              "type": "string",
+              "pattern": "^[a-fA-F0-9]{64}$",
+              "description": "SHA-256 of the actual invocation-return payload reported to the coordinator."
+            },
+            "causeClasses": {
+              "type": "array",
+              "uniqueItems": true,
+              "maxItems": 7,
+              "items": {
+                "type": "string",
+                "enum": [
+                  "authorization",
+                  "safety_destructiveness",
+                  "scope",
+                  "evidence",
+                  "feasibility",
+                  "criteria",
+                  "plan_consistency"
+                ]
+              }
+            },
+            "modelCapabilityEvidence": {
+              "type": "array",
+              "maxItems": 20,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "vendor": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 300
+                  },
+                  "modelId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 300
+                  },
+                  "domain": {
+                    "type": "string",
+                    "enum": [
+                      "General",
+                      "Code",
+                      "Infrastructure",
+                      "Data",
+                      "Security",
+                      "Business",
+                      "Architecture",
+                      "Research",
+                      "Content",
+                      "AI",
+                      "Orchestrator"
+                    ]
+                  },
+                  "difficulty": {
+                    "type": "string",
+                    "enum": [
+                      "easy",
+                      "standard",
+                      "complex"
+                    ]
+                  },
+                  "evidence": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1000
+                  }
+                },
+                "required": [
+                  "vendor",
+                  "modelId",
+                  "domain",
+                  "difficulty",
+                  "evidence"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "planId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "planFingerprint": {
+              "type": "string",
+              "pattern": "^[a-fA-F0-9]{64}$"
+            },
+            "approvedWorkerAgentId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 300
+            },
+            "approvedWorkerAgentName": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 300
+            },
+            "approvedModelRouteFingerprint": {
+              "type": "string",
+              "pattern": "^[a-fA-F0-9]{64}$"
             }
           },
           "required": [
             "requestId",
-            "type"
+            "type",
+            "invocationReturnAttestation",
+            "workerResultHash"
           ],
-          "additionalProperties": false
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "const": "judge"
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "reviewPhase",
+                  "verdict"
+                ]
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "reviewPhase": {
+                    "const": "preflight"
+                  },
+                  "verdict": {
+                    "const": "approved"
+                  }
+                },
+                "required": [
+                  "reviewPhase",
+                  "verdict"
+                ]
+              },
+              "then": {
+                "required": [
+                  "planId",
+                  "planFingerprint",
+                  "approvedWorkerAgentId",
+                  "approvedWorkerAgentName",
+                  "approvedModelRouteFingerprint"
+                ]
+              }
+            }
+          ]
         }
       },
       {
@@ -925,61 +863,6 @@
           "required": [
             "declaredTools"
           ],
-          "additionalProperties": false
-        }
-      },
-      {
-        "name": "aroGetAgentCatalog",
-        "displayName": "Read Aro agent catalog",
-        "toolReferenceName": "aroGetAgentCatalog",
-        "canBeReferencedInPrompt": true,
-        "userDescription": "Read display groups and canonical model-policy domains for discovered agents.",
-        "modelDescription": "Read the management catalog of extension, workspace, user, and VS Code synced agents. Results include each agent's declared tools: an empty array means explicitly tool-free, while null means its declaration is unavailable. Omit all selectors for the legacy full result. The legacy ids selector returns matching {id, modelPolicyDomain, tools} entries in discovered-agent order, and the legacy name selector performs an exact, case-sensitive display-name match. Results add diskAliases plus legacy runtimeId/providerQualifiedId fields as disk-derived compatibility identifiers when available. Use selector for flexible exact lookup by disk/file ID first, then exact frontmatter display name. Unknown selectors never trigger a full result. Duplicate exact names are explicitly marked ambiguous. Provide at most one selector. Use modelPolicyDomain for routing policy; domain is only a human-readable display group. Declared tools and catalog membership do not prove current Copilot runtime exposure. runtimeExposed and runtimeExposureEvidence describe available attestation only; the current source has no verified live inventory API, so disk-discovery values false/null are informational gaps, never proof of runtime absence. Aro determines runtime exposure independently.",
-        "inputSchema": {
-          "type": "object",
-          "properties": {
-            "ids": {
-              "type": "array",
-              "maxItems": 100,
-              "items": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 300
-              }
-            },
-            "name": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 300
-            },
-            "selector": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 300
-            }
-          },
-          "not": {
-            "anyOf": [
-              {
-                "required": [
-                  "ids",
-                  "name"
-                ]
-              },
-              {
-                "required": [
-                  "ids",
-                  "selector"
-                ]
-              },
-              {
-                "required": [
-                  "name",
-                  "selector"
-                ]
-              }
-            ]
-          },
           "additionalProperties": false
         }
       },
@@ -1047,7 +930,7 @@
         "toolReferenceName": "aroGetModelPolicy",
         "canBeReferencedInPrompt": true,
         "userDescription": "Read the highest-ranked eligible model for a canonical task domain and difficulty, or an explicit disabled result.",
-        "modelDescription": "Read the highest-ranked eligible Routing Matrix candidate for a canonical task domain and difficulty. A fresh inventory is authoritative and requires an exact live matrix match. If live inventory is unavailable or times out, resolve each requested/lower difficulty's effective explicit cell: Workspace replaces Global, an unset Workspace cell inherits Global, and an explicit [] contributes zero candidates before continuing lower. A nonempty explicit cell uses only its configured candidates and never derives additions. Only when the effective cell/property is truly absent does resolution derive candidates from exact capability declarations for that domain+difficulty, then normalize and apply enablement, quarantine, exclusion, and preference/ranking checks. Configured fallback is configured-unverified/liveInventoryUnavailable with selectionMatrixApplied=true and selectionMode=configured-matrix. Capability fallback is configured-unverified/liveInventoryUnavailable-exactCapability with selectionMatrixApplied=false and selectionMode=capability-matrix. Both preserve the exact canonical modelArgument and set requested/resolved verification false. If no candidate qualifies anywhere in the fallback order, retain the selected-Chat omission. The lookup is required even when the matrix is disabled. A disabled result has disabled=true and no candidates. Supply the task's canonical domain; policy resolution does not use agent names or catalog aliases. A fresh result has inventoryStatus=cached-fresh plus inventoryAgeMs and inventoryCheckedAt. This call returns the highest-ranked candidate. To retrieve the next candidate, repeat with excludeModels containing every previously attempted exact {vendor,id} pair. Aro may try the next candidate only after a typed host pre-start failure confirming no worker tools executed; ambiguity, tool action, or free-text errors stop. For customendpoint models, use the provider name shown in Capabilities as the middle segment of the modelArgument. Returned model arguments do not prove host resolution, and fallback never supplies a resolved identity.",
+        "modelDescription": "Read the highest-ranked eligible Routing Matrix candidate for a canonical task domain and difficulty. A fresh inventory is authoritative and requires an exact live matrix match. Explicit configured candidate ordering is preserved. Capability-derived candidates use only exact capability evidence and comparable benchmark rankings; routing history, Judge outcomes, cost, and feedback cannot affect rank. If live inventory is unavailable or times out, resolve each requested/lower difficulty's effective explicit cell: Workspace replaces Global, an unset Workspace cell inherits Global, and an explicit [] contributes zero candidates before continuing lower. A nonempty explicit cell uses only its configured candidates and never derives additions. Only when the effective cell/property is truly absent does resolution derive candidates from exact capability declarations, then normalize and apply enablement and exclusion checks. Configured fallback is configured-unverified/liveInventoryUnavailable with selectionMatrixApplied=true and selectionMode=configured-matrix. Capability fallback is configured-unverified/liveInventoryUnavailable-exactCapability with selectionMatrixApplied=false and selectionMode=capability-matrix. Both preserve the exact canonical modelArgument and set requested/resolved verification false. If no candidate qualifies anywhere in the fallback order, retain the selected-Chat omission. The lookup is required even when the matrix is disabled. A disabled result has disabled=true and no candidates. Supply the task's canonical domain; policy resolution does not use agent names or catalog aliases. A fresh result has inventoryStatus=cached-fresh plus inventoryAgeMs and inventoryCheckedAt. To retrieve the next candidate, repeat with excludeModels containing every previously attempted exact {vendor,id} pair. Aro may try the next candidate only after a typed host pre-start failure confirming no worker tools executed; ambiguity, tool action, or free-text errors stop. For customendpoint models, use the provider name shown in Capabilities as the middle segment of the modelArgument. Returned model arguments do not prove host resolution, and fallback never supplies a resolved identity.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -1105,156 +988,6 @@
             "difficulty"
           ],
           "additionalProperties": false
-        }
-      },
-      {
-        "name": "aroSetModelPreference",
-        "displayName": "Set Aro model rank preference",
-        "toolReferenceName": "aroSetModelPreference",
-        "canBeReferencedInPrompt": true,
-        "userDescription": "Set or restore a user-confirmed model downrank in Global or Workspace scope.",
-        "modelDescription": "Change only the user's structured rank preference. Invoke only after the user confirms the exact model vendor/id, canonical domain, difficulty, and scope. Downrank never changes eligibility or outcome evidence. Restore removes that exact downrank. Store no prompt, response, or free-text content.",
-        "inputSchema": {
-          "type": "object",
-          "properties": {
-            "action": {
-              "type": "string",
-              "enum": [
-                "downrank",
-                "restore"
-              ]
-            },
-            "scope": {
-              "type": "string",
-              "enum": [
-                "global",
-                "workspace"
-              ]
-            },
-            "vendor": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 300
-            },
-            "id": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 300
-            },
-            "domain": {
-              "type": "string",
-              "enum": [
-                "General",
-                "Code",
-                "Infrastructure",
-                "Data",
-                "Security",
-                "Business",
-                "Architecture",
-                "Research",
-                "Content",
-                "AI",
-                "Orchestrator"
-              ]
-            },
-            "difficulty": {
-              "type": "string",
-              "enum": [
-                "easy",
-                "standard",
-                "complex"
-              ]
-            },
-            "confirmed": {
-              "type": "boolean",
-              "const": true
-            }
-          },
-          "required": [
-            "action",
-            "scope",
-            "vendor",
-            "id",
-            "domain",
-            "difficulty",
-            "confirmed"
-          ],
-          "additionalProperties": false
-        }
-      },
-      {
-        "name": "aroRecordModelAvailabilityObservation",
-        "displayName": "Record synthetic model availability observation",
-        "toolReferenceName": "aroRecordModelAvailabilityObservation",
-        "canBeReferencedInPrompt": true,
-        "userDescription": "Apply a closed typed synthetic availability-state transition for this workspace.",
-        "modelDescription": "Synthetic/test state contract only. Never invoke this tool based on natural-language agent errors, infer a live runtime failure, or assert runtime resolution. The caller must provide only one closed observation: availability_failure with model_unavailable/provider_unavailable and exact vendor/id, or verified_success with resolvedModelVerified=true and exact resolved vendor/id. No free-form text is accepted or stored. Three availability failures in a rolling 24-hour window quarantine for one hour. This tool updates workspace-scoped availability state only; it is separate from routing/quality history. It does not verify host signals or implement retries.",
-        "inputSchema": {
-          "oneOf": [
-            {
-              "type": "object",
-              "properties": {
-                "kind": {
-                  "type": "string",
-                  "const": "availability_failure"
-                },
-                "failureType": {
-                  "type": "string",
-                  "enum": [
-                    "model_unavailable",
-                    "provider_unavailable"
-                  ]
-                },
-                "vendor": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 300
-                },
-                "id": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 300
-                }
-              },
-              "required": [
-                "kind",
-                "failureType",
-                "vendor",
-                "id"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "object",
-              "properties": {
-                "kind": {
-                  "type": "string",
-                  "const": "verified_success"
-                },
-                "resolvedModelVerified": {
-                  "type": "boolean",
-                  "const": true
-                },
-                "vendor": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 300
-                },
-                "id": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 300
-                }
-              },
-              "required": [
-                "kind",
-                "resolvedModelVerified",
-                "vendor",
-                "id"
-              ],
-              "additionalProperties": false
-            }
-          ]
         }
       },
       {

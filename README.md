@@ -23,8 +23,10 @@ After a `ready` preparation, Aro immediately invokes the exact selected
 worker/model route and does not call completion before that invocation
 returns. Model precedence is live, configured, exact capability, then active
 host; degraded routes remain explicitly unverified and remote/SSH host
-fallback is host-local. Current implementation does not yet enforce the
-model-capability-only ranking rule described by the authoritative flow.
+fallback is host-local. Explicit configured order is preserved and
+capability-derived ordering uses only capability evidence. Invocation returns
+are recorded from an explicit coordinator attestation plus result hash; that
+attestation is not host-observed proof.
 
 See [Approved Aro execution flow](docs/approved-execution-flow.md) for the
 authoritative workflow and verdict contracts. The other summaries and agent
@@ -47,7 +49,7 @@ focused request for the smallest needed decision.
 - **Routing Insights** — Review routing outcomes and optional user feedback under Operations.
 - **Requests** — Review privacy-safe `NO_RIGHT_FIT` and missing-agent requests. GitHub actions are click-gated, and nothing is created, submitted, or commented on automatically. See [Missing-agent requests](docs/technical-overview.md#missing-agent-requests).
 - **Built-in diagnostics** — Check extension setup and quickly share diagnostic information.
-- **Marketplace** — Install Aro plugins directly from the Agents view. The "Install Aro plugins" action installs both Aro agents and Aro skills sequentially from the repository `UtopikPrompt/aro-marketplace`. For backward compatibility, the legacy alias `UtopikPrompt/aro-marketplace` is also supported.
+- **Marketplace** — Install Aro plugins directly from the Agents view from the canonical repository `UtopikPrompt/aro-marketplace`.
 
 ## Screenshots
 
@@ -55,7 +57,8 @@ focused request for the smallest needed decision.
 
 The matrix is on by default. Change its Global default or set a Workspace
 on/off override; **Inherit Global** removes the override. When off, workers
-use the selected Chat model and existing matrix settings are retained.
+use the selected Chat model; changing this switch does not alter saved matrix
+assignments.
 
 <img src="resources/routing-matrix.png" alt="Routing Matrix showing model candidate pools by difficulty" width="800">
 

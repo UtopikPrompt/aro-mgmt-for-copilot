@@ -1,10 +1,5 @@
-// Try to require vscode, but it may not be available in test environments
-let vscode;
-try {
-  vscode = require("vscode");
-} catch {
-  vscode = null;
-}
+const { checkMarketplaceRegistered } = require("./marketplaceDetection");
+const { getAgents } = require("./agentManager");
 
 // Canonical Aro agent IDs that should suppress marketplace notifications
 const CANONICAL_ARO_AGENT_IDS = new Set([
@@ -13,22 +8,6 @@ const CANONICAL_ARO_AGENT_IDS = new Set([
   "AzureDevOpsSpecialist",
   "OfficeDocumentGenerator",
 ]);
-
-// Try to import checkMarketplaceRegistered for test compatibility
-let checkMarketplaceRegistered;
-let getAgentsMock;
-let marketplaceRegisteredKey = "aro-mgmt.marketplaceRegistered";
-try {
-  checkMarketplaceRegistered = require("./marketplaceDetection").checkMarketplaceRegistered;
-  const agentManager = require("./agentManager");
-  getAgentsMock = agentManager.getAgents;
-  if (typeof agentManager.MARKETPLACE_REGISTERED_KEY === "string") {
-    marketplaceRegisteredKey = agentManager.MARKETPLACE_REGISTERED_KEY;
-  }
-} catch {
-  checkMarketplaceRegistered = null;
-  getAgentsMock = null;
-}
 
 /**
  * Check if any Aro agents are present in the agents list
@@ -63,16 +42,7 @@ async function showMarketplaceNotification(vscode, context) {
 
   try {
     // Check if marketplace is already registered
-    let marketplaceRegistered;
-    if (checkMarketplaceRegistered) {
-      marketplaceRegistered = await checkMarketplaceRegistered(
-        vscode,
-        context,
-        marketplaceRegisteredKey,
-      );
-    } else {
-      marketplaceRegistered = await context.globalState.get(marketplaceRegisteredKey);
-    }
+    const marketplaceRegistered = await checkMarketplaceRegistered(vscode);
     if (marketplaceRegistered) {
       return;
     }
@@ -111,19 +81,6 @@ async function showMarketplaceNotification(vscode, context) {
  * Get installed agents (placeholder - actual implementation in agentManager)
  * @returns {Promise<Array>} - Array of agent objects
  */
-async function getAgents() {
-  try {
-    // Use mocked getAgents if available (for test compatibility)
-    if (getAgentsMock) {
-      return await getAgentsMock();
-    }
-    // This will be replaced by actual import in extension.js
-    return [];
-  } catch {
-    return [];
-  }
-}
-
 /**
  * Install Aro agents from the marketplace
  * Targets UtopikPrompt/aro-marketplace with aro-agents and harness=copilot
@@ -160,23 +117,10 @@ async function installAroSkills(vscode) {
  * @param {vscode} vscode - VS Code API
  * @returns {Promise<boolean>} Whether a new global entry was added
  */
-async function installAroPlugins(vscode) {
-  const { ensureMarketplaceRegistered } = require("./marketplaceDetection");
-  return ensureMarketplaceRegistered(vscode);
-}
-
 module.exports = {
   hasAroAgentsPresentSync,
   CANONICAL_ARO_AGENT_IDS,
   showMarketplaceNotification,
   installAroAgents,
   installAroSkills,
-  installAroPlugins,
-};
-
-// Export for CommonJS compatibility
-module.exports.default = {
-  hasAroAgentsPresentSync,
-  CANONICAL_ARO_AGENT_IDS,
-  showMarketplaceNotification,
 };

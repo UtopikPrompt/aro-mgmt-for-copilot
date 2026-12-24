@@ -1,33 +1,47 @@
-const fs = require("node:fs");
-const path = require("node:path");
-
 const MARKETPLACE_TARGET = "UtopikPrompt/aro-marketplace"; // Canonical source
-const MARKETPLACE_ALIASES = new Set([
-  MARKETPLACE_TARGET.toLowerCase(), // Canonical source
-  "utopikprompt/aro-marketplace", // Legacy alias for backward compatibility
-]);
 let ensureMarketplaceRegistrationPromise = null;
 
-function normalizeMarketplaceRef(ref) {
-  if (!ref) return null;
-  if (typeof ref === "string") {
-    const normalized = ref.trim().toLowerCase();
-    if (MARKETPLACE_ALIASES.has(normalized)) return MARKETPLACE_TARGET;
-    return normalized;
+function isExactCanonicalMarketplaceRef(ref) {
+  if (ref === MARKETPLACE_TARGET) return true;
+  if (!ref || typeof ref !== "object" || Array.isArray(ref)) return false;
+  const keys = Object.keys(ref).sort();
+  if (keys.length === 2 && keys[0] === "repo" && keys[1] === "source") {
+    return ref.source === "github" && ref.repo === MARKETPLACE_TARGET;
   }
-  if (typeof ref === "object" && ref !== null) {
-    if (ref.source === "github" && typeof ref.repo === "string") {
-      const normalized = ref.repo.trim().toLowerCase();
-      if (MARKETPLACE_ALIASES.has(normalized)) return MARKETPLACE_TARGET;
-      return normalized;
+  if (keys.length === 2 && keys[0] === "owner" && keys[1] === "repo") {
+    return ref.owner === "UtopikPrompt" && ref.repo === "aro-marketplace";
+  }
+  return false;
+}
+
+function validateMarketplaceList(value, label = "chat.plugins.marketplaces") {
+  if (!Array.isArray(value)) {
+    throw new Error(`${label} must be an array.`);
+  }
+  for (const entry of value) {
+    if (typeof entry === "string" && entry.length > 0) continue;
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      throw new Error(`${label} contains a malformed entry.`);
     }
-    if (typeof ref.owner === "string" && typeof ref.repo === "string") {
-      const normalized = `${ref.owner}/${ref.repo}`.trim().toLowerCase();
-      if (MARKETPLACE_ALIASES.has(normalized)) return MARKETPLACE_TARGET;
-      return normalized;
+    const keys = Object.keys(entry).sort();
+    const isGithubRef = keys.length === 2
+      && keys[0] === "repo"
+      && keys[1] === "source"
+      && entry.source === "github"
+      && typeof entry.repo === "string"
+      && entry.repo.length > 0;
+    const isOwnerRepoRef = keys.length === 2
+      && keys[0] === "owner"
+      && keys[1] === "repo"
+      && typeof entry.owner === "string"
+      && entry.owner.length > 0
+      && typeof entry.repo === "string"
+      && entry.repo.length > 0;
+    if (!isGithubRef && !isOwnerRepoRef) {
+      throw new Error(`${label} contains an unknown marketplace structure.`);
     }
   }
-  return null;
+  return value;
 }
 
 async function ensureMarketplaceRegistered(vscode) {
@@ -49,6 +63,7 @@ async function ensureMarketplaceRegistered(vscode) {
     if (!Array.isArray(marketplaces)) {
       throw new Error("The chat.plugins.marketplaces setting must be an array.");
     }
+    validateMarketplaceList(marketplaces);
 
     const configuredValues = inspection
       ? [
@@ -57,9 +72,12 @@ async function ensureMarketplaceRegistered(vscode) {
         inspection.workspaceFolderValue,
       ]
       : [configuration.get("plugins.marketplaces")];
+    for (const value of configuredValues) {
+      if (value !== undefined) validateMarketplaceList(value);
+    }
     const alreadyRegistered = configuredValues.some(
       (value) => Array.isArray(value) && value.some(
-        (marketplace) => normalizeMarketplaceRef(marketplace) === MARKETPLACE_TARGET,
+        (marketplace) => isExactCanonicalMarketplaceRef(marketplace),
       ),
     );
     if (alreadyRegistered) return false;
@@ -79,60 +97,31 @@ async function ensureMarketplaceRegistered(vscode) {
   }
 }
 
-async function checkMarketplaceRegistered(vscode, context, marketplaceKey, options = {}) {
+async function checkMarketplaceRegistered(vscode) {
   try {
-    if (options.includeAttestation !== false) {
-      const globalStateOverride = context?.globalState?.get(marketplaceKey, false);
-      if (globalStateOverride) return true;
-    }
-
     const configuration = vscode.workspace.getConfiguration("chat");
-    const marketplaces = configuration.get("plugins.marketplaces");
-
-    if (Array.isArray(marketplaces)) {
-      for (const mp of marketplaces) {
-        const normalized = normalizeMarketplaceRef(mp);
-        if (normalized === MARKETPLACE_TARGET) return true;
-      }
+    const inspection = configuration.inspect("plugins.marketplaces");
+    if (!inspection) return false;
+    const configuredValues = [
+      inspection.globalValue,
+      inspection.workspaceValue,
+      inspection.workspaceFolderValue,
+    ];
+    for (const value of configuredValues) {
+      if (value !== undefined) validateMarketplaceList(value);
     }
-
-    try {
-      const workspaceConfig = vscode.workspace.getConfiguration("chat", null);
-      const workspaceMarketplaces = workspaceConfig.get("plugins.marketplaces");
-      if (Array.isArray(workspaceMarketplaces)) {
-        for (const mp of workspaceMarketplaces) {
-          const normalized = normalizeMarketplaceRef(mp);
-          if (normalized === MARKETPLACE_TARGET) return true;
-        }
-      }
-    } catch {
-
-    }
-
-    try {
-      const projectSettingsPath = path.join(vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath || "", ".github", "copilot", "settings.json");
-      const projectSettings = JSON.parse(fs.readFileSync(projectSettingsPath, "utf8"));
-      const projectMarketplaces = projectSettings?.chat?.plugins?.marketplaces;
-      if (Array.isArray(projectMarketplaces)) {
-        for (const mp of projectMarketplaces) {
-          const normalized = normalizeMarketplaceRef(mp);
-          if (normalized === MARKETPLACE_TARGET) return true;
-        }
-      }
-    } catch {
-
-    }
-
-    return false;
+    return configuredValues.some((value) =>
+      Array.isArray(value)
+      && value.some((entry) => isExactCanonicalMarketplaceRef(entry)));
   } catch {
     return false;
   }
 }
 
 module.exports = {
-  normalizeMarketplaceRef,
+  isExactCanonicalMarketplaceRef,
+  validateMarketplaceList,
   ensureMarketplaceRegistered,
   checkMarketplaceRegistered,
   MARKETPLACE_TARGET,
-  MARKETPLACE_ALIASES,
 };

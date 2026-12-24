@@ -240,16 +240,12 @@ uses a model omission, not an invented argument. In SSH or another remote
 window, that fallback is local to the active remote extension host. Aro never
 probes or substitutes the local UI host.
 
-**Model-ranking contract:** only model-capability evidence may affect candidate
-ranking. Routing outcomes, Judge outcomes, user feedback, cost, and other
-non-capability causes must not change model rank or learning score.
+**Model-ranking contract:** explicit configured order and exact model-capability
+evidence are the only candidate-ranking inputs.
 
-**Current implementation gap:** `src/agentManager.js` does not yet enforce this
-contract. It can rank or downrank candidates using historical routing/Judge
-outcomes, input cost, and persisted preferences; configured and automatic
-candidate paths can also have different ordering semantics. This is a
-documentation-only finding: this workflow does not edit `src/agentManager.js`
-or claim that the implementation gap is fixed.
+**Current:** configured candidates preserve their configured order.
+Automatically derived candidates use exact capability evidence and comparable
+benchmark rankings only.
 
 ## 5. Ready transition and exact invocation
 
@@ -283,7 +279,13 @@ the invocation is running and never substitutes direct inspection for the
 worker's returned evidence.
 
 `aroCompleteDispatch` is called only after the corresponding worker or Judge
-invocation has actually returned. Before a required final review, Aro routes
+invocation has actually returned. Aro supplies the explicit
+`coordinator-attested` invocation-return marker and a SHA-256
+`workerResultHash` of the returned payload. This is coordinator input, not
+host-observed invocation proof. Preflight approval stores the exact `planId`,
+`planFingerprint`, worker, and model-route fingerprint. Execution preparation
+must match all recorded approval references; final preparation must link the
+exact worker completion and result hash. Before a required final review, Aro routes
 the actual result and evidence to `Aro · Quality Judge`; preparation,
 invocation, and completion remain distinct steps. The Quality Judge reviews
 actual changes, side effects, tests, and final state against the original

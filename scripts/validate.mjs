@@ -2,7 +2,17 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const { MODEL_POLICY_DOMAINS } = require("../src/agentManager.js");
+const {
+  MODEL_POLICY_DOMAINS,
+  DISPATCH_PURPOSES,
+  PLANNING_MODES,
+  JUDGE_CAUSE_CLASSES,
+} = require("../src/agentManager.js");
+const {
+  PHASE2_CLEANUP_PROTOCOL,
+  PHASE2_CLEANUP_RETAIN_MS,
+  PHASE2_CLEANUP_MATRIX,
+} = require("../src/phase2Cleanup.js");
 
 const manifest = JSON.parse(fs.readFileSync("package.json", "utf8"));
 const dependencies = manifest.extensionDependencies ?? [];
@@ -22,14 +32,10 @@ const requiredCommands = [
   "aro-mgmt.openRoutingHealth",
   "aro-mgmt.openRoutingInsights",
   "aro-mgmt.openRequests",
-  "aro-mgmt.openMissingAgentRequests",
-  "aro-mgmt.openModelLearning",
 ];
 const requiredTools = [
   "aroGetModelPolicy",
-  "aroGetAgentCatalog",
   "aroUpdateAgentCatalog",
-  "aroRecordRoutingOutcome",
   "aroRecordUserFeedback",
   "aroRecordMissingAgentRequest",
   "aroGetModelCapabilityResearchContext",
@@ -56,7 +62,6 @@ const requiredAgentDomains = {
 };
 const tools = manifest.contributes?.languageModelTools ?? [];
 const agents = manifest.contributes?.chatAgents ?? [];
-const agentCatalogTool = tools.find((entry) => entry.name === "aroGetAgentCatalog");
 const modelPolicyTool = tools.find((entry) => entry.name === "aroGetModelPolicy");
 const aroAgent = fs.readFileSync("./agents/Aro.agent.md", "utf8");
 const preflightJudgeAgent = fs.readFileSync("./agents/PreflightJudge.agent.md", "utf8");
@@ -66,15 +71,41 @@ if (
   || !/^name:\s*"Aro · Quality Judge"/m.test(qualityJudgeAgent)
   || !preflightJudgeAgent.includes("ONLY PREFLIGHT")
   || !qualityJudgeAgent.includes("ONLY FINAL")
-  || /aroBeginJudgeContext/.test(preflightJudgeAgent)
-  || /aroRecordJudgeVerdict/.test(preflightJudgeAgent)
-  || /aroBeginJudgeContext/.test(qualityJudgeAgent)
-  || /aroRecordJudgeVerdict/.test(qualityJudgeAgent)
   || /tools:\s*\[[^\]]*(?:edit|execute|delegate)/i.test(preflightJudgeAgent)
   || /tools:\s*\[[^\]]*(?:edit|execute|delegate)/i.test(qualityJudgeAgent)
 ) {
   console.error("Judge agents must split PREFLIGHT/FINAL phases.");
   process.exit(1);
+}
+
+for (const [path, phrases] of [
+  ["./agents/Aro.agent.md", [
+    "coordinator-attested",
+    "workerResultHash",
+    "preflightApprovalRequestId",
+    "workerCompletionRequestId",
+    "Only explicit configured ordering and exact capability evidence influence model ranking",
+  ]],
+  ["./agents/PreflightJudge.agent.md", [
+    "planFingerprint",
+    "planningMode",
+    "causeClasses",
+    "modelCapabilityEvidence",
+  ]],
+  ["./agents/QualityJudge.agent.md", [
+    "workerCompletionRequestId",
+    "workerResultHash",
+    "causeClasses",
+    "host-observed invocation proof",
+  ]],
+]) {
+  const source = fs.readFileSync(path, "utf8");
+  for (const phrase of phrases) {
+    if (!source.includes(phrase)) {
+      console.error(`Runtime lifecycle wording is missing from ${path}: ${phrase}`);
+      process.exit(1);
+    }
+  }
 }
 const catalogDomainEnum = tools.find((entry) => entry.name === "aroUpdateAgentCatalog")
   ?.inputSchema?.properties?.entries?.items?.properties?.modelPolicyDomain?.enum;
@@ -117,69 +148,85 @@ if (
     "domain",
     "difficulty",
     "requiredTools",
+    "purpose",
+    "planningMode",
   ])
   || JSON.stringify(prepareTool.inputSchema?.properties?.domain?.enum)
   !== JSON.stringify(MODEL_POLICY_DOMAINS)
+  || JSON.stringify(prepareTool.inputSchema?.properties?.purpose?.enum)
+  !== JSON.stringify(DISPATCH_PURPOSES)
+  || JSON.stringify(prepareTool.inputSchema?.properties?.planningMode?.enum)
+  !== JSON.stringify(PLANNING_MODES)
+  || !prepareTool.inputSchema?.properties?.planFingerprint?.pattern
+  || !prepareTool.inputSchema?.properties?.preflightApprovalRequestId
+  || !prepareTool.modelDescription?.includes("Explicit configured order is preserved")
   || completeTool?.inputSchema?.type !== "object"
   || completeTool.inputSchema.additionalProperties !== false
   || JSON.stringify(completeTool.inputSchema.required) !== JSON.stringify([
     "requestId",
     "type",
+    "invocationReturnAttestation",
+    "workerResultHash",
   ])
   || JSON.stringify(completeTool.inputSchema.properties?.type?.enum)
   !== JSON.stringify(["routing", "judge"])
-  || !completeTool.modelDescription?.includes("caller-supplied model identity")
+  || JSON.stringify(
+    completeTool.inputSchema.properties?.causeClasses?.items?.enum,
+  ) !== JSON.stringify(JUDGE_CAUSE_CLASSES)
+  || completeTool.inputSchema.properties?.invocationReturnAttestation?.const
+  !== "coordinator-attested"
+  || Object.hasOwn(completeTool.inputSchema.properties ?? {}, "judgeVerdict")
+  || JSON.stringify(completeTool.inputSchema.properties?.reviewPhase?.enum)
+  !== JSON.stringify(["preflight", "final"])
+  || !completeTool.modelDescription?.includes(
+    "not host-observed proof",
+  )
 ) {
   console.error("Invalid deterministic dispatch coordinator contribution.");
   process.exit(1);
 }
-const catalogIdsSchema = agentCatalogTool?.inputSchema?.properties?.ids;
-const catalogNameSchema = agentCatalogTool?.inputSchema?.properties?.name;
-const catalogFlexibleSelectorSchema = agentCatalogTool?.inputSchema?.properties?.selector;
-const catalogSelectorExclusion = agentCatalogTool?.inputSchema?.not?.anyOf;
-if (
-  agentCatalogTool?.inputSchema?.additionalProperties !== false
-  || Object.keys(agentCatalogTool?.inputSchema?.properties ?? {}).length !== 3
-  || !catalogIdsSchema
-  || catalogIdsSchema.type !== "array"
-  || catalogIdsSchema.maxItems !== 100
-  || catalogIdsSchema.items?.type !== "string"
-  || catalogIdsSchema.items?.minLength !== 1
-  || catalogIdsSchema.items?.maxLength !== 300
-  || (agentCatalogTool.inputSchema.required ?? []).includes("ids")
-  || !catalogNameSchema
-  || catalogNameSchema.type !== "string"
-  || catalogNameSchema.minLength !== 1
-  || catalogNameSchema.maxLength !== 300
-  || (agentCatalogTool.inputSchema.required ?? []).includes("name")
-  || !catalogFlexibleSelectorSchema
-  || catalogFlexibleSelectorSchema.type !== "string"
-  || catalogFlexibleSelectorSchema.minLength !== 1
-  || catalogFlexibleSelectorSchema.maxLength !== 300
-  || (agentCatalogTool.inputSchema.required ?? []).includes("selector")
-  || catalogSelectorExclusion?.length !== 3
-  || !agentCatalogTool.modelDescription?.includes("Omit all selectors for the legacy full result")
-  || !agentCatalogTool.modelDescription?.includes(
-    "ids selector returns matching {id, modelPolicyDomain, tools} entries in discovered-agent order",
-  )
-  || !agentCatalogTool.modelDescription?.includes("exact, case-sensitive display-name match")
-  || !agentCatalogTool.modelDescription?.includes(
-    "flexible exact lookup by disk/file ID first, then exact frontmatter display name",
-  )
-  || !agentCatalogTool.modelDescription?.includes("Duplicate exact names are explicitly marked ambiguous")
-  || !agentCatalogTool.modelDescription?.includes("Provide at most one selector")
-  || !agentCatalogTool.modelDescription?.includes(
-    "Declared tools and catalog membership do not prove current Copilot runtime exposure",
-  )
-  || !agentCatalogTool.modelDescription?.includes("diskAliases")
-  || !agentCatalogTool.modelDescription?.includes("runtimeExposed")
-  || !agentCatalogTool.modelDescription?.includes("Unknown selectors never trigger a full result")
-  || !agentCatalogTool.modelDescription?.includes(
-    "an empty array means explicitly tool-free, while null means its declaration is unavailable",
-  )
-) {
-  console.error("aroGetAgentCatalog must preserve legacy selectors and bound flexible exact lookup.");
+
+for (const phrase of [
+  "planId",
+  "planFingerprint",
+  "preflightApprovalRequestId",
+  "approvedModelRouteFingerprint",
+  "workerResultHash",
+  "invocationReturnAttestation",
+]) {
+  const prepareText = JSON.stringify(prepareTool);
+  const completeText = JSON.stringify(completeTool);
+  if (!prepareText.includes(phrase) && !completeText.includes(phrase)) {
+    console.error(`Runtime lifecycle schema is missing ${phrase}.`);
+    process.exit(1);
+  }
+}
+const removedExternalTools = [
+  "aroRecordRoutingOutcome",
+  "aroBeginJudgeContext",
+  "aroRecordJudgeVerdict",
+  "aroSetModelPreference",
+  "aroRecordModelAvailabilityObservation",
+  "aroGetAgentCatalog",
+];
+if (removedExternalTools.some((name) =>
+  tools.some((entry) => entry.name === name)
+  || manifest.activationEvents?.includes(`onLanguageModelTool:${name}`),
+)) {
+  console.error("Removed Phase 2 capabilities must not remain external LM tools.");
   process.exit(1);
+}
+for (const command of [
+  "aro-mgmt.openMissingAgentRequests",
+  "aro-mgmt.openModelLearning",
+]) {
+  if (
+    commands.some((entry) => entry.command === command)
+    || manifest.activationEvents?.includes(`onCommand:${command}`)
+  ) {
+    console.error(`Removed Phase 2 Stage 2 command alias remains: ${command}`);
+    process.exit(1);
+  }
 }
 if (manifest.extensionKind !== undefined) {
   console.error("Agent discovery must follow the active host instead of forcing extensionKind.");
@@ -294,6 +341,7 @@ if (
 for (const path of [
   "main",
   "src/extension.js",
+  "src/phase2Cleanup.js",
   "src/capabilityTransfer.js",
   "src/providerDisplayNames.js",
   "src/diagnostics.js",
@@ -308,6 +356,36 @@ for (const path of [
   if (path === "main") {
     if (!fs.existsSync(manifest.main)) {
       console.error(`Missing extension entry point: ${manifest.main}`);
+      process.exit(1);
+    }
+
+    const expectedPurgeMatrix = [
+      "global:modelPreferences",
+      "workspace:modelPreferences",
+      "workspace:modelAvailability",
+      "global:marketplaceRegistered",
+      "global:marketplaceConfiguration",
+      "workspace:marketplaceConfiguration",
+      "workspaceFolder:marketplaceConfiguration",
+    ];
+    if (
+      PHASE2_CLEANUP_PROTOCOL !== "aro-phase2-stage3-read-only-purge"
+      || PHASE2_CLEANUP_RETAIN_MS !== 90 * 24 * 60 * 60 * 1000
+      || JSON.stringify(PHASE2_CLEANUP_MATRIX.map((entry) => entry.id))
+      !== JSON.stringify(expectedPurgeMatrix)
+    ) {
+      console.error("Invalid Phase 2 Stage 3 purge protocol.");
+      process.exit(1);
+    }
+
+    const phase2Extension = fs.readFileSync("src/extension.js", "utf8");
+    const phase2AgentManager = fs.readFileSync("src/agentManager.js", "utf8");
+    if (
+      !phase2Extension.includes("runPhase2Stage3Cleanup(vscode, context")
+      || /migrateAgentIds|migrateAgentCatalog|cleanModelPolicyDomainState/
+        .test(`${phase2Extension}\n${phase2AgentManager}`)
+    ) {
+      console.error("Legacy runtime migration or missing Phase 2 Stage 3 activation.");
       process.exit(1);
     }
   } else if (!fs.existsSync(path)) {

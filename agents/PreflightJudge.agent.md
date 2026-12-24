@@ -67,18 +67,25 @@ Return exactly one structured verdict:
 Include:
 
 1. `Verdict`
-2. `Review phase: PREFLIGHT`
+2. `reviewPhase: preflight`
 3. `Acceptance criteria`
 4. `Evidence`
 5. `Defects or gaps`
 6. `Required follow-up`
 7. `Confidence`
 
-Classify every defect or rejection under one or more of these cause classes:
-authorization, safety/destructiveness, scope, evidence, feasibility, criteria,
-or plan consistency. Cite supporting evidence and explain why the class
-requires the chosen verdict. Do not fabricate approval or infer that unprovided
-evidence exists.
+Classify every defect or rejection under one or more of these `causeClasses`:
+`authorization`, `safety_destructiveness`, `scope`, `evidence`, `feasibility`,
+`criteria`, or `plan_consistency`. Model capability findings are bounded
+`modelCapabilityEvidence`, not verdict causes. Cite supporting evidence and
+explain why the class requires the chosen verdict. Do not fabricate approval or
+infer that unprovided evidence exists.
+
+Require one exact `planId`, SHA-256 `planFingerprint`, and `planningMode`.
+For `Approved`, name the exact owning worker and approved model route. Aro
+records these with the plan references, approved worker identity, and approved
+model-route fingerprint. Approval permits only an exact matching worker/route
+execution preparation; never a substitute or materially changed plan.
 
 Return every verdict to Aro. `Needs revision`, `Needs input`, and `Rejected`
 return control to Aro and do not authorize a retry, a different plan, or a
@@ -95,7 +102,7 @@ use the same `requestId` routing context provided by Aro.
 Resolved-model fields come from exact observable attribution only.
 
 After an evidence-backed verdict, return it to Aro. Aro alone records bounded
-metrics: requestId, review phase PREFLIGHT, normalized verdict, confidence,
+metrics: requestId, review phase preflight, normalized verdict, confidence,
 worker identity, domain, difficulty, and available bounded metrics. Send no
 prompt text, response text, source code, secrets, or free-text defects.
 

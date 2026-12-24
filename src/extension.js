@@ -6,7 +6,8 @@ const extensionManifest = require("../package.json");
 const { isDeepStrictEqual } = require("node:util");
 const { collectDiagnostics } = require("./diagnostics");
 const { ensureMarketplaceRegistered, checkMarketplaceRegistered: checkMarketplaceRegisteredImpl } = require("./marketplaceDetection");
-const { showMarketplaceNotification, installAroAgents, installAroSkills, installAroPlugins } = require("./marketplaceNotification");
+const { showMarketplaceNotification, installAroAgents, installAroSkills } = require("./marketplaceNotification");
+const { runPhase2Stage3Cleanup } = require("./phase2Cleanup");
 const {
   createCapabilityTransferHandlers,
   handleCapabilityTransferMessage,
@@ -24,9 +25,6 @@ const {
 } = require("./providerDisplayNames");
 const {
   MANAGEMENT_EXTENSION_ID,
-  MARKETPLACE_REGISTERED_KEY,
-  migrateAgentIds,
-  migrateAgentCatalog,
   DISABLED_AGENTS_KEY,
   DISABLED_AGENT_GROUPS_KEY,
   getAgentId,
@@ -34,6 +32,12 @@ const {
   DISPATCH_COORDINATOR_KEY,
   DISPATCH_COMPLETION_TYPES,
   normalizeDispatchPrepareInput,
+  normalizePlanFingerprint,
+  normalizeWorkerResultHash,
+  normalizeCauseClasses,
+  normalizeModelCapabilityEvidence,
+  JUDGE_CAUSE_CLASSES,
+  INVOCATION_RETURN_ATTESTATIONS,
   stableJsonFingerprint,
   createDispatchRequestId,
   normalizeDispatchCoordinatorStore,
@@ -45,7 +49,6 @@ const {
   isAlwaysEnabled,
   MODEL_POLICY_KEY,
   MODEL_POLICY_MODE_KEY,
-  MODEL_PREFERENCES_KEY,
   AGENT_CATALOG_KEY,
   AGENT_CATALOG_CLASSIFIER_MODEL_KEY,
   AGENT_CATALOG_CLASSIFIER_PROMPT_KEY,
@@ -58,15 +61,11 @@ const {
   MODEL_CAPABILITIES_KEY,
   MODEL_CAPABILITY_RANKINGS_KEY,
   MODEL_CAPABILITY_RESEARCH_PROGRESS_KEY,
-  MODEL_AVAILABILITY_KEY,
-  applyAvailabilityObservation,
   MODEL_POLICY_DOMAINS,
   getCopilotPluginInstallationStates,
   getCopilotPluginStateReason,
   DIFFICULTIES,
   resolveModelPolicyDomain,
-  cleanModelPolicyDomainState,
-  defaultModelCapabilities,
   ROUTING_HISTORY_KEY,
   USER_FEEDBACK_KEY,
   MISSING_AGENT_REQUESTS_KEY,
@@ -114,9 +113,6 @@ const {
   summarizeJudgeVerdicts,
   summarizeJudgeMetrics,
   summarizeModelJudgeEvidence,
-  normalizeModelPreferences,
-  updateModelPreference,
-  isModelDownranked,
   normalizeModelPolicy,
   isModelPolicyEnabled,
   normalizeWorkspaceModelPolicy,
@@ -129,10 +125,6 @@ const {
   normalizeModelCapabilities,
   normalizeModelCapabilityRankings,
   normalizeModelCapabilityResearchProgress,
-  normalizeModelAvailabilityState,
-  isModelQuarantined,
-  claimExpiredQuarantineProbe,
-  hasExpiredQuarantineProbeClaim,
   validateModelCapability,
   isCapabilityReferencedByMatrix,
   updateModelCandidatePool,
@@ -145,7 +137,6 @@ const {
   resolveConfiguredMatrixAssignment,
   resolveDispatchModelAttribution,
   adaptiveModelRecommendation,
-  getModelInputCost,
   resolveModelCostProfile,
   summarizeRoutingHistory,
   normalizeRoutingHistory,
@@ -167,7 +158,7 @@ const DEFAULT_MODEL_CAPABILITY_RESEARCH_PROMPT = [
   "Record benchmark scores only when the exact models were tested on the same benchmark version, task, metric, scale, and scoring direction.",
   "Process only the exact tuple batch provided by the research controller, persist every examined tuple, and do not claim completion until progress.complete is true.",
   "Mark blocked tuples resumable, never call an unsearched tuple unsupported, and report completed/blocked/unexamined counts.",
-  "Routing uses comparable benchmark order only as a default; verified routing outcomes and user preferences take precedence, and incomparable results stay tied.",
+  "Routing uses only exact capability evidence and comparable benchmark order; routing outcomes, Judge outcomes, cost, and feedback never affect rank.",
 ].join("\n");
 const MAX_MODEL_CAPABILITY_RESEARCH_PROMPT_LENGTH = 8000;
 const AGENT_CLASSIFICATION_CLASSIFIER_VERSION = 1;
@@ -283,11 +274,18 @@ async function activate(context, {
     );
   }
   try {
-    await ensureMarketplaceRegistered(vscode);
+    await runPhase2Stage3Cleanup(vscode, context, {
+      onObservation: (observation) => {
+        output.appendLine(
+          `[Aro Management] Phase 2 Stage 3 cleanup: ${observation.status}; targets=${observation.purgeTargets.join(",")}.`,
+        );
+      },
+    });
   } catch (error) {
-    const message = `Could not register the Aro marketplace: ${error.message}`;
+    const message = `Phase 2 Stage 3 cleanup blocked activation: ${error.message}`;
     output.appendLine?.(`[Aro Management] ${message}`);
     void vscode.window.showErrorMessage?.(message);
+    throw error;
   }
   void showMarketplaceNotification(vscode, context);
   async function selectModelsForDisplay() {
@@ -316,11 +314,7 @@ async function activate(context, {
   }
 
   function readStoredModelInventorySnapshot(value) {
-    // Migration only: older builds stored successful snapshots in this envelope.
-    const snapshot = value?.kind === "aro-mgmt.modelInventorySnapshotWrite.v1"
-      ? (value.status === "WRITE_STARTED" ? value.snapshot : undefined)
-      : value;
-    return readFreshModelInventorySnapshot(snapshot);
+    return readFreshModelInventorySnapshot(value);
   }
 
   function readCurrentModelInventorySnapshot(value) {
@@ -710,47 +704,16 @@ async function activate(context, {
     });
   }
 
-  const stateMigrationStartedAt = startTiming("Extension state migration");
+  const stateLoadStartedAt = startTiming("Extension state load");
   const storedDisabledAgents = context.globalState.get(DISABLED_AGENTS_KEY, []);
-  const disabledAgents = migrateAgentIds(storedDisabledAgents);
-  if (JSON.stringify(disabledAgents) !== JSON.stringify(storedDisabledAgents)) {
-    await context.globalState.update(DISABLED_AGENTS_KEY, disabledAgents);
-  }
+  const disabledAgents = Array.isArray(storedDisabledAgents)
+    ? storedDisabledAgents.filter((id) => typeof id === "string")
+    : [];
   const storedDisabledAgentGroups = context.globalState.get(DISABLED_AGENT_GROUPS_KEY, []);
   const disabledAgentGroups = Array.isArray(storedDisabledAgentGroups)
     ? [...new Set(storedDisabledAgentGroups.filter((group) => typeof group === "string"))]
     : [];
-  if (JSON.stringify(disabledAgentGroups) !== JSON.stringify(storedDisabledAgentGroups)) {
-    await context.globalState.update(DISABLED_AGENT_GROUPS_KEY, disabledAgentGroups);
-  }
-  const storedAgentCatalog = context.globalState.get(AGENT_CATALOG_KEY, {});
-  const migratedAgentCatalog = migrateAgentCatalog(storedAgentCatalog);
-  const cleanedDomainState = cleanModelPolicyDomainState({
-    catalog: migratedAgentCatalog,
-    policy: context.globalState.get(MODEL_POLICY_KEY),
-    modes: context.globalState.get(MODEL_POLICY_MODE_KEY),
-    capabilities: context.globalState.get(MODEL_CAPABILITIES_KEY),
-  });
-  if (JSON.stringify(cleanedDomainState.catalog) !== JSON.stringify(storedAgentCatalog)) {
-    await withAgentCatalogMutation(() =>
-      context.globalState.update(AGENT_CATALOG_KEY, cleanedDomainState.catalog));
-  }
-  if (JSON.stringify(cleanedDomainState.policy) !== JSON.stringify(
-    context.globalState.get(MODEL_POLICY_KEY),
-  )) {
-    await context.globalState.update(MODEL_POLICY_KEY, cleanedDomainState.policy);
-  }
-  if (JSON.stringify(cleanedDomainState.modes) !== JSON.stringify(
-    context.globalState.get(MODEL_POLICY_MODE_KEY),
-  )) {
-    await context.globalState.update(MODEL_POLICY_MODE_KEY, cleanedDomainState.modes);
-  }
-  if (JSON.stringify(cleanedDomainState.capabilities) !== JSON.stringify(
-    context.globalState.get(MODEL_CAPABILITIES_KEY),
-  )) {
-    await context.globalState.update(MODEL_CAPABILITIES_KEY, cleanedDomainState.capabilities);
-  }
-  endTiming("Extension state migration", stateMigrationStartedAt);
+  endTiming("Extension state load", stateLoadStartedAt);
 
   const agentDiscoveryStartedAt = startTiming("Agent discovery");
   let discoveredAgents = [];
@@ -1155,49 +1118,6 @@ async function activate(context, {
     MODEL_CAPABILITY_RESEARCH_ADVANCE_DELAY_MS);
   }
 
-  function getScopedModelPreferences(scope) {
-    const state = scope === "workspace" ? context.workspaceState : context.globalState;
-    return normalizeModelPreferences(state.get(MODEL_PREFERENCES_KEY, []));
-  }
-
-  function getEffectiveModelPreferences(scope) {
-    const globalPreferences = getScopedModelPreferences("global");
-    return scope === "workspace"
-      ? normalizeModelPreferences([
-        ...globalPreferences,
-        ...getScopedModelPreferences("workspace"),
-      ])
-      : globalPreferences;
-  }
-
-  async function setModelPreference(change) {
-    if (!["global", "workspace"].includes(change?.scope)) {
-      throw new Error("Choose Global or Workspace preference scope.");
-    }
-    if (change.scope === "workspace" && !getWorkspaceKey()) {
-      throw new Error("Open a workspace folder to save a Workspace model preference.");
-    }
-    const state = change.scope === "workspace" ? context.workspaceState : context.globalState;
-    const result = updateModelPreference(
-      state.get(MODEL_PREFERENCES_KEY, []),
-      change,
-    );
-    if (!result.accepted) throw new Error(result.reason);
-    if (result.changed) {
-      await state.update(MODEL_PREFERENCES_KEY, result.preferences);
-      modelSettingsState?.refresh?.();
-      routingInsightsState?.refresh?.();
-    }
-    return result;
-  }
-
-  async function seedDefaultModelCapabilities(models) {
-    if (context.globalState.get(MODEL_CAPABILITIES_KEY) !== undefined) return;
-    const defaults = defaultModelCapabilities(models);
-    if (defaults.length === 0) return;
-    await context.globalState.update(MODEL_CAPABILITIES_KEY, defaults);
-  }
-
   function getModelPolicyFromWorkspaceDocument(workspaceDocument) {
     const globalPolicy = normalizeModelPolicy(
       context.globalState.get(MODEL_POLICY_KEY),
@@ -1346,63 +1266,6 @@ async function activate(context, {
       ? { filePath: location.filePath, document: empty, error: null }
       : current;
   }
-
-  function cleanWorkspaceModelPolicyFile() {
-    const folders = vscode.workspace.workspaceFolders ?? [];
-    const workspaceUri = folders.length === 1
-      ? folders[0].uri
-      : folders.length > 1
-        ? vscode.workspace.workspaceFile
-        : null;
-    if (!workspaceUri?.fsPath || (workspaceUri.scheme
-      && workspaceUri.scheme !== "file")) {
-      if (folders.length > 0) {
-        output.appendLine(
-          "[Aro Management] Skipped persisted model-policy domain cleanup: the workspace file is not on a safely accessible local filesystem.",
-        );
-      }
-      return;
-    }
-    const root = folders.length === 1
-      ? workspaceUri.fsPath
-      : path.dirname(workspaceUri.fsPath);
-    const filePath = path.join(root, ".vscode", "aro-model-policy.json");
-    let document;
-    try {
-      document = JSON.parse(fs.readFileSync(filePath, "utf8"));
-    } catch (error) {
-      if (error.code !== "ENOENT") {
-        output.appendLine(
-          `[Aro Management] Could not clean workspace model-policy domains at ${filePath}: ${error.message}`,
-        );
-      }
-      return;
-    }
-    const validationError = workspaceModelPolicyError(document, true);
-    if (validationError) {
-      output.appendLine(
-        `[Aro Management] Skipped persisted model-policy domain cleanup at ${filePath}: ${validationError}`,
-      );
-      return;
-    }
-    const originalDomains = document.domains;
-    if (!originalDomains || typeof originalDomains !== "object" || Array.isArray(originalDomains)) {
-      return;
-    }
-    const domains = Object.fromEntries(Object.entries(originalDomains).filter(([domain]) =>
-      MODEL_POLICY_DOMAINS.includes(domain),
-    ));
-    if (JSON.stringify(domains) === JSON.stringify(originalDomains)) return;
-    try {
-      fs.writeFileSync(filePath, `${JSON.stringify({ ...document, domains }, null, 2)}\n`, "utf8");
-    } catch (error) {
-      output.appendLine(
-        `[Aro Management] Could not persist workspace model-policy domain cleanup at ${filePath}: ${error.message}`,
-      );
-    }
-  }
-
-  cleanWorkspaceModelPolicyFile();
 
   function getModelPolicyModes() {
     const globalModes = normalizeModelPolicyModes(
@@ -1629,24 +1492,6 @@ async function activate(context, {
   let invokeRegisteredModelPolicy;
 
   function registerRoutingTools() {
-    const routingTool = vscode.lm.registerTool("aroRecordRoutingOutcome", {
-      async invoke({ input }) {
-        const record = normalizeRoutingRecord({
-          ...input,
-          timestamp: new Date().toISOString(),
-        });
-        if (!record) throw new Error("Invalid routing outcome.");
-        const current = normalizeRoutingHistory(
-          context.workspaceState.get(ROUTING_HISTORY_KEY, []),
-        );
-        const next = [...current, record].slice(-100);
-        await context.workspaceState.update(ROUTING_HISTORY_KEY, next);
-        treeChanges.fire();
-        modelSettingsState?.refresh?.();
-        routingHealthState?.refresh?.();
-        return createLanguageModelToolResult({ recorded: true, total: next.length });
-      },
-    });
     const feedbackTool = vscode.lm.registerTool("aroRecordUserFeedback", {
       async invoke({ input }) {
         const record = normalizeUserFeedbackRecord({
@@ -1792,66 +1637,13 @@ async function activate(context, {
         });
       },
     });
-    const judgeContextTool = vscode.lm.registerTool("aroBeginJudgeContext", {
-      async invoke({ input }) {
-        const contextRecord = normalizeJudgeContextRecord({ ...input });
-        if (!contextRecord) throw new Error("Invalid judge context");
-        const current = context.workspaceState.get(JUDGE_CONTEXT_KEY, []);
-        const next = [...current, contextRecord].slice(-100);
-        await context.workspaceState.update(JUDGE_CONTEXT_KEY, next);
-        return createLanguageModelToolResult({ recorded: true, total: next.length });
-      },
-    });
-
-    const judgeVerdictTool = vscode.lm.registerTool("aroRecordJudgeVerdict", {
-      async invoke({ input }) {
-        const contextRecords = context.workspaceState.get(JUDGE_CONTEXT_KEY, []);
-        const requestId = input?.requestId;
-        const contextRecord = requestId ? getJudgeContextByRequestId(contextRecords, requestId) : null;
-        const record = normalizeJudgeVerdictRecord({ ...input }, contextRecord);
-        if (!record) throw new Error("Invalid judge verdict");
-
-        const currentWorkspace = context.workspaceState.get(JUDGE_VERDICTS_KEY, []);
-        const currentGlobal = context.globalState.get(JUDGE_VERDICTS_GLOBAL_KEY, []);
-        const hasIdentity = Boolean(record.requestId && record.reviewPhase);
-        const sameVerdict = (candidate) => (
-          hasIdentity
-          && candidate?.requestId === record.requestId
-          && candidate?.reviewPhase === record.reviewPhase
-        );
-        const existing = currentWorkspace.find(sameVerdict)
-          || currentGlobal.find(sameVerdict);
-        if (existing) {
-          judgeMetricsState?.refresh?.();
-          return createLanguageModelToolResult({
-            recorded: true,
-            duplicate: true,
-            total: currentWorkspace.length,
-          });
-        }
-
-        const nextWorkspace = [...currentWorkspace, record].slice(-100);
-        const nextGlobal = [...currentGlobal, record].slice(-100);
-        await context.workspaceState.update(JUDGE_VERDICTS_KEY, nextWorkspace);
-        await context.globalState.update(JUDGE_VERDICTS_GLOBAL_KEY, nextGlobal);
-
-        judgeMetricsState?.refresh?.();
-        return createLanguageModelToolResult({ recorded: true, total: nextWorkspace.length });
-      },
-    });
     return vscode.Disposable ? vscode.Disposable.from(
-      routingTool,
       feedbackTool,
       missingAgentRequestTool,
-      judgeContextTool,
-      judgeVerdictTool,
     ) : {
       dispose() {
-        routingTool.dispose?.();
         feedbackTool.dispose?.();
         missingAgentRequestTool.dispose?.();
-        judgeContextTool.dispose?.();
-        judgeVerdictTool.dispose?.();
       },
     };
   }
@@ -2263,152 +2055,12 @@ async function activate(context, {
   }
 
   function registerAgentCatalogTools() {
-    const getCatalogIdentity = (agent, includeExposure = false) => ({
-      ...(includeExposure ? {
-        diskAliases: [...new Set([
-          agent.runtimeId,
-          agent.providerQualifiedId,
-          ...(Array.isArray(agent.aliases) ? agent.aliases : []),
-        ].filter(Boolean))],
-      } : {}),
-      ...(agent.runtimeId ? { runtimeId: agent.runtimeId } : {}),
-      ...(agent.providerQualifiedId
-        ? { providerQualifiedId: agent.providerQualifiedId }
-        : {}),
-      ...(Array.isArray(agent.aliases) && agent.aliases.length
-        ? { aliases: [...agent.aliases] }
-        : {}),
-      ...(includeExposure ? {
-        runtimeExposed: agent.runtimeExposed === true,
-        runtimeExposureEvidence: agent.runtimeExposureEvidence ?? null,
-      } : {}),
-    });
     return [
       vscode.lm.registerTool("aroEvaluateAgentRouteTools", {
         async invoke(invocation = {}) {
           return createLanguageModelToolResult(
             evaluateAgentRouteTools(invocation.input),
           );
-        },
-      }),
-      vscode.lm.registerTool("aroGetAgentCatalog", {
-        async invoke(invocation = {}) {
-          const input = invocation?.input;
-          if (
-            input !== undefined
-            && (!input || typeof input !== "object" || Array.isArray(input))
-          ) {
-            throw new Error("Invalid agent catalog input.");
-          }
-          const hasIds = input !== undefined && Object.hasOwn(input, "ids");
-          const hasName = input !== undefined && Object.hasOwn(input, "name");
-          const hasSelector = input !== undefined && Object.hasOwn(input, "selector");
-          if ([hasIds, hasName, hasSelector].filter(Boolean).length > 1) {
-            throw new Error("Provide only one agent catalog selector.");
-          }
-          const ids = hasIds ? input.ids : undefined;
-          if (
-            hasIds
-            && (
-              !Array.isArray(ids)
-              || ids.length > 100
-              || ids.some((id) =>
-                typeof id !== "string" || id.trim().length === 0 || id.length > 300)
-            )
-          ) {
-            throw new Error("Invalid agent catalog IDs.");
-          }
-          const name = hasName ? input.name : undefined;
-          if (
-            hasName
-            && (
-              typeof name !== "string"
-              || name.trim().length === 0
-              || name.length > 300
-            )
-          ) {
-            throw new Error("Invalid agent catalog name.");
-          }
-          const selector = hasSelector ? input.selector : undefined;
-          if (
-            hasSelector
-            && (
-              typeof selector !== "string"
-              || selector.trim().length === 0
-              || selector.length > 300
-            )
-          ) {
-            throw new Error("Invalid agent catalog selector.");
-          }
-          const agents = applyAgentCatalog(
-            discoverHostAgents(),
-          );
-          if (hasIds) {
-            const requestedIds = new Set(ids);
-            return createLanguageModelToolResult({
-              agents: agents
-                .filter((agent) => requestedIds.has(agent.id))
-                .map((agent) => ({
-                  id: agent.id,
-                  modelPolicyDomain: agent.modelPolicyDomain,
-                  tools: readAgentSourceTools(agent.source),
-                  ...getCatalogIdentity(agent),
-                })),
-            });
-          }
-          if (hasName) {
-            const matches = agents
-              .filter((agent) => agent.name === name)
-              .map((agent) => ({
-                id: agent.id,
-                name: agent.name,
-                modelPolicyDomain: agent.modelPolicyDomain,
-                tools: readAgentSourceTools(agent.source),
-                ...getCatalogIdentity(agent),
-              }));
-            return createLanguageModelToolResult({
-              agents: matches,
-              ...(matches.length > 1 ? { ambiguous: true } : {}),
-            });
-          }
-          if (hasSelector) {
-            const { matches } = resolveExactAgentIdentity(agents, selector);
-            return createLanguageModelToolResult({
-              agents: matches.map((agent) => ({
-                id: agent.id,
-                name: agent.name,
-                modelPolicyDomain: agent.modelPolicyDomain,
-                tools: readAgentSourceTools(agent.source),
-                ...getCatalogIdentity(agent),
-              })),
-              ...(matches.length > 1 ? { ambiguous: true } : {}),
-            });
-          }
-          const catalog = getAgentCatalog();
-          return createLanguageModelToolResult({
-            agents: applyAgentCatalog(agents).map((agent) => ({
-              id: agent.id,
-              name: agent.name,
-              domain: agent.domain,
-              modelPolicyDomain: agent.modelPolicyDomain,
-              description: agent.source?.match(/^---[\s\S]*?description:\s*(.+)$/m)?.[1]?.trim() ?? "",
-              tools: readAgentSourceTools(agent.source),
-              catalogEntry: catalog[agent.id] ?? null,
-              ...getCatalogIdentity(agent, true),
-              ...(typeof agent.runtimeIdentityAvailable === "boolean"
-                ? { runtimeIdentityAvailable: agent.runtimeIdentityAvailable }
-                : {}),
-              ...(typeof agent.canonicalSourceAvailable === "boolean"
-                ? { canonicalSourceAvailable: agent.canonicalSourceAvailable }
-                : {}),
-              ...(typeof agent.deploymentSkew === "boolean"
-                ? { deploymentSkew: agent.deploymentSkew }
-                : {}),
-              ...(agent.sourceVersion
-                ? { sourceVersion: agent.sourceVersion }
-                : {}),
-            })),
-          });
         },
       }),
       vscode.lm.registerTool("aroUpdateAgentCatalog", {
@@ -2505,6 +2157,94 @@ async function activate(context, {
   function completionFingerprint(record) {
     const { timestamp: _timestamp, ...stableRecord } = record ?? {};
     return stableJsonFingerprint(stableRecord);
+  }
+
+  function dispatchRouteFingerprint(result) {
+    return stableJsonFingerprint({
+      candidateAgentId: result.candidateAgentId,
+      candidateAgentName: result.candidateAgentName,
+      domain: result.domain,
+      difficulty: result.difficulty,
+      modelArgument: result.modelArgument ?? null,
+      modelOmissionReason: result.modelOmissionReason ?? null,
+    });
+  }
+
+  function findRecordedCompletion(store, requestId, type, reviewPhase) {
+    return store.completions[`${requestId}|${type}|${reviewPhase ?? ""}`] ?? null;
+  }
+
+  function validatePreparationApproval(store, normalized, result) {
+    if (normalized.purpose === "planning") return null;
+    if (normalized.purpose === "preflight") {
+      if (normalized.reviewPhase !== "preflight"
+        || !normalized.planId || !normalized.planFingerprint) {
+        return "preflight-plan-reference-required";
+      }
+      return null;
+    }
+    if (normalized.purpose === "execution") {
+      if (normalized.reviewPhase
+        || !normalized.planId || !normalized.planFingerprint
+        || !normalized.preflightApprovalRequestId) {
+        return "execution-approval-reference-required";
+      }
+      const completion = findRecordedCompletion(
+        store,
+        normalized.preflightApprovalRequestId,
+        "judge",
+        "preflight",
+      );
+      const approval = completion?.approval;
+      if (completion?.result?.recorded !== true || approval?.verdict !== "approved") {
+        return "preflight-approval-not-recorded";
+      }
+      if (approval.planId !== normalized.planId
+        || approval.planFingerprint !== normalized.planFingerprint
+        || approval.approvedWorkerAgentId !== normalized.candidateAgentId
+        || approval.approvedWorkerAgentName !== normalized.candidateAgentName
+        || approval.approvedModelRouteFingerprint !== dispatchRouteFingerprint(result)) {
+        return "preflight-approval-conflict";
+      }
+      return null;
+    }
+    if (normalized.purpose === "final") {
+      if (normalized.reviewPhase !== "final"
+        || !normalized.workerCompletionRequestId || !normalized.workerResultHash) {
+        return "worker-completion-link-required";
+      }
+      const completion = findRecordedCompletion(
+        store,
+        normalized.workerCompletionRequestId,
+        "routing",
+        "",
+      );
+      if (completion?.result?.recorded !== true) return "worker-completion-not-recorded";
+      if (completion.purpose !== "execution") {
+        return "worker-completion-purpose-conflict";
+      }
+      if (completion.workerResultHash !== normalized.workerResultHash) {
+        return "worker-result-hash-conflict";
+      }
+      const approval = findRecordedCompletion(
+        store,
+        completion.preflightApprovalRequestId,
+        "judge",
+        "preflight",
+      )?.approval;
+      if (approval?.verdict !== "approved") {
+        return "preflight-approval-not-recorded";
+      }
+      if (completion.planId !== approval.planId
+        || completion.planFingerprint !== approval.planFingerprint
+        || completion.workerAgentId !== approval.approvedWorkerAgentId
+        || completion.workerAgentName !== approval.approvedWorkerAgentName
+        || completion.workerRouteFingerprint
+          !== approval.approvedModelRouteFingerprint) {
+        return "worker-completion-approval-conflict";
+      }
+    }
+    return null;
   }
 
   function normalizePrepareCatalogResult(input) {
@@ -2656,6 +2396,12 @@ async function activate(context, {
                 candidateAgentName: normalized.candidateAgentName,
                 source: "coordinator",
               },
+              purpose: normalized.purpose,
+              planningMode: normalized.planningMode,
+              ...(normalized.planId ? { planId: normalized.planId } : {}),
+              ...(normalized.planFingerprint
+                ? { planFingerprint: normalized.planFingerprint }
+                : {}),
             };
           } else if (!candidateResult.toolCoverage.declarationKnown
             || !candidateResult.toolCoverage.fullyCovered) {
@@ -2785,6 +2531,45 @@ async function activate(context, {
                         : "model-argument-unavailable",
                     }),
               };
+              const approvalFailure = validatePreparationApproval(store, normalized, result);
+              if (approvalFailure) {
+                result = {
+                  status: "blocked",
+                  requestId,
+                  dispatchKey: normalized.dispatchKey,
+                  reason: approvalFailure,
+                  purpose: normalized.purpose,
+                  planningMode: normalized.planningMode,
+                  candidateAgentId: normalized.candidateAgentId,
+                  candidateAgentName: normalized.candidateAgentName,
+                };
+              } else {
+                const liveVerified = policy.inventoryStatus === "loaded"
+                  || policy.inventoryStatus === "cached-fresh";
+                result.modelIdentityEvidence = {
+                  requested: result.modelArgument ?? null,
+                  liveVerified,
+                  resolved: null,
+                  proofSource: "coordinator-input",
+                };
+                result.purpose = normalized.purpose;
+                result.planningMode = normalized.planningMode;
+                if (normalized.planId) result.planId = normalized.planId;
+                if (normalized.planFingerprint) {
+                  result.planFingerprint = normalized.planFingerprint;
+                }
+                if (normalized.preflightApprovalRequestId) {
+                  result.preflightApprovalRequestId =
+                    normalized.preflightApprovalRequestId;
+                }
+                if (normalized.workerCompletionRequestId) {
+                  result.workerCompletionRequestId =
+                    normalized.workerCompletionRequestId;
+                }
+                if (normalized.workerResultHash) {
+                  result.workerResultHash = normalized.workerResultHash;
+                }
+              }
             }
           }
           store.preparations[requestId] = {
@@ -2831,13 +2616,18 @@ async function activate(context, {
           const prepared = preparation.input;
           const preparedResult = preparation.result;
           const allowedRouting = new Set([
-            "requestId", "type", "outcome", "judgeVerdict", "reviewPhase",
+            "requestId", "type", "outcome", "reviewPhase",
+            "invocationReturnAttestation", "workerResultHash",
           ]);
           const allowedJudge = new Set([
             "requestId", "type", "reviewPhase", "verdict", "confidence",
             "latencyMs", "revisionCount", "isConverged", "evidenceCompleteness",
             "defectCategories", "scopeViolations", "consistencyScore",
             "acceptanceCriteriaMet", "judgedAgentId", "judgedAgentName",
+            "invocationReturnAttestation", "workerResultHash", "causeClasses",
+            "modelCapabilityEvidence", "planId", "planFingerprint",
+            "approvedWorkerAgentId", "approvedWorkerAgentName",
+            "approvedModelRouteFingerprint",
           ]);
           const allowed = input.type === "routing" ? allowedRouting : allowedJudge;
           if (Object.keys(input).some((key) => !allowed.has(key))) {
@@ -2845,6 +2635,16 @@ async function activate(context, {
               status: "blocked",
               reason: "unsupported-completion-field",
               requestId: input.requestId,
+            });
+          }
+          if (!INVOCATION_RETURN_ATTESTATIONS.includes(input.invocationReturnAttestation)
+            || typeof input.workerResultHash !== "string"
+            || !/^[a-f0-9]{64}$/i.test(input.workerResultHash)) {
+            return createLanguageModelToolResult({
+              status: "blocked",
+              reason: "invocation-return-attestation-required",
+              requestId: input.requestId,
+              attestationSource: "Aro coordinator input; not host-observed invocation proof",
             });
           }
           const reviewPhase = input.reviewPhase === undefined
@@ -2872,6 +2672,93 @@ async function activate(context, {
               requestId: input.requestId,
             });
           }
+          const causeClasses = normalizeCauseClasses(input.causeClasses ?? []);
+          const modelCapabilityEvidence = normalizeModelCapabilityEvidence(
+            input.modelCapabilityEvidence,
+          );
+          if (causeClasses === null || modelCapabilityEvidence === null
+            || (input.causeClasses?.length && input.causeClasses.some(
+              (cause) => !JUDGE_CAUSE_CLASSES.includes(cause),
+            ))) {
+            return createLanguageModelToolResult({
+              status: "blocked",
+              reason: "invalid-verdict-cause",
+              requestId: input.requestId,
+            });
+          }
+          if (prepared.purpose === "final"
+            && (input.type !== "judge" || reviewPhase !== "final"
+              || !prepared.workerCompletionRequestId
+              || !prepared.workerResultHash)) {
+            return createLanguageModelToolResult({
+              status: "blocked",
+              reason: "worker-completion-link-required",
+              requestId: input.requestId,
+            });
+          }
+          const isPreflightApproval = input.type === "judge"
+            && reviewPhase === "preflight"
+            && input.verdict === "approved";
+          const preflightPlanFingerprint = normalizePlanFingerprint(
+            input.planFingerprint,
+          );
+          if (isPreflightApproval
+            && (input.planId !== prepared.planId
+              || preflightPlanFingerprint !== prepared.planFingerprint
+              || typeof input.approvedWorkerAgentId !== "string"
+              || typeof input.approvedWorkerAgentName !== "string"
+              || !/^[a-f0-9]{64}$/i.test(
+                input.approvedModelRouteFingerprint ?? "",
+              ))) {
+            return createLanguageModelToolResult({
+              status: "blocked",
+              reason: "preflight-approval-reference-required",
+              requestId: input.requestId,
+            });
+          }
+          let finalCompletionLinkage = null;
+          if (prepared.purpose === "final") {
+            const workerCompletion = findRecordedCompletion(
+              store,
+              prepared.workerCompletionRequestId,
+              "routing",
+              "",
+            );
+            const approval = findRecordedCompletion(
+              store,
+              workerCompletion?.preflightApprovalRequestId,
+              "judge",
+              "preflight",
+            )?.approval;
+            const workerResultHash = normalizeWorkerResultHash(input.workerResultHash);
+            if (workerResultHash !== prepared.workerResultHash
+              || workerCompletion?.workerResultHash !== workerResultHash
+              || workerCompletion?.purpose !== "execution"
+              || approval?.verdict !== "approved"
+              || workerCompletion?.planId !== approval.planId
+              || workerCompletion?.planFingerprint !== approval.planFingerprint
+              || workerCompletion?.workerAgentId !== approval.approvedWorkerAgentId
+              || workerCompletion?.workerAgentName !== approval.approvedWorkerAgentName
+              || workerCompletion?.workerRouteFingerprint
+                !== approval.approvedModelRouteFingerprint) {
+              return createLanguageModelToolResult({
+                status: "blocked",
+                reason: "worker-completion-link-conflict",
+                requestId: input.requestId,
+              });
+            }
+            finalCompletionLinkage = {
+              workerCompletionRequestId: prepared.workerCompletionRequestId,
+              workerResultHash,
+              planId: approval.planId,
+              planFingerprint: approval.planFingerprint,
+              preflightApprovalRequestId:
+                workerCompletion.preflightApprovalRequestId,
+              workerAgentId: workerCompletion.workerAgentId,
+              workerAgentName: workerCompletion.workerAgentName,
+              workerRouteFingerprint: workerCompletion.workerRouteFingerprint,
+            };
+          }
 
           const completionKey = `${input.requestId}|${input.type}|${reviewPhase ?? ""}`;
           const modelAttribution = resolveDispatchModelAttribution({
@@ -2889,14 +2776,10 @@ async function activate(context, {
               difficulty: prepared.difficulty,
               agentId: prepared.candidateAgentId,
               workerName: prepared.candidateAgentName,
-              judgeVerdict: input.judgeVerdict ?? "",
               outcome: input.outcome,
               ...modelAttribution,
             });
-            if (!["approved", "needs_revision", "rejected", "needs_input"].includes(input.outcome)
-              || typeof input.judgeVerdict !== "undefined"
-                && (typeof input.judgeVerdict !== "string"
-                  || input.judgeVerdict.length > 300)) {
+            if (!["approved", "needs_revision", "rejected", "needs_input"].includes(input.outcome)) {
               canonicalRecord = null;
             }
             current = normalizeRoutingHistory(
@@ -2930,6 +2813,9 @@ async function activate(context, {
               judgeName: prepared.candidateAgentName,
               judgedAgentId: input.judgedAgentId,
               judgedAgentName: input.judgedAgentName,
+              causeClasses,
+              modelCapabilityEvidence,
+              ...(finalCompletionLinkage ?? {}),
             }, contextRecord);
             current = normalizeJudgeVerdictHistory(
               context.workspaceState.get(JUDGE_VERDICTS_KEY, []),
@@ -2946,7 +2832,43 @@ async function activate(context, {
             });
           }
 
-          const expectedFingerprint = completionFingerprint(canonicalRecord);
+          const expectedCanonicalFingerprint = completionFingerprint(canonicalRecord);
+          const routingCompletionLinkage = input.type === "routing"
+            ? {
+              purpose: prepared.purpose,
+              ...(prepared.planId ? { planId: prepared.planId } : {}),
+              ...(prepared.planFingerprint
+                ? { planFingerprint: prepared.planFingerprint }
+                : {}),
+              ...(prepared.preflightApprovalRequestId
+                ? {
+                  preflightApprovalRequestId:
+                    prepared.preflightApprovalRequestId,
+                }
+                : {}),
+              workerAgentId: prepared.candidateAgentId,
+              workerAgentName: prepared.candidateAgentName,
+              workerRouteFingerprint:
+                dispatchRouteFingerprint(preparedResult),
+            }
+            : null;
+          const expectedFingerprint = stableJsonFingerprint({
+            recordFingerprint: expectedCanonicalFingerprint,
+            invocationReturnAttestation: input.invocationReturnAttestation,
+            workerResultHash: input.workerResultHash.toLowerCase(),
+            causeClasses,
+            modelCapabilityEvidence,
+            ...(finalCompletionLinkage ?? {}),
+            ...(isPreflightApproval ? {
+              planId: input.planId,
+              planFingerprint: preflightPlanFingerprint,
+              approvedWorkerAgentId: input.approvedWorkerAgentId,
+              approvedWorkerAgentName: input.approvedWorkerAgentName,
+              approvedModelRouteFingerprint:
+                input.approvedModelRouteFingerprint.toLowerCase(),
+            } : {}),
+            ...(routingCompletionLinkage ?? {}),
+          });
           const existingCompletion = store.completions[completionKey];
           if (existingCompletion) {
             const exact = existingCompletion.fingerprint === expectedFingerprint;
@@ -2969,7 +2891,8 @@ async function activate(context, {
             );
           let existingCanonicalDuplicate = false;
           if (existingCanonical) {
-            const exact = completionFingerprint(existingCanonical) === expectedFingerprint;
+            const exact = completionFingerprint(existingCanonical)
+              === expectedCanonicalFingerprint;
             if (!exact) {
               return createLanguageModelToolResult({
                 status: "blocked",
@@ -3026,9 +2949,29 @@ async function activate(context, {
           }
           store.completions[completionKey] = {
             fingerprint: expectedFingerprint,
+            invocationReturnAttestation: input.invocationReturnAttestation,
+            workerResultHash: input.workerResultHash.toLowerCase(),
+            causeClasses,
+            modelCapabilityEvidence,
+            ...(routingCompletionLinkage ?? {}),
+            ...(finalCompletionLinkage ?? {}),
+            ...(isPreflightApproval
+              ? {
+                approval: {
+                  verdict: "approved",
+                  planId: input.planId,
+                  planFingerprint: preflightPlanFingerprint,
+                  approvedWorkerAgentId: input.approvedWorkerAgentId,
+                  approvedWorkerAgentName: input.approvedWorkerAgentName,
+                  approvedModelRouteFingerprint:
+                    input.approvedModelRouteFingerprint.toLowerCase(),
+                },
+              }
+              : {}),
             result: {
               requestId: input.requestId,
               type: input.type,
+              recorded: true,
               ...(reviewPhase ? { reviewPhase } : {}),
             },
           };
@@ -3164,35 +3107,18 @@ async function activate(context, {
             moreCandidatesAvailable: false,
           };
           const capabilities = getModelCapabilities();
-          const availabilityState = normalizeModelAvailabilityState(
-            context.workspaceState.get(MODEL_AVAILABILITY_KEY, {}),
-          );
           const configured = resolveConfiguredMatrixAssignment({
             policy,
             target: {
               domain: resolvePolicyDomain(input.domain),
               difficulty: input.difficulty,
             },
-            history: normalizeRoutingHistory(
-              context.workspaceState.get(ROUTING_HISTORY_KEY, []),
-            ),
             capabilities,
             capabilityRankings: getModelCapabilityRankings(),
-            preferences: getEffectiveModelPreferences("workspace"),
-            availabilityState,
             excludeModels,
-            now: Date.now(),
           });
           if (configured.eligible) {
             const selected = configured.candidates?.[0] ?? configured;
-            const selectedAvailability = availabilityState[
-              `${selected.vendor}\u0000${selected.id}`
-            ];
-            if (selectedAvailability?.quarantinedUntil
-              && selectedAvailability.quarantinedUntil <= Date.now()
-              && !claimExpiredQuarantineProbe(availabilityState, selected, Date.now())) {
-              throw new Error("The selected model's quarantine probe was already claimed.");
-            }
             const modelArgument = getAgentModelArgument(selected);
             const capabilityDerived = configured.source === "capability";
             return createLanguageModelToolResult({
@@ -3251,10 +3177,6 @@ async function activate(context, {
           detectedModels: available,
         });
         const capabilities = getModelCapabilities();
-        const availabilityState = normalizeModelAvailabilityState(
-          context.workspaceState.get(MODEL_AVAILABILITY_KEY, {}),
-        );
-        const now = Date.now();
         const domain = resolvePolicyDomain(input.domain);
         const excludedIdentities = new Set(excludeModels.map((model) =>
           `${model.vendor}\u0000${model.id}`,
@@ -3263,29 +3185,18 @@ async function activate(context, {
         const routableModels = eligibleModels.filter((model) => {
           if (excludedIdentities.has(`${model.vendor}\u0000${model.id}`)) return false;
           if (!getAgentModelArgument(model)) return false;
-          if (isModelQuarantined(availabilityState, model, now)) return false;
-          const availabilityRecord = availabilityState[`${model.vendor}\u0000${model.id}`];
-          return !availabilityRecord?.quarantinedUntil
-            || !hasExpiredQuarantineProbeClaim(availabilityState, model, now);
+          return true;
         });
-        const preferences = getEffectiveModelPreferences("workspace");
         const capabilityRankings = getModelCapabilityRankings();
-        const history = normalizeRoutingHistory(
-          context.workspaceState.get(ROUTING_HISTORY_KEY, []),
-        );
         const resolved = resolveEffectiveModelAssignment({
           policy,
           target: {
             ...input,
             domain,
           },
-          history,
           capabilities,
           capabilityRankings,
-          preferences,
           eligibleModels: routableModels,
-          availabilityState,
-          now,
         });
         const resolvedDifficulty = resolved?.difficulty ?? input.difficulty;
         const difficultyOrder = ["complex", "standard", "easy"];
@@ -3321,9 +3232,7 @@ async function activate(context, {
                 ? "not-detected"
                 : !capabilityDeclared
                   ? "capability-not-declared"
-                  : isModelQuarantined(availabilityState, candidate, now)
-                    ? "quarantined"
-                    : excludedIdentities.has(identity)
+                  : excludedIdentities.has(identity)
                       ? "excluded-by-previous-lookup"
                       : !getAgentModelArgument(detectedModel)
                         ? "unsupported-for-agent-routing"
@@ -3337,11 +3246,9 @@ async function activate(context, {
           ).join("; ")}.`
           : "";
         const adaptive = adaptiveModelRecommendation({
-          history,
           eligibleModels: routableModels,
           capabilities,
           capabilityRankings,
-          preferences,
           domain,
           difficulty: resolvedDifficulty,
         });
@@ -3353,10 +3260,7 @@ async function activate(context, {
             configured: false,
             eligible: false,
             reason: `${resolved?.reason ?? "No eligible model is available for the current policy."}${candidateExclusionReason}`,
-            learningMode: adaptive.mode,
             rankBasis: adaptive.rankBasis,
-            exactSamples: adaptive.exactSamples,
-            pooledSamples: adaptive.pooledSamples,
             candidates: [],
             candidateDiagnostics,
             moreCandidatesAvailable: false,
@@ -3373,24 +3277,13 @@ async function activate(context, {
             configured: false,
             eligible: false,
             reason: `No eligible model is available for the current policy.${candidateExclusionReason}`,
-            learningMode: adaptive.mode,
             rankBasis: adaptive.rankBasis,
-            exactSamples: adaptive.exactSamples,
-            pooledSamples: adaptive.pooledSamples,
             candidateDiagnostics,
             moreCandidatesAvailable: false,
           });
         }
         const orderedCandidates = resolved.candidates ?? [resolved];
         const selected = orderedCandidates[0] ?? resolved;
-        const selectedAvailability = availabilityState[
-          `${selected.vendor}\u0000${selected.id}`
-        ];
-        if (selectedAvailability?.quarantinedUntil
-          && selectedAvailability.quarantinedUntil <= now
-          && !claimExpiredQuarantineProbe(availabilityState, selected, now)) {
-          throw new Error("The selected model's quarantine probe was already claimed.");
-        }
         return createLanguageModelToolResult({
           ...inventoryMetadata,
           domain,
@@ -3409,11 +3302,7 @@ async function activate(context, {
             modelArgument: getAgentModelArgument(selected),
           }],
           moreCandidatesAvailable: orderedCandidates.length > 1,
-          learningMode: adaptive.mode,
           rankBasis: resolved.rankBasis ?? adaptive.rankBasis,
-          exactSamples: adaptive.exactSamples,
-          pooledSamples: adaptive.pooledSamples,
-          learningScore: adaptive.score,
           ...(resolved.requestedDifficulty !== resolved.difficulty
             ? { fallbackFromDifficulty: resolved.requestedDifficulty }
             : {}),
@@ -3422,68 +3311,6 @@ async function activate(context, {
     };
     invokeRegisteredModelPolicy = provider.invoke;
     return vscode.lm.registerTool("aroGetModelPolicy", provider);
-  }
-
-  function registerModelPreferenceTool() {
-    return vscode.lm.registerTool("aroSetModelPreference", {
-      prepareInvocation({ input }) {
-        return {
-          invocationMessage: `Updating model priority for ${input?.domain ?? "the selected domain"}`,
-        };
-      },
-      async invoke({ input }) {
-        if (input?.confirmed !== true) {
-          throw new Error("Confirm the exact model, domain, difficulty, and scope before saving.");
-        }
-        if (!MODEL_POLICY_DOMAINS.includes(input.domain)) {
-          throw new Error("Model preference domain must exactly match the canonical registry.");
-        }
-        if (input.action === "downrank") {
-          const { models } = await refreshModelInventorySnapshot();
-          if (!Array.isArray(models) || !models.some((model) =>
-            model?.id === input.id && model?.vendor === input.vendor,
-          )) {
-            throw new Error("The requested model identity is not in the current Chat model inventory.");
-          }
-        } else if (input.action !== "restore") {
-          throw new Error("Choose downrank or restore.");
-        }
-        const result = await setModelPreference(input);
-        return createLanguageModelToolResult({
-          accepted: true,
-          changed: result.changed,
-          action: input.action,
-          scope: input.scope,
-          modelId: input.id,
-          vendor: input.vendor,
-          domain: input.domain,
-          difficulty: input.difficulty,
-          note: "This preference changes ranking only; it does not change eligibility or outcome evidence.",
-        });
-      },
-    });
-  }
-
-  function registerModelAvailabilityObservationTool() {
-    return vscode.lm.registerTool("aroRecordModelAvailabilityObservation", {
-      async invoke({ input }) {
-        const current = normalizeModelAvailabilityState(
-          context.workspaceState.get(MODEL_AVAILABILITY_KEY, {}),
-        );
-        const transition = applyAvailabilityObservation(current, input);
-        if (!transition.accepted) {
-          throw new Error("Provide only a closed typed synthetic failure or verified resolved-model success observation.");
-        }
-        await context.workspaceState.update(MODEL_AVAILABILITY_KEY, transition.state);
-        return createLanguageModelToolResult({
-          accepted: true,
-          state: transition.state,
-          quarantined: transition.quarantined ?? false,
-          quarantinedUntil: transition.quarantinedUntil ?? null,
-          note: "Synthetic state transition only; this does not detect or verify a live runtime failure or model resolution.",
-        });
-      },
-    });
   }
 
   function registerModelCapabilityResearchTools() {
@@ -6158,7 +5985,6 @@ async function activate(context, {
       vscode.ViewColumn.Active,
       { enableScripts: true, retainContextWhenHidden: true },
     );
-    let preferenceScope = getWorkspaceKey() ? "workspace" : "global";
     let modelInventory = [];
     let modelInventoryStatus = "loading";
     let modelInventoryError = null;
@@ -6197,7 +6023,7 @@ async function activate(context, {
             revision: 0,
             needsInput: 0,
             total: 0,
-            inputCost: getModelInputCost({ id: modelId }),
+            inputCost: resolveModelCostProfile({ id: modelId }).input,
           });
         }
         const row = modelGroups.get(key);
@@ -6253,7 +6079,6 @@ async function activate(context, {
             </td>
           </tr>`;
       }).join("");
-      const effectivePreferences = getEffectiveModelPreferences(preferenceScope);
       const eligibleTaskModels = new Map();
       let disabledPolicyModels = [];
       let eligibilityError = null;
@@ -6262,9 +6087,6 @@ async function activate(context, {
           const policy = getModelPolicy();
           disabledPolicyModels = effectiveDisabledModels(policy);
           const capabilities = getModelCapabilities();
-          const availabilityState = normalizeModelAvailabilityState(
-            context.workspaceState.get(MODEL_AVAILABILITY_KEY, {}),
-          );
           const assignments = new Map();
           for (const row of modelGroups.values()) {
             const taskKey = `${row.domain}\u0000${row.difficulty}`;
@@ -6272,14 +6094,11 @@ async function activate(context, {
               const resolveOptions = {
                 policy,
                 target: { domain: row.domain, difficulty: row.difficulty },
-                history,
                 capabilities,
                 capabilityRankings: normalizeModelCapabilityRankings(
                   context.globalState.get(MODEL_CAPABILITY_RANKINGS_KEY, []),
                 ),
-                preferences: effectivePreferences,
                 eligibleModels: modelInventory,
-                availabilityState,
               };
               assignments.set(taskKey, modelInventoryStatus === "loaded"
                 ? resolveEffectiveModelAssignment(resolveOptions)
@@ -6309,11 +6128,6 @@ async function activate(context, {
         )
         .map((row) => {
           const learnedThreshold = row.difficulty === "complex" ? 2 : 1;
-          const preferenceSet = effectivePreferences.some((preference) =>
-            preference.id === row.modelId
-            && preference.domain === row.domain
-            && preference.difficulty === row.difficulty,
-          );
           const taskKey = `${row.domain}\u0000${row.difficulty}`;
           const eligibleState = eligibleTaskModels.get(`${taskKey}\u0000${row.modelId}`);
           const disabled = disabledPolicyModels.some((model) =>
@@ -6350,7 +6164,6 @@ async function activate(context, {
             <td>${escapeHtml(row.domain)} · ${escapeHtml(row.difficulty)}</td>
             <td>${row.total} exact outcome${row.total === 1 ? "" : "s"}</td>
             <td>${escapeHtml(rankBasis)}</td>
-            <td>${preferenceSet ? '<span class="badge">Downranked</span>' : "None"}</td>
           </tr>`;
         }).join("");
       panel.webview.html = `<!doctype html>
@@ -6374,13 +6187,9 @@ async function activate(context, {
               th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
               th { color: var(--muted); font-size: 11px; font-weight: 600; white-space: nowrap; }
               tr:last-child td { border-bottom: 0; } .ignored { opacity: .7; }
-              .preference-form { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin: 12px 0; }
-              .preference-form label { display: grid; gap: 4px; min-width: 150px; color: var(--muted); }
-              select { min-height: 30px; background: var(--vscode-dropdown-background); color: var(--vscode-dropdown-foreground); border: 1px solid var(--vscode-dropdown-border); border-radius: 3px; }
               .action { min-height: 30px; padding: 6px 12px; border: 0; border-radius: 4px; cursor: pointer; background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); white-space: nowrap; }
               .action:disabled { opacity: .55; cursor: default; } .action + .action { margin-left: 4px; }
               .error { color: var(--vscode-errorForeground); } .section-head { align-items: center; margin: 12px 0 8px; }
-              .badge { color: var(--vscode-editorWarning-foreground); font-size: 11px; }
               @media (max-width: 760px) { .page { padding: 17px 14px; } .page-head { display: block; } }
               @media (max-width: 440px) { .topbar { padding: 7px 10px; } .page { padding: 14px 10px; } }
             </style>
@@ -6389,10 +6198,9 @@ async function activate(context, {
             <header class="topbar">Aro Management / Routing Insights</header>
             <main class="page">
               <header class="page-head">
-                <div><h1>Routing Insights</h1><p class="subtle">Review verified outcome evidence. Set rank preferences and task priority in Routing Matrix.</p></div>
+                <div><h1>Routing Insights</h1><p class="subtle">Review verified outcome evidence. Manage task priority in Routing Matrix.</p></div>
                 <div>
                   <button class="action" id="open-requests">Requests (${missingAgentSummary.total})</button>
-                  <button class="action" id="reset">Reset</button>
                 </div>
               </header>
               ${modelInventoryStatus === "pending"
@@ -6401,10 +6209,10 @@ async function activate(context, {
                 ? `<p class="error" role="alert"><strong>REJECTED · Live model inventory unavailable.</strong> ${escapeHtml(modelInventoryError ?? "Unknown inventory error")}. An eligible configured or capability-derived fallback remains routable. If no modeled candidate qualifies, selected Chat remains distinct from a modeled route. <button class="action" id="refresh-inventory">Refresh inventory</button></p>`
                 : ""}
               ${eligibilityError ? `<p class="error" role="alert">Could not resolve current model eligibility: ${escapeHtml(eligibilityError)}</p>` : ""}
-              <div class="notice info"><strong>How ranking works.</strong> Execution-proven outcomes inform Aro's learned order; they do not establish a model's current live inventory state. With limited evidence, Aro uses a default order and shows that uncertainty. Manual task priority is managed in Routing Matrix.</div>
+              <div class="notice info"><strong>How ranking works.</strong> Only exact capability evidence and comparable benchmark order affect rank. Outcomes do not establish current live inventory state. Task priority is managed in Routing Matrix.</div>
               <div class="table-wrap section"><table>
-                <thead><tr><th>Model</th><th>Task</th><th>Evidence</th><th>Rank basis</th><th>Preference</th></tr></thead>
-                <tbody>${rankingRows || '<tr><td colspan="5">No verified model-specific outcomes recorded.</td></tr>'}</tbody>
+                <thead><tr><th>Model</th><th>Task</th><th>Evidence</th><th>Rank basis</th></tr></thead>
+                <tbody>${rankingRows || '<tr><td colspan="4">No verified model-specific outcomes recorded.</td></tr>'}</tbody>
               </table></div>
               <section class="section">
                 <div class="section-head"><h2>Execution-proven outcomes</h2></div>
@@ -6449,9 +6257,6 @@ async function activate(context, {
               document.getElementById("open-requests")?.addEventListener("click", () => {
                 vscode.postMessage({ type: "openRequests" });
               });
-              document.getElementById("reset").addEventListener("click", () => {
-                vscode.postMessage({ type: "resetRoutingInsights" });
-              });
               document.getElementById("refresh-inventory")?.addEventListener("click", () => {
                 vscode.postMessage({ type: "refreshInventory" });
               });
@@ -6472,22 +6277,6 @@ async function activate(context, {
     panel.webview.onDidReceiveMessage(async (message) => {
       if (message.type !== "openRequests") return;
       await openMissingAgentRequests();
-    });
-
-    panel.webview.onDidReceiveMessage(async (message) => {
-      if (message.type !== "resetRoutingInsights") return;
-      const confirmation = await vscode.window.showWarningMessage(
-        "Reset all routing outcomes and user-reported feedback records?",
-        { modal: true },
-        "Reset",
-      );
-      if (confirmation !== "Reset") return;
-      await context.workspaceState.update(ROUTING_HISTORY_KEY, []);
-      await context.workspaceState.update(USER_FEEDBACK_KEY, []);
-      treeChanges.fire();
-      render();
-      routingHealthState?.refresh?.();
-      void vscode.window.showInformationMessage("Reset routing and feedback records.");
     });
 
     panel.webview.onDidReceiveMessage(async (message) => {
@@ -6648,9 +6437,6 @@ async function activate(context, {
       const routingHistory = normalizeRoutingHistory(
         context.workspaceState.get(ROUTING_HISTORY_KEY, []),
       );
-      const routingAvailabilityState = normalizeModelAvailabilityState(
-        context.workspaceState.get(MODEL_AVAILABILITY_KEY, {}),
-      );
       const routingTargets = getRoutingMatrixDomainNames(
         discoverHostAgents(),
         routingPolicy,
@@ -6673,12 +6459,9 @@ async function activate(context, {
           resolveEffectiveModelAssignment({
             policy: routingPolicy,
             target,
-            history: routingHistory,
             capabilities: routingCapabilities,
             capabilityRankings: getModelCapabilityRankings(),
-            preferences: getEffectiveModelPreferences("workspace"),
             eligibleModels: providerModels,
-            availabilityState: routingAvailabilityState,
           }),
         ));
       const fallbackRoutingEligible = routingMatrixEnabled
@@ -6687,11 +6470,8 @@ async function activate(context, {
           resolveConfiguredMatrixAssignment({
             policy: routingPolicy,
             target,
-            history: routingHistory,
             capabilities: routingCapabilities,
             capabilityRankings: getModelCapabilityRankings(),
-            preferences: getEffectiveModelPreferences("workspace"),
-            availabilityState: routingAvailabilityState,
           }),
         ));
       const formatInventoryAge = (ageMs) => {
@@ -7093,18 +6873,8 @@ async function activate(context, {
       }
 
       function getJudgeDisplay(record) {
-        const phaseJudgeName = record.reviewPhase === "preflight"
-          ? "Aro · Preflight Judge"
-          : record.reviewPhase === "final" || record.reviewPhase === "review"
-            ? "Aro · Quality Judge"
-            : "Unknown";
-        const phaseJudgeId = record.reviewPhase === "preflight"
-          ? "PreflightJudge"
-          : record.reviewPhase === "final" || record.reviewPhase === "review"
-            ? "QualityJudge"
-            : "Unknown";
-        const judgeName = record.judgeName || phaseJudgeName;
-        const judgeId = record.judgeId || phaseJudgeId;
+        const judgeName = record.judgeName;
+        const judgeId = record.judgeId;
         if (judgeName && judgeId && judgeName !== judgeId) {
           return escapeHtml(judgeName) + `<br><small>` + escapeHtml(judgeId) + `</small>`;
         } else if (judgeName) {
@@ -7127,7 +6897,7 @@ async function activate(context, {
       }
 
       const verdictRows = allVerdicts.length === 0
-        ? `<tr><td colspan="8" class="muted">No Judge verdicts recorded yet. Run a worker review through Judge to populate this view.</td></tr>`
+        ? `<tr><td colspan="11" class="muted">No Judge verdicts recorded yet. Run a worker review through Judge to populate this view.</td></tr>`
         : allVerdicts.map((record) => {
           const judge = getJudgeDisplay(record);
           const agentJudged = getAgentJudgedDisplay(record);
@@ -7137,7 +6907,24 @@ async function activate(context, {
           const request = escapeHtml(record.requestId || "—");
           const verdict = escapeHtml(record.verdict);
           const timestamp = record.timestamp ? new Date(record.timestamp).toLocaleString() : "—";
-          return `<tr><td>${timestamp}</td><td>${verdict}</td><td>${judge}</td><td>${agentJudged}</td><td>${model}</td><td>${domain}</td><td>${difficulty}</td><td>${request}</td></tr>`;
+          const causeClasses = record.causeClasses?.length
+            ? escapeHtml(record.causeClasses.join(", "))
+            : "—";
+          const capabilityEvidence = record.modelCapabilityEvidence?.length
+            ? record.modelCapabilityEvidence.map((entry) =>
+              `${entry.vendor}/${entry.modelId} · ${entry.domain} · ${entry.difficulty}`,
+            ).map(escapeHtml).join("<br>")
+            : "—";
+          const audit = record.workerCompletionRequestId
+            ? [
+              `Worker completion: ${record.workerCompletionRequestId}`,
+              `Result: ${record.workerResultHash}`,
+              `Plan: ${record.planId} / ${record.planFingerprint}`,
+              `Worker: ${record.workerAgentName} / ${record.workerAgentId}`,
+              `Route: ${record.workerRouteFingerprint}`,
+            ].map(escapeHtml).join("<br>")
+            : "—";
+          return `<tr><td>${timestamp}</td><td>${verdict}</td><td>${judge}</td><td>${agentJudged}</td><td>${model}</td><td>${domain}</td><td>${difficulty}</td><td>${request}</td><td>${causeClasses}</td><td>${capabilityEvidence}</td><td>${audit}</td></tr>`;
         }).join("");
       const verdictLabels = [
         ["approved", "Approved"],
@@ -7278,18 +7065,16 @@ async function activate(context, {
           <details class="recent-verdicts">
             <summary><h2>Recent Verdicts</h2></summary>
             <div class="table-wrap"><table>
-              <thead><tr><th>Timestamp</th><th>Verdict</th><th>Judge</th><th>Agent judged</th><th>Model</th><th>Domain</th><th>Difficulty</th><th>Request</th></tr></thead>
+              <thead><tr><th>Timestamp</th><th>Verdict</th><th>Judge</th><th>Agent judged</th><th>Model</th><th>Domain</th><th>Difficulty</th><th>Request</th><th>Cause classes</th><th>Capability evidence</th><th>Final linkage</th></tr></thead>
               <tbody>${verdictRows}</tbody>
             </table></div>
           </details>
           <div class="actions">
             <button type="button" onclick="refresh()">Refresh</button>
-            <button type="button" id="reset" onclick="clearAll()">Reset</button>
           </div>
           <script>
             const vscode = acquireVsCodeApi();
             function refresh() { vscode.postMessage({ command: "refresh" }); }
-            function clearAll() { vscode.postMessage({ command: "clearAll" }); }
           </script>
           </main>
         </body></html>`;
@@ -7297,12 +7082,6 @@ async function activate(context, {
 
     panel.webview.onDidReceiveMessage((message) => {
       if (message.command === "refresh" || message.type === "refresh") {
-        render();
-      } else if (message.command === "clearAll" || message.type === "resetJudgeMetrics") {
-        void vscode.window.showInformationMessage("Clearing all Judge verdicts...");
-        void context.workspaceState.update(JUDGE_VERDICTS_KEY, []);
-        void context.globalState.update(JUDGE_VERDICTS_GLOBAL_KEY, []);
-        judgeMetricsState = null;
         render();
       }
     });
@@ -7432,16 +7211,8 @@ async function activate(context, {
       };
       const rawCapabilities = context.globalState.get(MODEL_CAPABILITIES_KEY, []);
       const rawRankings = context.globalState.get(MODEL_CAPABILITY_RANKINGS_KEY, []);
-      const rawGlobalPreferences = context.globalState.get(MODEL_PREFERENCES_KEY, []);
-      const rawWorkspacePreferences = context.workspaceState.get(MODEL_PREFERENCES_KEY, []);
       for (const candidate of Array.isArray(rawCapabilities) ? rawCapabilities : []) add(candidate);
       for (const candidate of Array.isArray(rawRankings) ? rawRankings : []) add(candidate);
-      for (const candidate of Array.isArray(rawGlobalPreferences) ? rawGlobalPreferences : []) {
-        add(candidate);
-      }
-      for (const candidate of Array.isArray(rawWorkspacePreferences) ? rawWorkspacePreferences : []) {
-        add(candidate);
-      }
       for (const candidate of getModelCapabilities()) add(candidate);
       for (const candidate of getModelCapabilityRankings()) add(candidate);
       const policies = [
@@ -7480,12 +7251,7 @@ async function activate(context, {
     }
     function autoRoutableModelOptions() {
       if (modelInventoryStatus !== "loaded" || modelInventorySource !== "live") return [];
-      const availabilityState = normalizeModelAvailabilityState(
-        context.workspaceState.get(MODEL_AVAILABILITY_KEY, {}),
-      );
-      return modelOptions.filter((model) =>
-        !isModelQuarantined(availabilityState, model),
-      );
+      return modelOptions;
     }
     const domainTabNames = new Set(getRoutingMatrixDomainNames(agents, policy));
     const capabilityDomainNames = new Set([
@@ -7604,16 +7370,7 @@ async function activate(context, {
 
     async function selectModelSettings(selection, section) {
       applySelection(selection, section);
-      if (activeSection === "capabilities" && modelInventoryStatus === "loaded") {
-        try {
-          await seedDefaultModelCapabilities(allModelOptions);
-        } catch (error) {
-          void vscode.window.showErrorMessage(
-            `Could not initialize default model capabilities: ${error.message}`,
-          );
-        }
-        render();
-      }
+      if (activeSection === "capabilities") render();
     }
 
     function currentScopeKey() {
@@ -7752,20 +7509,12 @@ async function activate(context, {
         context.workspaceState.get(ROUTING_HISTORY_KEY, []),
       );
       const modelCapabilities = getModelCapabilities();
-      const activePreferences = getEffectiveModelPreferences(activeTargetType);
-      const globalScopedPreferences = getScopedModelPreferences("global");
-      const workspaceScopedPreferences = getScopedModelPreferences("workspace");
-      const modelAvailabilityState = normalizeModelAvailabilityState(
-        context.workspaceState.get(MODEL_AVAILABILITY_KEY, {}),
-      );
       const routableModelIdentities = new Set(autoRoutableModelOptions().map((model) =>
         `${model.vendor}\u0000${model.id}`,
       ));
       const degradedInventory = ["pending", "error"].includes(modelInventoryStatus);
       const fallbackRoutableModelIdentities = new Set(degradedInventory
-        ? modelOptions.filter((model) =>
-          !isModelQuarantined(modelAvailabilityState, model),
-        ).map((model) => `${model.vendor}\u0000${model.id}`)
+        ? modelOptions.map((model) => `${model.vendor}\u0000${model.id}`)
         : []);
       const executionProvenModelIdentities = new Set(
         routingHistory.filter((record) => record.resolvedModelVerified === true)
@@ -7824,13 +7573,11 @@ async function activate(context, {
             )?.name ?? candidate.name ?? candidate.id,
           }));
           const adaptive = adaptiveModelRecommendation({
-            history: routingHistory,
             eligibleModels: poolCandidates.filter((candidate) =>
               routableModelIdentities.has(`${candidate.vendor}\u0000${candidate.id}`),
             ),
             capabilities: modelCapabilities,
             capabilityRankings: getModelCapabilityRankings(),
-            preferences: activePreferences,
             domain,
             difficulty,
           });
@@ -7847,30 +7594,25 @@ async function activate(context, {
           const manualPool = pool.configured === true;
           const learningLabel = manualPool
             ? "Manual pool rank"
-            : adaptive.rankBasis === "learned"
-              ? `Learned order · ${adaptive.exactSamples} exact outcomes`
-              : adaptive.rankBasis === "preference"
-                ? "User preference changes rank only"
-                : adaptive.rankBasis === "benchmark"
-                  ? "Comparable benchmark rank · default order"
-                  : adaptive.recommended
-                    ? "Default order · Low confidence"
-                    : modelInventoryStatus === "loading"
-                      ? "Checking candidate availability"
-                      : modelInventoryStatus === "pending"
-                        ? "Live candidate availability pending"
-                      : modelInventoryStatus === "error"
-                        ? "Candidate availability unavailable"
-                        : modelInventoryStatus === "loaded"
-                          ? "No eligible candidates"
-                          : "Candidate availability unavailable";
+            : adaptive.rankBasis === "benchmark"
+              ? "Comparable benchmark rank"
+              : adaptive.recommended
+                ? "Declared capability order"
+                : modelInventoryStatus === "loading"
+                  ? "Checking candidate availability"
+                  : modelInventoryStatus === "pending"
+                    ? "Live candidate availability pending"
+                    : modelInventoryStatus === "error"
+                      ? "Candidate availability unavailable"
+                      : modelInventoryStatus === "loaded"
+                        ? "No eligible candidates"
+                        : "Candidate availability unavailable";
           const displayRoutableModelIdentities = degradedInventory
             ? fallbackRoutableModelIdentities
             : routableModelIdentities;
           const capabilityEligibleFallback = poolCandidates.filter((candidate) =>
             displayRoutableModelIdentities.has(`${candidate.vendor}\u0000${candidate.id}`)
             && isModelEnabled(candidate, effectiveDisabled)
-            && !isModelQuarantined(modelAvailabilityState, candidate)
             && normalizeModelCapabilities(modelCapabilities).some((entry) =>
               entry.id === candidate.id
               && entry.vendor === candidate.vendor
@@ -7903,9 +7645,7 @@ async function activate(context, {
               if (isRanked) eligibleRank += 1;
               const status = !isModelEnabled(candidate, effectiveDisabled)
                 ? "Disabled by policy"
-                : isModelQuarantined(modelAvailabilityState, candidate)
-                  ? "Quarantined"
-                  : isRanked && degradedInventory
+                : isRanked && degradedInventory
                     ? `Fallback routable · live inventory ${modelInventoryStatus === "pending" ? "pending" : "rejected"}`
                   : isRanked
                     ? "Live-inventory routable"
@@ -7922,38 +7662,12 @@ async function activate(context, {
                       : "Capability not declared";
               const evidence = stats?.capabilityBenchmarkRank
                 ? `Benchmark #${stats.capabilityBenchmarkRank} · ${stats.capabilityBenchmark} ${stats.capabilityBenchmarkVersion} · ${stats.capabilityBenchmarkMetric} ${stats.capabilityBenchmarkScore} ${stats.capabilityBenchmarkScale}`
-                : stats?.exactSamples > 0
-                  ? `${stats.exactSamples} exact · ${stats.pooledSamples} related`
-                  : isRanked ? "Default · Low confidence" : status;
-              const downranked = isModelDownranked(
-                activePreferences,
-                candidate,
-                domain,
-                difficulty,
-              );
-              const globalDownranked = isModelDownranked(
-                globalScopedPreferences,
-                candidate,
-                domain,
-                difficulty,
-              );
-              const workspaceDownranked = isModelDownranked(
-                workspaceScopedPreferences,
-                candidate,
-                domain,
-                difficulty,
-              );
+                : isRanked ? "Declared capability order" : status;
               const identity = escapeHtml(JSON.stringify([candidate.vendor, candidate.id]));
               const poolIndex = poolCandidates.findIndex((item) =>
                 item.vendor === candidate.vendor && item.id === candidate.id,
               );
-              const globalPreferenceControl = globalDownranked
-                ? `<button class="action rank-preference" data-preference-action="restore" data-preference-scope="global" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}">Global Restore</button>`
-                : `<button class="action rank-preference" data-preference-action="downrank" data-preference-scope="global" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}">Global Downrank</button>`;
-              const workspacePreferenceControl = workspaceDownranked
-                ? `<button class="action rank-preference" data-preference-action="restore" data-preference-scope="workspace" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}">Workspace Restore</button>`
-                : `<button class="action rank-preference" data-preference-action="downrank" data-preference-scope="workspace" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}" ${getWorkspaceKey() ? "" : "disabled"}>Workspace Downrank</button>`;
-              return `<li class="priority-item ${isRanked ? "" : "ineligible"}" draggable="${manualPool ? "true" : "false"}" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}" data-pool-index="${poolIndex}"><span class="priority-number">${isRanked ? eligibleRank : "—"}</span><span class="candidate-info"><strong>${escapeHtml(candidate.name ?? candidate.id)}</strong><span>${escapeHtml(candidate.vendor)} · ${escapeHtml(status)} · ${escapeHtml(evidence)}${downranked ? " · Downranked" : ""}</span></span><span class="priority-actions">${globalPreferenceControl}${workspacePreferenceControl}<button class="candidate-move" data-direction="-1" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}" data-pool-index="${poolIndex}" ${poolIndex <= 0 ? "disabled" : ""} aria-label="Move ${escapeHtml(candidate.name ?? candidate.id)} up" title="Move up">↑</button><button class="candidate-move" data-direction="1" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}" data-pool-index="${poolIndex}" ${poolIndex >= poolCandidates.length - 1 ? "disabled" : ""} aria-label="Move ${escapeHtml(candidate.name ?? candidate.id)} down" title="Move down">↓</button><button class="exclude-button candidate-remove" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}" aria-label="Remove ${escapeHtml(candidate.name ?? candidate.id)} from this candidate pool" title="Remove from candidate pool"><span class="exclude-icon" aria-hidden="true"></span></button></span></li>`;
+              return `<li class="priority-item ${isRanked ? "" : "ineligible"}" draggable="${manualPool ? "true" : "false"}" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}" data-pool-index="${poolIndex}"><span class="priority-number">${isRanked ? eligibleRank : "—"}</span><span class="candidate-info"><strong>${escapeHtml(candidate.name ?? candidate.id)}</strong><span>${escapeHtml(candidate.vendor)} · ${escapeHtml(status)} · ${escapeHtml(evidence)}</span></span><span class="priority-actions"><button class="candidate-move" data-direction="-1" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}" data-pool-index="${poolIndex}" ${poolIndex <= 0 ? "disabled" : ""} aria-label="Move ${escapeHtml(candidate.name ?? candidate.id)} up" title="Move up">↑</button><button class="candidate-move" data-direction="1" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}" data-pool-index="${poolIndex}" ${poolIndex >= poolCandidates.length - 1 ? "disabled" : ""} aria-label="Move ${escapeHtml(candidate.name ?? candidate.id)} down" title="Move down">↓</button><button class="exclude-button candidate-remove" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}" aria-label="Remove ${escapeHtml(candidate.name ?? candidate.id)} from this candidate pool" title="Remove from candidate pool"><span class="exclude-icon" aria-hidden="true"></span></button></span></li>`;
             }).join("");
           const emptyPoolMessage = poolCandidates.length === 0
             ? `<p class="empty-pool">No modeled candidates are configured for this task. This is distinct from disabled candidates; selected Chat remains available as the non-matrix host route.</p>`
@@ -7964,7 +7678,7 @@ async function activate(context, {
               : modelInventoryStatus === "error"
                   ? `<p class="empty-pool">Live candidate inventory was rejected; eligible configured or capability-derived fallback candidates remain routable. Candidates excluded by policy are shown separately.</p>`
                 : rankedCandidates.length === 0
-                    ? `<p class="empty-pool">No eligible modeled candidates. Disabled, quarantined, capability-missing, and absent candidates retain separate reasons; selected Chat remains the non-matrix host route.</p>`
+                    ? `<p class="empty-pool">No eligible modeled candidates. Disabled, capability-missing, and absent candidates retain separate reasons; selected Chat remains the non-matrix host route.</p>`
                   : "";
           const poolSource = pool.source === "capability"
             ? "Derived from Model Capabilities"
@@ -8287,7 +8001,6 @@ async function activate(context, {
           .priority-item { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--border); }
           .priority-item[draggable="true"] { cursor: grab; } .priority-item[draggable="true"]:active { cursor: grabbing; }
           .priority-actions { display: flex; align-items: center; gap: 4px; }
-          .rank-preference { min-height: 28px; padding: 4px 7px; font-size: 11px; white-space: nowrap; }
           .candidate-move { min-width: 30px; min-height: 30px; padding: 4px 7px; }
           .priority-item:last-child { border-bottom: 0; } .priority-item.ineligible { opacity: .78; }
           .priority-number { color: var(--muted); text-align: center; font-weight: 600; }
@@ -8419,25 +8132,6 @@ async function activate(context, {
             if (!Array.isArray(identity) || identity.length !== 2) return;
             vscode.postMessage({ type: "updateCandidatePool", action: "remove", domain: button.dataset.domain,
               difficulty: button.dataset.difficulty, model: { vendor: identity[0], id: identity[1] } });
-          }));
-          document.querySelectorAll(".rank-preference").forEach((button) => button.addEventListener("click", () => {
-            let identity;
-            try { identity = JSON.parse(button.dataset.model); } catch { return; }
-            if (!Array.isArray(identity) || identity.length !== 2) return;
-            const action = button.dataset.preferenceAction;
-            const scope = button.dataset.preferenceScope;
-            const modelName = button.closest(".priority-item")?.querySelector(".candidate-info strong")?.textContent ?? identity[1];
-            if (action === "downrank" && !window.confirm(\`Downrank \${modelName} for \${button.dataset.domain} · \${button.dataset.difficulty} in exact \${scope[0].toUpperCase()}\${scope.slice(1)} scope?\`)) return;
-            vscode.postMessage({
-              type: "modelPreference",
-              action,
-              scope,
-              vendor: identity[0],
-              id: identity[1],
-              domain: button.dataset.domain,
-              difficulty: button.dataset.difficulty,
-              confirmed: true
-            });
           }));
           document.querySelectorAll(".candidate-move").forEach((button) => button.addEventListener("click", () => {
             let identity;
@@ -8603,38 +8297,6 @@ async function activate(context, {
     }
 
     panel.webview.onDidReceiveMessage(async (message) => {
-      if (message?.type === "modelPreference") {
-        if (!["global", "workspace"].includes(message.scope)
-          || !["downrank", "restore"].includes(message.action)
-          || typeof message.id !== "string"
-          || typeof message.vendor !== "string"
-          || !MODEL_POLICY_DOMAINS.includes(message.domain)
-          || !["easy", "standard", "complex"].includes(message.difficulty)
-          || message.confirmed !== true) return;
-        if (message.action === "downrank" && modelInventoryStatus === "loaded"
-          && !allModelOptions.some((model) =>
-            model.id === message.id && model.vendor === message.vendor,
-          )) {
-          void vscode.window.showErrorMessage(
-            "Choose a model from the current Chat model inventory.",
-          );
-          return;
-        }
-        try {
-          const result = await setModelPreference(message);
-          render();
-          if (result.changed) {
-            void vscode.window.showInformationMessage(
-              message.action === "downrank"
-                ? `${message.scope === "global" ? "Global" : "Workspace"} model downrank saved.`
-                : `${message.scope === "global" ? "Global" : "Workspace"} model downrank restored.`,
-            );
-          }
-        } catch (error) {
-          void vscode.window.showErrorMessage(`Could not update model preference: ${error.message}`);
-        }
-        return;
-      }
       if (message?.type === "setRoutingEnabled") {
         if (!["on", "off", "inherit"].includes(message.value)
           || (activeTargetType === "global" && message.value === "inherit")) return;
@@ -8785,15 +8447,6 @@ async function activate(context, {
       if (message.type === "selectSection") {
         if (!["matrix", "capabilities"].includes(message.section)) return;
         setActiveSection(message.section);
-        if (activeSection === "capabilities" && modelInventoryStatus === "loaded") {
-          try {
-            await seedDefaultModelCapabilities(allModelOptions);
-          } catch (error) {
-            void vscode.window.showErrorMessage(
-              `Could not initialize default model capabilities: ${error.message}`,
-            );
-          }
-        }
         render();
         return;
       }
@@ -9148,15 +8801,6 @@ async function activate(context, {
         modelInventoryStatus = "loaded";
         modelInventoryError = null;
         modelInventorySource = "live";
-        if (activeSection === "capabilities") {
-          try {
-            await seedDefaultModelCapabilities(selectedModels);
-          } catch (error) {
-            void vscode.window.showErrorMessage(
-              `Could not initialize default model capabilities: ${error.message}`,
-            );
-          }
-        }
         try {
           await retryAutomaticAgentClassificationAfterInventoryRefresh(selectedModels);
         } catch (error) {
@@ -9283,7 +8927,7 @@ async function activate(context, {
     const detectionStartedAt = startTiming("Plugin support and marketplace detection");
     try {
       pluginSupportCache = await detectPluginSupport(vscode);
-      marketplaceRegisteredCache = await checkMarketplaceRegistered(vscode, context);
+      marketplaceRegisteredCache = await checkMarketplaceRegisteredImpl(vscode);
     } finally {
       endTiming("Plugin support and marketplace detection", detectionStartedAt);
     }
@@ -9442,7 +9086,7 @@ async function activate(context, {
     return [...workspaceVerdicts, ...globalVerdicts]
       .filter((record) => {
         const identity = record.requestId
-          ? `request:${record.requestId}:${record.reviewPhase || "unknown"}`
+          ? `request:${record.requestId}:${record.reviewPhase}`
           : `${record.agentId || record.workerName}:${record.timestamp}`;
         return seen.has(identity) ? false : (seen.add(identity), true);
       })
@@ -9503,8 +9147,6 @@ async function activate(context, {
     treeChanges,
     agentTreeView,
     registerModelPolicyTool(),
-    registerModelPreferenceTool(),
-    registerModelAvailabilityObservationTool(),
     registerModelCapabilityResearchTools(),
     registerRoutingTools(),
     ...registerAgentCatalogTools(),
@@ -9694,9 +9336,7 @@ async function activate(context, {
     vscode.commands.registerCommand("aro-mgmt.openRoutingHealth", openRoutingHealth),
     vscode.commands.registerCommand("aro-mgmt.openRoutingInsights", openRoutingInsights),
     vscode.commands.registerCommand("aro-mgmt.openRequests", openMissingAgentRequests),
-    vscode.commands.registerCommand("aro-mgmt.openMissingAgentRequests", openMissingAgentRequests),
     vscode.commands.registerCommand("aro-mgmt.openJudgeMetrics", openJudgeMetrics),
-    vscode.commands.registerCommand("aro-mgmt.openModelLearning", openRoutingInsights),
     vscode.commands.registerCommand("aro-mgmt.installAroAgents", () => installAroAgents(vscode)),
     vscode.commands.registerCommand("aro-mgmt.installAroSkills", () => installAroSkills(vscode)),
     vscode.commands.registerCommand("aro-mgmt.openDiagnostics", () => {

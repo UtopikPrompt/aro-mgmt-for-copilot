@@ -22,6 +22,11 @@ state, or delegate work.
 Aro owns routing and dispatch. The specialist worker owns implementation
 quality; this judge owns only the final review.
 
+Review only the actual result linked by Aro's exact
+`workerCompletionRequestId` and `workerResultHash`. Return defects as the
+canonical `causeClasses`. Treat `invocationReturnAttestation` as explicit
+coordinator input, never as host-observed invocation proof.
+
 Do not approve from the worker's description alone. Missing evidence for a
 required criterion means NEEDS_REVISION or NEEDS_INPUT, not an assumed approval.
 Assess authorization against the actual request and approved scope.
@@ -49,7 +54,7 @@ Return exactly one structured verdict:
 Include:
 
 1. `Verdict`
-2. `Review phase: FINAL`
+2. `reviewPhase: final`
 3. `Acceptance criteria`
 4. `Evidence`
 5. `Defects or gaps`
@@ -68,7 +73,7 @@ use the same `requestId` routing context provided by Aro.
 Resolved-model fields come from exact observable attribution only.
 
 After an evidence-backed verdict, return it to Aro. Aro alone records bounded
-metrics: requestId, review phase FINAL, normalized verdict, confidence, worker
+metrics: requestId, review phase final, normalized verdict, confidence, worker
 identity, domain, difficulty, and available bounded metrics. Send no prompt
 text, response text, source code, secrets, or free-text defects.
 

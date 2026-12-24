@@ -168,9 +168,6 @@
     .exclude-icon::after { transform: translate(-50%, -50%) rotate(-45deg); }
     .research-icon { position: relative; display: inline-block; width: 11px; height: 11px; margin-right: 7px; border: 1.5px solid currentColor; border-radius: 50%; vertical-align: -1px; }
     .research-icon::after { position: absolute; right: -4px; bottom: -2px; width: 5px; height: 1.5px; background: currentColor; content: ""; transform: rotate(45deg); }
-    .restore-button { display: grid; place-items: center; width: 28px; min-height: 28px; padding: 0; border-color: transparent; color: var(--muted); background: transparent; }
-    .restore-button:hover { border-color: var(--border); color: var(--success); background: var(--surface-raised); }
-    .restore-icon { font-size: 18px; line-height: 1; }
     .drop-zone { margin-top: 8px; padding: 9px 11px; min-height: 38px; border: 1px dashed var(--border); border-radius: 4px; color: var(--muted); }
     .drop-zone.drag-over { border-color: var(--accent); background: var(--vscode-list-hoverBackground, #2a2d2e); }
     .empty-list { padding: 9px 0; color: var(--muted); font-size: 12px; }
@@ -248,7 +245,7 @@
       </header>
 
       <div class="content">
-        <div class="notice warning" role="note"><strong>Presentation-only prototype.</strong> Model names, outcomes, preferences, and counts are illustrative; no controls or navigation are connected to live settings.</div>
+        <div class="notice warning" role="note"><strong>Presentation-only prototype.</strong> Model names, outcomes, and counts are illustrative; no controls or navigation are connected to live settings.</div>
         <section class="view-page" id="page-routing">
           <div class="page-head">
             <div>
@@ -363,11 +360,11 @@
           <div class="notice info"><strong>How ranking works.</strong> Verified outcomes inform Aro's learned order. With limited evidence, Aro uses a default order and shows that uncertainty. Manual task priority is managed in Routing Matrix.</div>
           <div class="table-wrap section">
             <table>
-              <thead><tr><th>Model</th><th>Task</th><th>Evidence</th><th>Rank basis</th><th>Preference</th></tr></thead>
+              <thead><tr><th>Model</th><th>Task</th><th>Evidence</th><th>Rank basis</th></tr></thead>
               <tbody>
-                <tr><td class="model-name">GPT-4.1</td><td>Code · Standard</td><td>8 exact outcomes</td><td>Learned</td><td>None</td></tr>
-                <tr><td class="model-name">Claude Sonnet</td><td>Code · Standard</td><td>2 exact outcomes</td><td>Learned</td><td>None</td></tr>
-                <tr><td class="model-name">Codestral</td><td>Code · Standard</td><td>Little evidence</td><td>Default</td><td><span class="badge">Downranked</span></td></tr>
+                <tr><td class="model-name">GPT-4.1</td><td>Code · Standard</td><td>8 exact outcomes</td><td>Learned</td></tr>
+                <tr><td class="model-name">Claude Sonnet</td><td>Code · Standard</td><td>2 exact outcomes</td><td>Learned</td></tr>
+                <tr><td class="model-name">Codestral</td><td>Code · Standard</td><td>Little evidence</td><td>Default</td></tr>
               </tbody>
             </table>
           </div>
@@ -549,8 +546,6 @@
             <span class="drag-handle" role="group" tabindex="0" data-model-id="${id}" data-difficulty="${difficulty}" aria-label="Reorder ${model.name}; use the arrow keys" aria-keyshortcuts="ArrowUp ArrowDown" title="Drag or use the arrow keys to reorder">⠿</span>
             <span><strong>${model.name}</strong><br><span class="model-meta">${model.provider} · ${model.runtime}</span></span>
             <span class="row-controls">
-              <button class="action rank-preference" type="button" disabled title="Presentation only">Global Downrank</button>
-              <button class="action rank-preference" type="button" disabled title="Presentation only">Workspace Downrank</button>
               <button class="exclude-button" data-action="exclude" data-model-id="${id}" data-difficulty="${difficulty}" aria-label="Exclude ${model.name} from this task" title="Exclude ${model.name} from this task"><span class="exclude-icon" aria-hidden="true"></span></button>
             </span>
           </li>`;
@@ -559,7 +554,6 @@
           const model = modelCatalog[id];
           return `<li class="excluded-item" data-model-id="${id}" data-difficulty="${difficulty}">
             <span><strong>${model.name}</strong></span>
-            <button class="restore-button" data-action="restore" data-model-id="${id}" data-difficulty="${difficulty}" aria-label="Restore ${model.name} to priority" title="Restore ${model.name} to priority"><span class="restore-icon" aria-hidden="true">↶</span></button>
           </li>`;
         }).join("");
         return `<section class="difficulty-card" data-difficulty-card="${difficulty}">
@@ -587,9 +581,6 @@
       if (action === "exclude" && currentIndex !== -1) {
         state.ranked.splice(currentIndex, 1);
         state.excluded.push(modelId);
-      } else if (action === "restore" && state.excluded.includes(modelId)) {
-        state.excluded = state.excluded.filter((id) => id !== modelId);
-        state.ranked.push(modelId);
       } else if (action === "up" && currentIndex > 0) {
         [state.ranked[currentIndex - 1], state.ranked[currentIndex]] = [state.ranked[currentIndex], state.ranked[currentIndex - 1]];
       } else if (action === "down" && currentIndex !== -1 && currentIndex < state.ranked.length - 1) {

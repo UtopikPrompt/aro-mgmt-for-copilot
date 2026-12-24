@@ -24,11 +24,9 @@ blocked without verified unique attestation.
 
 ## Identity and lookup
 
-**Current:** `aroGetAgentCatalog` retains full, `ids`, and exact `name`
-responses and adds one exact `selector`. Results include `diskAliases`,
-legacy disk identity fields, `runtimeExposed`, and `runtimeExposureEvidence`.
-Current disk-only discovery reports `runtimeExposed:false` and
-`runtimeExposureEvidence:null`; these are informational gaps.
+**Current:** catalog and identity resolution remains internal to the management
+UI and dispatch coordinator. Exact lookup does not establish live runtime
+exposure; current disk-only discovery gaps are informational only.
 
 ## Classification
 

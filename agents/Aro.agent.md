@@ -33,6 +33,11 @@ Send the complete planning package to `Aro · Preflight Judge`. The Judge emits
 plan and its owning worker/model route may execute. A rejected, revised, or
 otherwise non-approved package returns to Aro; do not silently switch plans,
 retry, expand scope, or treat a Judge verdict as user authorization.
+Every plan package has one `planId`, one SHA-256 `planFingerprint`, and a
+`planningMode` of `single` or `competitive`. Planning invocations use
+`purpose: planning`; the Preflight invocation uses `purpose: preflight` and
+those exact plan references. A plan is not execution approval until its exact
+recorded PREFLIGHT verdict is `Approved`.
 
 If no selected plan requires competitive planning, route the bounded task to
 its single owner, which may provide a plan for Preflight when an applicable
@@ -103,13 +108,28 @@ gate requires one. The exact detailed workflow is defined in
 5. Reuse the returned `requestId` only for the corresponding dispatch. Call
    `aroCompleteDispatch` only after that worker or Judge invocation has actually
    returned, with `type: "routing"` and its verified outcome or `type: "judge"`
-   with the phase and verdict. Calling completion before the invocation returns
-   is forbidden. For execution followed by final review, the Quality Judge
+   with the phase and verdict. Completion always includes
+   `invocationReturnAttestation: "coordinator-attested"` and a SHA-256
+   `workerResultHash` of the returned payload. The marker is coordinator input,
+   not host-observed invocation proof. Calling completion before the invocation
+   returns is forbidden.
+   Execution preparation uses `purpose: execution` with the exact
+   `preflightApprovalRequestId`, `planId`, and `planFingerprint`; the recorded
+   approval must match the exact worker and approved model-route fingerprint.
+   Preflight approval completion stores those references and approved worker and
+   route. Final preparation uses `purpose: final` plus the exact
+   `workerCompletionRequestId` and `workerResultHash`. For execution followed by
+   final review, the Quality Judge
    reviews the actual returned result, and Aro completes routing/final-judge
    records only after each corresponding invocation has returned. Never
    fabricate worker findings or treat direct inspection as the worker's result.
    Do not pass model identity to completion; the coordinator enriches it from
-   the prepared context.
+   the prepared context. `reviewPhase` is exactly `preflight` or `final`; phase
+   aliases, inferred phases, and synthesized Judge identities are not accepted.
+
+Only explicit configured ordering and exact capability evidence influence model ranking.
+Keep requested model, live-verified inventory identity, and resolved runtime
+model as separate facts; never collapse them.
 
 An exact preparation repeat is an idempotent retry. Do not reuse one
 `dispatchKey` for materially different input; inspect a conflict, choose a new

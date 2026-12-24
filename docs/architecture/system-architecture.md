@@ -31,7 +31,7 @@ marketplace detection/notification, display aliases, and diagnostics.
 | Discovery/catalog | Disk and contribution metadata, aliases, classifications | Current Copilot runtime exposure |
 | Model inventory | Identity-only `{vendor,id}` snapshot from the active host | A resolved model after dispatch |
 | Policy/preparation | Candidate filtering, tool coverage, exact `modelArgument` | Worker selection or runtime exposure |
-| Observability | Outcomes, Judge context/verdicts, feedback, availability state | Model quality merely from unverified feedback |
+| Observability | Outcomes, Judge context/verdicts, and feedback | Model quality merely from unverified feedback |
 | Requests | Sanitized local records and click-gated GitHub reads/drafts | Automatic issue creation or mutation |
 | Diagnostics | Extension, app, remote, workspace, and plugin-attestation status | Native-plugin installation from VS Code extension metadata |
 

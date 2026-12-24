@@ -2,7 +2,7 @@
 
 - **Audience:** Maintainers, Aro callers, and routing reviewers.
 - **Owner:** Aro Management maintainers.
-- **Status:** Current behavior with a documented implementation gap.
+- **Status:** Current behavior and capability-only ranking contract.
 - **Source of truth:** `src/agentManager.js`, `src/extension.js`, and the [Approved execution flow](../approved-execution-flow.md#4-model-and-worker-routing).
 - **Related links:** [Technical overview](../technical-overview.md), [Agent inventory](../agents/agent-inventory-and-classification.md), [Runtime state](../architecture/runtime-contracts-and-state.md), [Approved execution flow](../approved-execution-flow.md), [Roadmap](../self-improvement-roadmap.md).
 
@@ -26,7 +26,7 @@
 ## Policy inputs
 
 **Current:** each lookup uses canonical task `domain`, one of
-`easy`, `standard`, or `complex`, model enablement, quarantine, exact configured
+`easy`, `standard`, or `complex`, model enablement, exact configured
 pool, exact capability declarations, and exclusions. A worker's name or
 catalog alias does not determine policy.
 
@@ -44,10 +44,9 @@ other providers use `vendor/id`. Custom endpoints use
 exact domain+difficulty capability candidates, then the active selected-Chat
 host model. Configured and capability paths are degraded and unverified.
 
-**Implementation gap:** current code can use historical routing/Judge outcomes,
-cost, and user preferences to rank or downrank. The approved contract allows
-only model-capability evidence to affect rank. Eligibility remains a separate
-concern. No source or schema fix is claimed here.
+**Current:** explicit configured ordering is preserved. Automatically derived
+candidates are ordered only by capability evidence and comparable benchmark
+rankings. Eligibility remains a separate concern.
 
 ## Resolution truth
 
@@ -55,12 +54,4 @@ concern. No source or schema fix is claimed here.
 that identity. Resolved identity is recorded only from verified evidence.
 When the model is omitted, preparation and completion do not synthesize an
 identity from configured data or policy history.
-
-## Availability quarantine
-
-**Current:** only closed typed synthetic observations are accepted. Three
-`model_unavailable` or `provider_unavailable` failures in a rolling 24-hour
-window create a one-hour workspace quarantine. A verified-success observation
-clears that identity. This store is separate from quality evidence and does
-not observe live worker failures.
 

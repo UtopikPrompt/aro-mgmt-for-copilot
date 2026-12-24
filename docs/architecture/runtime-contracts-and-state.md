@@ -3,7 +3,7 @@
 - **Audience:** Maintainers, tool callers, and reviewers.
 - **Owner:** Aro Management maintainers.
 - **Status:** Current contracts; one documented routing gap remains.
-- **Source of truth:** `src/agentManager.js`, `src/modelInventorySnapshot.js`, `src/capabilityTransfer.js`, and `package.json` tool descriptions.
+- **Source of truth:** `src/agentManager.js`, `src/phase2Cleanup.js`, `src/modelInventorySnapshot.js`, `src/capabilityTransfer.js`, and `package.json` tool descriptions.
 - **Related links:** [Technical overview](../technical-overview.md), [Model routing](../models/model-routing.md), [Missing-agent requests](../requests/missing-agent-requests.md), [Approved execution flow](../approved-execution-flow.md), [Roadmap](../self-improvement-roadmap.md).
 
 ## Identity and lifecycle contracts
@@ -29,13 +29,40 @@ worker or Judge actually returns. See the
 | --- | --- | --- |
 | Agent catalog/classification | Workspace/global Memento depending on the setting | Versioned domain classification with status, method, provenance, confidence, evidence, and fingerprints |
 | Disabled agents/groups | Global | Visibility and enablement preferences; hiding Aro never disables it |
-| Model policy/preferences | Workspace/global configuration and Memento | Canonical domain+difficulty pools, explicit replacement/inheritance, exact ordered identities |
+| Model policy | Workspace/global configuration and Memento | Canonical domain+difficulty pools, explicit replacement/inheritance, exact ordered identities |
 | Model capabilities/rankings | Global/workspace state as implemented by settings flow | Exact model/domain/difficulty declarations plus comparable benchmark rankings |
 | Model inventory snapshot | Workspace state, key `aro-mgmt.modelInventorySnapshot.v1` | Schema 1, ISO `checkedAt`, identity-only models, 60-second freshness |
 | Dispatch coordinator | Workspace state, key `aro-mgmt.dispatchCoordinator.v1` | Stable prepared records and completion deduplication |
 | Routing/Judge/feedback | Workspace/global Memento | Separate histories; attribution is not runtime verification |
-| Availability quarantine | Workspace state | Typed closed observations; three failures in 24 hours creates a one-hour quarantine |
 | Missing-agent requests | Workspace state | Schema 2 envelope `{schemaVersion:2, records:[], quarantine?}`; unknown or future forms are read-only |
+
+## Phase 2 Stage 3 cleanup
+
+On upgrade, activation runs the exact, one-time
+`aro-phase2-stage3-read-only-purge` protocol before runtime state is consumed.
+Its marker advances only through `pending`, `backed-up`, and `completed`.
+Every mutated value is copied to the versioned quarantine store with canonical
+SHA-256 before/after hashes and is read back before deletion. Backups remain for
+90 days. Any malformed marker, quarantine, hash mismatch, external state change,
+or malformed/unknown marketplace configuration fails closed and blocks
+activation.
+
+The Memento allowlist deletes only:
+
+- Global: `aro-mgmt.modelPreferences.v1`,
+  `aro-mgmt.marketplaceRegistered`.
+- Workspace: `aro-mgmt.modelPreferences.v1`,
+  `aro-mgmt.modelAvailability.v1`.
+
+Global, Workspace, and Workspace Folder
+`chat.plugins.marketplaces` values have only exact canonical Aro marketplace
+entries removed; unrelated entries are preserved. The dispatch coordinator,
+missing-agent request state, current model policy/capability stores, agent
+catalog/classification, and all other keys are outside the matrix.
+
+Cleanup is resumable at the persisted lifecycle boundary. It is not a recurring
+compatibility reader: incompatible cleanup metadata blocks rather than being
+reinterpreted.
 
 ## Snapshot contract
 
@@ -55,12 +82,14 @@ candidates may be considered.
 
 **Contract:** malformed or unsupported state is not silently migrated or
 overwritten. Missing-agent state exposes explicit repair; future schemas remain
-read-only. Policy validation failure blocks dispatch, while inventory
-degradation can use precisely labeled configured/capability fallbacks.
+read-only. Legacy agent IDs, catalog records, classifications, and policy
+domains are not migrated during startup. Policy validation failure blocks
+dispatch, while inventory degradation can use precisely labeled
+configured/capability fallbacks.
 
-## Implementation gap
+## Ranking contract
 
-**Implementation gap:** ranking currently permits non-capability inputs in
-some paths, contrary to the
-[approved model-ranking contract](../approved-execution-flow.md#4-model-and-worker-routing).
+**Current:** explicit configured order is preserved. Capability-derived
+candidates are ordered only by exact capability evidence and comparable
+benchmark rankings.
 
