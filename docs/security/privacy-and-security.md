@@ -20,6 +20,13 @@ or model identity.
 
 ## Data minimization
 
+**Current:** quality-learning evidence is kept in extension `globalState` on
+this machine and is not registered for Settings Sync. It holds at most 500
+results with only domain, numeric complexity and quality values, model
+identities, request IDs, hashes, and timestamps: no prompts, responses, or free
+text. Routing Insights can turn learning off or reset the evidence after a
+confirmation. Model confirmations are user attestations, not host proof.
+
 **Current:** model inventory snapshots contain only exact `vendor` and `id`.
 Feedback omits prompts, responses, and free-text reasons. Missing-agent
 records redact secret, person, path, and source/content patterns, retain a

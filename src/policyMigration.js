@@ -1,8 +1,10 @@
-// One-time, idempotent conversion of version 1 per-difficulty model policy and
-// capability state into domain-only state. Legacy state is only read; nothing
-// here chooses one legacy bucket over another.
+// One-time, idempotent conversion of version 1 (per-difficulty) and version 2
+// (domain-only) model policy state into version 3. Legacy state is only read;
+// nothing here chooses one legacy bucket over another, and no task complexity is
+// derived from historical difficulty.
 
-const POLICY_SCHEMA_VERSION = 2;
+const POLICY_SCHEMA_VERSION = 3;
+const PREVIOUS_POLICY_SCHEMA_VERSION = 2;
 const LEGACY_CELLS = Object.freeze(["easy", "standard", "complex"]);
 
 function isPlainObject(value) {
@@ -122,9 +124,23 @@ function migrateLegacyPolicy(legacy) {
   };
 }
 
-// Returns the raw value unchanged unless it is exactly a version 1 workspace
+// Version 2 lists, pins, disabled models and conflicts carry over unchanged.
+// Unknown schema versions are returned as-is so they stay read-only.
+function migratePreviousPolicy(previous) {
+  if (!isPlainObject(previous)
+    || (previous.schemaVersion !== undefined
+      && previous.schemaVersion !== PREVIOUS_POLICY_SCHEMA_VERSION)) {
+    return previous;
+  }
+  return { ...previous, schemaVersion: POLICY_SCHEMA_VERSION };
+}
+
+// Returns the raw value unchanged unless it is a version 1 or 2 workspace
 // policy, so current and unknown schemas are preserved.
 function migrateLegacyWorkspacePolicy(raw, legacyGlobal) {
+  if (isPlainObject(raw) && raw.version === PREVIOUS_POLICY_SCHEMA_VERSION) {
+    return { ...raw, version: POLICY_SCHEMA_VERSION };
+  }
   if (!isPlainObject(raw) || raw.version !== 1) return raw;
   const { domains, conflicts } = migrateLegacyDomains(raw.domains, legacyGlobal?.domains);
   return {
@@ -156,9 +172,11 @@ function migrateLegacyCapabilities(legacy) {
 module.exports = {
   LEGACY_CELLS,
   POLICY_SCHEMA_VERSION,
+  PREVIOUS_POLICY_SCHEMA_VERSION,
   mergeOrderedLists,
   migrateLegacyCapabilities,
   migrateLegacyDomains,
   migrateLegacyPolicy,
   migrateLegacyWorkspacePolicy,
+  migratePreviousPolicy,
 };

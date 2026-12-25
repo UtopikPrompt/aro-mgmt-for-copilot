@@ -200,49 +200,44 @@ test("a manual pin changes rank only and never the evidence score", () => {
   assert.equal(pinned.candidates[1].qualityScore, 90);
 });
 
-test("live and fallback resolvers apply evidence to configured domain pools", () => {
-  const policy = { mode: "auto", domains: { Code: [alpha, beta] } };
+test("live and fallback resolvers apply evidence to auto-managed models but not explicit order", () => {
   const evaluationRecords = [record(alpha, 70), record(beta, 90)];
-  for (const resolved of [
-    resolveEffectiveModelAssignment({
-      policy, target: { domain: "Code" }, capabilities,
-      evaluationRecords, eligibleModels: [alpha, beta], now,
-    }),
-    resolveConfiguredMatrixAssignment({
-      policy, target: { domain: "Code" }, capabilities, evaluationRecords, now,
-    }),
+  for (const [policy, rankBasis, id] of [
+    [{ mode: "auto" }, "evidence", "beta"],
+    [{ mode: "auto", domains: { Code: [alpha, beta] } }, "manual", "alpha"],
   ]) {
-    assert.equal(resolved.rankBasis, "evidence");
-    assert.equal(resolved.id, "beta");
+    for (const resolved of [
+      resolveEffectiveModelAssignment({
+        policy, target: { domain: "Code" },
+        evaluationRecords, eligibleModels: [alpha, beta], now,
+      }),
+      resolveConfiguredMatrixAssignment({
+        policy, target: { domain: "Code" }, capabilities: capabilities.slice(0, 2),
+        evaluationRecords, now,
+      }),
+    ]) {
+      assert.equal(resolved.rankBasis, rankBasis);
+      assert.equal(resolved.id, id);
+    }
   }
 });
 
-test("without evidence configured order wins and live price never reorders", () => {
+test("without evidence explicit order wins and auto-managed models order by credits", () => {
   const priced = [{ ...alpha, inputCost: 9, outputCost: 9 }, { ...beta, inputCost: 1, outputCost: 1 }];
   const configured = resolveEffectiveModelAssignment({
     policy: { mode: "auto", domains: { Code: [beta, alpha] } },
-    target: { domain: "Code" }, capabilities, eligibleModels: priced, now,
+    target: { domain: "Code" }, eligibleModels: priced, now,
   });
   assert.equal(configured.rankBasis, "manual");
   assert.deepEqual(configured.candidates.map(({ id }) => id), ["beta", "alpha"]);
   const derived = recommendDomainModel({
-    eligibleModels: [priced[1], priced[0]], capabilities, domain: "Code", now,
+    eligibleModels: priced, domain: "Code", now,
   });
-  assert.equal(derived.rankBasis, "declared-capability");
-  assert.deepEqual(derived.candidates.map(({ id }) => id), ["alpha", "beta"]);
+  assert.equal(derived.rankBasis, "credits");
+  assert.deepEqual(derived.candidates.map(({ id }) => id), ["beta", "alpha"]);
 });
 
-test("task difficulty never changes domain model resolution", () => {
-  const policy = { mode: "auto", domains: { Code: [beta, alpha] } };
-  const results = ["easy", "standard", "complex", undefined].map((difficulty) =>
-    resolveConfiguredMatrixAssignment({
-      policy, target: { domain: "Code", difficulty }, capabilities, now,
-    }));
-  assert.ok(results.every((result) => result.id === "beta"));
-  assert.ok(results.every((result) => !("difficulty" in result)));
-});
-
-test("tool contracts are domain-only while dispatch keeps orchestration difficulty", () => {
+test("tool contracts require dispatch complexity and carry no difficulty routing", () => {
   const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   const tools = new Map(manifest.contributes.languageModelTools
     .map((tool) => [tool.name, tool]));
@@ -255,5 +250,14 @@ test("tool contracts are domain-only while dispatch keeps orchestration difficul
   assert.equal(research.evaluationRecords.items.properties.results.maxItems, TASKS_PER_SUITE);
   assert.doesNotMatch(
     JSON.stringify(tools.get("aroCompleteDispatch").inputSchema), /difficulty/);
-  assert.ok(tools.get("aroPrepareDispatch").inputSchema.required.includes("difficulty"));
+  const prepare = tools.get("aroPrepareDispatch").inputSchema;
+  assert.ok(prepare.required.includes("complexity"));
+  assert.equal(prepare.properties.difficulty, undefined);
+  for (const complexity of [prepare.properties.complexity, policy.properties.complexity]) {
+    assert.deepEqual(complexity.required, [
+      "scope", "dependencies", "uncertainty", "consequences", "verification", "confidence",
+    ]);
+    assert.equal(complexity.additionalProperties, false);
+    assert.equal(complexity.properties.scope.maximum, 20);
+  }
 });

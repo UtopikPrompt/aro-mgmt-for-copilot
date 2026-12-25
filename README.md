@@ -12,7 +12,7 @@ routing, research model capabilities, and review routing outcomes.
 ## How Aro works
 
 Aro is a thin coordinator: it frames and routes work, while the selected
-specialist owns the bounded plan and execution. Above-easy, multi-domain,
+specialist owns the bounded plan and execution. Non-trivial, multi-domain,
 high-stakes/high-precision, uncertain, or consequential requests trigger
 competitive read-only planning with the same evidence and criteria for every
 candidate. The **Aro · Preflight Judge** approves one exact plan; the
@@ -21,12 +21,13 @@ applies.
 
 After a `ready` preparation, Aro immediately invokes the exact selected
 worker/model route and does not call completion before that invocation
-returns. Model precedence is live, configured, exact capability, then active
-host; degraded routes remain explicitly unverified and remote/SSH host
-fallback is host-local. Explicit configured order is preserved and
-capability-derived ordering uses only capability evidence. Invocation returns
-are recorded from an explicit coordinator attestation plus result hash; that
-attestation is not host-observed proof.
+returns. Model precedence is live inventory, locally known identities, then
+active host; degraded routes remain explicitly unverified and remote/SSH host
+fallback is host-local. Every eligible model is a candidate in every domain.
+Pins and your manual order win; other models order by quality you have
+confirmed for similar tasks, then benchmark evidence, then lowest credits.
+Invocation returns are recorded from an explicit coordinator attestation plus
+result hash; that attestation is not host-observed proof.
 
 See [Approved Aro execution flow](docs/approved-execution-flow.md) for the
 authoritative workflow and verdict contracts. The other summaries and agent

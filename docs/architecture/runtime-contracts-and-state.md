@@ -76,9 +76,9 @@ pending after 10 seconds, while late success remains generation-guarded.
 ## Configuration precedence
 
 **Current:** Routing Matrix scope is Workspace override, then Global. A
-Workspace candidate list replaces rather than merges Global. Explicit `[]`
-contributes no candidate. If a cell is truly absent, capability-derived
-candidates may be considered.
+Workspace candidate list replaces rather than merges Global. A list orders its
+entries; it does not remove other eligible models, and `[]` means no manual
+order.
 
 ## Safety on unknown state
 
@@ -91,9 +91,10 @@ configured/capability fallbacks.
 
 ## Ranking contract
 
-**Current:** explicit configured order is preserved. Model routing is
-domain-only. Evidence orders a pool only with at least two eligible models
-holding complete same-suite quality results no older than 180 days; otherwise
-configured order then deterministic fallback applies. Unevaluated scores are
-unavailable. See [Model routing](../models/model-routing.md#quality-score-and-rank).
+**Current:** explicit configured order is preserved. Model routing uses domain
+plus task complexity: auto-managed models order by user-confirmed local quality,
+then comparable benchmark evidence no older than 180 days, then credits.
+Unevaluated scores are unavailable. Quality evidence is a separate bounded
+`globalState` store (`aro-mgmt.qualityEvidence.v1`). See
+[Model routing](../models/model-routing.md#candidate-order).
 

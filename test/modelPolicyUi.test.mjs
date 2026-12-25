@@ -10,6 +10,10 @@ const {
   matchesCapabilityFacets,
   parseCapabilityCreditBounds,
 } = require("../src/agentManager.js");
+const {
+  describeDomainEvidence,
+  summarizeModelEvidence,
+} = require("../src/domainScore.js");
 
 test("Routing Matrix navigation refreshes absent or stale inventory once and preserves cached inventory", () => {
   const source = readFileSync(
@@ -76,6 +80,43 @@ test("Capability Runtime column uses accessible colored status dots and subtle l
   assert.match(source, /prefers-reduced-motion:\s*reduce/);
   assert.match(source, /Checking model availability…/);
   assert.doesNotMatch(source, /PENDING · The all-provider Chat model inventory is still resolving/);
+});
+
+test("Capability rows collapse unranked detail into a warning tooltip and keep ranked text", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+  const start = source.indexOf("const declarationSummary = declared.map(");
+  const end = source.indexOf("const executionProven", start);
+  assert.ok(start >= 0 && end > start);
+  const render = new Function(
+    "declared", "domainRankings", "model", "summarizeModelEvidence",
+    "domainScoreRecords", "describeDomainEvidence", "escapeHtml",
+    `${source.slice(start, end)}return declarationSummary;`,
+  );
+  const escapeHtml = (value) => String(value)
+    .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
+  const model = { id: "model", vendor: "vendor" };
+  const renderRow = (rankings) => render(
+    [{ capability: { domain: "Code" } }], rankings, model, summarizeModelEvidence,
+    [], describeDomainEvidence, escapeHtml,
+  );
+
+  const unranked = renderRow(new Map());
+  const detail = `Rank Not ranked · ${describeDomainEvidence(summarizeModelEvidence(model, "Code", []))}`;
+  assert.match(detail, /Score unavailable \(evidence .+\) · confidence none · cost unavailable · latency unavailable/);
+  assert.ok(unranked.includes(`tabindex="0" role="img" aria-label="${detail}" title="${detail}">&#9888;&#65038;</span><span class="capability-rank-tooltip" aria-hidden="true">${detail}</span>`));
+  assert.equal(unranked.replace(/<[^>]*>/g, ""), `Code&#9888;&#65038;${detail}`);
+  assert.doesNotMatch(unranked, /<button/);
+  assert.match(source, /\.capability-rank-warning:focus-visible \{ outline: 1px solid var\(--accent\);/);
+  assert.match(source, /\.capability-rank-tooltip \{ display: none;[^}]*color: var\(--vscode-foreground\); background: var\(--raised\); \}/);
+  assert.match(source, /\.capability-rank-warning:focus-visible \+ \.capability-rank-tooltip \{ display: block; \}/);
+
+  const entry = { ...model, rank: 1, rankOf: 2, qualityScore: null, evidenceState: '<"stale">' };
+  const ranked = renderRow(new Map([["Code", [entry]]]));
+  assert.ok(ranked.includes(`<span>${escapeHtml(`Rank #1 of 2 · ${describeDomainEvidence(entry)}`)}</span>`));
+  assert.doesNotMatch(ranked, /capability-rank-warning|<"stale">/);
 });
 
 test("Capability page renders visible domain chips below Search on initial load", () => {

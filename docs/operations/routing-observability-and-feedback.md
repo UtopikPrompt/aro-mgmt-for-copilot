@@ -38,7 +38,8 @@ and return-gating rules are authoritative in the
 **Current:** feedback is explicit, optional, and attributed by confirmed
 model, domain, and difficulty fields. Unverified fields stay unknown.
 Workspace history is bounded to a rolling 100 records. Prompt, response, and
-free-text reasons are not stored.
+free-text reasons are not stored. The feedback `difficulty` field is review
+metadata only and does not route models.
 
 **Contract:** feedback is user-reported context, not a model-quality verdict
 and not proof of runtime resolution. The approved routing contract does not
@@ -47,9 +48,10 @@ allow it to affect model ranking.
 ## Ranking boundary
 
 **Current:** routing history, Judge records, and feedback remain available for
-observation. Explicit configured order is preserved; only complete, fresh,
-comparable domain quality evaluations can reorder a pool, followed otherwise by
-deterministic fallback.
+observation and do not rank models by themselves. Ranking uses only the
+separate local [quality evidence](../models/model-routing.md#learned-quality):
+numeric Judge and specialist quality plus an optional rating, counted only for
+results whose model you confirmed.
 
 Persisted model-preference and availability-observation stores are not read by
 the current UI or routing runtime. Phase 2 Stage 3 quarantines their exact

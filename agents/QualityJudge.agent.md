@@ -74,8 +74,14 @@ Resolved-model fields come from exact observable attribution only.
 
 After an evidence-backed verdict, return it to Aro. Aro alone records bounded
 metrics: requestId, review phase final, normalized verdict, confidence, worker
-identity, domain, difficulty, and available bounded metrics. Send no prompt
+metrics: requestId, review phase final, normalized verdict, confidence, worker
+identity, domain, complexity, and available bounded metrics. Send no prompt
 text, response text, source code, secrets, or free-text defects.
+
+Also report a `quality` score (integer 0–100) for the actual reviewed work with
+`qualityConfidence` (0–1). Score the evidence against the acceptance criteria;
+never derive the number from the verdict label. Omit both when the evidence does
+not support a score.
 
 Receive judge and judged-agent identity plus model attribution only through
 the `requestId` routing context supplied by Aro. Never infer the judge or

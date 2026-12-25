@@ -72,6 +72,8 @@ const {
   MODEL_CAPABILITIES_KEY,
   LEGACY_MODEL_CAPABILITIES_KEY,
   LEGACY_MODEL_POLICY_KEY,
+  PREVIOUS_MODEL_POLICY_KEY,
+  orderRoutingCandidates,
   MODEL_CAPABILITY_RESEARCH_PROGRESS_KEY,
   MODEL_POLICY_DOMAINS,
   getCopilotPluginInstallationStates,
@@ -146,7 +148,6 @@ const {
   runtimeStatusPresentation,
   resolveConfiguredMatrixAssignment,
   resolveDispatchModelAttribution,
-  recommendDomainModel,
   parseCapabilityCreditBounds,
   matchesCapabilityCreditBounds,
   normalizeCapabilityFilterSelections,
@@ -164,7 +165,6 @@ const {
   QUALITY_RUBRIC,
   applyEvaluationRecords,
   describeDomainEvidence,
-  rankDomainCandidates,
   readDomainScoreState,
   summarizeModelEvidence,
 } = require("./domainScore");
@@ -174,7 +174,29 @@ const {
   migrateLegacyCapabilities,
   migrateLegacyPolicy,
   migrateLegacyWorkspacePolicy,
+  migratePreviousPolicy,
+  PREVIOUS_POLICY_SCHEMA_VERSION,
 } = require("./policyMigration");
+const {
+  QUALITY_EVIDENCE_KEY,
+  complexityTotal,
+  normalizeComplexity,
+  normalizeEvidenceStore,
+  normalizeSignal,
+  recordExecution,
+  recordJudge,
+  serializeEvidenceStore,
+  setOverride,
+  summarizeModelQuality,
+} = require("./qualityEvidence");
+const {
+  QUALITY_EVIDENCE_SCRIPT,
+  QUALITY_MESSAGE_TYPES,
+  describeLearnedQuality,
+  rankReasonLabel,
+  handleQualityEvidenceMessage,
+  renderQualityEvidenceSection,
+} = require("./qualityEvidenceView");
 
 const MODEL_CAPABILITY_RESEARCH_PROMPT_KEY = "aro-mgmt.modelCapabilityResearchPrompt.v2";
 const MODEL_CAPABILITY_RESEARCH_RUN_KEY = "aro-mgmt.modelCapabilityResearchRun.v2";
@@ -921,8 +943,44 @@ async function activate(context, {
   function getStoredGlobalPolicy() {
     const stored = context.globalState.get(MODEL_POLICY_KEY);
     if (stored !== undefined) return stored;
+    const previous = context.globalState.get(PREVIOUS_MODEL_POLICY_KEY);
+    if (previous !== undefined) return migratePreviousPolicy(previous);
     const legacy = context.globalState.get(LEGACY_MODEL_POLICY_KEY);
     return legacy === undefined ? undefined : migrateLegacyPolicy(legacy);
+  }
+
+  // A newer or unknown global schema is read for routing but never rewritten.
+  function assertGlobalPolicyWritable() {
+    const stored = getStoredGlobalPolicy();
+    if (stored?.schemaVersion !== undefined
+      && stored.schemaVersion !== POLICY_SCHEMA_VERSION) {
+      throw new Error(
+        `Global model policy uses unsupported schema version ${stored.schemaVersion} and is read-only.`,
+      );
+    }
+  }
+
+  function readQualityEvidence() {
+    return normalizeEvidenceStore(context.globalState.get(QUALITY_EVIDENCE_KEY));
+  }
+
+  let qualityEvidenceQueue = Promise.resolve();
+  // Serialized read-modify-write; the mutation returns { store } or { error }.
+  function updateQualityEvidence(mutation) {
+    const job = qualityEvidenceQueue.then(async () => {
+      const current = readQualityEvidence();
+      if (!current.writable) return { error: "evidence-read-only" };
+      const result = mutation(current);
+      if (result?.store) {
+        await context.globalState.update(
+          QUALITY_EVIDENCE_KEY,
+          serializeEvidenceStore(result.store),
+        );
+      }
+      return result ?? {};
+    });
+    qualityEvidenceQueue = job.then(() => undefined, () => undefined);
+    return job;
   }
 
   function getStoredCapabilities() {
@@ -936,7 +994,7 @@ async function activate(context, {
 
   async function migrateStoredModelState() {
     if (context.globalState.get(MODEL_POLICY_KEY) === undefined
-      && context.globalState.get(LEGACY_MODEL_POLICY_KEY) !== undefined) {
+      && getStoredGlobalPolicy() !== undefined) {
       await context.globalState.update(MODEL_POLICY_KEY, getStoredGlobalPolicy());
     }
     if (context.globalState.get(MODEL_CAPABILITIES_KEY) === undefined
@@ -1287,7 +1345,8 @@ async function activate(context, {
 
   function workspaceModelPolicyError(value, allowNoncanonicalDomains = false) {
     const isObject = (item) => item && typeof item === "object" && !Array.isArray(item);
-    if (!isObject(value) || ![1, POLICY_SCHEMA_VERSION].includes(value.version)) {
+    if (!isObject(value)
+      || ![1, PREVIOUS_POLICY_SCHEMA_VERSION, POLICY_SCHEMA_VERSION].includes(value.version)) {
       return `must use JSON schema version ${POLICY_SCHEMA_VERSION}.`;
     }
     if (value.enabled !== undefined && typeof value.enabled !== "boolean") {
@@ -1304,7 +1363,7 @@ async function activate(context, {
     if (value.domains !== undefined) {
       if (!isObject(value.domains)) return "domains must be an object.";
       for (const [domain, selection] of Object.entries(value.domains)) {
-        if (value.version === POLICY_SCHEMA_VERSION) {
+        if (value.version !== 1) {
           if (!Array.isArray(selection) || !selection.every(validCandidate)) {
             return `domains.${domain} must be a list of valid model identities.`;
           }
@@ -2281,10 +2340,33 @@ async function activate(context, {
       candidateAgentId: result.candidateAgentId,
       candidateAgentName: result.candidateAgentName,
       domain: result.domain,
-      difficulty: result.difficulty,
+      complexity: result.complexity,
       modelArgument: result.modelArgument ?? null,
       modelOmissionReason: result.modelOmissionReason ?? null,
     });
+  }
+
+  function reuseApprovedRoute(store, normalized, result) {
+    if (normalized.purpose !== "execution") return;
+    const approval = findRecordedCompletion(
+      store, normalized.preflightApprovalRequestId, "judge", "preflight",
+    )?.approval;
+    if (approval?.verdict !== "approved"
+      || approval.approvedModelRouteFingerprint === dispatchRouteFingerprint(result)) return;
+    const approved = Object.values(store.preparations).find((entry) =>
+      entry?.result?.status === "ready"
+      && entry.result.routeFingerprint === approval.approvedModelRouteFingerprint)?.result;
+    if (!approved?.modelArgument || !result.modelArgument) return;
+    const stillEligible = (result.policy?.candidates ?? []).some((candidate) =>
+      candidate.modelArgument === approved.modelArgument);
+    if (!stillEligible) return;
+    for (const key of [
+      "policy", "modelArgument", "selectionMatrixApplied", "selectionMode",
+      "selectionDegraded", "selectionLabel", "selectionReason",
+    ]) {
+      if (approved[key] === undefined) delete result[key];
+      else result[key] = approved[key];
+    }
   }
 
   function findRecordedCompletion(store, requestId, type, reviewPhase) {
@@ -2449,6 +2531,48 @@ async function activate(context, {
     };
   }
 
+  // Collects bounded numeric/identity/hash evidence for a completed result. A
+  // storage failure never invalidates the recorded completion.
+  async function recordQualityEvidence(input, prepared, preparedResult, linkage) {
+    try {
+      if (input.type === "routing" && prepared.purpose === "execution") {
+        const hasRequested = Boolean(preparedResult.modelArgument)
+          && Boolean(preparedResult.policy?.modelId);
+        await updateQualityEvidence((store) => {
+          const next = recordExecution(store, {
+            requestId: input.requestId,
+            workerResultHash: input.workerResultHash,
+            routeFingerprint: dispatchRouteFingerprint(preparedResult),
+            domain: prepared.domain,
+            complexity: prepared.complexity,
+            requested: hasRequested
+              ? { vendor: preparedResult.policy.vendor, id: preparedResult.policy.modelId }
+              : null,
+            specialist: {
+              quality: input.validatedOutcomeScore,
+              confidence: input.validatedOutcomeConfidence,
+            },
+          });
+          return next ? { store: next } : {};
+        });
+      } else if (input.type === "judge" && linkage) {
+        await updateQualityEvidence((store) => {
+          const next = recordJudge(store, {
+            requestId: linkage.workerCompletionRequestId,
+            workerResultHash: linkage.workerResultHash,
+            routeFingerprint: linkage.workerRouteFingerprint,
+          }, { quality: input.quality, confidence: input.qualityConfidence });
+          return next ? { store: next } : {};
+        });
+      }
+      routingInsightsState?.settleInventory?.();
+    } catch (error) {
+      output.appendLine?.(
+        `[Aro Management] Quality evidence was not recorded: ${error?.message ?? error}`,
+      );
+    }
+  }
+
   function registerDispatchCoordinatorTools() {
     const prepareTool = vscode.lm.registerTool("aroPrepareDispatch", {
       async invoke({ input }) {
@@ -2508,7 +2632,7 @@ async function activate(context, {
               }),
               attribution: {
                 domain: normalized.domain,
-                difficulty: normalized.difficulty,
+                complexity: normalized.complexity,
                 candidateAgentId: normalized.candidateAgentId,
                 candidateAgentName: normalized.candidateAgentName,
                 source: "coordinator",
@@ -2533,7 +2657,7 @@ async function activate(context, {
               toolCoverage: candidateResult.toolCoverage,
               attribution: {
                 domain: normalized.domain,
-                difficulty: normalized.difficulty,
+                complexity: normalized.complexity,
                 candidateAgentId: normalized.candidateAgentId,
                 candidateAgentName: normalized.candidateAgentName,
                 source: "coordinator",
@@ -2548,6 +2672,7 @@ async function activate(context, {
               policy = readToolResultValue(await invokeRegisteredModelPolicy({
                 input: {
                   domain: normalized.domain,
+                  complexity: normalized.complexity,
                   ...(normalized.excludeModels?.length
                     ? { excludeModels: normalized.excludeModels }
                     : {}),
@@ -2561,14 +2686,13 @@ async function activate(context, {
                 reason: "policy-unavailable",
                 policy: {
                   domain: normalized.domain,
-                  difficulty: normalized.difficulty,
                   message: error?.message ?? "Model policy could not be resolved.",
                 },
                 catalog: candidateResult.catalog,
                 toolCoverage: candidateResult.toolCoverage,
                 attribution: {
                   domain: normalized.domain,
-                  difficulty: normalized.difficulty,
+                  complexity: normalized.complexity,
                   candidateAgentId: normalized.candidateAgentId,
                   candidateAgentName: normalized.candidateAgentName,
                   source: "coordinator",
@@ -2598,7 +2722,8 @@ async function activate(context, {
                 requestId,
                 dispatchKey: normalized.dispatchKey,
                 domain: normalized.domain,
-                difficulty: normalized.difficulty,
+                complexity: normalized.complexity,
+                complexityTotal: complexityTotal(normalized.complexity),
                 candidateAgentId: normalized.candidateAgentId,
                 candidateAgentName: normalized.candidateAgentName,
                 ...(normalized.reviewPhase ? { reviewPhase: normalized.reviewPhase } : {}),
@@ -2607,7 +2732,7 @@ async function activate(context, {
                 toolCoverage: candidateResult.toolCoverage,
                 attribution: {
                   domain: normalized.domain,
-                  difficulty: normalized.difficulty,
+                  complexity: normalized.complexity,
                   candidateAgentId: normalized.candidateAgentId,
                   candidateAgentName: normalized.candidateAgentName,
                   source: "coordinator",
@@ -2647,6 +2772,10 @@ async function activate(context, {
                         : "model-argument-unavailable",
                     }),
               };
+              // Ranking may drift between preflight and execution as evidence
+              // arrives; execution reuses the approved route while that model
+              // is still an eligible candidate.
+              reuseApprovedRoute(store, normalized, result);
               const approvalFailure = validatePreparationApproval(store, normalized, result);
               if (approvalFailure) {
                 result = {
@@ -2668,6 +2797,7 @@ async function activate(context, {
                   resolved: null,
                   proofSource: "coordinator-input",
                 };
+                result.routeFingerprint = dispatchRouteFingerprint(result);
                 result.purpose = normalized.purpose;
                 result.planningMode = normalized.planningMode;
                 if (normalized.planId) result.planId = normalized.planId;
@@ -2734,9 +2864,11 @@ async function activate(context, {
           const allowedRouting = new Set([
             "requestId", "type", "outcome", "reviewPhase",
             "invocationReturnAttestation", "workerResultHash",
+            "validatedOutcomeScore", "validatedOutcomeConfidence",
           ]);
           const allowedJudge = new Set([
             "requestId", "type", "reviewPhase", "verdict", "confidence",
+            "quality", "qualityConfidence",
             "latencyMs", "revisionCount", "isConverged", "evidenceCompleteness",
             "defectCategories", "scopeViolations", "consistencyScore",
             "acceptanceCriteriaMet", "judgedAgentId", "judgedAgentName",
@@ -2792,6 +2924,21 @@ async function activate(context, {
           const modelCapabilityEvidence = normalizeModelCapabilityEvidence(
             input.modelCapabilityEvidence,
           );
+          // Numeric quality is optional, but never partial, out of range, or
+          // accepted outside execution results and final review.
+          const invalidScore = (value, confidence, permitted) =>
+            (value !== undefined || confidence !== undefined)
+            && (!permitted || !normalizeSignal(value, confidence));
+          if (invalidScore(input.quality, input.qualityConfidence,
+            prepared.purpose === "final")
+            || invalidScore(input.validatedOutcomeScore, input.validatedOutcomeConfidence,
+              prepared.purpose === "execution")) {
+            return createLanguageModelToolResult({
+              status: "blocked",
+              reason: "invalid-quality-score",
+              requestId: input.requestId,
+            });
+          }
           if (causeClasses === null || modelCapabilityEvidence === null
             || (input.causeClasses?.length && input.causeClasses.some(
               (cause) => !JUDGE_CAUSE_CLASSES.includes(cause),
@@ -2889,10 +3036,12 @@ async function activate(context, {
               timestamp: new Date().toISOString(),
               requestId: input.requestId,
               domain: prepared.domain,
-              difficulty: prepared.difficulty,
+              complexity: prepared.complexity,
               agentId: prepared.candidateAgentId,
               workerName: prepared.candidateAgentName,
               outcome: input.outcome,
+              validatedOutcomeScore: input.validatedOutcomeScore,
+              validatedOutcomeConfidence: input.validatedOutcomeConfidence,
               ...modelAttribution,
             });
             if (!["approved", "needs_revision", "rejected", "needs_input"].includes(input.outcome)) {
@@ -2906,7 +3055,7 @@ async function activate(context, {
               requestId: input.requestId,
               timestamp: new Date().toISOString(),
               domain: prepared.domain,
-              difficulty: prepared.difficulty,
+              complexity: prepared.complexity,
               judgedAgentId: input.judgedAgentId,
               judgedAgentName: input.judgedAgentName,
               judgeId: prepared.candidateAgentId,
@@ -3039,7 +3188,7 @@ async function activate(context, {
                 requestId: input.requestId,
                 timestamp: canonicalRecord.timestamp,
                 domain: prepared.domain,
-                difficulty: prepared.difficulty,
+                complexity: prepared.complexity,
                 judgedAgentId: input.judgedAgentId,
                 judgedAgentName: input.judgedAgentName,
                 judgeId: prepared.candidateAgentId,
@@ -3096,6 +3245,7 @@ async function activate(context, {
             store.completions = Object.fromEntries(completionEntries.slice(-500));
           }
           await context.workspaceState.update(DISPATCH_COORDINATOR_KEY, store);
+          await recordQualityEvidence(input, prepared, preparedResult, finalCompletionLinkage);
           return createLanguageModelToolResult({
             status: "recorded",
             recorded: true,
@@ -3106,7 +3256,7 @@ async function activate(context, {
             ...(reviewPhase ? { reviewPhase } : {}),
             attribution: {
               domain: prepared.domain,
-              difficulty: prepared.difficulty,
+              complexity: prepared.complexity,
               candidateAgentId: prepared.candidateAgentId,
               candidateAgentName: prepared.candidateAgentName,
               modelRequested: Boolean(modelAttribution.requestedModelId),
@@ -3149,6 +3299,13 @@ async function activate(context, {
       evidenceState: candidate.evidenceState ?? "unavailable",
       evaluatedAt: candidate.evaluatedAt ?? null,
       manualOverride: candidate.manualOverride === true,
+      ...(candidate.learnedQuality?.support
+        ? {
+          learnedQuality: candidate.learnedQuality.quality,
+          learnedConfidence: candidate.learnedQuality.confidence,
+          learnedSupport: candidate.learnedQuality.support,
+        }
+        : {}),
     };
   }
 
@@ -3173,6 +3330,15 @@ async function activate(context, {
             || model.id.length > 300)) {
           throw new Error("excludeModels must contain at most 100 exact vendor/id pairs.");
         }
+        const complexity = input.complexity === undefined
+          ? null
+          : normalizeComplexity(input.complexity);
+        if (input.complexity !== undefined && !complexity) {
+          throw new Error(
+            "complexity needs scope, dependencies, uncertainty, consequences and verification (integers 0-20) plus confidence (0-1).",
+          );
+        }
+        const qualityEvidence = readQualityEvidence();
 
         if (input.domain !== undefined && input.domain !== null
           && input.domain !== "" && !resolveModelPolicyDomain(input.domain)) {
@@ -3234,7 +3400,8 @@ async function activate(context, {
           };
           const configured = resolveConfiguredMatrixAssignment({
             policy,
-            target: { domain: resolvePolicyDomain(input.domain) },
+            target: { domain: resolvePolicyDomain(input.domain), complexity },
+            qualityEvidence,
             capabilities: getModelCapabilities(),
             evaluationRecords: getDomainScoreRecords(),
             excludeModels,
@@ -3242,7 +3409,7 @@ async function activate(context, {
           if (configured.eligible) {
             const selected = configured.candidates?.[0] ?? configured;
             const modelArgument = getAgentModelArgument(selected);
-            const capabilityDerived = configured.source === "capability";
+            const capabilityDerived = configured.source === "auto";
             return createLanguageModelToolResult({
               ...unavailableMetadata,
               configured: true,
@@ -3298,7 +3465,6 @@ async function activate(context, {
           policy,
           detectedModels: available,
         });
-        const capabilities = getModelCapabilities();
         const domain = resolvePolicyDomain(input.domain);
         const excludedIdentities = new Set(excludeModels.map((model) =>
           `${model.vendor}\u0000${model.id}`,
@@ -3311,37 +3477,39 @@ async function activate(context, {
         });
         const resolved = resolveEffectiveModelAssignment({
           policy,
-          target: { domain },
-          capabilities,
+          target: { domain, complexity },
+          qualityEvidence,
           evaluationRecords: getDomainScoreRecords(),
           eligibleModels: routableModels,
         });
-        const declared = normalizeModelCapabilities(capabilities);
-        const candidateDiagnostics = (
-          resolveModelCandidatePool(policy, { domain }, capabilities).candidates ?? []
-        ).map((candidate) => {
-          const identity = `${candidate.vendor}\u0000${candidate.id}`;
-          const detectedModel = available.find((model) =>
-            model.id === candidate.id && model.vendor === candidate.vendor,
-          );
-          const capabilityDeclared = declared.some((entry) =>
-            entry.id === candidate.id
-            && entry.vendor === candidate.vendor
-            && entry.domain === domain,
-          );
-          const status = !isModelEnabled(candidate, disabledModels)
-            ? "disabled-by-policy"
-            : !detectedModel
-              ? "not-detected"
-              : !capabilityDeclared
-                ? "capability-not-declared"
-                : excludedIdentities.has(identity)
-                  ? "excluded-by-previous-lookup"
-                  : !getAgentModelArgument(detectedModel)
-                    ? "unsupported-for-agent-routing"
-                    : "not-eligible";
-          return { vendor: candidate.vendor, id: candidate.id, status };
-        });
+        const excluded = (resolved?.excluded ?? []).map(({ vendor, id, reason }) =>
+          ({ vendor, id, reason }));
+        const listedPool = resolveModelCandidatePool(policy, { domain }).candidates ?? [];
+        const diagnosticPool = new Map([...listedPool, ...available].map((candidate) =>
+          [`${candidate.vendor}\u0000${candidate.id}`, candidate]));
+        const routedIdentities = new Set((resolved?.candidates ?? []).map((candidate) =>
+          `${candidate.vendor}\u0000${candidate.id}`));
+        const candidateDiagnostics = [...diagnosticPool]
+          .filter(([identity]) => !routedIdentities.has(identity))
+          .map(([identity, candidate]) => {
+            const detectedModel = available.find((model) =>
+              model.id === candidate.id && model.vendor === candidate.vendor,
+            );
+            const exclusion = excluded.find((entry) =>
+              entry.id === candidate.id && entry.vendor === candidate.vendor);
+            const status = !isModelEnabled(candidate, disabledModels)
+              ? "disabled-by-policy"
+              : !detectedModel
+                ? "not-detected"
+                : exclusion
+                  ? exclusion.reason
+                  : excludedIdentities.has(identity)
+                    ? "excluded-by-previous-lookup"
+                    : !getAgentModelArgument(detectedModel)
+                      ? "unsupported-for-agent-routing"
+                      : "not-eligible";
+            return { vendor: candidate.vendor, id: candidate.id, status };
+          });
         const candidateExclusionReason = candidateDiagnostics.length
           ? ` Candidate status: ${candidateDiagnostics.map(({ vendor, id, status }) =>
             `${vendor}/${id}: ${status}`,
@@ -3398,6 +3566,7 @@ async function activate(context, {
           moreCandidatesAvailable: orderedCandidates.length > 1,
           rankBasis: resolved.rankBasis,
           resolverEvidence: modelScoreEvidence(resolved.rankBasis, selected),
+          ...(excluded.length ? { excludedModels: excluded } : {}),
         });
       },
     };
@@ -6087,6 +6256,7 @@ async function activate(context, {
                 policy,
                 target: { domain: row.domain },
                 capabilities,
+                qualityEvidence: readQualityEvidence(),
                 evaluationRecords: getDomainScoreRecords(),
                 eligibleModels: modelInventory,
               };
@@ -6195,7 +6365,7 @@ async function activate(context, {
                 ? `<p class="error" role="alert"><strong>REJECTED · Live model inventory unavailable.</strong> ${escapeHtml(modelInventoryError ?? "Unknown inventory error")}. An eligible configured or capability-derived fallback remains routable. If no modeled candidate qualifies, selected Chat remains distinct from a modeled route. <button class="action" id="refresh-inventory">Refresh inventory</button></p>`
                 : ""}
               ${eligibilityError ? `<p class="error" role="alert">Could not resolve current model eligibility: ${escapeHtml(eligibilityError)}</p>` : ""}
-              <div class="notice info"><strong>How ranking works.</strong> Rank is a model's position among the currently eligible models for a domain. The quality score is a separate 0–100 value from supplied benchmark-suite records; it is unavailable until such records exist. Scores reorder models only when at least two eligible models have complete results for the same suite and protocol no older than 180 days; otherwise the configured order, then a deterministic fallback, applies. A manual pin changes rank, never score. Outcomes do not change rank or establish current live inventory state. Task priority is managed in Routing Matrix.</div>
+              <div class="notice info"><strong>How ranking works.</strong> Every eligible, non-disabled model is a candidate in every domain. A manual pin and your explicit order come first. Other models are ordered by user-confirmed local quality (similar task complexity first, then the whole domain; at least 5 fresh results within 180 days and 0.70 confidence), then comparable benchmark records, then input plus output credits per 1M tokens with unknown last. Sparse or stale evidence never disqualifies a model. A manual pin changes rank, never score. Unconfirmed outcomes do not change rank. Task priority is managed in Routing Matrix.</div>
               <div class="table-wrap section"><table>
                 <thead><tr><th>Model</th><th>Domain</th><th>Evidence</th><th>Rank and score</th></tr></thead>
                 <tbody>${rankingRows || '<tr><td colspan="4">No verified model-specific outcomes recorded.</td></tr>'}</tbody>
@@ -6218,6 +6388,11 @@ async function activate(context, {
                   <tbody>${rows || '<tr><td colspan="8">No verified routing outcomes recorded.</td></tr>'}</tbody>
                 </table></div>
               </section>
+              ${renderQualityEvidenceSection({
+                store: readQualityEvidence(),
+                liveModels: modelInventoryStatus === "loaded" ? modelInventory : [],
+                escapeHtml,
+              })}
               <section class="section">
                 <div class="section-head"><h2>Missing-agent requests</h2></div>
                 <p class="notice">NO_RIGHT_FIT records remain available here until an explicit review decision. Suppress and defer are local-only states; Requests can prepare and copy a local draft, but this panel never creates an issue.</p>
@@ -6239,6 +6414,7 @@ async function activate(context, {
             </main>
             <script>
               const vscode = acquireVsCodeApi();
+              ${QUALITY_EVIDENCE_SCRIPT}
               document.getElementById("open-requests")?.addEventListener("click", () => {
                 vscode.postMessage({ type: "openRequests" });
               });
@@ -6262,6 +6438,31 @@ async function activate(context, {
     panel.webview.onDidReceiveMessage(async (message) => {
       if (message.type !== "openRequests") return;
       await openMissingAgentRequests();
+    });
+
+    panel.webview.onDidReceiveMessage(async (message) => {
+      if (!QUALITY_MESSAGE_TYPES.includes(message.type)) return;
+      const { error } = await handleQualityEvidenceMessage(message, {
+        update: updateQualityEvidence,
+        readLiveModels: async () => {
+          try {
+            const { models } = await refreshModelInventorySnapshot({
+              force: true,
+              explicitRefresh: true,
+            });
+            return Array.isArray(models) ? models : [];
+          } catch {
+            return [];
+          }
+        },
+        confirmReset: async () => await vscode.window.showWarningMessage(
+          "Permanently delete all local quality evidence, model confirmations, ratings and exclusions?",
+          { modal: true },
+          "Reset",
+        ) === "Reset",
+      });
+      if (error) void vscode.window.showErrorMessage(error);
+      render();
     });
 
     panel.webview.onDidReceiveMessage(async (message) => {
@@ -6430,7 +6631,7 @@ async function activate(context, {
       const routingMatrixEnabled = isModelPolicyEnabled(routingPolicy);
       const hasExactRoutingCandidate = (assignment) => {
         if (!assignment?.eligible
-          || !["workspace", "domain", "capability"].includes(assignment.source)) {
+          || !["workspace", "domain", "auto"].includes(assignment.source)) {
           return false;
         }
         const modelArgument = getAgentModelArgument(assignment);
@@ -6443,6 +6644,7 @@ async function activate(context, {
             policy: routingPolicy,
             target,
             capabilities: routingCapabilities,
+            qualityEvidence: readQualityEvidence(),
             eligibleModels: providerModels,
           }),
         ));
@@ -6453,6 +6655,7 @@ async function activate(context, {
             policy: routingPolicy,
             target,
             capabilities: routingCapabilities,
+            qualityEvidence: readQualityEvidence(),
           }),
         ));
       const formatInventoryAge = (ageMs) => {
@@ -6594,7 +6797,7 @@ async function activate(context, {
               <strong>${escapeHtml(worker)}</strong>
               <span class="outcome-status">${escapeHtml(record.outcome)}</span>
             </div>
-            <p>${escapeHtml(record.difficulty)} · ${escapeHtml(record.domain)}</p>
+            <p>Complexity ${record.complexity ? `${complexityTotal(record.complexity)}/100` : "unavailable"} · ${escapeHtml(record.domain)}</p>
             <details>
               <summary>Outcome details</summary>
               <dl>${details}</dl>
@@ -6884,7 +7087,9 @@ async function activate(context, {
           const agentJudged = getAgentJudgedDisplay(record);
           const model = getModelDisplay(record);
           const domain = escapeHtml(record.domain || "Unknown");
-          const difficulty = escapeHtml(record.difficulty || "standard");
+          const complexity = record.complexity
+            ? `${complexityTotal(record.complexity)}/100`
+            : "Unavailable";
           const request = escapeHtml(record.requestId || "—");
           const verdict = escapeHtml(record.verdict);
           const timestamp = record.timestamp ? new Date(record.timestamp).toLocaleString() : "—";
@@ -6905,7 +7110,7 @@ async function activate(context, {
               `Route: ${record.workerRouteFingerprint}`,
             ].map(escapeHtml).join("<br>")
             : "—";
-          return `<tr><td>${timestamp}</td><td>${verdict}</td><td>${judge}</td><td>${agentJudged}</td><td>${model}</td><td>${domain}</td><td>${difficulty}</td><td>${request}</td><td>${causeClasses}</td><td>${capabilityEvidence}</td><td>${audit}</td></tr>`;
+          return `<tr><td>${timestamp}</td><td>${verdict}</td><td>${judge}</td><td>${agentJudged}</td><td>${model}</td><td>${domain}</td><td>${complexity}</td><td>${request}</td><td>${causeClasses}</td><td>${capabilityEvidence}</td><td>${audit}</td></tr>`;
         }).join("");
       const verdictLabels = [
         ["approved", "Approved"],
@@ -7046,7 +7251,7 @@ async function activate(context, {
           <details class="recent-verdicts">
             <summary><h2>Recent Verdicts</h2></summary>
             <div class="table-wrap"><table>
-              <thead><tr><th>Timestamp</th><th>Verdict</th><th>Judge</th><th>Agent judged</th><th>Model</th><th>Domain</th><th>Difficulty</th><th>Request</th><th>Cause classes</th><th>Capability evidence</th><th>Final linkage</th></tr></thead>
+              <thead><tr><th>Timestamp</th><th>Verdict</th><th>Judge</th><th>Agent judged</th><th>Model</th><th>Domain</th><th>Complexity</th><th>Request</th><th>Cause classes</th><th>Capability evidence</th><th>Final linkage</th></tr></thead>
               <tbody>${verdictRows}</tbody>
             </table></div>
           </details>
@@ -7550,6 +7755,7 @@ async function activate(context, {
       const externalEvaluations = getDomainSuitability().evaluations;
       const domainScoreRecords = getDomainScoreRecords();
       const domainRankings = new Map();
+      const qualityEvidence = readQualityEvidence();
       const domainGroups = sortedPolicyDomains.length
         ? sortedPolicyDomains.map((domain) => {
           const domainCard = (() => {
@@ -7580,31 +7786,26 @@ async function activate(context, {
           const routableIdentities = degradedInventory
             ? fallbackRoutableModelIdentities
             : routableModelIdentities;
-          const eligibleCandidates = poolCandidates.filter((candidate) =>
-            routableIdentities.has(`${candidate.vendor}\u0000${candidate.id}`)
-            && isModelEnabled(candidate, effectiveDisabled)
-            && modelCapabilities.some((entry) =>
-              entry.id === candidate.id
-              && entry.vendor === candidate.vendor
-              && entry.domain === domain));
+          const keyOf = (model) => `${model.vendor}\u0000${model.id}`;
+          const universe = [...new Map(
+            [...modelOptions, ...poolCandidates].map((model) => [keyOf(model), model]),
+          ).values()];
+          const eligibleCandidates = universe.filter((candidate) =>
+            routableIdentities.has(keyOf(candidate))
+            && isModelEnabled(candidate, effectiveDisabled));
           const manualPool = pool.configured === true;
           const workspacePin = isWorkspace ? activeDraft.pins[domain] : null;
           const pin = workspacePin ?? globalDraft.pins[domain] ?? null;
-          const ranking = manualPool
-            ? rankDomainCandidates({
-              candidates: eligibleCandidates, domain, records: domainScoreRecords, pin,
-            })
-            : recommendDomainModel({
-              eligibleModels: eligibleCandidates,
-              capabilities: modelCapabilities,
-              evaluationRecords: domainScoreRecords,
-              domain,
-              pin,
-            });
+          const ranking = orderRoutingCandidates({
+            models: eligibleCandidates,
+            listed: manualPool ? poolCandidates : [],
+            pin,
+            domain,
+            evaluationRecords: domainScoreRecords,
+            qualityEvidence,
+          });
           domainRankings.set(domain, ranking.candidates);
-          const selectedIdentities = new Set(poolCandidates.map((candidate) =>
-            `${candidate.vendor}\u0000${candidate.id}`,
-          ));
+          const selectedIdentities = new Set(poolCandidates.map(keyOf));
           const options = modelOptions
             .filter((model) =>
               !selectedIdentities.has(`${model.vendor}\u0000${model.id}`),
@@ -7614,13 +7815,7 @@ async function activate(context, {
             ).join("");
           const rankedCandidates = ranking.candidates;
           const learningLabel = rankedCandidates.length
-            ? ranking.candidates[0].manualOverride
-              ? "Manual override"
-              : ranking.comparableCount >= 2
-                ? "Evaluation score order"
-                : manualPool
-                  ? "Configured order"
-                  : "Declared capability order"
+            ? rankReasonLabel(rankedCandidates[0].rankReason)
             : modelInventoryStatus === "loading"
               ? "Checking candidate availability"
               : modelInventoryStatus === "pending"
@@ -7628,22 +7823,31 @@ async function activate(context, {
                 : modelInventoryStatus === "loaded"
                   ? "No eligible candidates"
                   : "Candidate availability unavailable";
-          const displayedIdentities = new Set(rankedCandidates.map((candidate) =>
-            `${candidate.vendor}\u0000${candidate.id}`,
-          ));
-          const inactiveConfiguredCandidates = poolCandidates.filter((candidate) =>
-            !displayedIdentities.has(`${candidate.vendor}\u0000${candidate.id}`),
-          );
+          const displayedIdentities = new Set(rankedCandidates.map(keyOf));
+          const excludedCandidates = universe.map((candidate) => ({
+            ...candidate,
+            learnedQuality: summarizeModelQuality(qualityEvidence, candidate, domain),
+          })).filter((candidate) => !displayedIdentities.has(keyOf(candidate))
+            && (candidate.learnedQuality.exclusion === "manual"
+              || (candidate.learnedQuality.exclusion === "auto"
+                && !selectedIdentities.has(keyOf(candidate)))));
+          const excludedKeys = new Set(excludedCandidates.map(keyOf));
+          const inactiveCandidates = universe.filter((candidate) =>
+            !displayedIdentities.has(keyOf(candidate))
+            && !excludedKeys.has(keyOf(candidate))
+            && (selectedIdentities.has(keyOf(candidate))
+              || isModelEnabled(candidate, effectiveDisabled)));
           const candidateStats = new Map(rankedCandidates.map((candidate) => [
-            `${candidate.vendor}\u0000${candidate.id}`,
+            keyOf(candidate),
             candidate,
           ]));
-          const rowCandidates = [...rankedCandidates, ...inactiveConfiguredCandidates];
+          const rowCandidates = [...rankedCandidates, ...inactiveCandidates];
           const candidateRows = rowCandidates
             .map((candidate) => {
               const identityKey = `${candidate.vendor}\u0000${candidate.id}`;
               const stats = candidateStats.get(identityKey);
               const isRanked = displayedIdentities.has(identityKey);
+              const isListed = manualPool && selectedIdentities.has(identityKey);
               const eligibleRank = stats?.rank ?? "";
               const status = !isModelEnabled(candidate, effectiveDisabled)
                 ? "Disabled by policy"
@@ -7657,21 +7861,24 @@ async function activate(context, {
                     ? "Not eligible for fallback"
                   : modelInventoryStatus === "error"
                     ? "Not eligible for fallback"
-                    : !allModelOptions.some((model) =>
-                      model.id === candidate.id && model.vendor === candidate.vendor,
-                    )
-                      ? "Not in accepted live inventory"
-                      : "Capability not declared";
+                    : "Not in accepted live inventory";
               const rankLabel = isRanked ? `#${stats.rank} of ${stats.rankOf}` : "Not ranked";
               const evidence = describeDomainEvidence(
                 stats ?? summarizeModelEvidence(candidate, domain, domainScoreRecords),
               );
+              const learnedText = describeLearnedQuality(
+                stats?.learnedQuality
+                  ?? summarizeModelQuality(qualityEvidence, candidate, domain),
+              );
+              const reasonText = isRanked ? rankReasonLabel(stats.rankReason) : "Unavailable";
               const isPinned = pin?.vendor === candidate.vendor && pin?.id === candidate.id;
               const inheritedPin = isPinned && isWorkspace && !workspacePin;
               const identity = escapeHtml(JSON.stringify([candidate.vendor, candidate.id]));
-              const poolIndex = poolCandidates.findIndex((item) =>
-                item.vendor === candidate.vendor && item.id === candidate.id,
-              );
+              const displayName = escapeHtml(candidate.name ?? candidate.id);
+              const poolIndex = isListed
+                ? poolCandidates.findIndex((item) =>
+                  item.vendor === candidate.vendor && item.id === candidate.id)
+                : -1;
               const liveCandidate = modelInventoryStatus === "loaded"
                 && modelInventorySource === "live"
                 ? allModelOptions.find((model) =>
@@ -7693,28 +7900,36 @@ async function activate(context, {
               const matrixInputLabel = formatModelCredit(matrixInputCredit === "" ? null : matrixInputCredit);
               const matrixOutputLabel = formatModelCredit(matrixOutputCredit === "" ? null : matrixOutputCredit);
               const matrixPricing = `<span class="candidate-pricing" aria-label="Model credits per 1 million tokens"><span title="${matrixInputLabel === null ? "Input credit value unavailable" : "Input credits per 1M tokens"}"><b>Input</b> ${matrixInputLabel === null ? `<span class="cost-unavailable" role="img" aria-label="Input credits unavailable">—</span>` : `${escapeHtml(matrixInputLabel)} / 1M`}</span><span title="${matrixOutputLabel === null ? "Output credit value unavailable" : "Output credits per 1M tokens"}"><b>Output</b> ${matrixOutputLabel === null ? `<span class="cost-unavailable" role="img" aria-label="Output credits unavailable">—</span>` : `${escapeHtml(matrixOutputLabel)} / 1M`}</span></span>`;
-              return `<li class="priority-item ${isRanked ? "" : "ineligible"}" draggable="${manualPool ? "true" : "false"}" data-matrix-candidate data-task-domain="${escapeHtml(domain)}" data-provider-id="${escapeHtml(candidate.vendor)}" data-provider-name="${escapeHtml(getProviderDisplayName(candidate.vendor, context.globalState.get(PROVIDER_DISPLAY_NAMES_KEY, {})))}" data-model-name="${escapeHtml(candidate.name ?? candidate.id)}" data-model-id="${escapeHtml(candidate.id)}" data-credit-input="${matrixInputCredit}" data-credit-output="${matrixOutputCredit}" data-original-rank="${isRanked ? eligibleRank : ""}" data-domain="${escapeHtml(domain)}" data-model="${identity}" data-pool-index="${poolIndex}"><span class="priority-number">${isRanked ? eligibleRank : "—"}</span><span class="candidate-info"><strong>${escapeHtml(candidate.name ?? candidate.id)}</strong>${matrixPricing}<span>${escapeHtml(candidate.vendor)} · ${escapeHtml(status)}</span><span class="domain-score">Rank ${escapeHtml(rankLabel)} · ${escapeHtml(evidence)}${isPinned ? ` · <strong>Manual override</strong>` : ""}</span></span><span class="priority-actions">${inheritedPin ? `<span class="muted small">Pinned in Global</span>` : `<button class="action candidate-pin" data-domain="${escapeHtml(domain)}" data-model="${isPinned ? "" : identity}" aria-pressed="${isPinned}" aria-label="${isPinned ? "Unpin" : "Pin"} ${escapeHtml(candidate.name ?? candidate.id)}">${isPinned ? "Unpin" : "Pin"}</button>`}<button class="candidate-move" data-direction="-1" data-domain="${escapeHtml(domain)}" data-model="${identity}" data-pool-index="${poolIndex}" ${poolIndex <= 0 ? "disabled" : ""} aria-label="Move ${escapeHtml(candidate.name ?? candidate.id)} up" title="Move up">↑</button><button class="candidate-move" data-direction="1" data-domain="${escapeHtml(domain)}" data-model="${identity}" data-pool-index="${poolIndex}" ${poolIndex >= poolCandidates.length - 1 ? "disabled" : ""} aria-label="Move ${escapeHtml(candidate.name ?? candidate.id)} down" title="Move down">↓</button><button class="exclude-button candidate-remove" data-domain="${escapeHtml(domain)}" data-model="${identity}" aria-label="Remove ${escapeHtml(candidate.name ?? candidate.id)} from this candidate pool" title="Remove from candidate pool"><span class="exclude-icon" aria-hidden="true"></span></button></span></li>`;
+              const listControls = isListed
+                ? `<button class="candidate-move" data-direction="-1" data-domain="${escapeHtml(domain)}" data-model="${identity}" data-pool-index="${poolIndex}" ${poolIndex <= 0 ? "disabled" : ""} aria-label="Move ${displayName} up" title="Move up">↑</button><button class="candidate-move" data-direction="1" data-domain="${escapeHtml(domain)}" data-model="${identity}" data-pool-index="${poolIndex}" ${poolIndex >= poolCandidates.length - 1 ? "disabled" : ""} aria-label="Move ${displayName} down" title="Move down">↓</button><button class="exclude-button candidate-remove" data-domain="${escapeHtml(domain)}" data-model="${identity}" aria-label="Remove ${displayName} from the manual order" title="Remove from manual order"><span class="exclude-icon" aria-hidden="true"></span></button>`
+                : `<button class="action candidate-list" data-domain="${escapeHtml(domain)}" data-model="${identity}" aria-label="Add ${displayName} to the manual order">Add to order</button>`;
+              const excludeControl = `<button class="action quality-override" data-action="exclude" data-domain="${escapeHtml(domain)}" data-model="${identity}" aria-label="Exclude ${displayName} from ${escapeHtml(domain)} routing">Exclude</button>`;
+              return `<li class="priority-item ${isRanked ? "" : "ineligible"}" draggable="${manualPool ? "true" : "false"}" data-matrix-candidate data-task-domain="${escapeHtml(domain)}" data-provider-id="${escapeHtml(candidate.vendor)}" data-provider-name="${escapeHtml(getProviderDisplayName(candidate.vendor, context.globalState.get(PROVIDER_DISPLAY_NAMES_KEY, {})))}" data-model-name="${displayName}" data-model-id="${escapeHtml(candidate.id)}" data-credit-input="${matrixInputCredit}" data-credit-output="${matrixOutputCredit}" data-original-rank="${isRanked ? eligibleRank : ""}" data-domain="${escapeHtml(domain)}" data-model="${identity}" data-pool-index="${poolIndex}"><span class="priority-number">${isRanked ? eligibleRank : "—"}</span><span class="candidate-info"><strong>${displayName}</strong>${matrixPricing}<span>${escapeHtml(candidate.vendor)} · ${escapeHtml(status)}</span><span class="domain-score">Rank ${escapeHtml(rankLabel)} · ${escapeHtml(evidence)}${isPinned ? ` · <strong>Manual override</strong>` : ""}</span><span class="domain-score">Rank reason: ${escapeHtml(reasonText)} · ${escapeHtml(learnedText)}</span></span><span class="priority-actions">${inheritedPin ? `<span class="muted small">Pinned in Global</span>` : `<button class="action candidate-pin" data-domain="${escapeHtml(domain)}" data-model="${isPinned ? "" : identity}" aria-pressed="${isPinned}" aria-label="${isPinned ? "Unpin" : "Pin"} ${displayName}">${isPinned ? "Unpin" : "Pin"}</button>`}${listControls}${excludeControl}</span></li>`;
             }).join("");
-          const emptyPoolMessage = poolCandidates.length === 0
-            ? `<p class="empty-pool">No modeled candidates are configured for this task. This is distinct from disabled candidates; selected Chat remains available as the non-matrix host route.</p>`
+          const excludedRows = excludedCandidates.map((candidate) => {
+            const identity = escapeHtml(JSON.stringify([candidate.vendor, candidate.id]));
+            const displayName = escapeHtml(candidate.name ?? candidate.id);
+            const manual = candidate.learnedQuality.exclusion === "manual";
+            return `<li><strong>${displayName}</strong> <span class="muted">${escapeHtml(candidate.vendor)} · ${manual ? "Excluded by you" : "Auto-excluded: fresh low quality"} · ${escapeHtml(describeLearnedQuality(candidate.learnedQuality))}</span> <button class="action quality-override" data-action="restore" data-domain="${escapeHtml(domain)}" data-model="${identity}" aria-label="${manual ? "Restore" : "Reinstate"} ${displayName} for ${escapeHtml(domain)} routing">${manual ? "Restore" : "Reinstate"}</button></li>`;
+          }).join("");
+          const emptyPoolMessage = rowCandidates.length === 0
+            ? `<p class="empty-pool">No candidate models are available for this task. Selected Chat remains available as the non-matrix host route.</p>`
             : modelInventoryStatus === "loading"
               ? `<p class="empty-pool">Checking candidate availability…</p>`
                 : modelInventoryStatus === "pending"
-                  ? `<p class="empty-pool">Live candidate availability is still pending; eligible configured or capability-derived fallback candidates remain routable as degraded and unverified identities.</p>`
+                  ? `<p class="empty-pool">Live candidate availability is still pending; eligible fallback candidates remain routable as degraded and unverified identities.</p>`
               : modelInventoryStatus === "error"
-                  ? `<p class="empty-pool">Live candidate inventory was rejected; eligible configured or capability-derived fallback candidates remain routable. Candidates excluded by policy are shown separately.</p>`
+                  ? `<p class="empty-pool">Live candidate inventory was rejected; eligible fallback candidates remain routable. Candidates excluded by policy are shown separately.</p>`
                 : rankedCandidates.length === 0
-                    ? `<p class="empty-pool">No eligible modeled candidates. Disabled, capability-missing, and absent candidates retain separate reasons; selected Chat remains the non-matrix host route.</p>`
+                    ? `<p class="empty-pool">No eligible candidates. Disabled, excluded, and absent candidates retain separate reasons; selected Chat remains the non-matrix host route.</p>`
                   : "";
-          const poolSource = pool.source === "capability"
-            ? "Derived from Model Capabilities"
-            : pool.source === "workspace"
-              ? "Workspace pool"
+          const poolSource = pool.source === "workspace"
+              ? "Workspace manual order"
               : pool.source === "domain"
-                ? isWorkspace ? "Inherited Global pool" : "Global pool"
+                ? isWorkspace ? "Inherited Global order" : "Global manual order"
                 : pool.source === "order-choice-required"
                   ? "Order choice required"
-                  : "No pool configured";
+                  : "Automatic order";
           const orderConflict = pool.source === "order-choice-required"
             ? pendingOrderConflict(activeDraft, domain)
             : null;
@@ -7730,10 +7945,11 @@ async function activate(context, {
                 <div class="section-head"><h3>Candidate ranking</h3><span class="muted small">${escapeHtml(poolSource)} · ${escapeHtml(learningLabel)}</span></div>
                 ${orderChoice}
                 ${orderChoice ? "" : emptyPoolMessage}
-                <ol class="priority-list">${candidateRows || `<li class="empty-list">No candidates in this pool.</li>`}</ol>
+                <ol class="priority-list">${candidateRows || `<li class="empty-list">No candidate models.</li>`}</ol>
+                ${excludedRows ? `<h4>Excluded from this domain</h4><ul class="excluded-list">${excludedRows}</ul>` : ""}
               </div>
               <div class="section candidate-add">
-                <span class="field-label">Add candidate</span>
+                <span class="field-label">Add to manual order</span>
                 <select class="matrix-assignment" data-domain="${escapeHtml(domain)}" aria-label="${escapeHtml(`${domain} candidate to add`)}">
                   <option value="">Choose an enabled model…</option>
                   ${options}
@@ -7897,7 +8113,11 @@ async function activate(context, {
               const summary = ranked
                 ?? summarizeModelEvidence(model, capability.domain, domainScoreRecords);
               const rankLabel = ranked ? `#${ranked.rank} of ${ranked.rankOf}` : "Not ranked";
-              return `<div class="domain-score"><span class="pill capability">${escapeHtml(capability.domain)}</span><span>Rank ${escapeHtml(rankLabel)} · ${escapeHtml(describeDomainEvidence(summary))}${ranked?.manualOverride ? " · Manual override" : ""}</span></div>`;
+              const detail = `Rank ${rankLabel} · ${describeDomainEvidence(summary)}${ranked?.manualOverride ? " · Manual override" : ""}`;
+              const status = ranked
+                ? `<span>${escapeHtml(detail)}</span>`
+                : `<span class="capability-rank-warning" tabindex="0" role="img" aria-label="${escapeHtml(detail)}" title="${escapeHtml(detail)}">&#9888;&#65038;</span><span class="capability-rank-tooltip" aria-hidden="true">${escapeHtml(detail)}</span>`;
+              return `<div class="domain-score"><span class="pill capability">${escapeHtml(capability.domain)}</span>${status}</div>`;
             }).join("");
             const executionProven = executionProvenModelIdentities.has(
               `${model.vendor}\u0000${model.id}`,
@@ -8183,6 +8403,10 @@ async function activate(context, {
           .matrix-domain-group > .domain-pool { margin-top: 8px; }
           .domain-pool { min-width: 0; padding: 14px; border: 1px solid var(--border); border-radius: 4px; background: var(--raised); }
           .domain-score { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+          .capability-rank-warning { color: var(--vscode-editorWarning-foreground); font-size: 15px; line-height: 1; cursor: help; }
+          .capability-rank-warning:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
+          .capability-rank-tooltip { display: none; flex-basis: 100%; padding: 4px 8px; border: 1px solid var(--border); border-radius: 3px; color: var(--vscode-foreground); background: var(--raised); }
+          .capability-rank-warning:focus-visible + .capability-rank-tooltip { display: block; }
           .domain-suitability { margin-top: 12px; overflow-wrap: anywhere; }
           .suitability-list { margin: 6px 0 0; padding: 0; list-style: none; }
           .suitability-result summary { cursor: pointer; padding: 3px 0; }
@@ -8352,6 +8576,20 @@ async function activate(context, {
           }));
           document.querySelectorAll(".choose-order").forEach((button) => button.addEventListener("click", () =>
             vscode.postMessage({ type: "chooseOrder", domain: button.dataset.domain, source: Number(button.dataset.source) })));
+          document.querySelectorAll(".candidate-list").forEach((button) => button.addEventListener("click", () => {
+            let identity;
+            try { identity = JSON.parse(button.dataset.model); } catch { return; }
+            if (!Array.isArray(identity) || identity.length !== 2) return;
+            vscode.postMessage({ type: "updateCandidatePool", action: "add", domain: button.dataset.domain,
+              model: { vendor: identity[0], id: identity[1] } });
+          }));
+          document.querySelectorAll(".quality-override").forEach((button) => button.addEventListener("click", () => {
+            let identity;
+            try { identity = JSON.parse(button.dataset.model); } catch { return; }
+            if (!Array.isArray(identity) || identity.length !== 2) return;
+            vscode.postMessage({ type: "qualityOverride", action: button.dataset.action, domain: button.dataset.domain,
+              model: { vendor: identity[0], id: identity[1] } });
+          }));
           document.querySelectorAll(".candidate-remove").forEach((button) => button.addEventListener("click", () => {
             let identity;
             try { identity = JSON.parse(button.dataset.model); } catch { return; }
@@ -9059,6 +9297,7 @@ async function activate(context, {
             workspaceFileState = readWorkspaceModelPolicyFile();
             if (workspaceFileState.error) throw new Error(workspaceFileState.error);
           } else {
+            assertGlobalPolicyWritable();
             const current = getStoredGlobalPolicy();
             if (current !== undefined && (!current || typeof current !== "object" || Array.isArray(current))) {
               throw new Error("Global model settings must be an object.");
@@ -9372,6 +9611,21 @@ async function activate(context, {
         render();
         return;
       }
+      if (message.type === "qualityOverride") {
+        if (!domainTabNames.has(message.domain)
+          || !["exclude", "restore"].includes(message.action)) return;
+        const result = await updateQualityEvidence((store) => setOverride(store, {
+          domain: message.domain,
+          vendor: message.model?.vendor,
+          id: message.model?.id,
+          action: message.action,
+        }));
+        if (result?.error) {
+          void vscode.window.showErrorMessage("The model exclusion was not updated.");
+        }
+        render();
+        return;
+      }
       if (message.type === "updateCandidatePool") {
         if (!domainTabNames.has(message.domain)
           || !["add", "remove", "move"].includes(message.action)) return;
@@ -9406,7 +9660,7 @@ async function activate(context, {
           };
           const inherited = resolveModelCandidatePool(candidatePolicy, {
             domain: message.domain,
-          }, getModelCapabilities());
+          });
           current = inherited.candidates ?? [];
         }
         let candidate = null;
@@ -9485,6 +9739,7 @@ async function activate(context, {
             workspaceFileState = readWorkspaceModelPolicyFile();
             if (workspaceFileState.error) throw new Error(workspaceFileState.error);
           } else {
+            assertGlobalPolicyWritable();
             const rawStored = getStoredGlobalPolicy();
             const normalized = normalizeModelPolicy({
               ...rawStored,

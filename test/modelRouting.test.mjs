@@ -38,29 +38,27 @@ const liveModels = [
   },
 ];
 
-test("live price does not reorder candidates without domain evaluation evidence", () => {
+test("auto-managed candidates without evaluation evidence order by credits", () => {
   const result = recommendDomainModel({
     eligibleModels: liveModels,
-    capabilities,
     domain: "Code",
   });
 
-  assert.deepEqual(result.candidates.map(({ id }) => id), ["alpha", "beta"]);
-  assert.equal(result.rankBasis, "declared-capability");
+  assert.deepEqual(result.candidates.map(({ id }) => id), ["beta", "alpha"]);
+  assert.equal(result.rankBasis, "credits");
   assert.ok(result.candidates.every(({ qualityScore }) => qualityScore === null));
 });
 
 test("external suitability research does not score or order candidates", () => {
   const result = recommendDomainModel({
     eligibleModels: liveModels,
-    capabilities,
     domain: "Code",
     domainEvaluations: [{
-      vendor: "provider", id: "beta", domain: "Code", score: 99,
+      vendor: "provider", id: "alpha", domain: "Code", score: 99,
     }],
   });
 
-  assert.deepEqual(result.candidates.map(({ id }) => id), ["alpha", "beta"]);
+  assert.deepEqual(result.candidates.map(({ id }) => id), ["beta", "alpha"]);
   assert.equal(result.candidates[1].qualityScore, null);
 });
 
@@ -87,7 +85,7 @@ test("explicit configured candidate order is preserved", () => {
   assert.equal(result.id, "alpha");
 });
 
-test("fresh identity-only snapshots and reacquired live inventory share one order", () => {
+test("identity-only snapshots order unknown credits by name until live prices return", () => {
   const snapshot = createModelInventorySnapshot(
     liveModels.map(({ vendor, id }) => ({ vendor, id })),
     1_000,
@@ -99,11 +97,10 @@ test("fresh identity-only snapshots and reacquired live inventory share one orde
 
   const restarted = recommendDomainModel({
     eligibleModels: restartedInventory.models,
-    capabilities,
     domain: "Code",
   });
   assert.deepEqual(restarted.candidates.map(({ id }) => id), ["alpha", "beta"]);
-  assert.equal(restarted.rankBasis, "declared-capability");
+  assert.ok(restarted.candidates.every(({ credits }) => credits === null));
 
   const reacquiredInventory = {
     ...restartedInventory,
@@ -113,11 +110,10 @@ test("fresh identity-only snapshots and reacquired live inventory share one orde
   assert.equal(isLiveModelInventory(reacquiredInventory), true);
   const reacquired = recommendDomainModel({
     eligibleModels: reacquiredInventory.models,
-    capabilities,
     domain: "Code",
   });
-  assert.deepEqual(reacquired.candidates.map(({ id }) => id), ["alpha", "beta"]);
-  assert.equal(reacquired.rankBasis, "declared-capability");
+  assert.deepEqual(reacquired.candidates.map(({ id }) => id), ["beta", "alpha"]);
+  assert.equal(reacquired.rankBasis, "credits");
 });
 
 test("degraded fallback retains eligibility and exclusion without inferred cost", () => {

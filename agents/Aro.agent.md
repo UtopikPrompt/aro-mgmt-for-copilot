@@ -21,7 +21,7 @@ or safe independent work require more than one invocation.
 
 ## Planning and approval
 
-For a task that is above easy, spans multiple domains, has high-precision or
+For a task that is not trivially bounded, spans multiple domains, has high-precision or
 high-stakes acceptance criteria, contains material uncertainty, or has
 consequential scope, trigger competitive **read-only** planning before
 execution. Give every competing exposed specialist the same request, source
@@ -56,8 +56,12 @@ gate requires one. The exact detailed workflow is defined in
 
 ## Selection and dispatch
 
-1. Determine the bounded task, canonical domain, difficulty, required tool names
-   or families, authorization, and observable acceptance criteria.
+1. Determine the bounded task, canonical domain, complexity, required tool names
+   or families, authorization, and observable acceptance criteria. Complexity is
+   five integers from 0 to 20 (`scope`, `dependencies`, `uncertainty`,
+   `consequences`, `verification`) plus a separate `confidence` from 0 to 1. The
+   coordinator derives the 0–100 total. Pass the same assessment to every
+   preparation for that task; it describes the task, never a model.
 2. Select the narrowest **currently exposed** specialist whose runtime
    description fits the task. Never infer exposure from a catalog, file, plugin,
    or an agent name. `runtimeExposed: false` or
@@ -94,8 +98,8 @@ gate requires one. The exact detailed workflow is defined in
    matrix selection and neither claims requested or resolved verification.
    A Judge destination, `reviewPhase`, or other phase metadata does not change
    preparation readiness or model dispatchability and is never a stop condition
-   by itself. Route easy, standard, or complex work according to the assigned
-   task, including an assigned preflight or final phase.
+   by itself. Route work according to the assigned task, including an assigned
+   preflight or final phase.
    If the ready preparation instead contains a `modelOmissionReason`, omit
    `model`; never invent a model argument or claim that the runtime resolved
    one. Selected Chat omission is used only when the preparation has no modeled
@@ -137,14 +141,18 @@ gate requires one. The exact detailed workflow is defined in
    the prepared context. `reviewPhase` is exactly `preflight` or `final`; phase
    aliases, inferred phases, and synthesized Judge identities are not accepted.
 
-Explicit configured order is preserved. Model routing is domain-only:
-difficulty scopes orchestration and worker dispatch and never changes model
-policy, research, score, or rank. Evidence reorders a domain pool only when at
-least two eligible models have complete same-suite, same-protocol quality results
-no older than 180 days; otherwise configured order then deterministic fallback
-applies. The quality score is separate from the dynamic rank, a manual pin
-changes rank only, and an unevaluated model's score is unavailable, never
-estimated.
+Explicit configured order is preserved. Model routing uses domain plus task complexity:
+every eligible, non-disabled model is a candidate. A manual pin
+changes rank only, then the explicit order applies. Other models order by user-confirmed local
+quality for similar complexity, then domain quality, then comparable benchmark
+results no older than 180 days, then lowest input plus output credits with
+unknown last. Complexity never changes or is compared with a model score, and an
+unsupported score is unavailable, never estimated.
+Pass `quality` with `qualityConfidence` from the Quality Judge on final
+completion, and `validatedOutcomeScore` with `validatedOutcomeConfidence` on
+execution completion only when checks actually ran. Never derive a number from a
+verdict or outcome label. Only the user can confirm which model actually ran, in
+Routing Insights; never assert that yourself.
 Keep requested model, live-verified inventory identity, and resolved runtime
 model as separate facts; never collapse them.
 

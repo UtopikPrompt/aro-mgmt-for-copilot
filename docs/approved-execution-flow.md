@@ -24,7 +24,7 @@ not redefine a conflicting workflow.
 ```mermaid
 flowchart TD
     Request["User request"]
-    Classify["Aro: classify bounded task, canonical domain, difficulty, consequential risk, authorization, required tools, and observable acceptance criteria"]
+    Classify["Aro: classify bounded task, canonical domain, task complexity, consequential risk, authorization, required tools, and observable acceptance criteria"]
     Competitive{"Competitive read-only planning trigger?"}
     SingleCandidate["Aro selects one currently exposed specialist"]
     SinglePlan["Selected specialist owns one exact bounded plan"]
@@ -162,7 +162,8 @@ flowchart TD
 
 ## 1. Scope and authorization
 
-Aro defines the smallest useful bounded task, canonical domain, difficulty,
+Aro defines the smallest useful bounded task, canonical domain, task complexity
+(scope, dependencies, uncertainty, consequences, verification),
 required tools or tool families, authorization state, observable acceptance
 criteria, constraints, and consequential risks. A directly authorized bounded
 request permits necessary routine steps; a proposal-only request does not permit
@@ -179,11 +180,11 @@ unknown work without specific authorization.
 
 ## 2. Planning strategy
 
-An easy, bounded, low-risk task may have one specialist own its plan and
+A trivially bounded, low-risk task may have one specialist own its plan and
 execution directly. Trigger competitive **read-only** planning when any of
 these is true:
 
-- the task is above easy;
+- the task is not trivially bounded;
 - it spans multiple domains;
 - it has high-precision or high-stakes criteria;
 - evidence or approach contains material uncertainty; or
@@ -223,14 +224,14 @@ the smallest correctable request, and `Approved` selects exactly one plan.
 
 Aro selects only a worker currently exposed by the runtime. Catalog entries,
 disk discovery, provider aliases, and agent names do not prove live exposure.
-Required tools determine the worker route; the canonical task domain alone
-determines model policy. Difficulty scopes orchestration only.
+Required tools determine the worker route; the canonical task domain plus task
+complexity determine model policy.
 
 Model resolution follows this precedence:
 
 1. a fresh, live-inventory exact match;
 2. an exact configured candidate;
-3. an exact domain capability-derived candidate; then
+3. an exact locally known capability identity; then
 4. the active selected-Chat host model when no modeled candidate qualifies.
 
 Configured and capability-derived fallback is degraded and unverified. It may
@@ -240,12 +241,12 @@ uses a model omission, not an invented argument. In SSH or another remote
 window, that fallback is local to the active remote extension host. Aro never
 probes or substitutes the local UI host.
 
-**Model-ranking contract:** routing is domain-only; difficulty never changes
-model policy, score, or rank. Evidence orders a domain pool only when at least
-two eligible models have complete same-suite, same-protocol quality results no
-older than 180 days, with cost then latency breaking ties. Otherwise explicit
-configured order is preserved, then deterministic fallback. A manual pin changes
-rank only. See [Quality score and rank](models/model-routing.md#quality-score-and-rank).
+**Model-ranking contract:** every eligible, non-disabled model is a candidate.
+Pins, then manual order, win; other models order by user-confirmed local quality
+for similar complexity, then domain quality, then comparable benchmark evidence
+no older than 180 days, then lowest credits. Execution reuses the approved route
+while that model remains eligible. See
+[Candidate order](models/model-routing.md#candidate-order).
 
 ## 5. Ready transition and exact invocation
 

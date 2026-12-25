@@ -42,7 +42,8 @@ independent HTTPS sources from distinct hosts. The model needs a declared
 capability in that domain. The extension validates source shape and hosts, not
 source content. Evidence is shown per domain in the Routing Matrix and per
 model in Capabilities for reference only. It never changes routing order or the
-quality score. Outcomes, Judge verdicts, and feedback are not inputs.
+quality score. Outcomes, Judge verdicts, and feedback are not research inputs;
+local [learned quality](model-routing.md#learned-quality) is separate.
 
 **Current:** rules applied to the evidence:
 

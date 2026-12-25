@@ -8,6 +8,7 @@ const {
   migrateLegacyCapabilities,
   migrateLegacyPolicy,
   migrateLegacyWorkspacePolicy,
+  migratePreviousPolicy,
 } = require("../src/policyMigration.js");
 const {
   normalizeWorkspaceModelPolicy,
@@ -72,11 +73,25 @@ test("workspace migration keeps inherited behavior and replacement semantics", (
   assert.equal(migrateLegacyWorkspacePolicy(migrated, global), migrated);
 });
 
-test("current and unknown schemas are preserved as they are", () => {
-  for (const raw of [{ version: 2, domains: { Code: [a] } }, { version: 9, custom: true }]) {
+test("released v1 and v2 migrate once while current and unknown schemas are preserved", () => {
+  const previous = { version: 2, domains: { Code: [a], Data: [] }, pins: { Code: a },
+    disabledModels: [b], conflicts: [], mode: "auto", enabled: false };
+  const migrated = migrateLegacyWorkspacePolicy(previous);
+  assert.deepEqual(migrated, { ...previous, version: POLICY_SCHEMA_VERSION });
+  assert.equal(migrateLegacyWorkspacePolicy(migrated), migrated);
+  assert.deepEqual(
+    migratePreviousPolicy({ schemaVersion: 2, domains: { Code: [a] } }),
+    { schemaVersion: POLICY_SCHEMA_VERSION, domains: { Code: [a] } },
+  );
+  const unknown = { schemaVersion: 9, custom: true };
+  assert.equal(migratePreviousPolicy(unknown), unknown);
+  for (const raw of [
+    { version: POLICY_SCHEMA_VERSION, domains: { Code: [a] } },
+    { version: 9, custom: true },
+  ]) {
     assert.equal(migrateLegacyWorkspacePolicy(raw), raw);
   }
-  assert.equal(normalizeWorkspaceModelPolicy({ version: 2, domains: {} }).disabledModels, null);
+  assert.equal(normalizeWorkspaceModelPolicy({ version: 3, domains: {} }).disabledModels, null);
 });
 
 test("migrated capabilities are deduplicated by model and domain without ranks", () => {

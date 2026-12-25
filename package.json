@@ -401,7 +401,7 @@
         "toolReferenceName": "aroPrepareDispatch",
         "canBeReferencedInPrompt": true,
         "userDescription": "Resolve the deterministic policy, exact catalog, and tool-coverage gates for a selected exposed agent.",
-        "modelDescription": "Prepare exactly one lifecycle envelope for an Aro-selected, currently runtime-exposed candidate without selecting, classifying, or inferring exposure. purpose distinguishes planning, preflight, execution, and final. planningMode distinguishes independent single and competitive planning. Preflight references an exact planId and SHA-256 planFingerprint. Execution requires the exact recorded approved preflight request, plan, worker identity, and approved model-route fingerprint; it cannot substitute worker or route. Final requires the recorded worker completion request and exact workerResultHash. The normalized tuple produces a stable requestId; exact repeats are idempotent and changed dispatchKey reuse conflicts. A ready preparation immediately invokes that exact route. A modelArgument must be passed exactly; omission uses only the supplied omission reason. Requested identity, live inventory verification, and resolved runtime identity are separate evidence. Explicit configured order is preserved. Model routing is domain-only; difficulty scopes worker dispatch and never changes model policy or score. A manual pin changes rank only. Evidence reorders candidates only with at least two eligible models holding complete same-suite, same-protocol results no older than 180 days; otherwise configured order then deterministic fallback applies. Persisted routing history, Judge outcomes, feedback, or identity-only degraded prices cannot affect rank. Catalog runtime exposure gaps are informational, not proof of absence. Tool, identity, policy, approval, and completion-link conflicts block. This coordinator records attestations supplied by Aro and never claims host-observed invocation proof.",
+        "modelDescription": "Prepare exactly one lifecycle envelope for an Aro-selected, currently runtime-exposed candidate without selecting, classifying, or inferring exposure. purpose distinguishes planning, preflight, execution, and final. planningMode distinguishes independent single and competitive planning. Preflight references an exact planId and SHA-256 planFingerprint. Execution requires the exact recorded approved preflight request, plan, worker identity, and approved model-route fingerprint; it cannot substitute worker or route. Final requires the recorded worker completion request and exact workerResultHash. The normalized tuple produces a stable requestId; exact repeats are idempotent and changed dispatchKey reuse conflicts. A ready preparation immediately invokes that exact route. A modelArgument must be passed exactly; omission uses only the supplied omission reason. Requested identity, live inventory verification, and resolved runtime identity are separate evidence. Explicit configured order is preserved. Model routing uses domain plus task complexity: complexity is task metadata (five factors, integers 0-20, total 0-100, separate confidence), never a model score. A manual pin changes rank only. Other models order by user-confirmed local quality for similar complexity, then domain quality (at least 5 fresh results no older than 180 days and 0.70 confidence), then comparable benchmark evidence, then input plus output credits with unknown last. Unconfirmed results, routing history, feedback, or identity-only degraded prices cannot affect learned rank. Catalog runtime exposure gaps are informational, not proof of absence. Tool, identity, policy, approval, and completion-link conflicts block. This coordinator records attestations supplied by Aro and never claims host-observed invocation proof.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -436,13 +436,19 @@
                 "Orchestrator"
               ]
             },
-            "difficulty": {
-              "type": "string",
-              "enum": [
-                "easy",
-                "standard",
-                "complex"
-              ]
+            "complexity": {
+              "type": "object",
+              "description": "Task complexity metadata. The extension derives the 0-100 total.",
+              "properties": {
+                "scope": { "type": "integer", "minimum": 0, "maximum": 20 },
+                "dependencies": { "type": "integer", "minimum": 0, "maximum": 20 },
+                "uncertainty": { "type": "integer", "minimum": 0, "maximum": 20 },
+                "consequences": { "type": "integer", "minimum": 0, "maximum": 20 },
+                "verification": { "type": "integer", "minimum": 0, "maximum": 20 },
+                "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
+              },
+              "required": ["scope", "dependencies", "uncertainty", "consequences", "verification", "confidence"],
+              "additionalProperties": false
             },
             "requiredTools": {
               "type": "array",
@@ -536,7 +542,7 @@
             "candidateAgentId",
             "candidateAgentName",
             "domain",
-            "difficulty",
+            "complexity",
             "requiredTools",
             "purpose",
             "planningMode"
@@ -600,7 +606,7 @@
         "toolReferenceName": "aroCompleteDispatch",
         "canBeReferencedInPrompt": true,
         "userDescription": "Record one routing outcome or Judge verdict for a prepared dispatch without caller-supplied model identity.",
-        "modelDescription": "Complete a ready dispatch only after the corresponding invocation has returned and Aro explicitly supplies invocationReturnAttestation=coordinator-attested plus a SHA-256 workerResultHash of the returned payload. This attestation is coordinator input and is not host-observed proof. The coordinator enriches canonical records from preparation and accepts no caller-supplied model identity. Judge causeClasses use the canonical verdict-cause enum; only bounded modelCapabilityEvidence may influence later capability ranking. Preflight approval stores its exact plan and approved worker/model route. Routing completions persist lifecycle purpose, plan references, approved preflight linkage, worker identity, and route fingerprint. Final preparation accepts only an execution completion whose approved plan, worker, route, and result hash match. Final canonical history and completion storage retain that immutable linkage plus normalized causes and bounded capability evidence; deduplication includes all retained fields, and conflicting repeats are blocked.",
+        "modelDescription": "Complete a ready dispatch only after the corresponding invocation has returned and Aro explicitly supplies invocationReturnAttestation=coordinator-attested plus a SHA-256 workerResultHash of the returned payload. This attestation is coordinator input and is not host-observed proof. The coordinator enriches canonical records from preparation and accepts no caller-supplied model identity. Judge causeClasses use the canonical verdict-cause enum; only bounded modelCapabilityEvidence may influence later capability ranking. Preflight approval stores its exact plan and approved worker/model route. Routing completions persist lifecycle purpose, plan references, approved preflight linkage, worker identity, and route fingerprint. Final preparation accepts only an execution completion whose approved plan, worker, route, and result hash match. Final canonical history and completion storage retain that immutable linkage plus normalized causes and bounded capability evidence; deduplication includes all retained fields, and conflicting repeats are blocked. Optional numeric evidence: quality (0-100) with qualityConfidence (0-1) on final Judge completion, and validatedOutcomeScore with validatedOutcomeConfidence on execution routing completion only when checks actually ran; never derive either from a verdict or outcome label.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -653,6 +659,10 @@
               "type": "integer",
               "minimum": 0
             },
+            "quality": { "type": "integer", "minimum": 0, "maximum": 100, "description": "Final Judge quality score; requires qualityConfidence." },
+            "qualityConfidence": { "type": "number", "minimum": 0, "maximum": 1 },
+            "validatedOutcomeScore": { "type": "integer", "minimum": 0, "maximum": 100, "description": "Validated specialist outcome; requires validatedOutcomeConfidence." },
+            "validatedOutcomeConfidence": { "type": "number", "minimum": 0, "maximum": 1 },
             "revisionCount": {
               "type": "integer",
               "minimum": 0
@@ -950,10 +960,23 @@
         "toolReferenceName": "aroGetModelPolicy",
         "canBeReferencedInPrompt": true,
         "userDescription": "Read the highest-ranked eligible model, its dynamic rank and domain quality score evidence for a canonical task domain, or an explicit disabled result.",
-        "modelDescription": "Read the highest-ranked eligible Routing Matrix candidate for a canonical task domain. There is one candidate pool per domain; task difficulty does not affect model policy. A fresh inventory is authoritative and requires an exact live matrix match. The result separates the fixed 0-100 domain quality score (unavailable until actual evaluation records exist) from the dynamic rank #N of M among currently eligible models. Evidence orders candidates only when at least two eligible models have complete results for the same suite and protocol that are no older than 180 days; cost and latency only break score ties and stable ties keep the configured order. Otherwise the explicit configured order is preserved, then a deterministic fallback. A manual pin changes rank only, never score. Confidence is separate from score. External benchmark evidence, routing history, Judge outcomes, and feedback cannot affect rank. Workspace domain lists replace Global lists, and an explicit [] contributes zero candidates and never derives additions. A domain whose migrated difficulty lists conflict returns no route until a domain order is chosen and saved. Only a truly absent domain list derives candidates from exact capability declarations, followed by enablement and exclusion checks. If live inventory is unavailable or times out, configured fallback is configured-unverified/liveInventoryUnavailable with selectionMatrixApplied=true and selectionMode=configured-matrix, and capability fallback is configured-unverified/liveInventoryUnavailable-exactCapability with selectionMatrixApplied=false and selectionMode=capability-matrix. Both preserve the exact canonical modelArgument and set requested/resolved verification false. If no candidate qualifies, retain the selected-Chat omission. The lookup is required even when the matrix is disabled. A disabled result has disabled=true and no candidates. Supply the task's canonical domain; policy resolution does not use agent names or catalog aliases. A fresh result has inventoryStatus=cached-fresh plus inventoryAgeMs and inventoryCheckedAt. To retrieve the next candidate, repeat with excludeModels containing every previously attempted exact {vendor,id} pair. Aro may try the next candidate only after a typed host pre-start failure confirming no worker tools executed; ambiguity, tool action, or free-text errors stop. For customendpoint models, use the provider name shown in Capabilities as the middle segment of the modelArgument. Returned model arguments do not prove host resolution, and fallback never supplies a resolved identity.",
+        "modelDescription": "Read the highest-ranked eligible model for a canonical task domain, optionally with task complexity. Every globally eligible, non-disabled model is a candidate in every domain. A fresh inventory is authoritative and requires an exact live match. A manual pin changes rank only, never score; then explicit configured order is preserved and unlisted eligible models append after it. Explicit configured order is preserved. Remaining models order by user-confirmed local quality for similar complexity, then domain quality (at least 5 fresh results within 180 days and 0.70 confidence), then comparable benchmark evidence (complete same-suite, same-protocol results no older than 180 days for at least two models), then input plus output credits per 1M tokens with unknown last. Complexity is task metadata and is never compared with quality. Models with fresh low-quality evidence or a user exclusion are listed in excludedModels. Routing history, unconfirmed results and feedback cannot affect rank. Workspace domain lists replace Global order. A domain whose migrated lists conflict returns no route until a domain order is chosen and saved. If live inventory is unavailable or times out, an explicit order is configured-unverified/liveInventoryUnavailable with selectionMatrixApplied=true and selectionMode=configured-matrix, and an automatic order is configured-unverified/liveInventoryUnavailable-exactCapability with selectionMatrixApplied=false and selectionMode=capability-matrix, built from exact capability declarations. Both preserve the exact canonical modelArgument and set requested/resolved verification false. If no candidate qualifies, retain the selected-Chat omission. The lookup is required even when the matrix is disabled. A disabled result has disabled=true and no candidates. Supply the task's canonical domain; policy resolution does not use agent names or catalog aliases. A fresh result has inventoryStatus=cached-fresh plus inventoryAgeMs and inventoryCheckedAt. To retrieve the next candidate, repeat with excludeModels containing every previously attempted exact {vendor,id} pair. Aro may try the next candidate only after a typed host pre-start failure confirming no worker tools executed; ambiguity, tool action, or free-text errors stop. For customendpoint models, use the provider name shown in Capabilities as the middle segment of the modelArgument. Returned model arguments do not prove host resolution, and fallback never supplies a resolved identity.",
         "inputSchema": {
           "type": "object",
           "properties": {
+            "complexity": {
+              "type": "object",
+              "properties": {
+                "scope": { "type": "integer", "minimum": 0, "maximum": 20 },
+                "dependencies": { "type": "integer", "minimum": 0, "maximum": 20 },
+                "uncertainty": { "type": "integer", "minimum": 0, "maximum": 20 },
+                "consequences": { "type": "integer", "minimum": 0, "maximum": 20 },
+                "verification": { "type": "integer", "minimum": 0, "maximum": 20 },
+                "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
+              },
+              "required": ["scope", "dependencies", "uncertainty", "consequences", "verification", "confidence"],
+              "additionalProperties": false
+            },
             "domain": {
               "type": "string",
               "enum": [
