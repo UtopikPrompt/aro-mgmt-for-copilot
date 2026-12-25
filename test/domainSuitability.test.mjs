@@ -1,11 +1,9 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import Module, { createRequire } from "node:module";
+import { createRequire } from "node:module";
 import test from "node:test";
 
 const require = createRequire(import.meta.url);
 const {
-  MODEL_DOMAIN_SUITABILITY_KEY,
   normalizeDomainScore,
   readDomainSuitability,
   domainSuitabilityState,
@@ -99,33 +97,33 @@ test("learning accumulates benchmarks and replaces a resubmitted result", () => 
 
   const [result] = summarizeDomainSuitability(third.evaluations, "Code", { now });
   assert.equal(result.confidence, "moderate");
-  assert.equal(result.comparable, false);
-  assert.equal(result.provisional, true);
+  assert.equal(result.basis.benchmark, "Second");
 });
 
-test("only models sharing one exact benchmark are ranked", () => {
+test("domain evidence display preserves exact normalized score details", () => {
   const comparable = apply([submission("alpha", 60), submission("beta", 70)]);
-  const ranked = summarizeDomainSuitability(comparable.evaluations, "Code", { now });
-  assert.deepEqual(ranked.map(({ id, rank, score }) => [id, rank, score]),
-    [["beta", 1, 70], ["alpha", 2, 60]]);
-  assert.equal(ranked[0].confidence, "low");
-
-  for (const overrides of [
-    { version: "2" }, { scaleMax: 200 }, { direction: "lower" }, { scaleMin: undefined, scaleMax: undefined },
-  ]) {
-    const mixed = apply([submission("alpha", 60), submission("beta", 70, overrides)]);
-    assert.ok(summarizeDomainSuitability(mixed.evaluations, "Code", { now })
-      .every((entry) => entry.rank === null && entry.provisional));
-  }
+  const displayed = summarizeDomainSuitability(comparable.evaluations, "Code", { now });
+  assert.deepEqual(displayed.map(({ id, score, basis }) =>
+    [id, score, basis.evidenceStatus]), [
+    ["alpha", 60, "attested"],
+    ["beta", 70, "attested"],
+  ]);
 });
 
-test("stale or undated evidence stays low confidence and unscored evidence says so", () => {
+test("stale, future, or undated evidence is labeled and unscored evidence says so", () => {
   for (const [publishedAt, freshness] of [["2025-01-01", "stale"], [undefined, "unknown"]]) {
     const { evaluations } = apply([submission("alpha", 60, { publishedAt })]);
     const [result] = summarizeDomainSuitability(evaluations, "Code", { now });
     assert.equal(result.basis.freshness, freshness);
     assert.equal(result.confidence, "low");
   }
+  const [future] = summarizeDomainSuitability(
+    apply([submission("alpha", 60)]).evaluations.map((entry) =>
+      ({ ...entry, publishedAt: "2026-06-02" })),
+    "Code",
+    { now },
+  );
+  assert.equal(future.basis.freshness, "future");
   const { evaluations } = apply([
     submission("alpha", 1400, { scaleMin: undefined, scaleMax: undefined }),
   ]);
@@ -148,113 +146,4 @@ test("state reads are versioned and unknown schemas are not writable", () => {
   const { evaluations } = apply([submission("alpha", 60)]);
   const stored = domainSuitabilityState([...evaluations, { id: "broken" }]);
   assert.deepEqual(readDomainSuitability(stored).evaluations, evaluations);
-});
-
-// Any vscode member the extension touches but the test does not care about.
-function inert() {
-  const target = function () {};
-  return new Proxy(target, {
-    get: (_, key) => {
-      if (key === "then") return undefined;
-      if (key === Symbol.toPrimitive) return () => "";
-      if (key === Symbol.iterator) return Array.prototype[Symbol.iterator].bind([]);
-      target[key] ??= inert();
-      return target[key];
-    },
-    apply: () => inert(),
-    construct: () => inert(),
-  });
-}
-
-test("the apply tool records domain evidence without touching manual routing", async () => {
-  const tools = new Map();
-  const vscode = inert();
-  vscode.lm = {
-    selectChatModels: async () => models,
-    registerTool: (name, tool) => {
-      tools.set(name, tool);
-      return { dispose() {} };
-    },
-    onDidChangeChatModels: () => ({ dispose() {} }),
-  };
-  const commands = new Map();
-  vscode.commands.registerCommand = (name, handler) => {
-    commands.set(name, handler);
-    return { dispose() {} };
-  };
-  const panels = [];
-  vscode.window.createWebviewPanel = () => {
-    const panel = inert();
-    panel.webview.html = "";
-    panel.webview.onDidReceiveMessage = () => ({ dispose() {} });
-    panel.onDidDispose = () => ({ dispose() {} });
-    panels.push(panel);
-    return panel;
-  };
-  vscode.workspace.getConfiguration = () => ({
-    get: (_, fallback) => fallback,
-    inspect: (key) => ({ key }),
-    update: async () => {},
-  });
-  vscode.LanguageModelTextPart = class { constructor(value) { this.value = value; } };
-  vscode.LanguageModelToolResult = class { constructor(content) { this.content = content; } };
-
-  const manualPolicy = { domains: { Code: { standard: [{ vendor: "provider", id: "alpha" }] } } };
-  const state = new Map([
-    ["aro-mgmt.modelCapabilities.v1", capabilities],
-    ["aro-mgmt.modelPolicy.v1", structuredClone(manualPolicy)],
-  ]);
-  const writes = [];
-  const memento = {
-    get: (key, fallback) => state.get(key) ?? fallback,
-    update: async (key, value) => {
-      writes.push(key);
-      state.set(key, value);
-    },
-    keys: () => [...state.keys()],
-    setKeysForSync() {},
-  };
-
-  const originalLoad = Module._load;
-  Module._load = function (request, ...rest) {
-    return request === "vscode" ? vscode : originalLoad.call(this, request, ...rest);
-  };
-  try {
-    const { activate } = require("../src/extension.js");
-    await activate({
-      subscriptions: [],
-      globalState: memento,
-      workspaceState: { get: (_, fallback) => fallback, update: async () => {} },
-      extensionPath: "/nonexistent",
-      extensionUri: { fsPath: "/nonexistent" },
-    });
-    writes.length = 0;
-    const tool = tools.get("aroApplyModelCapabilityResearch");
-    await assert.rejects(tool.invoke({
-      input: { proposals: [], domainEvaluations: [submission("alpha", 101)] },
-    }), /No capability, benchmark, or coverage data were changed/);
-    assert.deepEqual(writes, []);
-    await tool.invoke({
-      input: { proposals: [], domainEvaluations: [submission("alpha", 60), submission("beta", 70)] },
-    });
-    assert.deepEqual(writes, [MODEL_DOMAIN_SUITABILITY_KEY]);
-    await commands.get("aro-mgmt.openModelSettings")();
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    const html = panels.at(-1).webview.html;
-    assert.match(html, /Benchmark suitability \(shadow\)/);
-    assert.match(html, /70 \/ 100[\s\S]*?Shadow rank 1/);
-    await commands.get("aro-mgmt.openModelCapabilities")();
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    assert.match(panels.at(-1).webview.html, /Benchmark suitability \(shadow, advisory\)/);
-  } finally {
-    Module._load = originalLoad;
-  }
-
-  assert.equal(state.get(MODEL_DOMAIN_SUITABILITY_KEY).evaluations.length, 2);
-  assert.deepEqual(state.get("aro-mgmt.modelPolicy.v1"), manualPolicy);
-});
-
-test("routing code does not read domain suitability", () => {
-  const source = readFileSync(new URL("../src/agentManager.js", import.meta.url), "utf8");
-  assert.doesNotMatch(source, /domainSuitability|DomainSuitability/);
 });

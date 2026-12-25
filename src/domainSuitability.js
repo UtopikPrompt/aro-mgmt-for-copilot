@@ -1,5 +1,5 @@
-// Shadow-mode domain benchmark evidence. Nothing here is an input to routing:
-// Routing Matrix assignments and automatic ranking never read this state.
+// External benchmark evidence: recorded and displayed for reference. Routing
+// order and the domain quality score come from domainScore.js only.
 
 const MODEL_DOMAIN_SUITABILITY_KEY = "aro-mgmt.modelDomainSuitability.v1";
 const DOMAIN_SUITABILITY_SCHEMA_VERSION = 1;
@@ -10,10 +10,6 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const modelDomainKey = (entry) => `${entry.vendor}/${entry.id}|${entry.domain}`;
 const evaluationKey = (entry) => [
   modelDomainKey(entry), entry.benchmark, entry.version, entry.metric,
-].join("\u0000");
-const comparisonKey = (entry) => [
-  entry.benchmark, entry.version, entry.metric, entry.scale, entry.direction,
-  entry.scaleMin, entry.scaleMax,
 ].join("\u0000");
 
 function isText(value, maxLength) {
@@ -137,7 +133,7 @@ function applyDomainEvaluations({
     }
     const validatedSources = validateSources(submission.evaluation.sources);
     if (!validatedSources.valid) {
-      invalid.push("Each domain evaluation needs verified official and independent HTTPS sources from distinct public hosts.");
+      invalid.push("Each domain evaluation needs attested official and independent HTTPS sources from distinct public hosts; the extension checks source shape and hosts, not source content.");
       continue;
     }
     const record = {
@@ -168,76 +164,52 @@ function applyDomainEvaluations({
 }
 
 function evidenceFreshness(evaluation, now) {
-  if (!evaluation.publishedAt) return "unknown";
-  return now.getTime() - Date.parse(evaluation.publishedAt)
-    > DOMAIN_EVIDENCE_STALE_AFTER_DAYS * DAY_MS ? "stale" : "current";
+  if (!isCalendarDate(evaluation.publishedAt)) return "unknown";
+  const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const ageDays = (today - Date.parse(`${evaluation.publishedAt}T00:00:00Z`)) / DAY_MS;
+  if (ageDays < 0) return "future";
+  return ageDays > DOMAIN_EVIDENCE_STALE_AFTER_DAYS ? "stale" : "current";
 }
 
-// One result per model with evidence in the domain. Scores are never blended:
-// the reference benchmark is the one covering the most models, and only models
-// sharing it exactly are ranked.
+function suitabilityConfidence(evaluations, modelKey, now) {
+  const currentBenchmarks = new Set(evaluations
+    .filter((entry) => modelDomainKey(entry) === modelKey
+      && normalizeDomainScore(entry) !== null
+      && evidenceFreshness(entry, now) === "current")
+    .map((entry) => entry.benchmark));
+  return currentBenchmarks.size > 1 ? "moderate" : "low";
+}
+
+// Evidence display is model-specific and never changes routing order.
 function summarizeDomainSuitability(evaluations, domain, { models, now = new Date() } = {}) {
   const listed = models?.length
     ? new Set(models.map((model) => `${model.vendor}\u0000${model.id}`))
     : null;
   const inDomain = evaluations.filter((entry) => entry.domain === domain
     && (!listed || listed.has(`${entry.vendor}\u0000${entry.id}`)));
-  const coverage = new Map();
-  for (const entry of inDomain) {
-    if (normalizeDomainScore(entry) === null) continue;
-    const key = comparisonKey(entry);
-    const current = coverage.get(key) ?? { key, count: 0, latest: "" };
-    current.count += 1;
-    if ((entry.publishedAt ?? "") > current.latest) current.latest = entry.publishedAt;
-    coverage.set(key, current);
-  }
-  const reference = [...coverage.values()].sort((left, right) =>
-    right.count - left.count
-    || right.latest.localeCompare(left.latest)
-    || left.key.localeCompare(right.key))[0];
   const results = [...Map.groupBy(inDomain, modelDomainKey).values()].map((entries) => {
     const detailed = entries.map((entry) => ({
       ...entry,
       normalizedScore: normalizeDomainScore(entry),
       freshness: evidenceFreshness(entry, now),
+      evidenceStatus: "attested",
     }));
     const scored = detailed.filter((entry) => entry.normalizedScore !== null)
       .sort((left, right) =>
         (right.publishedAt ?? "").localeCompare(left.publishedAt ?? ""));
-    const shared = reference && reference.count > 1
-      ? scored.find((entry) => comparisonKey(entry) === reference.key)
-      : undefined;
-    const basis = shared
-      ?? scored.find((entry) => comparisonKey(entry) === reference?.key)
-      ?? scored[0]
-      ?? null;
-    const currentBenchmarks = new Set(scored
-      .filter((entry) => entry.freshness === "current")
-      .map((entry) => entry.benchmark));
+    const basis = scored[0] ?? null;
     const confidence = !basis
       ? "none"
-      : basis.freshness === "current" && currentBenchmarks.size > 1 ? "moderate" : "low";
+      : suitabilityConfidence(entries, modelDomainKey(entries[0]), now);
     return {
       vendor: entries[0].vendor,
       id: entries[0].id,
       score: basis?.normalizedScore ?? null,
       basis,
       confidence,
-      comparable: Boolean(shared),
-      provisional: !shared || confidence !== "moderate",
-      rank: null,
       evaluations: detailed,
     };
-  }).sort((left, right) =>
-    Number(right.comparable) - Number(left.comparable)
-    || (left.comparable ? right.score - left.score : 0)
-    || `${left.vendor}/${left.id}`.localeCompare(`${right.vendor}/${right.id}`));
-  results.forEach((result, index) => {
-    if (!result.comparable) return;
-    result.rank = index > 0 && results[index - 1].score === result.score
-      ? results[index - 1].rank
-      : index + 1;
-  });
+  }).sort((left, right) => `${left.vendor}/${left.id}`.localeCompare(`${right.vendor}/${right.id}`));
   return results;
 }
 
@@ -254,10 +226,10 @@ function renderResult(result, label, escapeHtml) {
     return `<li>${escapeHtml(`${entry.benchmark} ${entry.version} · ${entry.metric}: ${entry.score} ${entry.scale} · ${range} · ${published} · recorded ${entry.recordedAt.slice(0, 10)}`)}<br>${links}<br>${escapeHtml(entry.evidence)}</li>`;
   }).join("");
   const score = result.score === null ? "Not scored" : `${result.score} / 100`;
-  const comparison = result.comparable
-    ? `Shadow rank ${result.rank} on ${result.basis.benchmark} ${result.basis.version}`
-    : "Not ranked: no comparable peer";
-  return `<li class="suitability-result"><details><summary><strong>${escapeHtml(label)}</strong> <span>${score}</span> <span>Confidence: ${result.confidence}</span> <span>${result.provisional ? "Provisional" : "Corroborated"}</span> <span>${escapeHtml(comparison)}</span></summary><ul>${evidence}</ul></details></li>`;
+  const basis = result.basis
+    ? `${result.basis.benchmark} ${result.basis.version} · ${result.basis.freshness} · sources attested`
+    : "No normalized score";
+  return `<li class="suitability-result"><details><summary><strong>${escapeHtml(label)}</strong> <span>${score}</span> <span>Confidence: ${result.confidence}</span> <span>${escapeHtml(basis)}</span></summary><ul>${evidence}</ul></details></li>`;
 }
 
 function renderDomainSuitability(results, { domain, getModelName, escapeHtml }) {
@@ -265,7 +237,7 @@ function renderDomainSuitability(results, { domain, getModelName, escapeHtml }) 
     ? `<ul class="suitability-list">${results.map((result) =>
       renderResult(result, `${getModelName(result)} · ${result.vendor}`, escapeHtml)).join("")}</ul>`
     : `<p class="muted small">Not scored: no domain benchmark evidence has been recorded.</p>`;
-  return `<section class="domain-suitability" aria-label="${escapeHtml(`${domain} benchmark suitability`)}"><h3>Benchmark suitability (shadow)</h3><p class="muted small">Advisory only; it does not change candidate order or routing. Scores come from one benchmark's published range and are comparable only within a shadow rank. Cost is not included.</p>${body}</section>`;
+  return `<section class="domain-suitability" aria-label="${escapeHtml(`${domain} benchmark suitability`)}"><h3>Domain benchmark evidence</h3><p class="muted small">External benchmark results are shown for reference only, normalized only from a published range. They do not change routing order or the domain quality score. Sources are attested, not independently verified.</p>${body}</section>`;
 }
 
 function renderModelSuitability(evaluations, model, { escapeHtml, now = new Date() }) {
@@ -277,7 +249,7 @@ function renderModelSuitability(evaluations, model, { escapeHtml, now = new Date
     return renderResult(result, domain, escapeHtml);
   }).join("");
   return results
-    ? `<div class="domain-suitability"><small>Benchmark suitability (shadow, advisory)</small><ul class="suitability-list">${results}</ul></div>`
+    ? `<div class="domain-suitability"><small>Domain benchmark evidence · source status: attested</small><ul class="suitability-list">${results}</ul></div>`
     : "";
 }
 

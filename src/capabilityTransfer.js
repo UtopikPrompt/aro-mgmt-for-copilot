@@ -1,15 +1,6 @@
 const FORMAT = "aro-model-capabilities";
-const VERSION = 1;
+const VERSION = 2;
 const { MODEL_POLICY_DOMAINS } = require("./agentManager");
-const DIFFICULTIES = ["easy", "standard", "complex"];
-const DIFFICULTY_LABELS = {
-  easy: "Easy",
-  standard: "Standard",
-  complex: "Complex",
-};
-const LABEL_DIFFICULTIES = Object.fromEntries(
-  Object.entries(DIFFICULTY_LABELS).map(([difficulty, label]) => [label, difficulty]),
-);
 
 function isRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -39,11 +30,7 @@ function capabilityExportFilename(provider, date = new Date()) {
 }
 
 function capabilityKey(capability) {
-  return `${capability.vendor}/${capability.id}|${capability.domain}|${capability.difficulty}`;
-}
-
-function capabilityToDocumentLabel(difficulty) {
-  return DIFFICULTY_LABELS[difficulty];
+  return `${capability.vendor}/${capability.id}|${capability.domain}`;
 }
 
 function createCapabilityDocument({
@@ -88,13 +75,11 @@ function createCapabilityDocument({
     const modelCapabilities = capabilities.filter((capability) =>
       capability?.vendor === model.vendor && capability?.id === model.id,
     );
-    const grouped = new Map();
+    const domains = [];
     for (const capability of modelCapabilities) {
-      if (typeof capability.domain !== "string"
-        || !domainSet.has(capability.domain)
-        || !DIFFICULTIES.includes(capability.difficulty)) {
+      if (typeof capability.domain !== "string" || !domainSet.has(capability.domain)) {
         throw new Error(
-          `Cannot export ${model.name}: a capability uses a domain or difficulty no longer available.`,
+          `Cannot export ${model.name}: a capability uses a domain no longer available.`,
         );
       }
       const key = capabilityKey(capability);
@@ -102,16 +87,12 @@ function createCapabilityDocument({
         throw new Error(`Cannot export ${model.name}: duplicate capability declarations exist.`);
       }
       seenCapabilities.add(key);
-      if (!grouped.has(capability.domain)) grouped.set(capability.domain, []);
-      grouped.get(capability.domain).push(capabilityToDocumentLabel(capability.difficulty));
+      domains.push(capability.domain);
     }
     return {
       id: model.id,
       name: model.name,
-      capabilities: [...grouped.entries()].map(([domainTask, difficulties]) => ({
-        domainTask,
-        difficulties,
-      })),
+      domains,
     };
   });
 
@@ -191,10 +172,10 @@ function validateCapabilityDocument(document, {
   const seenModels = new Set();
   const importedCapabilities = [];
   for (const entry of document.models) {
-    if (!hasExactKeys(entry, ["id", "name", "capabilities"])
+    if (!hasExactKeys(entry, ["id", "name", "domains"])
       || typeof entry.id !== "string" || !entry.id
       || typeof entry.name !== "string" || !entry.name
-      || !Array.isArray(entry.capabilities)) {
+      || !Array.isArray(entry.domains)) {
       return invalid("A model entry has an invalid schema.");
     }
     if (seenModels.has(entry.id)) {
@@ -207,37 +188,15 @@ function validateCapabilityDocument(document, {
     }
 
     const seenDomains = new Set();
-    for (const declaration of entry.capabilities) {
-      if (!hasExactKeys(declaration, ["domainTask", "difficulties"])
-        || typeof declaration.domainTask !== "string"
-        || !Array.isArray(declaration.difficulties)) {
-        return invalid(`Invalid capability declaration for model ${entry.id}.`);
+    for (const domain of entry.domains) {
+      if (seenDomains.has(domain)) {
+        return invalid(`Duplicate domain declaration for model ${entry.id}.`);
       }
-      if (seenDomains.has(declaration.domainTask)) {
-        return invalid(`Duplicate domainTask declaration for model ${entry.id}.`);
+      seenDomains.add(domain);
+      if (!importedDomains.has(domain) || !currentDomains.has(domain)) {
+        return invalid(`Capability domain is missing from domainTasks or is unavailable: ${domain}`);
       }
-      seenDomains.add(declaration.domainTask);
-      if (!importedDomains.has(declaration.domainTask)
-        || !currentDomains.has(declaration.domainTask)) {
-        return invalid(`Capability domainTask is missing from domainTasks or is unavailable: ${declaration.domainTask}`);
-      }
-      if (declaration.difficulties.length === 0) {
-        return invalid(`Capability domainTask has no difficulties for model ${entry.id}.`);
-      }
-      const seenDifficulties = new Set();
-      for (const label of declaration.difficulties) {
-        const difficulty = LABEL_DIFFICULTIES[label];
-        if (!difficulty || seenDifficulties.has(difficulty)) {
-          return invalid(`Invalid or duplicate difficulty for model ${entry.id}: ${label}`);
-        }
-        seenDifficulties.add(difficulty);
-        importedCapabilities.push({
-          id: entry.id,
-          vendor: providerId,
-          domain: declaration.domainTask,
-          difficulty,
-        });
-      }
+      importedCapabilities.push({ id: entry.id, vendor: providerId, domain });
     }
   }
 
@@ -250,7 +209,7 @@ function validateCapabilityDocument(document, {
   for (const capability of importedCapabilities) {
     const key = capabilityKey(capability);
     if (seenImportedCapabilities.has(key)) {
-      return invalid(`Duplicate capability declaration: ${capability.id} · ${capability.domain} · ${capability.difficulty}`);
+      return invalid(`Duplicate capability declaration: ${capability.id} · ${capability.domain}`);
     }
     seenImportedCapabilities.add(key);
     (existing.has(key) ? alreadyPresent : additions).push(capability);

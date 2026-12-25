@@ -42,11 +42,12 @@ exposed specialists may be dispatched, and a `ready` preparation immediately
 leads to the exact worker or Judge invocation. Completion is recorded only
 after that invocation returns.
 
-**Current:** explicit configured order is preserved, and automatically derived
-candidates rank only from capability evidence and comparable benchmark
-rankings. Dispatch lifecycle records require exact plan approval and
-coordinator-attested invocation returns; that attestation is not host-observed
-proof.
+**Current:** explicit configured order is preserved. Model routing is
+domain-only; complete, fresh, comparable domain quality evaluations of at least
+two eligible models reorder a pool, otherwise configured order then
+deterministic fallback applies. Dispatch
+lifecycle records require exact plan approval and coordinator-attested
+invocation returns; that attestation is not host-observed proof.
 
 **Proposed:** extension-host end-to-end testing and the broader evolution
 architecture are future work. Their status and authority are documented in the

@@ -100,7 +100,10 @@ for (const [path, phrases] of [
     "workerResultHash",
     "preflightApprovalRequestId",
     "workerCompletionRequestId",
-    "Only explicit configured ordering and exact capability evidence influence model ranking",
+    "Explicit configured order is preserved",
+    "Model routing is domain-only",
+    "no older than 180 days",
+    "changes rank only",
   ]],
   ["./agents/PreflightJudge.agent.md", [
     "planFingerprint",
@@ -132,7 +135,8 @@ if (
   JSON.stringify(catalogDomainEnum) !== JSON.stringify(MODEL_POLICY_DOMAINS)
   || JSON.stringify(policyDomainEnum) !== JSON.stringify(MODEL_POLICY_DOMAINS)
   || JSON.stringify(researchDomainEnum) !== JSON.stringify(MODEL_POLICY_DOMAINS)
-  || JSON.stringify(modelPolicyTool?.inputSchema?.required) !== JSON.stringify(["domain", "difficulty"])
+  || JSON.stringify(modelPolicyTool?.inputSchema?.required) !== JSON.stringify(["domain"])
+  || Object.hasOwn(modelPolicyTool?.inputSchema?.properties ?? {}, "difficulty")
   || !modelPolicyTool?.modelDescription?.includes(
     "use the provider name shown in Capabilities as the middle segment of the modelArgument",
   )

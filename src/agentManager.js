@@ -2,12 +2,18 @@ const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
 const crypto = require("node:crypto");
+const { rankDomainCandidates } = require("./domainScore");
+const {
+  POLICY_SCHEMA_VERSION,
+  migrateLegacyWorkspacePolicy,
+} = require("./policyMigration");
 
 const MANAGEMENT_EXTENSION_ID = "UtopikPrompt.aro-mgmt-for-copilot";
 const DISABLED_AGENTS_KEY = "aro-mgmt.disabledAgents";
 const DISABLED_AGENT_GROUPS_KEY = "aro-mgmt.disabledAgentGroups";
 const DISABLED_CONTEXT_PREFIX = "aroMgmt.agentDisabled.";
-const MODEL_POLICY_KEY = "aro-mgmt.modelPolicy.v1";
+const MODEL_POLICY_KEY = "aro-mgmt.modelPolicy.v2";
+const LEGACY_MODEL_POLICY_KEY = "aro-mgmt.modelPolicy.v1";
 const MODEL_POLICY_MODE_KEY = "aro-mgmt.modelPolicyMode.v1";
 const MODEL_POLICY_MODES = ["auto", "manual"];
 const MODEL_POLICY_DOMAINS = Object.freeze([
@@ -23,10 +29,12 @@ const MODEL_POLICY_DOMAINS = Object.freeze([
   "AI",
   "Orchestrator",
 ]);
+// Orchestration task difficulty for dispatch and feedback records only; it never
+// participates in model policy.
 const DIFFICULTIES = ["easy", "standard", "complex"];
-const MODEL_CAPABILITIES_KEY = "aro-mgmt.modelCapabilities.v1";
-const MODEL_CAPABILITY_RANKINGS_KEY = "aro-mgmt.modelCapabilityRankings.v1";
-const MODEL_CAPABILITY_RESEARCH_PROGRESS_KEY = "aro-mgmt.modelCapabilityResearchProgress.v1";
+const MODEL_CAPABILITIES_KEY = "aro-mgmt.modelCapabilities.v2";
+const LEGACY_MODEL_CAPABILITIES_KEY = "aro-mgmt.modelCapabilities.v1";
+const MODEL_CAPABILITY_RESEARCH_PROGRESS_KEY = "aro-mgmt.modelCapabilityResearchProgress.v2";
 const AGENT_CATALOG_KEY = "aro-mgmt.agentCatalog.v1";
 const AGENT_CATALOG_CLASSIFIER_MODEL_KEY = "aro-mgmt.agentCatalogClassifierModel";
 const AGENT_CATALOG_CLASSIFIER_PROMPT_KEY = "aro-mgmt.agentCatalogClassifierPrompt";
@@ -444,16 +452,15 @@ function normalizeModelCapabilityEvidence(value) {
   for (const entry of value) {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)
       || Object.keys(entry).some((key) =>
-        !["vendor", "modelId", "domain", "difficulty", "evidence"].includes(key))) {
+        !["vendor", "modelId", "domain", "evidence"].includes(key))) {
       return null;
     }
     const vendor = normalizeDispatchText(entry.vendor);
     const modelId = normalizeDispatchText(entry.modelId);
     const domain = resolveModelPolicyDomain(entry.domain);
-    const difficulty = DIFFICULTIES.includes(entry.difficulty) ? entry.difficulty : null;
     const evidence = normalizeDispatchText(entry.evidence, 1000);
-    if (!vendor || !modelId || !domain || !difficulty || !evidence) return null;
-    normalized.push({ vendor, modelId, domain, difficulty, evidence });
+    if (!vendor || !modelId || !domain || !evidence) return null;
+    normalized.push({ vendor, modelId, domain, evidence });
   }
   return normalized;
 }
@@ -667,19 +674,6 @@ function groupModelsByProvider(models) {
     }));
 }
 
-function normalizeDifficultyMap(value) {
-  const map = value && typeof value === "object" ? value : {};
-  const normalized = {};
-  for (const difficulty of DIFFICULTIES) {
-    if (!Object.hasOwn(map, difficulty)) continue;
-    const candidates = normalizeModelCandidateList(map[difficulty]);
-    if (candidates.length || Array.isArray(map[difficulty])) {
-      normalized[difficulty] = candidates;
-    }
-  }
-  return normalized;
-}
-
 function normalizeModelCandidateList(value) {
   const entries = Array.isArray(value) ? value : [value];
   const candidates = [];
@@ -700,46 +694,54 @@ function normalizeDomainAssignments(value) {
     ? value
     : {};
   const normalized = {};
-  for (const [domain, assignments] of Object.entries(domains)) {
-    if (!MODEL_POLICY_DOMAINS.includes(domain)) continue;
-    const map = normalizeDifficultyMap(assignments);
-    if (Object.keys(map).length) normalized[domain] = map;
+  for (const [domain, candidates] of Object.entries(domains)) {
+    if (!MODEL_POLICY_DOMAINS.includes(domain) || !Array.isArray(candidates)) continue;
+    normalized[domain] = normalizeModelCandidateList(candidates);
   }
   return normalized;
 }
 
+function normalizeDomainPins(value) {
+  const pins = {};
+  for (const domain of MODEL_POLICY_DOMAINS) {
+    const candidate = normalizeModelCandidate(value?.[domain]);
+    if (candidate) pins[domain] = { vendor: candidate.vendor, id: candidate.id };
+  }
+  return pins;
+}
+
+// A conflict is only pending while its domain has no chosen list.
+function normalizePolicyConflicts(value, domains) {
+  return (Array.isArray(value) ? value : []).filter((conflict) =>
+    MODEL_POLICY_DOMAINS.includes(conflict?.domain)
+    && !Object.hasOwn(domains, conflict.domain));
+}
+
 function normalizeWorkspaceModelPolicy(value) {
-  const policy = value && typeof value === "object" && !Array.isArray(value)
+  const source = value && typeof value === "object" && !Array.isArray(value)
     ? value
     : {};
+  const policy = migrateLegacyWorkspacePolicy(source);
+  const domains = normalizeDomainAssignments(policy.domains);
   return {
-    version: 1,
+    version: POLICY_SCHEMA_VERSION,
     ...(typeof policy.enabled === "boolean" ? { enabled: policy.enabled } : {}),
     mode: normalizeModelPolicyMode(policy.mode) ?? "auto",
-    domains: normalizeDomainAssignments(policy.domains),
+    domains,
+    pins: normalizeDomainPins(policy.pins),
+    conflicts: normalizePolicyConflicts(policy.conflicts, domains),
     disabledModels: policy.disabledModels === undefined || policy.disabledModels === null
       ? null
       : normalizeDisabledModels(policy.disabledModels),
   };
 }
 
-function setModelAssignment(assignments, difficulty, model) {
-  if (!DIFFICULTIES.includes(difficulty)) return normalizeDifficultyMap(assignments);
-  const updated = normalizeDifficultyMap(assignments);
-  const candidates = normalizeModelCandidateList(model);
-  if (candidates.length) {
-    updated[difficulty] = candidates;
-  } else {
-    updated[difficulty] = [];
-  }
-  return updated;
-}
-
-function updateModelCandidatePool(assignments, difficulty, action, identity, candidate, toIndex) {
-  const updated = normalizeDifficultyMap(assignments);
-  if (!DIFFICULTIES.includes(difficulty)
-    || !["add", "remove", "move"].includes(action)) return updated;
-  const list = [...(updated[difficulty] ?? [])];
+function updateModelCandidatePool(assignment, action, identity, candidate, toIndex) {
+  const current = Array.isArray(assignment)
+    ? normalizeModelCandidateList(assignment)
+    : undefined;
+  if (!["add", "remove", "move"].includes(action)) return current;
+  const list = [...(current ?? [])];
   const keyOf = (model) => `${model.vendor}\u0000${model.id}`;
   if (action === "add") {
     const normalized = normalizeModelCandidate(candidate);
@@ -757,7 +759,7 @@ function updateModelCandidatePool(assignments, difficulty, action, identity, can
         : "";
     if (typeof candidate === "object" && candidate
       && `${candidate.vendor}\u0000${candidate.id}` !== normalizedIdentity) {
-      return updated;
+      return current;
     }
     const sourceIndex = typeof identity === "number"
       ? identity
@@ -774,23 +776,25 @@ function updateModelCandidatePool(assignments, difficulty, action, identity, can
       || !Number.isInteger(destinationIndex) || destinationIndex < 0
       || destinationIndex >= list.length
       || keyOf(list[sourceIndex]) !== normalizedIdentity) {
-      return updated;
+      return current;
     }
     if (sourceIndex !== destinationIndex) {
       const [moved] = list.splice(sourceIndex, 1);
       list.splice(destinationIndex, 0, moved);
     }
   }
-  if (list.length || action === "remove") updated[difficulty] = list;
-  else delete updated[difficulty];
-  return updated;
+  if (list.length || action === "remove") return list;
+  return undefined;
 }
 
 function normalizeModelPolicy(value) {
   const policy = value && typeof value === "object" ? value : {};
+  const domains = normalizeDomainAssignments(policy.domains);
   return {
     ...(typeof policy.enabled === "boolean" ? { enabled: policy.enabled } : {}),
-    domains: normalizeDomainAssignments(policy.domains),
+    domains,
+    pins: normalizeDomainPins(policy.pins),
+    conflicts: normalizePolicyConflicts(policy.conflicts, domains),
     mode: normalizeModelPolicyMode(policy.mode),
     disabledModels: normalizeDisabledModels(policy.disabledModels),
     modes: normalizeModelPolicyModes(policy.modes),
@@ -807,33 +811,24 @@ function isModelPolicyEnabled(policy) {
 
 function resolveModelPolicy(policy, target) {
   const normalized = normalizeModelPolicy(policy);
-  const difficulty = ["easy", "standard", "complex"].includes(target?.difficulty)
-    ? target.difficulty
-    : "standard";
+  const domain = target?.domain;
   const workspaceScope = target?.workspacePolicy ?? normalized.workspacePolicy;
-  const workspaceDomainMap = target?.domain ? workspaceScope?.domains?.[target.domain] : null;
-  if (workspaceDomainMap && Object.hasOwn(workspaceDomainMap, difficulty)) {
-    const candidates = normalizeModelCandidateList(workspaceDomainMap[difficulty]);
-    return {
-      source: "workspace",
-      difficulty,
-      ...(candidates[0] ?? {}),
-      candidates,
-      configured: candidates.length > 0,
-    };
+  for (const [source, scope] of [["workspace", workspaceScope], ["domain", normalized]]) {
+    if (!domain || !scope) continue;
+    if (Object.hasOwn(scope.domains ?? {}, domain)) {
+      const candidates = normalizeModelCandidateList(scope.domains[domain]);
+      return {
+        source,
+        ...(candidates[0] ?? {}),
+        candidates,
+        configured: candidates.length > 0,
+      };
+    }
+    if ((scope.conflicts ?? []).some((conflict) => conflict.domain === domain)) {
+      return { source: "order-choice-required", candidates: [], configured: true };
+    }
   }
-  const domainMap = target?.domain ? normalized.domains[target.domain] : null;
-  if (domainMap && Object.hasOwn(domainMap, difficulty)) {
-    const candidates = normalizeModelCandidateList(domainMap[difficulty]);
-    return {
-      source: "domain",
-      difficulty,
-      ...(candidates[0] ?? {}),
-      candidates,
-      configured: candidates.length > 0,
-    };
-  }
-  return { source: "none", difficulty, configured: false };
+  return { source: "none", configured: false };
 }
 
 function resolveModelCandidatePool(policy, target, capabilities = []) {
@@ -855,12 +850,11 @@ function resolveModelCandidatePool(policy, target, capabilities = []) {
   if (mode !== "auto" || !domain) return configured;
 
   const candidates = normalizeModelCapabilities(capabilities)
-    .filter((entry) => entry.domain === domain && entry.difficulty === configured.difficulty)
+    .filter((entry) => entry.domain === domain)
     .map(({ id, vendor }) => ({ id, vendor }));
 
   return {
     source: candidates.length ? "capability" : "none",
-    difficulty: configured.difficulty,
     candidates,
     configured: false,
   };
@@ -879,7 +873,7 @@ function resolveEffectiveEligibleModels({ policy, workspacePolicy, detectedModel
 }
 
 function modelCapabilityKey(capability) {
-  return `${capability.vendor}/${capability.id}|${capability.domain}|${capability.difficulty}`;
+  return `${capability.vendor}/${capability.id}|${capability.domain}`;
 }
 
 function normalizeModelCapabilities(value) {
@@ -890,13 +884,11 @@ function normalizeModelCapabilities(value) {
     if (!entry || typeof entry !== "object"
       || typeof entry.id !== "string" || !entry.id.trim()
       || typeof entry.vendor !== "string" || !entry.vendor.trim()
-      || !MODEL_POLICY_DOMAINS.includes(entry.domain)
-      || !DIFFICULTIES.includes(entry.difficulty)) continue;
+      || !MODEL_POLICY_DOMAINS.includes(entry.domain)) continue;
     const capability = {
       id: entry.id.trim(),
       vendor: entry.vendor.trim(),
       domain: entry.domain,
-      difficulty: entry.difficulty,
     };
     const key = modelCapabilityKey(capability);
     if (seen.has(key)) continue;
@@ -906,61 +898,8 @@ function normalizeModelCapabilities(value) {
   return normalized;
 }
 
-function capabilityRankingKey(ranking) {
-  return `${ranking.vendor}/${ranking.id}|${ranking.domain}|${ranking.difficulty}`;
-}
-
-function normalizeModelCapabilityRankings(value) {
-  if (!Array.isArray(value)) return [];
-  const normalized = [];
-  const seen = new Set();
-  for (const entry of value) {
-    if (!entry || typeof entry !== "object"
-      || typeof entry.id !== "string" || !entry.id.trim()
-      || typeof entry.vendor !== "string" || !entry.vendor.trim()
-      || !MODEL_POLICY_DOMAINS.includes(entry.domain)
-      || !DIFFICULTIES.includes(entry.difficulty)
-      || typeof entry.benchmark !== "string" || !entry.benchmark.trim()
-      || typeof entry.version !== "string" || !entry.version.trim()
-      || typeof entry.metric !== "string" || !entry.metric.trim()
-      || typeof entry.scale !== "string" || !entry.scale.trim()
-      || !["higher", "lower"].includes(entry.direction)
-      || typeof entry.score !== "number" || !Number.isFinite(entry.score)
-      || typeof entry.evidence !== "string" || !entry.evidence.trim()
-      || !Array.isArray(entry.sources)) continue;
-    const ranking = {
-      id: entry.id.trim(),
-      vendor: entry.vendor.trim(),
-      domain: entry.domain,
-      difficulty: entry.difficulty,
-      benchmark: entry.benchmark.trim(),
-      version: entry.version.trim(),
-      metric: entry.metric.trim(),
-      scale: entry.scale.trim(),
-      direction: entry.direction,
-      score: entry.score,
-      evidence: entry.evidence.trim(),
-      sources: entry.sources
-        .filter((source) => source && typeof source.title === "string"
-          && typeof source.url === "string"
-          && ["official", "independent"].includes(source.type))
-        .map((source) => ({
-          title: source.title.trim(),
-          url: source.url,
-          type: source.type,
-        })),
-    };
-    if (ranking.sources.length < 2) continue;
-    const key = capabilityRankingKey(ranking);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    normalized.push(ranking);
-  }
-  return normalized;
-}
-
 function modelCapabilityResearchKey(entry) {
-  return `${entry.vendor}/${entry.id}|${entry.domain}|${entry.difficulty}`;
+  return `${entry.vendor}/${entry.id}|${entry.domain}`;
 }
 
 function normalizeModelCapabilityResearchProgress(value) {
@@ -972,7 +911,6 @@ function normalizeModelCapabilityResearchProgress(value) {
       || typeof entry.id !== "string" || !entry.id.trim()
       || typeof entry.vendor !== "string" || !entry.vendor.trim()
       || !MODEL_POLICY_DOMAINS.includes(entry.domain)
-      || !DIFFICULTIES.includes(entry.difficulty)
       || !["supported", "unsupported", "blocked"].includes(entry.status)
       || typeof entry.evidence !== "string" || !entry.evidence.trim()
       || entry.evidence.trim().length > 1000
@@ -991,9 +929,7 @@ function normalizeModelCapabilityResearchProgress(value) {
       id: entry.id.trim(),
       vendor: entry.vendor.trim(),
       domain: entry.domain,
-      difficulty: entry.difficulty,
       status: entry.status,
-      rankingReviewed: entry.rankingReviewed === true,
       evidence: entry.evidence.trim(),
       sources,
     };
@@ -1003,50 +939,6 @@ function normalizeModelCapabilityResearchProgress(value) {
     normalized.push(progress);
   }
   return normalized;
-}
-
-function rankCandidatesByCapabilityBenchmark(candidates, rankings, domain, difficulty) {
-  const normalized = normalizeModelCapabilityRankings(rankings)
-    .filter((entry) => entry.domain === domain && entry.difficulty === difficulty);
-  const candidatesWithRanking = candidates.map((candidate, index) => {
-    const matches = normalized.filter((entry) =>
-      entry.vendor === candidate.vendor && entry.id === candidate.id,
-    );
-    return { candidate, index, ranking: matches.length === 1 ? matches[0] : null };
-  });
-  if (candidatesWithRanking.length < 2
-    || candidatesWithRanking.some((entry) => !entry.ranking)) {
-    return candidates;
-  }
-  const comparisonKey = (ranking) => [
-    ranking.benchmark,
-    ranking.version,
-    ranking.metric,
-    ranking.scale,
-    ranking.direction,
-  ].join("\u0000");
-  const comparison = comparisonKey(candidatesWithRanking[0].ranking);
-  if (candidatesWithRanking.some((entry) =>
-    comparisonKey(entry.ranking) !== comparison,
-  )) {
-    return candidates;
-  }
-  const direction = candidatesWithRanking[0].ranking.direction;
-  return candidatesWithRanking
-    .sort((left, right) => (
-      direction === "higher"
-        ? right.ranking.score - left.ranking.score
-        : left.ranking.score - right.ranking.score
-    ) || left.index - right.index)
-    .map(({ candidate, ranking }, index) => ({
-      ...candidate,
-      capabilityBenchmark: ranking.benchmark,
-      capabilityBenchmarkVersion: ranking.version,
-      capabilityBenchmarkMetric: ranking.metric,
-      capabilityBenchmarkScore: ranking.score,
-      capabilityBenchmarkScale: ranking.scale,
-      capabilityBenchmarkRank: index + 1,
-    }));
 }
 
 function validateModelCapability(capability, {
@@ -1068,14 +960,10 @@ function validateModelCapability(capability, {
     || !domains.includes(candidate.domain)) {
     return { valid: false, reason: "Choose an existing model-policy domain." };
   }
-  if (!DIFFICULTIES.includes(candidate.difficulty)) {
-    return { valid: false, reason: "Choose Easy, Standard, or Complex difficulty." };
-  }
   const normalized = {
     id: candidate.id,
     vendor: candidate.vendor,
     domain: candidate.domain,
-    difficulty: candidate.difficulty,
   };
   if (normalizeModelCapabilities(existing).some((entry) =>
     modelCapabilityKey(entry) === modelCapabilityKey(normalized),
@@ -1092,9 +980,7 @@ function isCapabilityReferencedByMatrix(policy, capability) {
     normalized.workspacePolicy?.domains,
   ];
   return sources.some((domains) => {
-    const models = normalizeModelCandidateList(
-      domains?.[capability?.domain]?.[capability?.difficulty],
-    );
+    const models = normalizeModelCandidateList(domains?.[capability?.domain] ?? []);
     return models.some((model) =>
       model.id === capability.id && model.vendor === capability.vendor,
     );
@@ -1272,193 +1158,54 @@ function normalizeCapabilityFilterSelections(value) {
     .filter(Boolean))];
 }
 
-function matchesCapabilityFacets(capabilities, domains, difficulties) {
+function matchesCapabilityFacets(capabilities, domains) {
   const selectedDomains = normalizeCapabilityFilterSelections(domains);
-  const selectedDifficulties = normalizeCapabilityFilterSelections(difficulties)
-    .map((difficulty) => difficulty.toLowerCase());
-  if (!selectedDomains.length && !selectedDifficulties.length) return true;
+  if (!selectedDomains.length) return true;
   if (!Array.isArray(capabilities)) return false;
-  return capabilities.some((capability) => {
-    const domainMatches = !selectedDomains.length
-      || selectedDomains.includes(capability?.domain);
-    const difficultyMatches = !selectedDifficulties.length
-      || selectedDifficulties.includes(
-        typeof capability?.difficulty === "string"
-          ? capability.difficulty.toLowerCase()
-          : "",
-      );
-    return domainMatches && difficultyMatches;
-  });
+  return capabilities.some((capability) => selectedDomains.includes(capability?.domain));
 }
 
-function compareComparableModelCost(left, right) {
-  const leftProfile = resolveModelCostProfile(left);
-  const rightProfile = resolveModelCostProfile(right);
-  if ([
-    leftProfile.comparisonEntries.input,
-    leftProfile.comparisonEntries.output,
-    rightProfile.comparisonEntries.input,
-    rightProfile.comparisonEntries.output,
-  ].some(({ value }) => value === null)) return null;
-  const comparisons = [];
-  for (const dimension of [
-    "input", "output", "cacheRead", "cacheWrite", "longContext",
-  ]) {
-    const leftEntry = leftProfile.comparisonEntries[dimension];
-    const rightEntry = rightProfile.comparisonEntries[dimension];
-    const leftPresent = leftEntry.value !== null;
-    const rightPresent = rightEntry.value !== null;
-    if (leftPresent !== rightPresent) return null;
-    if (!leftPresent) continue;
-    if (leftEntry.unit !== rightEntry.unit) return null;
-    comparisons.push(leftEntry.value - rightEntry.value);
-  }
-  if (!comparisons.length
-    || comparisons.some((value) => value < 0)
-      && comparisons.some((value) => value > 0)) return null;
-  return comparisons.find((value) => value !== 0) ?? 0;
-}
-
-function rankCandidatesByComparableCost(candidates, costRankingAllowed = false) {
-  if (!Array.isArray(candidates)) return candidates;
-  const baseline = candidates.map((candidate) => {
-    const { comparableCostRank: ignored, ...withoutCostRank } = candidate;
-    return withoutCostRank;
-  });
-  if (!costRankingAllowed || baseline.length < 2) return baseline;
-  const mutuallyComparable = baseline.every((candidate, index) =>
-    baseline.slice(index + 1).every((other) =>
-      compareComparableModelCost(candidate, other) !== null,
-    ),
-  );
-  if (!mutuallyComparable) return baseline;
-  const hasComparableDifference = baseline.some((candidate, index) =>
-    baseline.slice(index + 1).some((other) =>
-      compareComparableModelCost(candidate, other) !== 0,
-    ),
-  );
-  if (!hasComparableDifference) return baseline;
-  return baseline
-    .map((candidate, index) => ({ candidate, index }))
-    .sort((left, right) =>
-      compareComparableModelCost(left.candidate, right.candidate)
-      || left.index - right.index)
-    .map(({ candidate }, index) => ({
-      ...candidate,
-      comparableCostRank: index + 1,
-    }));
-}
-
-function adaptiveModelRecommendation({
+// Deterministic fallback order (name, vendor, id) over the models that declare
+// the domain capability, then evidence-gated ranking and any manual pin.
+function recommendDomainModel({
   eligibleModels = [],
   capabilities = [],
-  capabilityRankings = [],
+  evaluationRecords = [],
   domain = "",
-  difficulty = "standard",
-  costRankingAllowed = false,
+  pin = null,
+  now = new Date(),
 }) {
   const declaredModels = normalizeModelCapabilities(capabilities)
-    .filter((entry) => entry.domain === domain && entry.difficulty === difficulty);
-  eligibleModels = eligibleModels.filter((model) =>
-    declaredModels.some((entry) => entry.id === model.id && entry.vendor === model.vendor),
-  );
-  const candidateStats = eligibleModels.map((model) => ({ ...model }));
-
-  const defaultCandidates = candidateStats
-    .slice()
+    .filter((entry) => entry.domain === domain);
+  const ordered = eligibleModels
+    .filter((model) => declaredModels.some((entry) =>
+      entry.id === model.id && entry.vendor === model.vendor))
+    .map((model) => ({ ...model }))
     .sort((left, right) => String(left.name ?? left.id).localeCompare(String(right.name ?? right.id))
       || left.vendor.localeCompare(right.vendor)
       || left.id.localeCompare(right.id));
-  const costOrder = rankCandidatesByComparableCost(
-    defaultCandidates,
-    costRankingAllowed,
-  );
-  const benchmarkOrder = rankCandidatesByCapabilityBenchmark(
-    costOrder,
-    capabilityRankings,
-    domain,
-    difficulty,
-  );
-  const candidates = benchmarkOrder;
-  const recommended = candidates[0] ?? null;
-  const rankBasis = !recommended
-    ? "none"
-    : recommended?.capabilityBenchmarkRank
-      ? "benchmark"
-      : recommended?.comparableCostRank
-        ? "cost"
-        : "declared-capability";
+  const ranking = rankDomainCandidates({
+    candidates: ordered, domain, records: evaluationRecords, pin, now,
+  });
+  const recommended = ranking.candidates[0] ?? null;
   return {
     recommended,
     mode: recommended ? "capability" : "none",
-    rankBasis,
-    evidenceSource: rankBasis === "benchmark"
-      ? "comparable-benchmark"
-      : recommended ? "declared-capability" : "none",
-    candidates,
+    rankBasis: !recommended
+      ? "none"
+      : ranking.basis === "configured" ? "declared-capability" : ranking.basis,
+    comparableCount: ranking.comparableCount,
+    candidates: ranking.candidates,
   };
 }
 
-function resolveAutoModelAssignment({
-  eligibleModels = [],
-  capabilities = [],
-  capabilityRankings = [],
-  domain = "",
-  difficulty = "standard",
-  costRankingAllowed = false,
-}) {
-  const candidates = normalizeModelCapabilities(capabilities)
-    .filter((entry) => entry.domain === domain && entry.difficulty === difficulty)
-    .map((entry) => eligibleModels.find((model) =>
-      model.id === entry.id && model.vendor === entry.vendor,
-    ))
-    .filter(Boolean);
-  const adaptive = adaptiveModelRecommendation({
-    eligibleModels: candidates,
-    capabilities,
-    capabilityRankings,
-    domain,
-    difficulty,
-    costRankingAllowed,
-  });
-  if (adaptive.recommended) {
-    return {
-      source: "capability",
-      rankBasis: adaptive.rankBasis,
-      difficulty,
-      id: adaptive.recommended.id,
-      vendor: adaptive.recommended.vendor,
-      name: adaptive.recommended.name ?? adaptive.recommended.id,
-      candidates: adaptive.candidates.map((candidate) => ({
-        id: candidate.id,
-        vendor: candidate.vendor,
-        name: candidate.name ?? candidate.id,
-        ...(candidate.capabilityBenchmarkRank
-          ? {
-            capabilityBenchmark: candidate.capabilityBenchmark,
-            capabilityBenchmarkVersion: candidate.capabilityBenchmarkVersion,
-            capabilityBenchmarkMetric: candidate.capabilityBenchmarkMetric,
-            capabilityBenchmarkScore: candidate.capabilityBenchmarkScore,
-            capabilityBenchmarkScale: candidate.capabilityBenchmarkScale,
-            capabilityBenchmarkRank: candidate.capabilityBenchmarkRank,
-          }
-          : {}),
-        ...(candidate.comparableCostRank
-          ? { comparableCostRank: candidate.comparableCostRank }
-          : {}),
-      })),
-    };
-  }
-  return { source: "none", difficulty, configured: false };
-}
-
-function resolveExactEffectiveModelAssignment({
+function resolveEffectiveModelAssignment({
   policy,
   target,
   capabilities = [],
-  capabilityRankings = [],
+  evaluationRecords = [],
   eligibleModels: detectedModels = [],
-  costRankingAllowed = false,
+  now = new Date(),
 }) {
   const normalized = normalizeModelPolicy(policy);
   const assignment = resolveModelCandidatePool(normalized, target, capabilities);
@@ -1469,112 +1216,81 @@ function resolveExactEffectiveModelAssignment({
     workspacePolicy: workspaceScope,
     detectedModels,
   });
-  if (assignment.source !== "none") {
-    const configuredCandidates = normalizeModelCandidateList(assignment.candidates ?? assignment);
-    const candidatePool = configuredCandidates.flatMap((candidate) => {
-      if (!isModelEnabled(candidate, disabledModels)) return [];
-      const liveModel = eligibleModels.find((model) =>
-        model.id === candidate.id && model.vendor === candidate.vendor);
-      return liveModel ? [{ ...liveModel, ...candidate }] : [];
+  if (assignment.source === "order-choice-required") {
+    return {
+      source: "none",
+      configured: true,
+      eligible: false,
+      candidates: [],
+      orderChoiceRequired: true,
+      reason: "Choose a model order for this domain before it can be routed.",
+    };
+  }
+  if (assignment.source === "none") {
+    return {
+      source: "none",
+      configured: false,
+      eligible: false,
+      candidates: [],
+      reason: normalizeModelPolicy(
+        target?.workspacePolicy ?? normalized,
+      ).mode === "manual"
+        ? "No model candidates are configured for this task."
+        : "No models declare a capability for this task.",
+    };
+  }
+  const domain = typeof target?.domain === "string" ? target.domain : "";
+  const candidatePool = normalizeModelCandidateList(assignment.candidates).flatMap((candidate) => {
+    if (!isModelEnabled(candidate, disabledModels)) return [];
+    const liveModel = eligibleModels.find((model) =>
+      model.id === candidate.id && model.vendor === candidate.vendor);
+    return liveModel ? [{ ...liveModel, ...candidate }] : [];
+  });
+  const declared = normalizeModelCapabilities(capabilities)
+    .filter((entry) => entry.domain === domain);
+  const pin = workspaceScope?.pins?.[domain] ?? normalized.pins[domain] ?? null;
+  let orderedCandidates;
+  let rankBasis;
+  if (assignment.configured === true) {
+    const ranking = rankDomainCandidates({
+      candidates: candidatePool.filter((candidate) => declared.some((entry) =>
+        entry.id === candidate.id && entry.vendor === candidate.vendor)),
+      domain,
+      records: evaluationRecords,
+      pin,
+      now,
     });
-    if (assignment.configured === true) {
-      const capabilityDeclaredCandidates = candidatePool.filter((candidate) =>
-        normalizeModelCapabilities(capabilities).some((entry) =>
-          entry.id === candidate.id
-          && entry.vendor === candidate.vendor
-          && entry.domain === target?.domain
-          && entry.difficulty === assignment.difficulty,
-        ),
-      );
-      if (!capabilityDeclaredCandidates.length) {
-        return {
-          source: "none",
-          difficulty: assignment.difficulty,
-          configured: true,
-          eligible: false,
-          candidates: [],
-          reason: "No eligible model is available for the current policy.",
-        };
-      }
-      const orderedCandidates = capabilityDeclaredCandidates;
-      return {
-        ...assignment,
-        ...orderedCandidates[0],
-        source: assignment.source,
-        configured: true,
-        eligible: true,
-        candidates: orderedCandidates,
-        rankBasis: "manual",
-      };
-    }
-    const adaptive = resolveAutoModelAssignment({
+    orderedCandidates = ranking.candidates;
+    rankBasis = ranking.basis === "configured" ? "manual" : ranking.basis;
+  } else {
+    const recommendation = recommendDomainModel({
       eligibleModels: candidatePool,
       capabilities,
-      capabilityRankings,
-      domain: typeof target?.domain === "string" ? target.domain : "",
-      difficulty: assignment.difficulty,
-      costRankingAllowed,
+      evaluationRecords,
+      domain,
+      pin,
+      now,
     });
-    const orderedCandidates = adaptive.candidates ?? [];
-    if (!orderedCandidates.length) {
-      return {
-        source: "none",
-        difficulty: assignment.difficulty,
-        configured: false,
-        eligible: false,
-        candidates: [],
-        reason: "No eligible model is available for the current policy.",
-      };
-    }
+    orderedCandidates = recommendation.candidates;
+    rankBasis = recommendation.rankBasis;
+  }
+  if (!orderedCandidates.length) {
     return {
-      ...assignment,
-      ...orderedCandidates[0],
-      source: assignment.source,
+      source: "none",
       configured: assignment.configured === true,
-      eligible: true,
-      candidates: orderedCandidates,
-      rankBasis: adaptive.rankBasis,
+      eligible: false,
+      candidates: [],
+      reason: "No eligible model is available for the current policy.",
     };
   }
   return {
-    source: "none",
-    difficulty: assignment.difficulty,
-    configured: false,
-    eligible: false,
-    candidates: [],
-    reason: normalizeModelPolicy(
-      target?.workspacePolicy ?? normalized,
-    ).mode === "manual"
-      ? "No model candidates are configured for this task."
-      : "No models declare a capability for this task.",
-  };
-}
-
-function resolveEffectiveModelAssignment(options) {
-  const requestedDifficulty = ["easy", "standard", "complex"].includes(
-    options?.target?.difficulty,
-  ) ? options.target.difficulty : "standard";
-  const fallbackOrder = ["complex", "standard", "easy"];
-  const startIndex = fallbackOrder.indexOf(requestedDifficulty);
-  let resolved;
-
-  for (const difficulty of fallbackOrder.slice(startIndex)) {
-    const target = { ...options.target, difficulty };
-    resolved = resolveExactEffectiveModelAssignment({ ...options, target });
-    if (resolved?.eligible) {
-      return {
-        ...resolved,
-        requestedDifficulty,
-        ...(difficulty !== requestedDifficulty
-          ? { fallbackFromDifficulty: requestedDifficulty }
-          : {}),
-      };
-    }
-  }
-
-  return {
-    ...resolved,
-    requestedDifficulty,
+    ...assignment,
+    ...orderedCandidates[0],
+    source: assignment.source,
+    configured: assignment.configured === true,
+    eligible: true,
+    candidates: orderedCandidates,
+    rankBasis,
   };
 }
 
@@ -1666,49 +1382,35 @@ function resolveConfiguredMatrixAssignment({
   policy,
   target,
   capabilities = [],
-  capabilityRankings = [],
+  evaluationRecords = [],
   excludeModels = [],
+  now = new Date(),
 }) {
-  const requestedDifficulty = ["easy", "standard", "complex"].includes(
-    target?.difficulty,
-  ) ? target.difficulty : "standard";
-  const fallbackOrder = ["complex", "standard", "easy"];
-  const startIndex = fallbackOrder.indexOf(requestedDifficulty);
   const excluded = new Set((Array.isArray(excludeModels) ? excludeModels : [])
     .map((model) => `${model?.vendor}\u0000${model?.id}`));
   const normalized = normalizeModelPolicy(policy);
-
-  for (const difficulty of fallbackOrder.slice(startIndex)) {
-    const exactTarget = { ...target, difficulty };
-    const assignment = resolveModelCandidatePool(normalized, exactTarget, capabilities);
-    if (assignment.source === "none") continue;
-    const candidateModels = normalizeModelCandidateList(assignment.candidates)
-      .filter((candidate) =>
-        !excluded.has(`${candidate.vendor}\u0000${candidate.id}`));
-    if (candidateModels.length === 0) continue;
-    const resolved = resolveExactEffectiveModelAssignment({
+  const assignment = resolveModelCandidatePool(normalized, target, capabilities);
+  const candidateModels = normalizeModelCandidateList(assignment.candidates ?? [])
+    .filter((candidate) => !excluded.has(`${candidate.vendor}\u0000${candidate.id}`));
+  if (candidateModels.length) {
+    const resolved = resolveEffectiveModelAssignment({
       policy: normalized,
-      target: exactTarget,
+      target,
       capabilities,
-      capabilityRankings,
+      evaluationRecords,
       eligibleModels: candidateModels,
+      now,
     });
-    if (!resolved?.eligible) continue;
-    return {
-      ...resolved,
-      requestedDifficulty,
-      ...(difficulty !== requestedDifficulty
-        ? { fallbackFromDifficulty: requestedDifficulty }
-        : {}),
-    };
+    if (resolved.eligible) return resolved;
   }
   return {
     source: "none",
-    difficulty: requestedDifficulty,
-    requestedDifficulty,
     configured: false,
     eligible: false,
     candidates: [],
+    ...(assignment.source === "order-choice-required"
+      ? { orderChoiceRequired: true }
+      : {}),
     reason: "No fallback matrix candidate is eligible for this task.",
   };
 }
@@ -3234,13 +2936,12 @@ function summarizeJudgeMetrics(verdicts) {
   };
 }
 
-function summarizeModelJudgeEvidence(verdicts, { vendor, id, domain, difficulty } = {}) {
+function summarizeModelJudgeEvidence(verdicts, { vendor, id, domain } = {}) {
   const records = normalizeJudgeVerdictHistory(verdicts).filter((record) =>
     record.resolvedModelVerified === true
     && (!vendor || record.resolvedModelVendor === vendor)
     && (!id || record.resolvedModelId === id)
-    && (!domain || record.domain === domain)
-    && (!difficulty || record.difficulty === difficulty),
+    && (!domain || record.domain === domain),
   );
   if (!records.length) {
     return { sampleCount: 0, approvalRate: null, evidenceAverage: null, consistencyAverage: null, scopeViolationCount: 0 };
@@ -3272,8 +2973,7 @@ function verifiedRoutingHistory(value) {
 function routingInsightsEvidence(history, domain) {
   return verifiedRoutingHistory(history).filter((record) =>
     (record.requestedModelVerifiedId || record.requestedModelId)
-    && record.domain === domain
-    && record.difficulty,
+    && record.domain === domain,
   );
 }
 
@@ -4064,7 +3764,8 @@ module.exports = {
   AGENT_CLASSIFICATION_MIN_CONFIDENCE,
   AGENT_CLASSIFICATION_MIN_MARGIN,
   MODEL_CAPABILITIES_KEY,
-  MODEL_CAPABILITY_RANKINGS_KEY,
+  LEGACY_MODEL_CAPABILITIES_KEY,
+  LEGACY_MODEL_POLICY_KEY,
   MODEL_CAPABILITY_RESEARCH_PROGRESS_KEY,
   ROUTING_HISTORY_KEY,
   USER_FEEDBACK_KEY,
@@ -4132,15 +3833,12 @@ module.exports = {
   groupModelsByProvider,
   effectiveDisabledModels,
   resolveEffectiveEligibleModels,
-  normalizeDifficultyMap,
   normalizeDomainAssignments,
   normalizeModelCapabilities,
-  normalizeModelCapabilityRankings,
   normalizeModelCapabilityResearchProgress,
   validateModelCapability,
   isCapabilityReferencedByMatrix,
   normalizeWorkspaceModelPolicy,
-  setModelAssignment,
   updateModelCandidatePool,
   normalizeModelPolicy,
   isModelPolicyEnabled,
@@ -4149,13 +3847,12 @@ module.exports = {
   normalizeModelPolicyMode,
   normalizeModelPolicyModes,
   resolveModelPolicyMode,
-  resolveAutoModelAssignment,
   resolveEffectiveModelAssignment,
   modelRoutingPresentationState,
   runtimeStatusPresentation,
   resolveConfiguredMatrixAssignment,
   resolveDispatchModelAttribution,
-  adaptiveModelRecommendation,
+  recommendDomainModel,
   parseCapabilityCreditBounds,
   matchesCapabilityCreditBounds,
   normalizeCapabilityFilterSelections,

@@ -61,7 +61,7 @@ on/off override; **Inherit Global** removes the override. When off, workers
 use the selected Chat model; changing this switch does not alter saved matrix
 assignments.
 
-<img src="resources/routing-matrix.png" alt="Routing Matrix showing model candidate pools by difficulty" width="800">
+<img src="resources/routing-matrix.png" alt="Earlier Routing Matrix screenshot; it predates the single per-domain candidate pool" width="800">
 
 ## Documentation
 

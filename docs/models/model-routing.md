@@ -2,7 +2,7 @@
 
 - **Audience:** Maintainers, Aro callers, and routing reviewers.
 - **Owner:** Aro Management maintainers.
-- **Status:** Current behavior and cost-first automatic ranking contract.
+- **Status:** Current behavior and active automatic ranking contract.
 - **Source of truth:** `src/agentManager.js`, `src/extension.js`, and the [Approved execution flow](../approved-execution-flow.md#4-model-and-worker-routing).
 - **Related links:** [Technical overview](../technical-overview.md), [Agent inventory](../agents/agent-inventory-and-classification.md), [Runtime state](../architecture/runtime-contracts-and-state.md), [Approved execution flow](../approved-execution-flow.md), [Roadmap](../self-improvement-roadmap.md).
 
@@ -13,9 +13,10 @@
 | Routing Matrix globally off or workspace explicitly off | **Contract**: do no live inventory check | `ready` with `disabled:true`; omit `model`, use selected Chat |
 | Policy read or validation fails | **Current**: block | Resolver error; no dispatch |
 | Fresh live inventory has an eligible exact candidate | **Current**: rank and select from allowed pool | Exact `modelArgument`, live match |
-| Inventory unavailable but effective cell is explicit and nonempty | **Current**: use only exact configured entries if eligible | `configured-unverified`; `selectionMatrixApplied:true` |
-| Inventory unavailable, cell absent, and exact capability candidate exists | **Current**: derive exact domain+difficulty candidates | `configured-unverified/liveInventoryUnavailable-exactCapability` |
-| Explicit cell is `[]` | **Current**: contribute no candidate; lower-difficulty fallback may continue | Distinguish no pool from disabled/excluded candidates |
+| Inventory unavailable but effective domain list is explicit and nonempty | **Current**: use only exact configured entries if eligible | `configured-unverified`; `selectionMatrixApplied:true` |
+| Inventory unavailable, domain list absent, and exact capability candidate exists | **Current**: derive exact domain candidates | `configured-unverified/liveInventoryUnavailable-exactCapability` |
+| Explicit domain list is `[]` | **Current**: contribute no candidate and derive none | Distinguish no pool from disabled/excluded candidates |
+| Migrated difficulty lists conflict for a domain | **Current**: route nothing for that domain | Choose and save a domain order in the Routing Matrix |
 | No configured or capability candidate qualifies | **Current**: omit `model` | `inventory-unavailable-selected-chat` |
 | Candidate is enabled and eligible but exact tool coverage is unknown | **Current**: block preparation | Do not infer tool coverage |
 | Candidate exactness, identity, or catalog selector is ambiguous | **Current**: block preparation | Return precise conflict/ambiguity |
@@ -25,10 +26,11 @@
 
 ## Policy inputs
 
-**Current:** each lookup uses canonical task `domain`, one of
-`easy`, `standard`, or `complex`, model enablement, exact configured
-pool, exact capability declarations, and exclusions. A worker's name or
-catalog alias does not determine policy.
+**Current:** each lookup uses the canonical task `domain`, model enablement,
+the domain's configured pool and pin, exact capability declarations, and
+exclusions. There is one candidate pool per domain. Task difficulty is used only
+for orchestration and worker dispatch; it never changes model policy, research,
+score, or rank. A worker's name or catalog alias does not determine policy.
 
 **Current:** a single lookup returns only the highest-ranked eligible identity.
 Subsequent candidates are obtained by adding every attempted exact
@@ -41,15 +43,52 @@ other providers use `vendor/id`. Custom endpoints use
 ## Precedence and ranking
 
 **Contract:** precedence is fresh live inventory, exact configured candidates,
-exact domain+difficulty capability candidates, then the active selected-Chat
-host model. Configured and capability paths are degraded and unverified.
+exact domain capability candidates, then the active selected-Chat host model.
+Configured and capability paths are degraded and unverified.
 
-**Current:** explicit configured ordering is preserved. Automatically derived
-candidates are ranked by lower comparable live cost first. Comparisons use only
-matching known cost dimensions and units; missing, incomparable, or tradeoff
-prices retain stable order. Valid exact-domain+difficulty comparable benchmark
-evidence from Aro Learning is applied after cost and may override it. Identity-only
-degraded inventory does not infer prices. Eligibility remains separate.
+## Quality score and rank
+
+**Current:** two values are kept separate:
+
+- **Score** is a fixed 0–100 domain quality score: the equal-weight mean of the
+  actual task-quality scores of the domain's five-task benchmark suite
+  (`src/domainScore.js`, suite version `1.0.0`, protocol
+  `aro-domain-quality.v1`). Each task is scored as correctness (50),
+  completeness (20), constraints (20), and clarity (10).
+- **Rank** is `#N of M` among the currently eligible models of a domain. It
+  changes with eligibility, pins, and evidence; the score does not.
+
+Each evaluation record holds suite and version, model and domain, and per task
+the result, quality, input and output tokens, cost, and latency, plus
+provenance and `evaluatedAt`. A model is scored only when all five tasks are
+present for the current suite and protocol. Otherwise the score is shown as
+unavailable; nothing is estimated or converted from external benchmarks. The
+extension does not run models. No evaluation records ship with it, so every
+score is unavailable until records are supplied through
+`aroApplyModelCapabilityResearch` `evaluationRecords`.
+
+Ordering rules:
+
+1. A manual pin is rank 1. It never changes a score.
+2. When at least two eligible models have complete results for the same suite
+   and protocol, no older than 180 days, those models order by score. Lower
+   total cost, then lower latency, break score ties; remaining ties keep the
+   configured order.
+3. Otherwise the explicit configured order is preserved, then a deterministic
+   fallback.
+
+Confidence is reported separately: `none` without a score; `low` when stale or
+fewer than two models are comparable; `high` at 90 days or newer; else
+`medium`. External benchmark evidence is shown for reference only.
+
+## Migration from difficulty pools
+
+**Current:** previous Easy/Standard/Complex pools are migrated once to one list
+per domain, only when their order constraints give one unambiguous order.
+Explicit-empty and Workspace/Global replacement meanings are preserved. A
+domain with conflicting order or ambiguous empty intent keeps its source lists
+unmodified, routes nothing, and asks for an order choice. Original version 1
+settings are not modified. Unknown or newer schemas are preserved.
 
 ## Resolution truth
 

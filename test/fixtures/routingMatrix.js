@@ -5,26 +5,26 @@ const { normalizeDomainAssignments } = require("../../src/agentManager");
 
 // Static fixture: a deterministic Routing Matrix configuration
 const STATIC_ROUTING_MATRIX_FIXTURE = {
-  version: 1,
+  version: 2,
   enabled: true,
   mode: "auto",
   domains: normalizeDomainAssignments({
-    "Code": {
-      easy: [{ vendor: "Microsoft", id: "gpt-4o-mini" }],
-      standard: [{ vendor: "Microsoft", id: "gpt-4o" }],
-      complex: [{ vendor: "OpenAI", id: "gpt-4" }],
-    },
-    "Infrastructure": {
-      easy: [{ vendor: "Microsoft", id: "gpt-4o-mini" }],
-      standard: [{ vendor: "Microsoft", id: "gpt-4o" }],
-      complex: [{ vendor: "Anthropic", id: "claude-3-sonnet" }],
-    },
+    "Code": [
+      { vendor: "Microsoft", id: "gpt-4o-mini" },
+      { vendor: "Microsoft", id: "gpt-4o" },
+      { vendor: "OpenAI", id: "gpt-4" },
+    ],
+    "Infrastructure": [
+      { vendor: "Microsoft", id: "gpt-4o-mini" },
+      { vendor: "Microsoft", id: "gpt-4o" },
+      { vendor: "Anthropic", id: "claude-3-sonnet" },
+    ],
   }),
 };
 
 // Static fixture: empty Routing Matrix
 const EMPTY_ROUTING_MATRIX_FIXTURE = {
-  version: 1,
+  version: 2,
   enabled: false,
   mode: "manual",
   domains: normalizeDomainAssignments({}),
@@ -32,26 +32,26 @@ const EMPTY_ROUTING_MATRIX_FIXTURE = {
 
 // Static fixture: partial Routing Matrix (only one domain)
 const PARTIAL_ROUTING_MATRIX_FIXTURE = {
-  version: 1,
+  version: 2,
   enabled: true,
   mode: "auto",
   domains: normalizeDomainAssignments({
-    "Code": {
-      standard: [{ vendor: "Microsoft", id: "gpt-4o" }],
-    },
+    "Code": [{ vendor: "Microsoft", id: "gpt-4o" }],
   }),
 };
 
 // Static fixture: Routing Matrix with invalid entries (should be normalized)
 const INVALID_ROUTING_MATRIX_FIXTURE = {
-  version: 1,
+  version: 2,
   enabled: true,
   mode: "auto",
   domains: normalizeDomainAssignments({
-    "Code": {
-      easy: [null, { vendor: "Microsoft", id: "gpt-4o-mini" }, {}],
-      standard: [{ vendor: "", id: "" }],
-    },
+    "Code": [
+      null,
+      { vendor: "Microsoft", id: "gpt-4o-mini" },
+      {},
+      { vendor: "", id: "" },
+    ],
   }),
 };
 

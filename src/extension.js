@@ -70,12 +70,12 @@ const {
   isVerifiedAgentClassification,
   resolveAgentClassification,
   MODEL_CAPABILITIES_KEY,
-  MODEL_CAPABILITY_RANKINGS_KEY,
+  LEGACY_MODEL_CAPABILITIES_KEY,
+  LEGACY_MODEL_POLICY_KEY,
   MODEL_CAPABILITY_RESEARCH_PROGRESS_KEY,
   MODEL_POLICY_DOMAINS,
   getCopilotPluginInstallationStates,
   getCopilotPluginStateReason,
-  DIFFICULTIES,
   resolveModelPolicyDomain,
   ROUTING_HISTORY_KEY,
   USER_FEEDBACK_KEY,
@@ -131,10 +131,8 @@ const {
   groupModelsByProvider,
   effectiveDisabledModels,
   resolveEffectiveEligibleModels,
-  normalizeDifficultyMap,
   normalizeModelCandidate,
   normalizeModelCapabilities,
-  normalizeModelCapabilityRankings,
   normalizeModelCapabilityResearchProgress,
   validateModelCapability,
   isCapabilityReferencedByMatrix,
@@ -148,7 +146,7 @@ const {
   runtimeStatusPresentation,
   resolveConfiguredMatrixAssignment,
   resolveDispatchModelAttribution,
-  adaptiveModelRecommendation,
+  recommendDomainModel,
   parseCapabilityCreditBounds,
   matchesCapabilityCreditBounds,
   normalizeCapabilityFilterSelections,
@@ -160,21 +158,37 @@ const {
   routingInsightsEvidence,
   normalizeRoutingRecord,
 } = require("./agentManager");
+const {
+  BENCHMARK_SUITES,
+  EVALUATION_STATE_KEY,
+  QUALITY_RUBRIC,
+  applyEvaluationRecords,
+  describeDomainEvidence,
+  rankDomainCandidates,
+  readDomainScoreState,
+  summarizeModelEvidence,
+} = require("./domainScore");
+const {
+  LEGACY_CELLS,
+  POLICY_SCHEMA_VERSION,
+  migrateLegacyCapabilities,
+  migrateLegacyPolicy,
+  migrateLegacyWorkspacePolicy,
+} = require("./policyMigration");
 
-const MODEL_CAPABILITY_RESEARCH_PROMPT_KEY = "aro-mgmt.modelCapabilityResearchPrompt.v1";
-const MODEL_CAPABILITY_RESEARCH_RUN_KEY = "aro-mgmt.modelCapabilityResearchRun.v1";
+const MODEL_CAPABILITY_RESEARCH_PROMPT_KEY = "aro-mgmt.modelCapabilityResearchPrompt.v2";
+const MODEL_CAPABILITY_RESEARCH_RUN_KEY = "aro-mgmt.modelCapabilityResearchRun.v2";
 const MODEL_CAPABILITY_RESEARCH_BATCH_SIZE = 10;
 const MODEL_CAPABILITY_RESEARCH_MAX_BATCH_ATTEMPTS = 3;
 const MODEL_CAPABILITY_RESEARCH_ADVANCE_DELAY_MS = 1000;
 const MODEL_POLICY_INVENTORY_TIMEOUT_MS = 10_000;
 const DEFAULT_MODEL_CAPABILITY_RESEARCH_PROMPT = [
   "Use reputable model and benchmark registries as discovery sources, then verify exact model versions and task relevance against fetched official and independent public sources.",
-  "Treat easy, standard, and complex as task-complexity labels, not model size or provider marketing; do not infer them from an overall leaderboard rank.",
-  "Add only positive capability declarations supported by fetched official and independent public sources for the exact model and task; never remove existing declarations.",
-  "Record benchmark scores only when the exact models were tested on the same benchmark version, task, metric, scale, and scoring direction.",
+  "Add only positive domain capability declarations supported by fetched official and independent public sources for the exact model; never remove existing declarations.",
+  "Do not run candidate models or benchmarks. Submit domain quality evaluation records only when a user supplies actual completed results with provenance; never invent, estimate, or convert external scores.",
   "Process only the exact tuple batch provided by the research controller, persist every examined tuple, and do not claim completion until progress.complete is true.",
   "Mark blocked tuples resumable, never call an unsearched tuple unsupported, and report completed/blocked/unexamined counts.",
-  "Automatic routing ranks comparable live model costs lower first, then applies valid comparable Aro Learning benchmark evidence; explicit configured order is preserved, and routing outcomes, Judge outcomes, and feedback never affect rank.",
+  "Routing order comes from comparable domain quality evaluations when at least two eligible models have current results, otherwise from the configured order; external benchmarks, routing outcomes, Judge outcomes, and feedback never affect rank.",
 ].join("\n");
 const MAX_MODEL_CAPABILITY_RESEARCH_PROMPT_LENGTH = 8000;
 const AGENT_CLASSIFICATION_CLASSIFIER_VERSION = 1;
@@ -303,6 +317,7 @@ async function activate(context, {
     void vscode.window.showErrorMessage?.(message);
     throw error;
   }
+  await migrateStoredModelState();
   void showMarketplaceNotification(vscode, context);
   async function selectModelsForDisplay() {
     return vscode.lm.selectChatModels();
@@ -902,8 +917,36 @@ async function activate(context, {
     treeChanges.fire();
   }
 
+  // Legacy state is only read; the converted copy is persisted once.
+  function getStoredGlobalPolicy() {
+    const stored = context.globalState.get(MODEL_POLICY_KEY);
+    if (stored !== undefined) return stored;
+    const legacy = context.globalState.get(LEGACY_MODEL_POLICY_KEY);
+    return legacy === undefined ? undefined : migrateLegacyPolicy(legacy);
+  }
+
+  function getStoredCapabilities() {
+    const stored = context.globalState.get(MODEL_CAPABILITIES_KEY);
+    return stored !== undefined
+      ? stored
+      : migrateLegacyCapabilities(
+        context.globalState.get(LEGACY_MODEL_CAPABILITIES_KEY, []),
+      );
+  }
+
+  async function migrateStoredModelState() {
+    if (context.globalState.get(MODEL_POLICY_KEY) === undefined
+      && context.globalState.get(LEGACY_MODEL_POLICY_KEY) !== undefined) {
+      await context.globalState.update(MODEL_POLICY_KEY, getStoredGlobalPolicy());
+    }
+    if (context.globalState.get(MODEL_CAPABILITIES_KEY) === undefined
+      && context.globalState.get(LEGACY_MODEL_CAPABILITIES_KEY) !== undefined) {
+      await context.globalState.update(MODEL_CAPABILITIES_KEY, getStoredCapabilities());
+    }
+  }
+
   function getModelPolicy() {
-    const globalPolicy = context.globalState.get(MODEL_POLICY_KEY);
+    const globalPolicy = getStoredGlobalPolicy();
     if (globalPolicy?.enabled !== undefined && typeof globalPolicy.enabled !== "boolean") {
       throw new Error("Global Routing Matrix enabled must be a boolean.");
     }
@@ -916,14 +959,11 @@ async function activate(context, {
   }
 
   function getModelCapabilities() {
-    const stored = context.globalState.get(MODEL_CAPABILITIES_KEY, []);
-    return normalizeModelCapabilities(stored);
+    return normalizeModelCapabilities(getStoredCapabilities());
   }
 
-  function getModelCapabilityRankings() {
-    return normalizeModelCapabilityRankings(
-      context.globalState.get(MODEL_CAPABILITY_RANKINGS_KEY, []),
-    );
+  function getDomainScoreRecords() {
+    return readDomainScoreState(context.globalState.get(EVALUATION_STATE_KEY)).records;
   }
 
   function getDomainSuitability() {
@@ -946,19 +986,12 @@ async function activate(context, {
   }
 
   function researchTupleKey(tuple) {
-    return `${tuple.vendor}/${tuple.id}|${tuple.domain}|${tuple.difficulty}`;
+    return `${tuple.vendor}/${tuple.id}|${tuple.domain}`;
   }
 
-  function isResearchTupleComplete(tuple, capabilities, progressByKey) {
-    const progress = progressByKey.get(researchTupleKey(tuple));
-    const coverageComplete = progress?.status === "supported"
-      || progress?.status === "unsupported";
-    const declared = capabilities.some((capability) =>
-      capability.id === tuple.id && capability.vendor === tuple.vendor
-      && capability.domain === tuple.domain
-      && capability.difficulty === tuple.difficulty,
-    );
-    return coverageComplete && (!declared || progress.rankingReviewed === true);
+  function isResearchTupleComplete(tuple, progressByKey) {
+    const status = progressByKey.get(researchTupleKey(tuple))?.status;
+    return status === "supported" || status === "unsupported";
   }
 
   async function getPendingModelCapabilityResearchTuples(
@@ -971,7 +1004,6 @@ async function activate(context, {
       typeof model?.id === "string" && model.id
       && typeof model?.vendor === "string" && model.vendor.trim(),
     ).filter((model) => !scopedVendor || model.vendor.trim() === scopedVendor);
-    const capabilities = getModelCapabilities();
     const progressByKey = new Map(getModelCapabilityResearchProgress().map((entry) => [
       researchTupleKey(entry),
       entry,
@@ -984,17 +1016,10 @@ async function activate(context, {
       if (seen.has(identity)) continue;
       seen.add(identity);
       for (const domain of MODEL_POLICY_DOMAINS) {
-        for (const difficulty of ["easy", "standard", "complex"]) {
-          const tuple = {
-            id: model.id,
-            vendor: model.vendor.trim(),
-            domain,
-            difficulty,
-          };
-          if (!isResearchTupleComplete(tuple, capabilities, progressByKey)
-            && !excluded.has(researchTupleKey(tuple))) {
-            pending.push(tuple);
-          }
+        const tuple = { id: model.id, vendor: model.vendor.trim(), domain };
+        if (!isResearchTupleComplete(tuple, progressByKey)
+          && !excluded.has(researchTupleKey(tuple))) {
+          pending.push(tuple);
         }
       }
     }
@@ -1007,7 +1032,7 @@ async function activate(context, {
       DEFAULT_MODEL_CAPABILITY_RESEARCH_PROMPT,
     );
     const tupleList = batch.tuples.map((tuple) =>
-      `- ${tuple.vendor}/${tuple.id} | ${tuple.domain} | ${tuple.difficulty}`,
+      `- ${tuple.vendor}/${tuple.id} | ${tuple.domain}`,
     ).join("\n");
     const contextInput = JSON.stringify({
       offset: 0,
@@ -1019,8 +1044,8 @@ async function activate(context, {
       `Run ID: ${run.id}`,
       `Batch ID: ${batch.id}`,
       `Attempt: ${batch.attempt} of ${MODEL_CAPABILITY_RESEARCH_MAX_BATCH_ATTEMPTS}`,
-      `Read aroGetModelCapabilityResearchContext with ${contextInput} for the scoped inventory, declarations, rankings, and coverageProgress ledger.`,
-      "For every listed tuple, save a supported/unsupported coverage assessment based on fetched official and independent public sources; if evidence cannot be completed, mark it blocked with a concrete reason. For every declared tuple, include a matching ranking assessment and mark rankingReviewed only when that assessment is saved.",
+      `Read aroGetModelCapabilityResearchContext with ${contextInput} for the scoped inventory, declarations, benchmark suites, and coverageProgress ledger.`,
+      "For every listed model and domain, save a supported/unsupported coverage assessment based on fetched official and independent public sources; if evidence cannot be completed, mark it blocked with a concrete reason. Never run candidate models or benchmarks, and never estimate a quality score.",
       "Use the researchBatchId field in aroApplyModelCapabilityResearch and persist all completed assessments before finishing. Do not start additional batches yourself; the extension controller starts the next fresh chat after it verifies this batch.",
       "Never claim the whole inventory is complete unless the context tool reports progress.complete=true.",
       "Exact batch:",
@@ -1077,8 +1102,8 @@ async function activate(context, {
       if (status === "completed") {
         void vscode.window.showInformationMessage(
           run.vendor
-            ? `Model capability research completed for ${run.providerName}: every provider model/domain/difficulty tuple and required ranking was reviewed.`
-            : "Model capability research completed: every detected model/domain/difficulty tuple and required ranking was reviewed.",
+            ? `Model capability research completed for ${run.providerName}: every provider model and domain was reviewed.`
+            : "Model capability research completed: every detected model and domain was reviewed.",
         );
       } else {
         void vscode.window.showErrorMessage(
@@ -1112,13 +1137,12 @@ async function activate(context, {
       error: undefined,
     };
     if (resumedRun.activeBatch) {
-      const capabilities = getModelCapabilities();
       const progressByKey = new Map(getModelCapabilityResearchProgress().map((entry) => [
         researchTupleKey(entry),
         entry,
       ]));
       const unfinished = resumedRun.activeBatch.tuples.filter((tuple) =>
-        !isResearchTupleComplete(tuple, capabilities, progressByKey),
+        !isResearchTupleComplete(tuple, progressByKey),
       );
       if (unfinished.length === 0) {
         resumedRun.activeBatch = null;
@@ -1145,13 +1169,12 @@ async function activate(context, {
     if (!run || run.status !== "running" || run.id !== runId
       || run.activeBatch?.id !== batchId) return;
 
-    const capabilities = getModelCapabilities();
     const progressByKey = new Map(getModelCapabilityResearchProgress().map((entry) => [
       researchTupleKey(entry),
       entry,
     ]));
     const unfinished = run.activeBatch.tuples.filter((tuple) =>
-      !isResearchTupleComplete(tuple, capabilities, progressByKey),
+      !isResearchTupleComplete(tuple, progressByKey),
     );
     if (unfinished.length > 0
       && run.activeBatch.attempt < MODEL_CAPABILITY_RESEARCH_MAX_BATCH_ATTEMPTS) {
@@ -1205,9 +1228,7 @@ async function activate(context, {
   }
 
   function getModelPolicyFromWorkspaceDocument(workspaceDocument) {
-    const globalPolicy = normalizeModelPolicy(
-      context.globalState.get(MODEL_POLICY_KEY),
-    );
+    const globalPolicy = normalizeModelPolicy(getStoredGlobalPolicy());
     const workspaceKey = getWorkspaceKey();
     const globalModes = normalizeModelPolicyModes(
       context.globalState.get(MODEL_POLICY_MODE_KEY),
@@ -1215,6 +1236,8 @@ async function activate(context, {
     return {
       ...(globalPolicy.enabled !== undefined ? { enabled: globalPolicy.enabled } : {}),
       domains: globalPolicy.domains,
+      pins: globalPolicy.pins,
+      conflicts: globalPolicy.conflicts,
       mode: globalModes.system ?? "auto",
       modes: globalModes,
       disabledModels: globalPolicy.disabledModels,
@@ -1264,8 +1287,8 @@ async function activate(context, {
 
   function workspaceModelPolicyError(value, allowNoncanonicalDomains = false) {
     const isObject = (item) => item && typeof item === "object" && !Array.isArray(item);
-    if (!isObject(value) || value.version !== 1) {
-      return "must use JSON schema version 1.";
+    if (!isObject(value) || ![1, POLICY_SCHEMA_VERSION].includes(value.version)) {
+      return `must use JSON schema version ${POLICY_SCHEMA_VERSION}.`;
     }
     if (value.enabled !== undefined && typeof value.enabled !== "boolean") {
       return "enabled must be a boolean.";
@@ -1280,15 +1303,20 @@ async function activate(context, {
     }
     if (value.domains !== undefined) {
       if (!isObject(value.domains)) return "domains must be an object.";
-      for (const [domain, assignments] of Object.entries(value.domains)) {
-        if (!isObject(assignments)) return `domains.${domain} must be an object.`;
-        for (const [difficulty, selection] of Object.entries(assignments)) {
-          if (!DIFFICULTIES.includes(difficulty)) {
-            return `domains.${domain}.${difficulty} is not a supported difficulty.`;
+      for (const [domain, selection] of Object.entries(value.domains)) {
+        if (value.version === POLICY_SCHEMA_VERSION) {
+          if (!Array.isArray(selection) || !selection.every(validCandidate)) {
+            return `domains.${domain} must be a list of valid model identities.`;
           }
-          const candidates = Array.isArray(selection) ? selection : [selection];
-          if (!candidates.every(validCandidate)) {
-            return `domains.${domain}.${difficulty} must contain valid model identities.`;
+          continue;
+        }
+        if (!isObject(selection)) return `domains.${domain} must be an object.`;
+        for (const [cell, entry] of Object.entries(selection)) {
+          if (!LEGACY_CELLS.includes(cell)) {
+            return `domains.${domain}.${cell} is not a supported version 1 entry.`;
+          }
+          if (!(Array.isArray(entry) ? entry : [entry]).every(validCandidate)) {
+            return `domains.${domain}.${cell} must contain valid model identities.`;
           }
         }
       }
@@ -1339,10 +1367,14 @@ async function activate(context, {
           error: `Workspace model settings at ${location.filePath}: ${validationError}`,
         };
       }
+      const current = migrateLegacyWorkspacePolicy(
+        value,
+        context.globalState.get(LEGACY_MODEL_POLICY_KEY),
+      );
       return {
         filePath: location.filePath,
-        document: normalizeWorkspaceModelPolicy(value),
-        rawDocument: value,
+        document: normalizeWorkspaceModelPolicy(current),
+        rawDocument: current,
         error: null,
       };
     }
@@ -1431,12 +1463,11 @@ async function activate(context, {
   }
 
   function getRoutingMatrixDomainNames(agents = [], policy = null) {
-    const globalPolicy = normalizeModelPolicy(
-      context.globalState.get(MODEL_POLICY_KEY),
-    );
+    const globalPolicy = normalizeModelPolicy(getStoredGlobalPolicy());
     return [...new Set([
       ...agents.map((agent) => agent.modelPolicyDomain),
       ...Object.keys(globalPolicy.domains ?? {}),
+      ...globalPolicy.conflicts.map((conflict) => conflict.domain),
       ...Object.keys(policy?.domains ?? {}),
       ...Object.keys(policy?.workspacePolicy?.domains ?? {}),
       ...Object.keys(normalizeModelPolicyModes(
@@ -2517,7 +2548,6 @@ async function activate(context, {
               policy = readToolResultValue(await invokeRegisteredModelPolicy({
                 input: {
                   domain: normalized.domain,
-                  difficulty: normalized.difficulty,
                   ...(normalized.excludeModels?.length
                     ? { excludeModels: normalized.excludeModels }
                     : {}),
@@ -3107,17 +3137,29 @@ async function activate(context, {
       };
   }
 
+  // Routing rank and quality score are reported separately; an unscored model
+  // keeps a null score.
+  function modelScoreEvidence(rankBasis, candidate) {
+    return {
+      rankBasis,
+      rank: candidate.rank ?? null,
+      rankOf: candidate.rankOf ?? null,
+      qualityScore: candidate.qualityScore ?? null,
+      confidence: candidate.confidence ?? "none",
+      evidenceState: candidate.evidenceState ?? "unavailable",
+      evaluatedAt: candidate.evaluatedAt ?? null,
+      manualOverride: candidate.manualOverride === true,
+    };
+  }
+
   function registerModelPolicyTool() {
     const provider = {
       prepareInvocation({ input }) {
         return {
-          invocationMessage: `Reading model policy for ${input.domain ?? "system"} / ${input.difficulty}`,
+          invocationMessage: `Reading model policy for ${input.domain ?? "system"}`,
         };
       },
       async invoke({ input }) {
-        if (!["easy", "standard", "complex"].includes(input.difficulty)) {
-          throw new Error("Invalid difficulty.");
-        }
         const excludeModels = input.excludeModels ?? [];
         if (!Array.isArray(excludeModels)
           || excludeModels.length > 100
@@ -3140,7 +3182,6 @@ async function activate(context, {
         if (!isModelPolicyEnabled(policy)) {
           return createLanguageModelToolResult({
             domain: resolvePolicyDomain(input.domain),
-            difficulty: input.difficulty,
             configured: false,
             eligible: false,
             disabled: true,
@@ -3172,7 +3213,6 @@ async function activate(context, {
         if (!isLiveModelInventory(inventory)) {
           const unavailableMetadata = {
             domain: resolvePolicyDomain(input.domain),
-            difficulty: input.difficulty,
             configured: false,
             eligible: false,
             inventoryStatus: inventory.inventoryStatus,
@@ -3192,15 +3232,11 @@ async function activate(context, {
             candidates: [],
             moreCandidatesAvailable: false,
           };
-          const capabilities = getModelCapabilities();
           const configured = resolveConfiguredMatrixAssignment({
             policy,
-            target: {
-              domain: resolvePolicyDomain(input.domain),
-              difficulty: input.difficulty,
-            },
-            capabilities,
-            capabilityRankings: getModelCapabilityRankings(),
+            target: { domain: resolvePolicyDomain(input.domain) },
+            capabilities: getModelCapabilities(),
+            evaluationRecords: getDomainScoreRecords(),
             excludeModels,
           });
           if (configured.eligible) {
@@ -3211,7 +3247,6 @@ async function activate(context, {
               ...unavailableMetadata,
               configured: true,
               eligible: true,
-              resolvedDifficulty: configured.difficulty,
               source: configured.source,
               modelId: selected.id,
               vendor: selected.vendor,
@@ -3224,6 +3259,7 @@ async function activate(context, {
               })),
               moreCandidatesAvailable: (configured.candidates?.length ?? 1) > 1,
               rankBasis: configured.rankBasis,
+              resolverEvidence: modelScoreEvidence(configured.rankBasis, selected),
               selectionLabel: "configured-unverified",
               selectionReason: inventory.inventoryStatus === "pending"
                 ? capabilityDerived
@@ -3245,12 +3281,12 @@ async function activate(context, {
                   lateAllowed: true,
                 }
                 : {}),
-              ...(configured.requestedDifficulty !== configured.difficulty
-                ? { fallbackFromDifficulty: configured.requestedDifficulty }
-                : {}),
             });
           }
-          return createLanguageModelToolResult(unavailableMetadata);
+          return createLanguageModelToolResult({
+            ...unavailableMetadata,
+            ...(configured.orderChoiceRequired ? { orderChoiceRequired: true } : {}),
+          });
         }
         const available = inventory.models;
         const inventoryMetadata = {
@@ -3273,82 +3309,54 @@ async function activate(context, {
           if (!getAgentModelArgument(model)) return false;
           return true;
         });
-        const capabilityRankings = getModelCapabilityRankings();
         const resolved = resolveEffectiveModelAssignment({
           policy,
-          target: {
-            ...input,
-            domain,
-          },
+          target: { domain },
           capabilities,
-          capabilityRankings,
+          evaluationRecords: getDomainScoreRecords(),
           eligibleModels: routableModels,
-          costRankingAllowed: true,
         });
-        const resolvedDifficulty = resolved?.difficulty ?? input.difficulty;
-        const difficultyOrder = ["complex", "standard", "easy"];
-        const diagnosticDifficulties = difficultyOrder.slice(
-          difficultyOrder.indexOf(input.difficulty),
-          resolved?.eligible
-            ? difficultyOrder.indexOf(resolvedDifficulty) + 1
-            : difficultyOrder.length,
-        );
-        const diagnosticIdentities = new Set();
-        const candidateDiagnostics = diagnosticDifficulties.flatMap((difficulty) => {
-          const assignment = resolveModelCandidatePool(policy, {
-            ...input,
-            domain,
-            difficulty,
-          }, capabilities);
-          return (assignment.candidates ?? []).flatMap((candidate) => {
-            const identity = `${candidate.vendor}\u0000${candidate.id}`;
-            if (diagnosticIdentities.has(identity)) return [];
-            diagnosticIdentities.add(identity);
-            const detectedModel = available.find((model) =>
-              model.id === candidate.id && model.vendor === candidate.vendor,
-            );
-            const capabilityDeclared = normalizeModelCapabilities(capabilities).some((entry) =>
-              entry.id === candidate.id
-              && entry.vendor === candidate.vendor
-              && entry.domain === domain
-              && entry.difficulty === difficulty,
-            );
-            const status = !isModelEnabled(candidate, disabledModels)
-              ? "disabled-by-policy"
-              : !detectedModel
-                ? "not-detected"
-                : !capabilityDeclared
-                  ? "capability-not-declared"
-                  : excludedIdentities.has(identity)
-                      ? "excluded-by-previous-lookup"
-                      : !getAgentModelArgument(detectedModel)
-                        ? "unsupported-for-agent-routing"
-                        : "not-eligible";
-            return [{ vendor: candidate.vendor, id: candidate.id, status }];
-          });
+        const declared = normalizeModelCapabilities(capabilities);
+        const candidateDiagnostics = (
+          resolveModelCandidatePool(policy, { domain }, capabilities).candidates ?? []
+        ).map((candidate) => {
+          const identity = `${candidate.vendor}\u0000${candidate.id}`;
+          const detectedModel = available.find((model) =>
+            model.id === candidate.id && model.vendor === candidate.vendor,
+          );
+          const capabilityDeclared = declared.some((entry) =>
+            entry.id === candidate.id
+            && entry.vendor === candidate.vendor
+            && entry.domain === domain,
+          );
+          const status = !isModelEnabled(candidate, disabledModels)
+            ? "disabled-by-policy"
+            : !detectedModel
+              ? "not-detected"
+              : !capabilityDeclared
+                ? "capability-not-declared"
+                : excludedIdentities.has(identity)
+                  ? "excluded-by-previous-lookup"
+                  : !getAgentModelArgument(detectedModel)
+                    ? "unsupported-for-agent-routing"
+                    : "not-eligible";
+          return { vendor: candidate.vendor, id: candidate.id, status };
         });
         const candidateExclusionReason = candidateDiagnostics.length
           ? ` Candidate status: ${candidateDiagnostics.map(({ vendor, id, status }) =>
             `${vendor}/${id}: ${status}`,
           ).join("; ")}.`
           : "";
-        const adaptive = adaptiveModelRecommendation({
-          eligibleModels: routableModels,
-          capabilities,
-          capabilityRankings,
-          domain,
-          difficulty: resolvedDifficulty,
-          costRankingAllowed: true,
-        });
         if (!resolved || resolved.source === "none") {
           return createLanguageModelToolResult({
             ...inventoryMetadata,
             domain,
-            difficulty: input.difficulty,
             configured: false,
             eligible: false,
+            ...(resolved?.orderChoiceRequired ? { orderChoiceRequired: true } : {}),
             reason: `${resolved?.reason ?? "No eligible model is available for the current policy."}${candidateExclusionReason}`,
-            rankBasis: adaptive.rankBasis,
+            rankBasis: "none",
+            resolverEvidence: { rankBasis: "none" },
             candidates: [],
             candidateDiagnostics,
             moreCandidatesAvailable: false,
@@ -3361,11 +3369,11 @@ async function activate(context, {
           return createLanguageModelToolResult({
             ...inventoryMetadata,
             domain,
-            difficulty: input.difficulty,
             configured: false,
             eligible: false,
             reason: `No eligible model is available for the current policy.${candidateExclusionReason}`,
-            rankBasis: adaptive.rankBasis,
+            rankBasis: "none",
+            resolverEvidence: { rankBasis: "none" },
             candidateDiagnostics,
             moreCandidatesAvailable: false,
           });
@@ -3375,8 +3383,6 @@ async function activate(context, {
         return createLanguageModelToolResult({
           ...inventoryMetadata,
           domain,
-          difficulty: input.difficulty,
-          resolvedDifficulty,
           source: resolved.source,
           configured: true,
           eligible: true,
@@ -3384,16 +3390,14 @@ async function activate(context, {
           vendor: selected.vendor,
           modelName: selected.name,
           modelArgument: getAgentModelArgument(selected),
-          candidates: [{
-            ...selected,
+          candidates: orderedCandidates.map((candidate) => ({
+            ...candidate,
             eligible: true,
-            modelArgument: getAgentModelArgument(selected),
-          }],
+            modelArgument: getAgentModelArgument(candidate),
+          })),
           moreCandidatesAvailable: orderedCandidates.length > 1,
-          rankBasis: resolved.rankBasis ?? adaptive.rankBasis,
-          ...(resolved.requestedDifficulty !== resolved.difficulty
-            ? { fallbackFromDifficulty: resolved.requestedDifficulty }
-            : {}),
+          rankBasis: resolved.rankBasis,
+          resolverEvidence: modelScoreEvidence(resolved.rankBasis, selected),
         });
       },
     };
@@ -3426,7 +3430,7 @@ async function activate(context, {
         const validModels = requestedVendor
           ? allValidModels.filter((model) => model.vendor === requestedVendor)
           : allValidModels;
-        const tupleCount = validModels.length * MODEL_POLICY_DOMAINS.length * 3;
+        const tupleCount = validModels.length * MODEL_POLICY_DOMAINS.length;
         const requestedOffset = Number.isInteger(input?.offset) && input.offset >= 0
           ? input.offset
           : 0;
@@ -3434,89 +3438,55 @@ async function activate(context, {
           ? Math.min(input.limit, 100)
           : 100;
         const offset = Math.min(requestedOffset, tupleCount);
-        const difficulties = ["easy", "standard", "complex"];
         const existingCapabilities = getModelCapabilities().filter((entry) =>
-          !requestedVendor || entry.vendor === requestedVendor,
-        );
-        const existingRankings = getModelCapabilityRankings().filter((entry) =>
           !requestedVendor || entry.vendor === requestedVendor,
         );
         const progressEntries = getModelCapabilityResearchProgress();
         const researchRun = activeRun;
         const progressByKey = new Map(progressEntries.map((entry) => [
-          `${entry.vendor}/${entry.id}|${entry.domain}|${entry.difficulty}`,
+          researchTupleKey(entry),
           entry,
         ]));
+        const scoreRecords = getDomainScoreRecords();
         const tuples = [];
         for (const model of validModels) {
           for (const domain of MODEL_POLICY_DOMAINS) {
-            for (const difficulty of difficulties) {
-              const capability = {
-                id: model.id,
-                vendor: model.vendor,
-                domain,
-                difficulty,
-              };
-              const key = `${model.vendor}/${model.id}|${domain}|${difficulty}`;
-              tuples.push({
-                ...capability,
-                declared: existingCapabilities.some((entry) =>
-                  entry.id === model.id && entry.vendor === model.vendor
-                  && entry.domain === domain && entry.difficulty === difficulty,
-                ),
-                progress: progressByKey.get(key) ?? null,
-                rankingReviewed: progressByKey.get(key)?.rankingReviewed === true,
-                rankingPresent: existingRankings.some((entry) =>
-                  entry.id === model.id && entry.vendor === model.vendor
-                  && entry.domain === domain && entry.difficulty === difficulty,
-                ),
-              });
-            }
+            const tuple = { id: model.id, vendor: model.vendor, domain };
+            tuples.push({
+              ...tuple,
+              declared: existingCapabilities.some((entry) =>
+                researchTupleKey(entry) === researchTupleKey(tuple)),
+              progress: progressByKey.get(researchTupleKey(tuple)) ?? null,
+            });
           }
         }
         const currentProgress = progressEntries.filter((entry) =>
           !requestedVendor || entry.vendor === requestedVendor,
         );
-        const coverageCompleted = currentProgress.filter((entry) =>
-          entry.status === "supported" || entry.status === "unsupported",
-        ).length;
-        const declaredKeys = new Set(existingCapabilities.map((entry) =>
-          `${entry.vendor}/${entry.id}|${entry.domain}|${entry.difficulty}`,
-        ));
-        const progressByCurrentKey = new Map(currentProgress.map((entry) => [
-          `${entry.vendor}/${entry.id}|${entry.domain}|${entry.difficulty}`,
-          entry,
-        ]));
-        const rankingsPending = tuples.filter((tuple) => {
-          const key = `${tuple.vendor}/${tuple.id}|${tuple.domain}|${tuple.difficulty}`;
-          return declaredKeys.has(key)
-            && progressByCurrentKey.get(key)?.rankingReviewed !== true;
-        }).length;
-        const completed = tuples.filter((tuple) => {
-          const key = `${tuple.vendor}/${tuple.id}|${tuple.domain}|${tuple.difficulty}`;
-          const progress = progressByCurrentKey.get(key);
-          const coverageDone = progress?.status === "supported"
-            || progress?.status === "unsupported";
-          return coverageDone
-            && (!declaredKeys.has(key) || progress.rankingReviewed === true);
-        }).length;
+        const completed = tuples.filter((tuple) =>
+          isResearchTupleComplete(tuple, progressByKey)).length;
         const counts = {
           total: tupleCount,
           completed,
-          coverageCompleted,
           supported: currentProgress.filter((entry) => entry.status === "supported").length,
           unsupported: currentProgress.filter((entry) => entry.status === "unsupported").length,
           blocked: currentProgress.filter((entry) => entry.status === "blocked").length,
-          rankingsPending,
-          unexamined: tupleCount - coverageCompleted,
+          unexamined: tupleCount - completed,
         };
         const page = tuples.slice(offset, offset + requestedLimit);
+        const pageDomains = [...new Set(page.map((tuple) => tuple.domain))];
         return createLanguageModelToolResult({
           domains: [...MODEL_POLICY_DOMAINS],
-          difficulties,
           models: validModels,
           existingCapabilities,
-          existingRankings,
+          benchmarkSuites: pageDomains.map((domain) => BENCHMARK_SUITES[domain]),
+          qualityRubric: QUALITY_RUBRIC,
+          qualityScores: page.map(({ id, vendor, domain }) => ({
+            id,
+            vendor,
+            domain,
+            ...summarizeModelEvidence({ id, vendor }, domain, scoreRecords),
+          })),
           existingDomainEvaluations: getDomainSuitability().evaluations.filter((entry) =>
             page.some((tuple) => tuple.id === entry.id && tuple.vendor === entry.vendor
               && tuple.domain === entry.domain),
@@ -3551,17 +3521,17 @@ async function activate(context, {
     const applyResearch = vscode.lm.registerTool("aroApplyModelCapabilityResearch", {
       async invoke({ input }) {
         const proposals = input?.proposals;
-        const rankingAssessments = input?.rankingAssessments ?? [];
         const coverageAssessments = input?.coverageAssessments ?? [];
         const domainEvaluations = input?.domainEvaluations ?? [];
+        const evaluationRecords = input?.evaluationRecords ?? [];
         if (!Array.isArray(proposals) || proposals.length > 100
           || !Array.isArray(domainEvaluations) || domainEvaluations.length > 100
-          || !Array.isArray(rankingAssessments) || rankingAssessments.length > 100
+          || !Array.isArray(evaluationRecords) || evaluationRecords.length > 100
           || !Array.isArray(coverageAssessments) || coverageAssessments.length > 100
-          || (proposals.length === 0 && rankingAssessments.length === 0
+          || (proposals.length === 0 && evaluationRecords.length === 0
             && coverageAssessments.length === 0 && domainEvaluations.length === 0)) {
           throw new Error(
-            "Provide up to 100 capability proposals, benchmark assessments, coverage assessments, or domain evaluations per batch.",
+            "Provide up to 100 capability proposals, coverage assessments, domain evaluations, or quality evaluation records per batch.",
           );
         }
         const activeRun = getModelCapabilityResearchRun();
@@ -3575,12 +3545,10 @@ async function activate(context, {
           const batchKeys = new Set(activeRun.activeBatch.tuples.map(researchTupleKey));
           const outOfBatch = [
             ...proposals,
-            ...rankingAssessments,
             ...coverageAssessments,
-          ].some((entry) => !entry || !batchKeys.has(researchTupleKey(entry)))
-            || domainEvaluations.some((entry) => !activeRun.activeBatch.tuples.some((tuple) =>
-              tuple.id === entry?.id && tuple.vendor === entry?.vendor
-              && tuple.domain === entry?.domain));
+            ...domainEvaluations,
+            ...evaluationRecords,
+          ].some((entry) => !entry || !batchKeys.has(researchTupleKey(entry)));
           if (outOfBatch) {
             throw new Error(
               "Research updates must be limited to tuples in the active batch.",
@@ -3590,17 +3558,10 @@ async function activate(context, {
         const models = await selectModelsForCapabilityResearch();
         const current = getModelCapabilities();
         const next = [...current];
-        const currentRankings = getModelCapabilityRankings();
-        const nextRankings = [...currentRankings];
-        const currentProgress = getModelCapabilityResearchProgress();
-        const nextProgress = [...currentProgress];
-        const known = new Set(current.map((capability) =>
-          `${capability.vendor}/${capability.id}|${capability.domain}|${capability.difficulty}`,
-        ));
+        const nextProgress = [...getModelCapabilityResearchProgress()];
+        const known = new Set(current.map(researchTupleKey));
         const additions = [];
         const alreadyPresent = [];
-        const ranked = [];
-        const unranked = [];
         const progressUpdated = [];
         const invalid = [];
 
@@ -3616,7 +3577,6 @@ async function activate(context, {
                 id: proposal?.id,
                 vendor: proposal?.vendor,
                 domain: proposal?.domain,
-                difficulty: proposal?.difficulty,
               });
               continue;
             }
@@ -3633,12 +3593,11 @@ async function activate(context, {
           }
           const validatedSources = validatePublicResearchSources(proposal.sources);
           if (!validatedSources.valid) {
-            invalid.push("Each proposal needs verified official and independent HTTPS sources from distinct public hosts.");
+            invalid.push("Each proposal needs attested official and independent HTTPS sources from distinct public hosts; the extension checks source shape and hosts, not source content.");
             continue;
           }
 
-          const key = `${validation.capability.vendor}/${validation.capability.id}`
-            + `|${validation.capability.domain}|${validation.capability.difficulty}`;
+          const key = researchTupleKey(validation.capability);
           if (known.has(key)) {
             alreadyPresent.push(validation.capability);
             continue;
@@ -3652,86 +3611,6 @@ async function activate(context, {
           });
         }
 
-        const seenAssessments = new Set();
-        for (const assessment of rankingAssessments) {
-          if (!assessment || typeof assessment.id !== "string"
-            || typeof assessment.vendor !== "string"
-            || !models.some((model) =>
-              model?.id === assessment.id && model?.vendor === assessment.vendor,
-            )
-            || !MODEL_POLICY_DOMAINS.includes(assessment.domain)
-            || !["easy", "standard", "complex"].includes(assessment.difficulty)) {
-            invalid.push("Each benchmark assessment must identify an exact detected model and canonical task tuple.");
-            continue;
-          }
-          const tuple = {
-            id: assessment.id,
-            vendor: assessment.vendor,
-            domain: assessment.domain,
-            difficulty: assessment.difficulty,
-          };
-          const key = `${tuple.vendor}/${tuple.id}|${tuple.domain}|${tuple.difficulty}`;
-          if (seenAssessments.has(key)) {
-            invalid.push("A benchmark assessment batch cannot repeat a model/task tuple.");
-            continue;
-          }
-          seenAssessments.add(key);
-          if (!next.some((capability) =>
-            capability.id === tuple.id && capability.vendor === tuple.vendor
-            && capability.domain === tuple.domain
-            && capability.difficulty === tuple.difficulty,
-          )) {
-            invalid.push("Benchmark assessments require a declared model capability for the same task tuple.");
-            continue;
-          }
-
-          const existingIndex = nextRankings.findIndex((entry) =>
-            `${entry.vendor}/${entry.id}|${entry.domain}|${entry.difficulty}` === key,
-          );
-          if (assessment.ranking === null) {
-            if (existingIndex >= 0) nextRankings.splice(existingIndex, 1);
-            unranked.push(tuple);
-            continue;
-          }
-
-          const ranking = assessment.ranking;
-          if (!ranking || typeof ranking.benchmark !== "string"
-            || !ranking.benchmark.trim() || ranking.benchmark.length > 200
-            || typeof ranking.version !== "string" || !ranking.version.trim()
-            || ranking.version.length > 100
-            || typeof ranking.metric !== "string" || !ranking.metric.trim()
-            || ranking.metric.length > 200
-            || typeof ranking.scale !== "string" || !ranking.scale.trim()
-            || ranking.scale.length > 100
-            || !["higher", "lower"].includes(ranking.direction)
-            || typeof ranking.score !== "number" || !Number.isFinite(ranking.score)
-            || typeof ranking.evidence !== "string"
-            || ranking.evidence.trim().length < 40
-            || ranking.evidence.trim().length > 1000) {
-            invalid.push("Each benchmark rank needs an exact benchmark/version, metric, scale, direction, finite score, and evidence summary.");
-            continue;
-          }
-          const validatedSources = validatePublicResearchSources(ranking.sources);
-          if (!validatedSources.valid) {
-            invalid.push("Each benchmark rank needs verified official and independent HTTPS sources from distinct public hosts.");
-            continue;
-          }
-          const normalizedRanking = {
-            ...tuple,
-            benchmark: ranking.benchmark.trim(),
-            version: ranking.version.trim(),
-            metric: ranking.metric.trim(),
-            scale: ranking.scale.trim(),
-            direction: ranking.direction,
-            score: ranking.score,
-            evidence: ranking.evidence.trim(),
-            sources: validatedSources.sources,
-          };
-          if (existingIndex >= 0) nextRankings.splice(existingIndex, 1);
-          nextRankings.push(normalizedRanking);
-          ranked.push(normalizedRanking);
-        }
-
         const seenCoverage = new Set();
         for (const assessment of coverageAssessments) {
           if (!assessment || typeof assessment.id !== "string"
@@ -3740,7 +3619,6 @@ async function activate(context, {
               model?.id === assessment.id && model?.vendor === assessment.vendor,
             )
             || !MODEL_POLICY_DOMAINS.includes(assessment.domain)
-            || !["easy", "standard", "complex"].includes(assessment.difficulty)
             || !["supported", "unsupported", "blocked"].includes(assessment.status)) {
             invalid.push("Each coverage assessment must identify an exact detected tuple and supported/unsupported/blocked status.");
             continue;
@@ -3749,11 +3627,10 @@ async function activate(context, {
             id: assessment.id,
             vendor: assessment.vendor,
             domain: assessment.domain,
-            difficulty: assessment.difficulty,
           };
-          const key = `${tuple.vendor}/${tuple.id}|${tuple.domain}|${tuple.difficulty}`;
+          const key = researchTupleKey(tuple);
           if (seenCoverage.has(key)) {
-            invalid.push("A coverage batch cannot repeat a model/task tuple.");
+            invalid.push("A coverage batch cannot repeat a model/domain tuple.");
             continue;
           }
           seenCoverage.add(key);
@@ -3772,41 +3649,18 @@ async function activate(context, {
             continue;
           }
           if (assessment.status === "supported" && !next.some((capability) =>
-            capability.id === tuple.id && capability.vendor === tuple.vendor
-            && capability.domain === tuple.domain
-            && capability.difficulty === tuple.difficulty,
-          )) {
+            researchTupleKey(capability) === key)) {
             invalid.push("A supported coverage assessment requires an existing or proposed declaration for the same tuple.");
-            continue;
-          }
-          const rankingReviewed = assessment.rankingReviewed === true;
-          if (assessment.status === "blocked" && rankingReviewed) {
-            invalid.push("Blocked coverage cannot be marked ranking-reviewed.");
-            continue;
-          }
-          if (rankingReviewed && next.some((capability) =>
-            capability.id === tuple.id && capability.vendor === tuple.vendor
-            && capability.domain === tuple.domain
-            && capability.difficulty === tuple.difficulty,
-          ) && !rankingAssessments.some((rankingAssessment) =>
-            rankingAssessment?.id === tuple.id
-            && rankingAssessment?.vendor === tuple.vendor
-            && rankingAssessment?.domain === tuple.domain
-            && rankingAssessment?.difficulty === tuple.difficulty,
-          )) {
-            invalid.push("Marking a declared tuple ranking-reviewed requires a matching benchmark assessment or explicit null rank.");
             continue;
           }
           const progress = {
             ...tuple,
             status: assessment.status,
-            rankingReviewed,
             evidence: assessment.evidence.trim(),
             sources: validatedSources.sources,
           };
           const existingIndex = nextProgress.findIndex((entry) =>
-            `${entry.vendor}/${entry.id}|${entry.domain}|${entry.difficulty}` === key,
-          );
+            researchTupleKey(entry) === key);
           if (existingIndex >= 0) nextProgress.splice(existingIndex, 1);
           nextProgress.push(progress);
           progressUpdated.push(progress);
@@ -3826,8 +3680,22 @@ async function activate(context, {
         });
         invalid.push(...domainResult.invalid);
 
+        const scoreResult = applyEvaluationRecords(
+          context.globalState.get(EVALUATION_STATE_KEY),
+          evaluationRecords,
+        );
+        for (const { index, error } of scoreResult.rejected) {
+          invalid.push(index < 0
+            ? "Saved quality evaluation data uses an unsupported schema and will not be overwritten."
+            : `Evaluation record ${index + 1}: ${error}.`);
+        }
+        if (evaluationRecords.some((record) => !models.some((model) =>
+          model?.id === record?.id && model?.vendor === record?.vendor))) {
+          invalid.push("Each evaluation record must identify an exact detected model.");
+        }
+
         if (invalid.length > 0) {
-          throw new Error(`No capability, benchmark, or coverage data were changed. ${[...new Set(invalid)].join(" ")}`);
+          throw new Error(`No capability, coverage, or evaluation data were changed. ${[...new Set(invalid)].join(" ")}`);
         }
         if (domainResult.recorded.length > 0) {
           await context.globalState.update(
@@ -3835,14 +3703,11 @@ async function activate(context, {
             domainSuitabilityState(domainResult.evaluations),
           );
         }
+        if (scoreResult.accepted > 0) {
+          await context.globalState.update(EVALUATION_STATE_KEY, scoreResult.state);
+        }
         if (additions.length > 0) {
           await context.globalState.update(MODEL_CAPABILITIES_KEY, next);
-        }
-        if (rankingAssessments.length > 0) {
-          await context.globalState.update(
-            MODEL_CAPABILITY_RANKINGS_KEY,
-            normalizeModelCapabilityRankings(nextRankings),
-          );
         }
         if (coverageAssessments.length > 0) {
           await context.globalState.update(
@@ -3850,7 +3715,7 @@ async function activate(context, {
             normalizeModelCapabilityResearchProgress(nextProgress),
           );
         }
-        if (additions.length > 0 || rankingAssessments.length > 0
+        if (additions.length > 0 || scoreResult.accepted > 0
           || coverageAssessments.length > 0 || domainResult.recorded.length > 0) {
           treeChanges.fire();
           modelSettingsState?.refresh?.();
@@ -3862,12 +3727,10 @@ async function activate(context, {
         return createLanguageModelToolResult({
           added: additions,
           alreadyPresent,
-          ranked,
-          unranked,
           progressUpdated,
           domainEvaluated: domainResult.recorded,
+          evaluationRecordsAccepted: scoreResult.accepted,
           total: next.length,
-          rankingsTotal: normalizeModelCapabilityRankings(nextRankings).length,
           progressTotal: normalizeModelCapabilityResearchProgress(nextProgress).length,
         });
       },
@@ -6097,6 +5960,14 @@ async function activate(context, {
     render();
   }
 
+  function modelScoreSummary(candidate) {
+    const score = typeof candidate.qualityScore === "number"
+      ? `Score ${candidate.qualityScore}/100 · ${candidate.confidence} confidence`
+      : "Score unavailable";
+    const rank = candidate.rank ? `#${candidate.rank} of ${candidate.rankOf}` : "Unranked";
+    return `${rank}${candidate.manualOverride ? " · pinned" : ""} · ${score}`;
+  }
+
   async function openRoutingInsights() {
     if (routingInsightsState?.panel) {
       routingInsightsState.panel.reveal(vscode.ViewColumn.Active);
@@ -6136,12 +6007,11 @@ async function activate(context, {
         const modelId = record.requestedModelVerifiedId
           || record.requestedModelId
           || "Unknown";
-        const key = `${modelId}|${record.domain}|${record.difficulty}`;
+        const key = `${modelId}|${record.domain}`;
         if (!modelGroups.has(key)) {
           modelGroups.set(key, {
             modelId,
             domain: record.domain,
-            difficulty: record.difficulty,
             approved: 0,
             rejected: 0,
             revision: 0,
@@ -6160,7 +6030,6 @@ async function activate(context, {
       const rows = [...modelGroups.values()]
         .sort((left, right) =>
           left.domain.localeCompare(right.domain)
-          || left.difficulty.localeCompare(right.difficulty)
           || right.approved - left.approved
           || left.modelId.localeCompare(right.modelId),
         )
@@ -6168,7 +6037,6 @@ async function activate(context, {
           <tr>
             <td><strong>${escapeHtml(row.modelId)}</strong></td>
             <td>${escapeHtml(row.domain)}</td>
-            <td>${escapeHtml(row.difficulty)}</td>
             <td>${row.total}</td>
             <td>${row.approved}</td>
             <td>${row.rejected}</td>
@@ -6213,17 +6081,14 @@ async function activate(context, {
           const capabilities = getModelCapabilities();
           const assignments = new Map();
           for (const row of modelGroups.values()) {
-            const taskKey = `${row.domain}\u0000${row.difficulty}`;
+            const taskKey = row.domain;
             if (!assignments.has(taskKey)) {
               const resolveOptions = {
                 policy,
-                target: { domain: row.domain, difficulty: row.difficulty },
+                target: { domain: row.domain },
                 capabilities,
-                capabilityRankings: normalizeModelCapabilityRankings(
-                  context.globalState.get(MODEL_CAPABILITY_RANKINGS_KEY, []),
-                ),
+                evaluationRecords: getDomainScoreRecords(),
                 eligibleModels: modelInventory,
-                costRankingAllowed: modelInventoryStatus === "loaded",
               };
               assignments.set(taskKey, modelInventoryStatus === "loaded"
                 ? resolveEffectiveModelAssignment(resolveOptions)
@@ -6248,12 +6113,10 @@ async function activate(context, {
       const rankingRows = [...modelGroups.values()]
         .sort((left, right) =>
           left.domain.localeCompare(right.domain)
-          || left.difficulty.localeCompare(right.difficulty)
           || left.modelId.localeCompare(right.modelId),
         )
         .map((row) => {
-          const learnedThreshold = row.difficulty === "complex" ? 2 : 1;
-          const taskKey = `${row.domain}\u0000${row.difficulty}`;
+          const taskKey = row.domain;
           const eligibleState = eligibleTaskModels.get(`${taskKey}\u0000${row.modelId}`);
           const disabled = disabledPolicyModels.some((model) =>
             model.id === row.modelId,
@@ -6281,12 +6144,10 @@ async function activate(context, {
                 ? "Eligibility unavailable"
               : !eligibleState
                 ? presentation.route.label
-                : row.total >= learnedThreshold
-                  ? "Learned · execution-proven"
-                  : "Default · Low confidence";
+                : modelScoreSummary(eligibleState.candidate);
           return `<tr>
             <td class="model-name">${escapeHtml(row.modelId)}</td>
-            <td>${escapeHtml(row.domain)} · ${escapeHtml(row.difficulty)}</td>
+            <td>${escapeHtml(row.domain)}</td>
             <td>${row.total} exact outcome${row.total === 1 ? "" : "s"}</td>
             <td>${escapeHtml(rankBasis)}</td>
           </tr>`;
@@ -6334,9 +6195,9 @@ async function activate(context, {
                 ? `<p class="error" role="alert"><strong>REJECTED · Live model inventory unavailable.</strong> ${escapeHtml(modelInventoryError ?? "Unknown inventory error")}. An eligible configured or capability-derived fallback remains routable. If no modeled candidate qualifies, selected Chat remains distinct from a modeled route. <button class="action" id="refresh-inventory">Refresh inventory</button></p>`
                 : ""}
               ${eligibilityError ? `<p class="error" role="alert">Could not resolve current model eligibility: ${escapeHtml(eligibilityError)}</p>` : ""}
-              <div class="notice info"><strong>How ranking works.</strong> Only exact capability evidence and comparable benchmark order affect rank. Outcomes do not establish current live inventory state. Task priority is managed in Routing Matrix.</div>
+              <div class="notice info"><strong>How ranking works.</strong> Rank is a model's position among the currently eligible models for a domain. The quality score is a separate 0–100 value from supplied benchmark-suite records; it is unavailable until such records exist. Scores reorder models only when at least two eligible models have complete results for the same suite and protocol no older than 180 days; otherwise the configured order, then a deterministic fallback, applies. A manual pin changes rank, never score. Outcomes do not change rank or establish current live inventory state. Task priority is managed in Routing Matrix.</div>
               <div class="table-wrap section"><table>
-                <thead><tr><th>Model</th><th>Task</th><th>Evidence</th><th>Rank basis</th></tr></thead>
+                <thead><tr><th>Model</th><th>Domain</th><th>Evidence</th><th>Rank and score</th></tr></thead>
                 <tbody>${rankingRows || '<tr><td colspan="4">No verified model-specific outcomes recorded.</td></tr>'}</tbody>
               </table></div>
               <section class="section">
@@ -6346,7 +6207,6 @@ async function activate(context, {
                     <tr>
                       <th>Execution-proven model</th>
                       <th>Domain</th>
-                      <th>Difficulty</th>
                       <th>Total</th>
                       <th>Approved</th>
                       <th>Rejected</th>
@@ -6355,7 +6215,7 @@ async function activate(context, {
                       <th>Input cost</th>
                     </tr>
                   </thead>
-                  <tbody>${rows || '<tr><td colspan="9">No verified routing outcomes recorded.</td></tr>'}</tbody>
+                  <tbody>${rows || '<tr><td colspan="8">No verified routing outcomes recorded.</td></tr>'}</tbody>
                 </table></div>
               </section>
               <section class="section">
@@ -6566,10 +6426,7 @@ async function activate(context, {
       const routingTargets = getRoutingMatrixDomainNames(
         discoverHostAgents(),
         routingPolicy,
-      ).flatMap((domain) => ["easy", "standard", "complex"].map((difficulty) => ({
-        domain,
-        difficulty,
-      })));
+      ).map((domain) => ({ domain }));
       const routingMatrixEnabled = isModelPolicyEnabled(routingPolicy);
       const hasExactRoutingCandidate = (assignment) => {
         if (!assignment?.eligible
@@ -6586,9 +6443,7 @@ async function activate(context, {
             policy: routingPolicy,
             target,
             capabilities: routingCapabilities,
-            capabilityRankings: getModelCapabilityRankings(),
             eligibleModels: providerModels,
-            costRankingAllowed: true,
           }),
         ));
       const fallbackRoutingEligible = routingMatrixEnabled
@@ -6598,7 +6453,6 @@ async function activate(context, {
             policy: routingPolicy,
             target,
             capabilities: routingCapabilities,
-            capabilityRankings: getModelCapabilityRankings(),
           }),
         ));
       const formatInventoryAge = (ageMs) => {
@@ -7039,7 +6893,7 @@ async function activate(context, {
             : "—";
           const capabilityEvidence = record.modelCapabilityEvidence?.length
             ? record.modelCapabilityEvidence.map((entry) =>
-              `${entry.vendor}/${entry.modelId} · ${entry.domain} · ${entry.difficulty}`,
+              `${entry.vendor}/${entry.modelId} · ${entry.domain}`,
             ).map(escapeHtml).join("<br>")
             : "—";
           const audit = record.workerCompletionRequestId
@@ -7308,9 +7162,6 @@ async function activate(context, {
       selection?.capabilityDomain
         ?? (selection?.section === "capabilities" ? selection?.domain : []),
     );
-    let selectedCapabilityDifficultyFilter = normalizeCapabilityFilterSelections(
-      selection?.capabilityDifficulty,
-    );
     let selectedCapabilityProviderFilter = typeof selection?.capabilityProvider === "string"
       ? selection.capabilityProvider
       : "";
@@ -7355,24 +7206,23 @@ async function activate(context, {
         if (!existing || existing.name === id) models.set(key, { vendor, id, name });
       };
       const rawCapabilities = context.globalState.get(MODEL_CAPABILITIES_KEY, []);
-      const rawRankings = context.globalState.get(MODEL_CAPABILITY_RANKINGS_KEY, []);
       for (const candidate of Array.isArray(rawCapabilities) ? rawCapabilities : []) add(candidate);
-      for (const candidate of Array.isArray(rawRankings) ? rawRankings : []) add(candidate);
       for (const candidate of getModelCapabilities()) add(candidate);
-      for (const candidate of getModelCapabilityRankings()) add(candidate);
       const policies = [
-        context.globalState.get(MODEL_POLICY_KEY),
-        workspaceFileState.document,
-        normalizeModelPolicy(context.globalState.get(MODEL_POLICY_KEY)),
+        normalizeModelPolicy(getStoredGlobalPolicy()),
         normalizeWorkspaceModelPolicy(workspaceFileState.document),
       ];
       for (const currentPolicy of policies) {
-        for (const candidate of currentPolicy?.disabledModels ?? []) add(candidate);
-        for (const assignments of Object.values(currentPolicy?.domains ?? {})) {
-          for (const candidates of Object.values(assignments ?? {})) {
-            for (const candidate of candidates ?? []) add(candidate);
+        for (const candidate of currentPolicy.disabledModels ?? []) add(candidate);
+        for (const candidates of Object.values(currentPolicy.domains)) {
+          for (const candidate of candidates) add(candidate);
+        }
+        for (const conflict of currentPolicy.conflicts) {
+          for (const candidates of Object.values(conflict.sources ?? {})) {
+            for (const candidate of Array.isArray(candidates) ? candidates : []) add(candidate);
           }
         }
+        for (const pin of Object.values(currentPolicy.pins)) add(pin);
       }
       return [...models.values()];
     }
@@ -7411,21 +7261,15 @@ async function activate(context, {
     function showCapabilityImportPreview(preview) {
       const providerName = escapeHtml(preview.document.provider.name);
       const additions = new Set(preview.additions.map((capability) =>
-        `${capability.id}|${capability.domain}|${capability.difficulty}`,
+        `${capability.id}|${capability.domain}`,
       ));
       const modelRows = preview.document.models.map((model) => {
-        const declarations = model.capabilities.length === 0
+        const declarations = model.domains.length === 0
           ? `<p class="empty">No capabilities declared.</p>`
-          : model.capabilities.map((declaration) => {
-            const difficulties = declaration.difficulties.map((label) => {
-              const difficulty = label.toLowerCase();
-              const key = `${model.id}|${declaration.domainTask}|${difficulty}`;
-              return `<li>${escapeHtml(label)}${additions.has(key)
-                ? " · will be added"
-                : " · already declared"}</li>`;
-            }).join("");
-            return `<div class="declaration"><strong>${escapeHtml(declaration.domainTask)}</strong><ul>${difficulties}</ul></div>`;
-          }).join("");
+          : `<ul class="declaration">${model.domains.map((domain) =>
+            `<li>${escapeHtml(domain)}${additions.has(`${model.id}|${domain}`)
+              ? " · will be added"
+              : " · already declared"}</li>`).join("")}</ul>`;
         return `<article class="model"><h3>${escapeHtml(model.name)}</h3><p>${escapeHtml(model.id)}</p>${declarations}</article>`;
       }).join("");
       const panel = vscode.window.createWebviewPanel(
@@ -7510,11 +7354,6 @@ async function activate(context, {
       } else if (selection?.section === "capabilities" && typeof selection?.domain === "string") {
         selectedCapabilityDomainFilter = normalizeCapabilityFilterSelections(selection.domain);
       }
-      if (selection?.capabilityDifficulty !== undefined) {
-        selectedCapabilityDifficultyFilter = normalizeCapabilityFilterSelections(
-          selection.capabilityDifficulty,
-        );
-      }
       if (typeof selection?.capabilityProvider === "string") {
         selectedCapabilityProviderFilter = selection.capabilityProvider;
       }
@@ -7551,23 +7390,28 @@ async function activate(context, {
 
     function savedScopeDraft(targetType) {
       if (targetType === "global") {
-        const domains = {};
-        for (const domain of domainTabNames) {
-          const current = policy.domains[domain] ?? {};
-          const assignments = normalizeDifficultyMap(current);
-          if (Object.keys(assignments).length) domains[domain] = assignments;
-        }
         return {
-          domains,
+          domains: { ...policy.domains },
+          pins: { ...policy.pins },
+          conflicts: policy.conflicts ?? [],
           mode: policy.mode ?? "auto",
           disabledModels: policy.disabledModels,
         };
       }
+      const workspace = normalizeWorkspaceModelPolicy(workspaceFileState.document);
       return {
-        domains: normalizeWorkspaceModelPolicy(workspaceFileState.document).domains,
-        mode: normalizeWorkspaceModelPolicy(workspaceFileState.document).mode,
-        disabledModels: normalizeWorkspaceModelPolicy(workspaceFileState.document).disabledModels,
+        domains: workspace.domains,
+        pins: workspace.pins,
+        conflicts: workspace.conflicts,
+        mode: workspace.mode,
+        disabledModels: workspace.disabledModels,
       };
+    }
+
+    // A domain whose previous lists disagreed stays unrouted until one order is saved.
+    function pendingOrderConflict(draft, domain) {
+      if (Object.hasOwn(draft.domains, domain)) return null;
+      return (draft.conflicts ?? []).find((conflict) => conflict.domain === domain) ?? null;
     }
 
     function effectiveDraftDisabledModels(targetType, draft = draftForScope(targetType)) {
@@ -7597,41 +7441,16 @@ async function activate(context, {
         ...Object.keys(globalDomains),
       ]);
       for (const domain of domains) {
-        const localAssignments = normalizeDifficultyMap(draft.domains[domain]);
-        const inheritedAssignments = normalizeDifficultyMap(globalDomains[domain]);
-        for (const difficulty of ["easy", "standard", "complex"]) {
-          const hasLocalPool = Object.hasOwn(localAssignments, difficulty);
-          const localCandidates = localAssignments[difficulty] ?? [];
-          const candidates = localCandidates.length
-            ? localCandidates
-            : hasLocalPool
-              ? []
-              : inheritedAssignments[difficulty] ?? [];
-          for (const model of candidates) {
-            const detected = modelInventoryStatus === "loaded"
-              && modelInventorySource === "live"
-              && allModelOptions.some((candidate) =>
-                candidate.id === model.id && candidate.vendor === model.vendor,
-              );
-            if (!isModelEnabled(model, disabledModels)) {
-              conflicts.push({
-                domain,
-                difficulty,
-                model,
-                inherited: localCandidates.length === 0,
-                reason: "disabled-by-policy",
-              });
-            } else if (modelInventoryStatus === "loaded"
-              && modelInventorySource === "live"
-              && !detected) {
-              conflicts.push({
-                domain,
-                difficulty,
-                model,
-                inherited: localCandidates.length === 0,
-                reason: "not-in-live-inventory",
-              });
-            }
+        const inherited = !Object.hasOwn(draft.domains, domain);
+        const candidates = (inherited ? globalDomains[domain] : draft.domains[domain]) ?? [];
+        for (const model of candidates) {
+          const live = modelInventoryStatus === "loaded" && modelInventorySource === "live";
+          const detected = live && allModelOptions.some((candidate) =>
+            candidate.id === model.id && candidate.vendor === model.vendor);
+          if (!isModelEnabled(model, disabledModels)) {
+            conflicts.push({ domain, model, inherited, reason: "disabled-by-policy" });
+          } else if (live && !detected) {
+            conflicts.push({ domain, model, inherited, reason: "not-in-live-inventory" });
           }
         }
       }
@@ -7643,6 +7462,7 @@ async function activate(context, {
       if (!draft) return false;
       const saved = savedScopeDraft(targetType);
       return JSON.stringify(draft.domains) !== JSON.stringify(saved.domains)
+        || JSON.stringify(draft.pins) !== JSON.stringify(saved.pins)
         || draft.mode !== saved.mode
         || JSON.stringify(draft.disabledModels) !== JSON.stringify(saved.disabledModels);
     }
@@ -7693,6 +7513,8 @@ async function activate(context, {
       const globalDraft = isWorkspace ? savedScopeDraft("global") : activeDraft;
       const effectivePolicy = {
         domains: globalDraft.domains,
+        pins: globalDraft.pins,
+        conflicts: globalDraft.conflicts,
         disabledModels: globalDraft.disabledModels,
         mode: isWorkspace ? policy.mode : mode,
         modes: {
@@ -7700,8 +7522,10 @@ async function activate(context, {
           system: mode,
         },
         workspacePolicy: isWorkspace ? {
-          version: 1,
+          version: POLICY_SCHEMA_VERSION,
           domains: activeDraft.domains,
+          pins: activeDraft.pins,
+          conflicts: activeDraft.conflicts,
           mode,
           disabledModels: activeDraft.disabledModels,
         } : null,
@@ -7723,13 +7547,14 @@ async function activate(context, {
             context.globalState.get(PROVIDER_DISPLAY_NAMES_KEY, {}),
           )];
         }));
-      const domainEvaluationRecords = getDomainSuitability().evaluations;
-      const difficultyGroups = sortedPolicyDomains.length
+      const externalEvaluations = getDomainSuitability().evaluations;
+      const domainScoreRecords = getDomainScoreRecords();
+      const domainRankings = new Map();
+      const domainGroups = sortedPolicyDomains.length
         ? sortedPolicyDomains.map((domain) => {
-          const difficultyCards = ["easy", "standard", "complex"].map((difficulty) => {
+          const domainCard = (() => {
           const target = {
             domain,
-            difficulty,
             ...(isWorkspace ? { workspaceId: getWorkspaceKey() } : {}),
           };
           const pool = resolveModelCandidatePool(effectivePolicy, target, modelCapabilities);
@@ -7752,37 +7577,31 @@ async function activate(context, {
               ));
             }
           });
-          const fallbackCandidates = poolCandidates.filter((candidate) =>
-            fallbackRoutableModelIdentities.has(`${candidate.vendor}\u0000${candidate.id}`)
+          const routableIdentities = degradedInventory
+            ? fallbackRoutableModelIdentities
+            : routableModelIdentities;
+          const eligibleCandidates = poolCandidates.filter((candidate) =>
+            routableIdentities.has(`${candidate.vendor}\u0000${candidate.id}`)
             && isModelEnabled(candidate, effectiveDisabled)
-            && normalizeModelCapabilities(modelCapabilities).some((entry) =>
+            && modelCapabilities.some((entry) =>
               entry.id === candidate.id
               && entry.vendor === candidate.vendor
-              && entry.domain === domain
-              && entry.difficulty === difficulty,
-            ),
-          );
-          const liveCandidates = poolCandidates.filter((candidate) =>
-            routableModelIdentities.has(`${candidate.vendor}\u0000${candidate.id}`)
-            && isModelEnabled(candidate, effectiveDisabled)
-            && normalizeModelCapabilities(modelCapabilities).some((entry) =>
-              entry.id === candidate.id
-              && entry.vendor === candidate.vendor
-              && entry.domain === domain
-              && entry.difficulty === difficulty,
-            ),
-          );
-          const adaptive = adaptiveModelRecommendation({
-            eligibleModels: degradedInventory
-              ? fallbackCandidates
-              : liveCandidates,
-            capabilities: modelCapabilities,
-            capabilityRankings: getModelCapabilityRankings(),
-            domain,
-            difficulty,
-            costRankingAllowed: modelInventoryStatus === "loaded"
-              && modelInventorySource === "live",
-          });
+              && entry.domain === domain));
+          const manualPool = pool.configured === true;
+          const workspacePin = isWorkspace ? activeDraft.pins[domain] : null;
+          const pin = workspacePin ?? globalDraft.pins[domain] ?? null;
+          const ranking = manualPool
+            ? rankDomainCandidates({
+              candidates: eligibleCandidates, domain, records: domainScoreRecords, pin,
+            })
+            : recommendDomainModel({
+              eligibleModels: eligibleCandidates,
+              capabilities: modelCapabilities,
+              evaluationRecords: domainScoreRecords,
+              domain,
+              pin,
+            });
+          domainRankings.set(domain, ranking.candidates);
           const selectedIdentities = new Set(poolCandidates.map((candidate) =>
             `${candidate.vendor}\u0000${candidate.id}`,
           ));
@@ -7793,47 +7612,39 @@ async function activate(context, {
             .map((model) =>
               `<option value="${escapeHtml(JSON.stringify([model.vendor, model.id]))}">${escapeHtml(model.name)} (${escapeHtml(model.vendor)})</option>`,
             ).join("");
-          const manualPool = pool.configured === true;
-          const learningLabel = manualPool
-            ? "Manual pool rank"
-            : adaptive.rankBasis === "benchmark"
-              ? "Comparable benchmark rank"
-              : adaptive.rankBasis === "cost"
-                ? "Comparable live price rank"
-              : adaptive.recommended
-                ? "Declared capability order"
-                : modelInventoryStatus === "loading"
-                  ? "Checking candidate availability"
-                  : modelInventoryStatus === "pending"
-                    ? "Live candidate availability pending"
-                    : modelInventoryStatus === "error"
-                      ? "Candidate availability unavailable"
-                      : modelInventoryStatus === "loaded"
-                        ? "No eligible candidates"
-                        : "Candidate availability unavailable";
-          const rankedCandidates = manualPool
-            ? degradedInventory ? fallbackCandidates : liveCandidates
-            : adaptive.candidates;
+          const rankedCandidates = ranking.candidates;
+          const learningLabel = rankedCandidates.length
+            ? ranking.candidates[0].manualOverride
+              ? "Manual override"
+              : ranking.comparableCount >= 2
+                ? "Evaluation score order"
+                : manualPool
+                  ? "Configured order"
+                  : "Declared capability order"
+            : modelInventoryStatus === "loading"
+              ? "Checking candidate availability"
+              : modelInventoryStatus === "pending"
+                ? "Live candidate availability pending"
+                : modelInventoryStatus === "loaded"
+                  ? "No eligible candidates"
+                  : "Candidate availability unavailable";
           const displayedIdentities = new Set(rankedCandidates.map((candidate) =>
             `${candidate.vendor}\u0000${candidate.id}`,
           ));
           const inactiveConfiguredCandidates = poolCandidates.filter((candidate) =>
             !displayedIdentities.has(`${candidate.vendor}\u0000${candidate.id}`),
           );
-          const candidateStats = new Map(adaptive.candidates.map((candidate) => [
+          const candidateStats = new Map(rankedCandidates.map((candidate) => [
             `${candidate.vendor}\u0000${candidate.id}`,
             candidate,
           ]));
-          const rowCandidates = manualPool
-            ? poolCandidates
-            : [...rankedCandidates, ...inactiveConfiguredCandidates];
-          let eligibleRank = 0;
+          const rowCandidates = [...rankedCandidates, ...inactiveConfiguredCandidates];
           const candidateRows = rowCandidates
             .map((candidate) => {
               const identityKey = `${candidate.vendor}\u0000${candidate.id}`;
               const stats = candidateStats.get(identityKey);
               const isRanked = displayedIdentities.has(identityKey);
-              if (isRanked) eligibleRank += 1;
+              const eligibleRank = stats?.rank ?? "";
               const status = !isModelEnabled(candidate, effectiveDisabled)
                 ? "Disabled by policy"
                 : isRanked && degradedInventory
@@ -7851,11 +7662,12 @@ async function activate(context, {
                     )
                       ? "Not in accepted live inventory"
                       : "Capability not declared";
-              const evidence = stats?.capabilityBenchmarkRank
-                ? `Benchmark #${stats.capabilityBenchmarkRank} · ${stats.capabilityBenchmark} ${stats.capabilityBenchmarkVersion} · ${stats.capabilityBenchmarkMetric} ${stats.capabilityBenchmarkScore} ${stats.capabilityBenchmarkScale}`
-                : stats?.comparableCostRank
-                  ? `Comparable live price #${stats.comparableCostRank}`
-                  : isRanked ? "Declared capability order" : status;
+              const rankLabel = isRanked ? `#${stats.rank} of ${stats.rankOf}` : "Not ranked";
+              const evidence = describeDomainEvidence(
+                stats ?? summarizeModelEvidence(candidate, domain, domainScoreRecords),
+              );
+              const isPinned = pin?.vendor === candidate.vendor && pin?.id === candidate.id;
+              const inheritedPin = isPinned && isWorkspace && !workspacePin;
               const identity = escapeHtml(JSON.stringify([candidate.vendor, candidate.id]));
               const poolIndex = poolCandidates.findIndex((item) =>
                 item.vendor === candidate.vendor && item.id === candidate.id,
@@ -7881,7 +7693,7 @@ async function activate(context, {
               const matrixInputLabel = formatModelCredit(matrixInputCredit === "" ? null : matrixInputCredit);
               const matrixOutputLabel = formatModelCredit(matrixOutputCredit === "" ? null : matrixOutputCredit);
               const matrixPricing = `<span class="candidate-pricing" aria-label="Model credits per 1 million tokens"><span title="${matrixInputLabel === null ? "Input credit value unavailable" : "Input credits per 1M tokens"}"><b>Input</b> ${matrixInputLabel === null ? `<span class="cost-unavailable" role="img" aria-label="Input credits unavailable">—</span>` : `${escapeHtml(matrixInputLabel)} / 1M`}</span><span title="${matrixOutputLabel === null ? "Output credit value unavailable" : "Output credits per 1M tokens"}"><b>Output</b> ${matrixOutputLabel === null ? `<span class="cost-unavailable" role="img" aria-label="Output credits unavailable">—</span>` : `${escapeHtml(matrixOutputLabel)} / 1M`}</span></span>`;
-              return `<li class="priority-item ${isRanked ? "" : "ineligible"}" draggable="${manualPool ? "true" : "false"}" data-matrix-candidate data-task-domain="${escapeHtml(domain)}" data-task-difficulty="${difficulty}" data-provider-id="${escapeHtml(candidate.vendor)}" data-provider-name="${escapeHtml(getProviderDisplayName(candidate.vendor, context.globalState.get(PROVIDER_DISPLAY_NAMES_KEY, {})))}" data-model-name="${escapeHtml(candidate.name ?? candidate.id)}" data-model-id="${escapeHtml(candidate.id)}" data-credit-input="${matrixInputCredit}" data-credit-output="${matrixOutputCredit}" data-original-rank="${isRanked ? eligibleRank : ""}" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}" data-pool-index="${poolIndex}"><span class="priority-number">${isRanked ? eligibleRank : "—"}</span><span class="candidate-info"><strong>${escapeHtml(candidate.name ?? candidate.id)}</strong>${matrixPricing}<span>${escapeHtml(candidate.vendor)} · ${escapeHtml(status)} · ${escapeHtml(evidence)}</span></span><span class="priority-actions"><button class="candidate-move" data-direction="-1" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}" data-pool-index="${poolIndex}" ${poolIndex <= 0 ? "disabled" : ""} aria-label="Move ${escapeHtml(candidate.name ?? candidate.id)} up" title="Move up">↑</button><button class="candidate-move" data-direction="1" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}" data-pool-index="${poolIndex}" ${poolIndex >= poolCandidates.length - 1 ? "disabled" : ""} aria-label="Move ${escapeHtml(candidate.name ?? candidate.id)} down" title="Move down">↓</button><button class="exclude-button candidate-remove" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}" aria-label="Remove ${escapeHtml(candidate.name ?? candidate.id)} from this candidate pool" title="Remove from candidate pool"><span class="exclude-icon" aria-hidden="true"></span></button></span></li>`;
+              return `<li class="priority-item ${isRanked ? "" : "ineligible"}" draggable="${manualPool ? "true" : "false"}" data-matrix-candidate data-task-domain="${escapeHtml(domain)}" data-provider-id="${escapeHtml(candidate.vendor)}" data-provider-name="${escapeHtml(getProviderDisplayName(candidate.vendor, context.globalState.get(PROVIDER_DISPLAY_NAMES_KEY, {})))}" data-model-name="${escapeHtml(candidate.name ?? candidate.id)}" data-model-id="${escapeHtml(candidate.id)}" data-credit-input="${matrixInputCredit}" data-credit-output="${matrixOutputCredit}" data-original-rank="${isRanked ? eligibleRank : ""}" data-domain="${escapeHtml(domain)}" data-model="${identity}" data-pool-index="${poolIndex}"><span class="priority-number">${isRanked ? eligibleRank : "—"}</span><span class="candidate-info"><strong>${escapeHtml(candidate.name ?? candidate.id)}</strong>${matrixPricing}<span>${escapeHtml(candidate.vendor)} · ${escapeHtml(status)}</span><span class="domain-score">Rank ${escapeHtml(rankLabel)} · ${escapeHtml(evidence)}${isPinned ? ` · <strong>Manual override</strong>` : ""}</span></span><span class="priority-actions">${inheritedPin ? `<span class="muted small">Pinned in Global</span>` : `<button class="action candidate-pin" data-domain="${escapeHtml(domain)}" data-model="${isPinned ? "" : identity}" aria-pressed="${isPinned}" aria-label="${isPinned ? "Unpin" : "Pin"} ${escapeHtml(candidate.name ?? candidate.id)}">${isPinned ? "Unpin" : "Pin"}</button>`}<button class="candidate-move" data-direction="-1" data-domain="${escapeHtml(domain)}" data-model="${identity}" data-pool-index="${poolIndex}" ${poolIndex <= 0 ? "disabled" : ""} aria-label="Move ${escapeHtml(candidate.name ?? candidate.id)} up" title="Move up">↑</button><button class="candidate-move" data-direction="1" data-domain="${escapeHtml(domain)}" data-model="${identity}" data-pool-index="${poolIndex}" ${poolIndex >= poolCandidates.length - 1 ? "disabled" : ""} aria-label="Move ${escapeHtml(candidate.name ?? candidate.id)} down" title="Move down">↓</button><button class="exclude-button candidate-remove" data-domain="${escapeHtml(domain)}" data-model="${identity}" aria-label="Remove ${escapeHtml(candidate.name ?? candidate.id)} from this candidate pool" title="Remove from candidate pool"><span class="exclude-icon" aria-hidden="true"></span></button></span></li>`;
             }).join("");
           const emptyPoolMessage = poolCandidates.length === 0
             ? `<p class="empty-pool">No modeled candidates are configured for this task. This is distinct from disabled candidates; selected Chat remains available as the non-matrix host route.</p>`
@@ -7900,28 +7712,40 @@ async function activate(context, {
               ? "Workspace pool"
               : pool.source === "domain"
                 ? isWorkspace ? "Inherited Global pool" : "Global pool"
-                : "No pool configured";
-            return `<section class="difficulty-card" data-domain="${escapeHtml(domain)}" data-difficulty-card="${difficulty}">
-              <div class="difficulty-title"><h2>${difficulty[0].toUpperCase()}${difficulty.slice(1)}</h2><span class="muted small">${escapeHtml(poolSource)}</span></div>
+                : pool.source === "order-choice-required"
+                  ? "Order choice required"
+                  : "No pool configured";
+          const orderConflict = pool.source === "order-choice-required"
+            ? pendingOrderConflict(activeDraft, domain)
+            : null;
+          const orderChoice = pool.source !== "order-choice-required"
+            ? ""
+            : orderConflict
+              ? `<div class="notice warning order-choice"><strong>Order choice required.</strong> The previously saved lists for this domain disagree, so nothing is routed until you choose one order and save.<ul>${Object.values(orderConflict.sources ?? {}).map((list, index) => Array.isArray(list)
+                ? `<li>Previous list ${index + 1}: ${escapeHtml(list.map((model) => `${model.id} (${model.vendor})`).join(" → ") || "empty (route no matrix model)")} <button class="action choose-order" data-domain="${escapeHtml(domain)}" data-source="${index}">Use this order</button></li>`
+                : "").join("")}</ul></div>`
+              : `<p class="notice warning">Order choice required in Global scope. Choose an order there, or add a candidate here to override it.</p>`;
+            return `<section class="domain-pool" data-domain="${escapeHtml(domain)}">
               <div class="section">
-                <div class="section-head"><h3>Candidate ranking</h3><span class="muted small">${escapeHtml(learningLabel)}</span></div>
-                ${emptyPoolMessage}
+                <div class="section-head"><h3>Candidate ranking</h3><span class="muted small">${escapeHtml(poolSource)} · ${escapeHtml(learningLabel)}</span></div>
+                ${orderChoice}
+                ${orderChoice ? "" : emptyPoolMessage}
                 <ol class="priority-list">${candidateRows || `<li class="empty-list">No candidates in this pool.</li>`}</ol>
               </div>
               <div class="section candidate-add">
                 <span class="field-label">Add candidate</span>
-                <select class="matrix-assignment" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" aria-label="${escapeHtml(`${domain} ${difficulty} candidate to add`)}">
+                <select class="matrix-assignment" data-domain="${escapeHtml(domain)}" aria-label="${escapeHtml(`${domain} candidate to add`)}">
                   <option value="">Choose an enabled model…</option>
                   ${options}
                 </select>
               </div>
             </section>`;
-          }).join("");
+          })();
           return `<details class="matrix-domain-group" data-domain-group="${escapeHtml(domain)}">
             <summary class="matrix-domain-heading"><span class="matrix-domain-disclosure-icon" aria-hidden="true">▸</span><h2>${escapeHtml(domain)}</h2></summary>
-            <div class="difficulty-stack">${difficultyCards}</div>
+            ${domainCard}
             ${renderDomainSuitability(
-              summarizeDomainSuitability(domainEvaluationRecords, domain, { models: allModelOptions }),
+              summarizeDomainSuitability(externalEvaluations, domain, { models: allModelOptions }),
               {
                 domain,
                 escapeHtml,
@@ -7969,20 +7793,6 @@ async function activate(context, {
         ...[...capabilityDomainNames]
           .sort((left, right) => left.localeCompare(right))
           .map((domain) => `<button type="button" class="capability-chip${selectedCapabilityDomainFilter.includes(domain) ? " selected" : ""}" data-domain-chip="${escapeHtml(domain)}" aria-pressed="${selectedCapabilityDomainFilter.includes(domain)}">${escapeHtml(domain)}</button>`),
-      ].join("");
-      const capabilityFilterDifficultyOptions = [
-        ...DIFFICULTIES.map((difficulty) => {
-          const label = `${difficulty[0].toUpperCase()}${difficulty.slice(1)}`;
-          return `<option value="${difficulty}" ${selectedCapabilityDifficultyFilter.includes(difficulty) ? "selected" : ""}>${label}</option>`;
-        }),
-      ].join("");
-      const capabilityDifficultyChipOptions = [
-        `<button type="button" class="capability-chip${selectedCapabilityDifficultyFilter.length === 0 ? " selected" : ""}" data-difficulty-chip="" aria-pressed="${selectedCapabilityDifficultyFilter.length === 0}">All</button>`,
-        ...DIFFICULTIES.map((difficulty) => {
-          const label = `${difficulty[0].toUpperCase()}${difficulty.slice(1)}`;
-          const selected = selectedCapabilityDifficultyFilter.includes(difficulty);
-          return `<button type="button" class="capability-chip${selected ? " selected" : ""}" data-difficulty-chip="${difficulty}" aria-pressed="${selected}">${label}</button>`;
-        }),
       ].join("");
       const capabilityProviderOptions = [...new Map(
         allModelOptions
@@ -8078,17 +7888,16 @@ async function activate(context, {
               `<option value="${escapeHtml(domain)}" ${domain === capability.domain ? "selected" : ""}>${escapeHtml(domain)}</option>`,
             ).join("")}
                 </select>
-                <select data-cap-difficulty="${index}" aria-label="Capability difficulty for ${escapeHtml(model.name)}">
-                  ${["easy", "standard", "complex"].map((difficulty) =>
-              `<option value="${difficulty}" ${difficulty === capability.difficulty ? "selected" : ""}>${difficulty[0].toUpperCase()}${difficulty.slice(1)}</option>`,
-            ).join("")}
-                </select>
                 <button class="action capability-update" data-index="${index}">Update</button>
                 <button class="action capability-delete" data-index="${index}">Delete</button>
               </div>`).join("");
             const declarationSummary = declared.map(({ capability }) => {
-              const difficulty = `${capability.difficulty[0].toUpperCase()}${capability.difficulty.slice(1)}`;
-              return `<span class="pill capability" data-difficulty="${difficulty}">${escapeHtml(capability.domain)} · ${difficulty}</span>`;
+              const ranked = domainRankings.get(capability.domain)?.find((entry) =>
+                entry.id === model.id && entry.vendor === model.vendor);
+              const summary = ranked
+                ?? summarizeModelEvidence(model, capability.domain, domainScoreRecords);
+              const rankLabel = ranked ? `#${ranked.rank} of ${ranked.rankOf}` : "Not ranked";
+              return `<div class="domain-score"><span class="pill capability">${escapeHtml(capability.domain)}</span><span>Rank ${escapeHtml(rankLabel)} · ${escapeHtml(describeDomainEvidence(summary))}${ranked?.manualOverride ? " · Manual override" : ""}</span></div>`;
             }).join("");
             const executionProven = executionProvenModelIdentities.has(
               `${model.vendor}\u0000${model.id}`,
@@ -8135,10 +7944,9 @@ async function activate(context, {
               || searchHaystack.includes(selectedCapabilitySearchFilter.trim().toLowerCase());
             const matchesProvider = !selectedCapabilityProviderFilter
               || providerIdForFilter === selectedCapabilityProviderFilter;
-            const matchesDomainDifficulty = matchesCapabilityFacets(
+            const matchesDomain = matchesCapabilityFacets(
               declared.map(({ capability }) => capability),
               selectedCapabilityDomainFilter,
-              selectedCapabilityDifficultyFilter,
             );
             const matchesCredits = matchesCapabilityCreditBounds(
               inputCredit,
@@ -8147,32 +7955,26 @@ async function activate(context, {
               selectedCapabilityCreditBasisFilter,
             );
             const matchesFilter = matchesSearch && matchesProvider
-              && matchesDomainDifficulty && matchesCredits;
+              && matchesDomain && matchesCredits;
             if (matchesFilter) {
               providerMatchingCount++;
               totalMatchingModels++;
             }
             const capabilitiesPayload = escapeHtml(JSON.stringify(
-              declared.map(({ capability }) => ({
-                domain: capability.domain,
-                difficulty: capability.difficulty.toLowerCase(),
-              }))
+              declared.map(({ capability }) => ({ domain: capability.domain }))
             ));
             const declaredSort = declared.map(({ capability }) =>
-              `${capability.domain} ${capability.difficulty}`).join(" ").toLowerCase();
+              capability.domain).join(" ").toLowerCase();
             return `<tr data-provider-model data-provider-id="${escapeHtml(providerIdForFilter)}" data-provider-name="${escapeHtml(providerDisplayName)}" data-model-name="${escapeHtml(model.name)}" data-model-id="${escapeHtml(model.id)}" data-capabilities="${capabilitiesPayload}" data-credit-input="${inputCredit === null ? "" : inputCredit}" data-credit-output="${outputCredit === null ? "" : outputCredit}" data-original-index="${originalIndex}" data-sort-model="${escapeHtml(model.name)}" data-sort-enabled="${enabled ? "1" : "0"}" data-sort-declared="${escapeHtml(declaredSort)}" data-sort-input="${costProfile.input === null ? "" : costProfile.input}" data-sort-output="${costProfile.output === null ? "" : costProfile.output}" data-sort-cache-read="${costProfile.cacheRead === null ? "" : costProfile.cacheRead}" data-sort-cache-write="${costProfile.cacheWrite === null ? "" : costProfile.cacheWrite}" data-sort-long-context="${costProfile.longContext === null ? "" : costProfile.longContext}" data-sort-runtime="${escapeHtml(runtimeStatus.label)}"${matchesFilter ? "" : " hidden"}>
               <td><span class="model-name">${escapeHtml(model.name)}</span><br><span class="model-meta">${modelHasProvider
                 ? `${escapeHtml(model.vendor)} · ${escapeHtml(model.id)}${modelInventorySource === "configured" ? " · Configured/saved" : ""}`
                 : `Provider metadata unavailable · ${escapeHtml(model.id)}`}</span></td>
               <td><label class="model-enabled"><input type="checkbox" data-enabled-model data-model-id="${escapeHtml(model.id)}" data-model-vendor="${escapeHtml(model.vendor ?? "")}" aria-label="Enable ${escapeHtml(model.name)} in Chat policy" ${enabled ? "checked" : ""} ${canEditEnabled ? "" : "disabled"} ${isWorkspace && inheritsGlobalEligibility ? 'title="Inherited from Global. Choose Restrict further to stage model changes." data-inherited-control="true"' : isWorkspace && !isModelEnabled(model, savedScopeDraft("global").disabledModels) ? 'title="Globally disabled and cannot be re-enabled in Workspace." data-globally-disabled-control="true"' : ""}>Enabled</label></td>
-              <td>${declarationSummary || `<span class="unknown-capability">Unknown · no capabilities declared.</span>`}<br><small class="model-enabled-status">${escapeHtml(enabledStatus)}</small>${renderModelSuitability(domainEvaluationRecords, model, { escapeHtml })}<details class="capability-editor" data-capability-editor="${escapeHtml(`${model.vendor ?? ""}/${model.id}`)}"><summary>Edit declarations</summary><article class="capability-model">
+              <td>${declarationSummary || `<span class="unknown-capability">Unknown · no capabilities declared.</span>`}<br><small class="model-enabled-status">${escapeHtml(enabledStatus)}</small>${renderModelSuitability(externalEvaluations, model, { escapeHtml })}<details class="capability-editor" data-capability-editor="${escapeHtml(`${model.vendor ?? ""}/${model.id}`)}"><summary>Edit declarations</summary><article class="capability-model">
                 ${declarations || `<p class="unknown-capability">No declarations to edit.</p>`}
                 <div class="capability-add-row">
                   <select data-add-domain="${escapeHtml(model.vendor ?? "")}/${escapeHtml(model.id)}" aria-label="New capability domain for ${escapeHtml(model.name)}">
                     <option value="">Choose domain…</option>${capabilityDomainOptions}
-                  </select>
-                  <select data-add-difficulty="${escapeHtml(model.vendor ?? "")}/${escapeHtml(model.id)}" aria-label="New capability difficulty for ${escapeHtml(model.name)}">
-                    <option value="">Choose difficulty…</option><option value="easy">Easy</option><option value="standard">Standard</option><option value="complex">Complex</option>
                   </select>
                   <button class="action capability-add" data-model-id="${escapeHtml(model.id)}" data-model-vendor="${escapeHtml(model.vendor ?? "")}" ${modelHasProvider ? "" : "disabled"}>Add capability</button>
                 </div>
@@ -8192,7 +7994,6 @@ async function activate(context, {
           const isProviderHidden = (Boolean(selectedCapabilitySearchFilter)
             || Boolean(selectedCapabilityProviderFilter)
             || selectedCapabilityDomainFilter.length > 0
-            || selectedCapabilityDifficultyFilter.length > 0
             || selectedCapabilityCreditBounds.active) && providerMatchingCount === 0;
           const modelListId = `capability-models-${groupIndex}`;
           return `<section class="provider-group capability-provider"${isProviderHidden ? " hidden" : ""}><details data-provider-details="${escapeHtml(providerId || group.name)}"><summary class="provider-disclosure"><span class="provider-disclosure-icon" aria-hidden="true">▸</span><span>${escapeHtml(providerDisplayName)}</span><small>Vendor ID: ${escapeHtml(providerId || group.name)}</small></summary><div class="capability-model-list" id="${modelListId}"><table><thead><tr>
@@ -8225,11 +8026,10 @@ async function activate(context, {
             <span class="result-count" id="capability-result-count" role="status" aria-live="polite">${totalMatchingModels} ${totalMatchingModels === 1 ? "result" : "results"}</span>
           </div>
           <details class="capability-filter-details" id="capability-filter-details" open>
-            <summary>Filters <span class="active-filter-count" id="active-filter-count">${([selectedCapabilitySearchFilter, selectedCapabilityProviderFilter, selectedCapabilityDomainFilter.length, selectedCapabilityDifficultyFilter.length, selectedCapabilityMinCreditsFilter, selectedCapabilityMaxCreditsFilter, selectedCapabilityCreditBasisFilter === "output"].filter(Boolean).length)}</span></summary>
+            <summary>Filters <span class="active-filter-count" id="active-filter-count">${([selectedCapabilitySearchFilter, selectedCapabilityProviderFilter, selectedCapabilityDomainFilter.length, selectedCapabilityMinCreditsFilter, selectedCapabilityMaxCreditsFilter, selectedCapabilityCreditBasisFilter === "output"].filter(Boolean).length)}</span></summary>
             <div class="capability-filter-fields">
               <fieldset class="capability-chip-filter"><legend>Task domain</legend><div class="capability-chip-group" aria-label="Task domain choices">${capabilityDomainChipOptions}</div><select hidden multiple id="capability-filter-domain" aria-label="Filter models by task domain" ${modelInventoryStatus === "loading" ? "disabled" : ""}>${capabilityFilterDomainOptions}</select></fieldset>
-              <fieldset class="capability-chip-filter"><legend>Difficulty</legend><div class="capability-chip-group" aria-label="Difficulty choices">${capabilityDifficultyChipOptions}</div><select hidden multiple id="capability-filter-difficulty" aria-label="Filter models by difficulty" ${modelInventoryStatus === "loading" ? "disabled" : ""}>${capabilityFilterDifficultyOptions}</select></fieldset>
-              <button class="action" id="clear-capability-filters" type="button" ${!selectedCapabilitySearchFilter && !selectedCapabilityProviderFilter && selectedCapabilityDomainFilter.length === 0 && selectedCapabilityDifficultyFilter.length === 0 && !selectedCapabilityMinCreditsFilter && !selectedCapabilityMaxCreditsFilter && selectedCapabilityCreditBasisFilter === "input" ? "disabled" : ""}>Clear all</button>
+              <button class="action" id="clear-capability-filters" type="button" ${!selectedCapabilitySearchFilter && !selectedCapabilityProviderFilter && selectedCapabilityDomainFilter.length === 0 && !selectedCapabilityMinCreditsFilter && !selectedCapabilityMaxCreditsFilter && selectedCapabilityCreditBasisFilter === "input" ? "disabled" : ""}>Clear all</button>
               <p class="capability-credit-filter-error" id="capability-credit-filter-error" role="alert"${selectedCapabilityCreditBounds.error ? "" : " hidden"}>${escapeHtml(selectedCapabilityCreditBounds.error)}</p>
             </div>
           </details>
@@ -8239,7 +8039,6 @@ async function activate(context, {
             ${selectedCapabilitySearchFilter ? `<button class="filter-chip" type="button" data-clear-filter="search" aria-label="Remove search filter ${escapeHtml(selectedCapabilitySearchFilter)}">Search: ${escapeHtml(selectedCapabilitySearchFilter)} <span aria-hidden="true">×</span></button>` : ""}
             ${selectedCapabilityProviderFilter ? `<button class="filter-chip" type="button" data-clear-filter="provider" aria-label="Remove provider filter">${escapeHtml(getProviderDisplayName(selectedCapabilityProviderFilter, context.globalState.get(PROVIDER_DISPLAY_NAMES_KEY, {})))} <span aria-hidden="true">×</span></button>` : ""}
             ${selectedCapabilityDomainFilter.length ? `<button class="filter-chip" type="button" data-clear-filter="domain" aria-label="Remove task domain filters">Task domain: ${escapeHtml(selectedCapabilityDomainFilter.join(", "))} <span aria-hidden="true">×</span></button>` : ""}
-            ${selectedCapabilityDifficultyFilter.length ? `<button class="filter-chip" type="button" data-clear-filter="difficulty" aria-label="Remove difficulty filters">Difficulty: ${escapeHtml(selectedCapabilityDifficultyFilter.map((difficulty) => difficulty[0].toUpperCase() + difficulty.slice(1)).join(", "))} <span aria-hidden="true">×</span></button>` : ""}
             ${selectedCapabilityMinCreditsFilter ? `<button class="filter-chip" type="button" data-clear-filter="minCredits" aria-label="Remove minimum credits filter">Min credits: ${escapeHtml(selectedCapabilityMinCreditsFilter)} <span aria-hidden="true">×</span></button>` : ""}
             ${selectedCapabilityMaxCreditsFilter ? `<button class="filter-chip" type="button" data-clear-filter="maxCredits" aria-label="Remove maximum credits filter">Max credits: ${escapeHtml(selectedCapabilityMaxCreditsFilter)} <span aria-hidden="true">×</span></button>` : ""}
             ${selectedCapabilityCreditBasisFilter === "output" ? `<button class="filter-chip" type="button" data-clear-filter="creditBasis" aria-label="Reset credit basis to input">Credit basis: Output <span aria-hidden="true">×</span></button>` : ""}
@@ -8249,9 +8048,9 @@ async function activate(context, {
         ${workspaceEligibility}
         ${inventoryMessage}
         ${modelInventoryStatus === "loaded" && allModelOptions.length > 0 && modelCapabilities.length === 0
-          ? `<p class="unknown-capability">No model capabilities declared. All model/domain/difficulty suitability is currently unknown.</p>`
+          ? `<p class="unknown-capability">No model capabilities declared. All model/domain suitability is currently unknown.</p>`
           : ""}
-        <p class="notice" id="capability-filter-empty"${totalMatchingModels === 0 && (selectedCapabilitySearchFilter || selectedCapabilityProviderFilter || selectedCapabilityDomainFilter.length || selectedCapabilityDifficultyFilter.length || selectedCapabilityCreditBounds.active) ? "" : " hidden"}>No models match the selected filters.</p>
+        <p class="notice" id="capability-filter-empty"${totalMatchingModels === 0 && (selectedCapabilitySearchFilter || selectedCapabilityProviderFilter || selectedCapabilityDomainFilter.length || selectedCapabilityCreditBounds.active) ? "" : " hidden"}>No models match the selected filters.</p>
         ${capabilityGroups}
         <div class="actions">
           <button class="action primary" id="save" ${isDirty && !(isWorkspace && (!hasWorkspaceFile || workspaceFileState.error)) ? "" : "disabled"}>Save</button>
@@ -8288,7 +8087,6 @@ async function activate(context, {
             <summary>Filters <span class="active-filter-count" id="matrix-active-filter-count">0</span></summary>
             <div class="capability-filter-fields">
               <fieldset class="capability-chip-filter"><legend>Task domain</legend><div class="capability-chip-group" aria-label="Routing matrix task domain choices"><button type="button" class="capability-chip selected" data-matrix-domain-chip="" aria-pressed="true">All</button>${[...capabilityDomainNames].sort((left, right) => left.localeCompare(right)).map((domain) => `<button type="button" class="capability-chip" data-matrix-domain-chip="${escapeHtml(domain)}" aria-pressed="false">${escapeHtml(domain)}</button>`).join("")}</div><select hidden multiple id="matrix-filter-domain" aria-label="Filter routing matrix candidates by task domain">${capabilityDomainOptions}</select></fieldset>
-              <fieldset class="capability-chip-filter"><legend>Difficulty</legend><div class="capability-chip-group" aria-label="Routing matrix difficulty choices"><button type="button" class="capability-chip selected" data-matrix-difficulty-chip="" aria-pressed="true">All</button>${DIFFICULTIES.map((difficulty) => `<button type="button" class="capability-chip" data-matrix-difficulty-chip="${difficulty}" aria-pressed="false">${difficulty[0].toUpperCase()}${difficulty.slice(1)}</button>`).join("")}</div><select hidden multiple id="matrix-filter-difficulty" aria-label="Filter routing matrix candidates by difficulty">${DIFFICULTIES.map((difficulty) => `<option value="${difficulty}">${difficulty[0].toUpperCase()}${difficulty.slice(1)}</option>`).join("")}</select></fieldset>
               <button class="action" id="clear-matrix-filters" type="button" disabled>Clear all</button>
               <p class="capability-credit-filter-error" id="matrix-credit-filter-error" role="alert" hidden></p>
             </div>
@@ -8303,7 +8101,7 @@ async function activate(context, {
         </div>
         ${fileLabel}
         ${inventoryMessage}
-        <div class="matrix-domain-stack">${difficultyGroups}</div>
+        <div class="matrix-domain-stack">${domainGroups}</div>
         <div class="actions">
           <button class="action primary" id="save" ${isDirty && !(isWorkspace && (!hasWorkspaceFile || workspaceFileState.error)) ? "" : "disabled"}>Save</button>
           <button class="action" id="discard" ${isDirty ? "" : "disabled"}>Discard</button>
@@ -8382,14 +8180,14 @@ async function activate(context, {
           .matrix-domain-disclosure-icon { width: 10px; color: var(--muted); text-align: center; transform-origin: center; transition: transform 120ms ease; }
           .matrix-domain-group[open] > .matrix-domain-heading { margin-bottom: 8px; }
           .matrix-domain-group[open] > .matrix-domain-heading .matrix-domain-disclosure-icon { transform: rotate(90deg); }
-          .matrix-domain-group > .difficulty-stack { margin-top: 8px; }
-          .difficulty-stack { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 12px; }
-          .difficulty-card { min-width: 0; padding: 14px; border: 1px solid var(--border); border-radius: 4px; background: var(--raised); }
+          .matrix-domain-group > .domain-pool { margin-top: 8px; }
+          .domain-pool { min-width: 0; padding: 14px; border: 1px solid var(--border); border-radius: 4px; background: var(--raised); }
+          .domain-score { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
           .domain-suitability { margin-top: 12px; overflow-wrap: anywhere; }
           .suitability-list { margin: 6px 0 0; padding: 0; list-style: none; }
           .suitability-result summary { cursor: pointer; padding: 3px 0; }
           .suitability-result summary span { margin-left: 8px; color: var(--muted); font-size: 11px; }
-          .difficulty-title, .section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+          .section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
           .section { margin-top: 16px; } .section-head { margin-bottom: 8px; }
           .priority-list { margin: 0; padding: 0; list-style: none; }
           .priority-item { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--border); }
@@ -8417,7 +8215,6 @@ async function activate(context, {
           .pill { display: inline-block; margin: 2px 3px 2px 0; padding: 2px 7px; border: 1px solid var(--border); border-radius: 10px; color: var(--muted); font-size: 11px; }
           .pill.capability { display: inline-flex; align-items: center; gap: 5px; color: var(--vscode-foreground); }
           .pill.capability::before { width: 6px; height: 6px; flex: 0 0 6px; border-radius: 50%; background: var(--accent); content: ""; }
-          .pill[data-difficulty="Easy"]::before { background: var(--vscode-charts-green); } .pill[data-difficulty="Standard"]::before { background: var(--vscode-charts-blue); } .pill[data-difficulty="Complex"]::before { background: var(--vscode-charts-orange); }
           .provider-group, .eligibility-mode { min-width: 0; margin: 12px 0; padding: 10px; border: 1px solid var(--border); border-radius: 4px; }
           .provider-group { position: relative; }
           .provider-actions { position: absolute; top: 9px; left: 255px; right: 10px; display: flex; align-items: center; gap: 6px; }
@@ -8452,8 +8249,8 @@ async function activate(context, {
           .capability-model-identity { min-width: 0; flex: 1 1 180px; overflow-wrap: anywhere; }
           .capability-model h3, .capability-model p { margin: 4px 0; } .model-id, .model-enabled-status, .unknown-capability { color: var(--muted); }
           .model-enabled-control { min-width: 0; max-width: 100%; margin-left: auto; text-align: right; } .model-enabled-status { display: block; overflow-wrap: anywhere; }
-          .capability-row, .capability-add-row { display: grid; grid-template-columns: auto minmax(120px, 1fr) minmax(120px, 1fr) auto auto; align-items: center; gap: 6px; margin-top: 8px; }
-          .capability-add-row { grid-template-columns: minmax(120px, 1fr) minmax(120px, 1fr) auto; }
+          .capability-row, .capability-add-row { display: grid; grid-template-columns: auto minmax(120px, 1fr) auto auto; align-items: center; gap: 6px; margin-top: 8px; }
+          .capability-add-row { grid-template-columns: minmax(120px, 1fr) auto; }
           .eligibility-mode label { display: inline-flex; gap: 6px; margin: 4px 16px 4px 0; } .eligibility-mode p { color: var(--muted); }
           select { min-height: 30px; background: var(--vscode-dropdown-background); color: var(--vscode-dropdown-foreground); border: 1px solid var(--vscode-dropdown-border); border-radius: 3px; }
           .file-path { overflow-wrap: anywhere; } .error { padding: 10px; color: var(--vscode-errorForeground); }
@@ -8540,15 +8337,27 @@ async function activate(context, {
             let identity;
             try { identity = JSON.parse(select.value); } catch { return; }
             if (!Array.isArray(identity) || identity.length !== 2) return;
-            vscode.postMessage({ type: "updateCandidatePool", action: "add", domain: select.dataset.domain, difficulty: select.dataset.difficulty,
+            vscode.postMessage({ type: "updateCandidatePool", action: "add", domain: select.dataset.domain,
               model: { vendor: identity[0], id: identity[1] } });
           }));
+          document.querySelectorAll(".candidate-pin").forEach((button) => button.addEventListener("click", () => {
+            let model = null;
+            if (button.dataset.model) {
+              let identity;
+              try { identity = JSON.parse(button.dataset.model); } catch { return; }
+              if (!Array.isArray(identity) || identity.length !== 2) return;
+              model = { vendor: identity[0], id: identity[1] };
+            }
+            vscode.postMessage({ type: "setPin", domain: button.dataset.domain, model });
+          }));
+          document.querySelectorAll(".choose-order").forEach((button) => button.addEventListener("click", () =>
+            vscode.postMessage({ type: "chooseOrder", domain: button.dataset.domain, source: Number(button.dataset.source) })));
           document.querySelectorAll(".candidate-remove").forEach((button) => button.addEventListener("click", () => {
             let identity;
             try { identity = JSON.parse(button.dataset.model); } catch { return; }
             if (!Array.isArray(identity) || identity.length !== 2) return;
             vscode.postMessage({ type: "updateCandidatePool", action: "remove", domain: button.dataset.domain,
-              difficulty: button.dataset.difficulty, model: { vendor: identity[0], id: identity[1] } });
+              model: { vendor: identity[0], id: identity[1] } });
           }));
           document.querySelectorAll(".candidate-move").forEach((button) => button.addEventListener("click", () => {
             let identity;
@@ -8562,9 +8371,7 @@ async function activate(context, {
               action: "move",
               scope: document.getElementById("target-type")?.value,
               sourceDomain: button.dataset.domain,
-              sourceDifficulty: button.dataset.difficulty,
               domain: button.dataset.domain,
-              difficulty: button.dataset.difficulty,
               model: { vendor: identity[0], id: identity[1] },
               fromIndex,
               toIndex: fromIndex + direction,
@@ -8586,7 +8393,7 @@ async function activate(context, {
                 || !Array.isArray(identity) || identity.length !== 2) return;
               if (fromIndex === toIndex) return;
               const sourceRow = document.querySelector(
-                '.priority-item[data-domain="' + row.dataset.domain + '"][data-difficulty="' + row.dataset.difficulty + '"][data-pool-index="' + fromIndex + '"]',
+                '.priority-item[data-domain="' + row.dataset.domain + '"][data-pool-index="' + fromIndex + '"]',
               );
               if (!sourceRow) return;
               let sourceIdentity;
@@ -8596,9 +8403,7 @@ async function activate(context, {
                 action: "move",
                 scope: document.getElementById("target-type")?.value,
                 sourceDomain: row.dataset.domain,
-                sourceDifficulty: row.dataset.difficulty,
                 domain: row.dataset.domain,
-                difficulty: row.dataset.difficulty,
                 model: { vendor: sourceIdentity[0], id: sourceIdentity[1] },
                 fromIndex,
                 toIndex,
@@ -8626,15 +8431,13 @@ async function activate(context, {
           document.querySelectorAll(".capability-add").forEach((button) => button.addEventListener("click", () => {
             const modelCard = button.closest(".capability-model");
             const domain = modelCard?.querySelector("[data-add-domain]")?.value;
-            const difficulty = modelCard?.querySelector("[data-add-difficulty]")?.value;
-            vscode.postMessage({ type: "addCapability", id: button.dataset.modelId, vendor: button.dataset.modelVendor, domain, difficulty });
+            vscode.postMessage({ type: "addCapability", id: button.dataset.modelId, vendor: button.dataset.modelVendor, domain });
           }));
           document.querySelectorAll(".capability-update").forEach((button) => button.addEventListener("click", () => {
             const index = button.dataset.index;
             const row = button.closest(".capability-row");
             vscode.postMessage({ type: "updateCapability", index: Number(index),
-              domain: row?.querySelector("[data-cap-domain]")?.value,
-              difficulty: row?.querySelector("[data-cap-difficulty]")?.value });
+              domain: row?.querySelector("[data-cap-domain]")?.value });
           }));
           document.querySelectorAll(".capability-delete").forEach((button) => button.addEventListener("click", () =>
             vscode.postMessage({ type: "deleteCapability", index: Number(button.dataset.index) })));
@@ -8706,22 +8509,11 @@ async function activate(context, {
           }
           function syncMatrixChipSelection() {
             const selectedDomains = new Set(matrixSelectedValues("matrix-filter-domain"));
-            const selectedDifficulties = new Set(
-              matrixSelectedValues("matrix-filter-difficulty"),
-            );
             document.querySelectorAll("[data-matrix-domain-chip]").forEach((button) => {
               const value = button.dataset.matrixDomainChip ?? "";
               const selected = value === ""
                 ? selectedDomains.size === 0
                 : selectedDomains.has(value);
-              button.classList.toggle("selected", selected);
-              button.setAttribute("aria-pressed", String(selected));
-            });
-            document.querySelectorAll("[data-matrix-difficulty-chip]").forEach((button) => {
-              const value = button.dataset.matrixDifficultyChip ?? "";
-              const selected = value === ""
-                ? selectedDifficulties.size === 0
-                : selectedDifficulties.has(value);
               button.classList.toggle("selected", selected);
               button.setAttribute("aria-pressed", String(selected));
             });
@@ -8734,7 +8526,6 @@ async function activate(context, {
             if (!searchInput || !providerSelect || !minInput || !maxInput) return;
             syncMatrixChipSelection();
             const selectedDomains = matrixSelectedValues("matrix-filter-domain");
-            const selectedDifficulties = matrixSelectedValues("matrix-filter-difficulty");
             const selectedSearch = searchInput.value.trim();
             const selectedProvider = providerSelect.value.trim();
             const selectedMinCredits = minInput.value.trim();
@@ -8755,12 +8546,8 @@ async function activate(context, {
             let totalVisible = 0;
             document.querySelectorAll("[data-matrix-candidate]").forEach((row) => {
               const matchesTask = matchesCapabilityFacets(
-                [{
-                  domain: row.dataset.taskDomain,
-                  difficulty: row.dataset.taskDifficulty,
-                }],
+                [{ domain: row.dataset.taskDomain }],
                 selectedDomains,
-                selectedDifficulties,
               );
               const haystack = [
                 row.dataset.modelName,
@@ -8791,12 +8578,11 @@ async function activate(context, {
               selectedSearch,
               selectedProvider,
               selectedDomains.length,
-              selectedDifficulties.length,
               hasMinCreditFilter,
               hasMaxCreditFilter,
               creditBasis === "output",
             ].filter(Boolean).length;
-            document.querySelectorAll(".difficulty-card").forEach((card) => {
+            document.querySelectorAll(".domain-pool").forEach((card) => {
               const cardVisible = card.querySelectorAll(
                 "[data-matrix-candidate]:not([hidden])",
               ).length > 0;
@@ -8804,7 +8590,7 @@ async function activate(context, {
             });
             document.querySelectorAll(".matrix-domain-group").forEach((group) => {
               const groupVisible = group.querySelectorAll(
-                ".difficulty-card:not([hidden])",
+                ".domain-pool:not([hidden])",
               ).length > 0;
               group.hidden = activeCount > 0 && !groupVisible;
             });
@@ -8845,13 +8631,6 @@ async function activate(context, {
                 "domain",
                 "Task domain: " + selectedDomains.join(", "),
               );
-              if (selectedDifficulties.length) addChip(
-                "difficulty",
-                "Difficulty: " + selectedDifficulties
-                  .map((difficulty) =>
-                    difficulty[0].toUpperCase() + difficulty.slice(1))
-                  .join(", "),
-              );
               if (hasMinCreditFilter) addChip(
                 "minCredits",
                 "Min credits: " + (selectedMinCredits || "Invalid value"),
@@ -8871,7 +8650,6 @@ async function activate(context, {
             vscode.setState({
               ...state,
               matrixFilterDomains: matrixSelectedValues("matrix-filter-domain"),
-              matrixFilterDifficulties: matrixSelectedValues("matrix-filter-difficulty"),
               matrixFilterProvider:
                 document.getElementById("matrix-filter-provider")?.value ?? "",
               matrixFilterSearch:
@@ -8889,9 +8667,6 @@ async function activate(context, {
             if (filter === "domain") {
               setMultiSelectValues(document.getElementById("matrix-filter-domain"), []);
             }
-            if (filter === "difficulty") {
-              setMultiSelectValues(document.getElementById("matrix-filter-difficulty"), []);
-            }
             if (filter === "minCredits") {
               document.getElementById("matrix-filter-min-credits").value = "";
             }
@@ -8908,10 +8683,6 @@ async function activate(context, {
             setMultiSelectValues(
               document.getElementById("matrix-filter-domain"),
               normalizeCapabilityFilterSelections(state.matrixFilterDomains),
-            );
-            setMultiSelectValues(
-              document.getElementById("matrix-filter-difficulty"),
-              normalizeCapabilityFilterSelections(state.matrixFilterDifficulties),
             );
             document.getElementById("matrix-filter-provider").value =
               typeof state.matrixFilterProvider === "string"
@@ -8941,12 +8712,7 @@ async function activate(context, {
             );
           }
           function syncCapabilityChipSelection() {
-            const domainSelect = document.getElementById("capability-filter-domain");
-            const difficultySelect = document.getElementById("capability-filter-difficulty");
             const selectedDomains = new Set(capabilitySelectedValues("capability-filter-domain"));
-            const selectedDifficulties = new Set(
-              capabilitySelectedValues("capability-filter-difficulty"),
-            );
             document.querySelectorAll("[data-domain-chip]").forEach((button) => {
               const value = button.dataset.domainChip ?? "";
               const selected = value === ""
@@ -8955,27 +8721,17 @@ async function activate(context, {
               button.classList.toggle("selected", selected);
               button.setAttribute("aria-pressed", String(selected));
             });
-            document.querySelectorAll("[data-difficulty-chip]").forEach((button) => {
-              const value = button.dataset.difficultyChip ?? "";
-              const selected = value === ""
-                ? selectedDifficulties.size === 0
-                : selectedDifficulties.has(value);
-              button.classList.toggle("selected", selected);
-              button.setAttribute("aria-pressed", String(selected));
-            });
           }
           function applyCapabilityFilters() {
             const domainSelect = document.getElementById("capability-filter-domain");
-            const difficultySelect = document.getElementById("capability-filter-difficulty");
             const providerSelect = document.getElementById("capability-filter-provider");
             const searchInput = document.getElementById("capability-filter-search");
             const minInput = document.getElementById("capability-filter-min-credits");
             const maxInput = document.getElementById("capability-filter-max-credits");
-            if (!domainSelect || !difficultySelect || !providerSelect || !searchInput
+            if (!domainSelect || !providerSelect || !searchInput
               || !minInput || !maxInput) return;
             syncCapabilityChipSelection();
             const selectedDomains = capabilitySelectedValues("capability-filter-domain");
-            const selectedDifficulties = capabilitySelectedValues("capability-filter-difficulty");
             const selectedProvider = providerSelect.value.trim();
             const selectedSearch = searchInput.value.trim();
             const selectedMinCredits = minInput.value.trim();
@@ -9001,10 +8757,9 @@ async function activate(context, {
                 try {
                   capabilities = JSON.parse(row.dataset.capabilities || "[]");
                 } catch { capabilities = []; }
-                const matchesDomainDifficulty = matchesCapabilityFacets(
+                const matchesDomain = matchesCapabilityFacets(
                   capabilities,
                   selectedDomains,
-                  selectedDifficulties,
                 );
                 const matchesProvider = !selectedProvider || row.dataset.providerId === selectedProvider;
                 const haystack = [
@@ -9024,7 +8779,7 @@ async function activate(context, {
                   creditBounds,
                   creditBasis,
                 );
-                const matches = matchesDomainDifficulty && matchesProvider
+                const matches = matchesDomain && matchesProvider
                   && matchesSearch && matchesCredits;
                 row.hidden = !matches;
                 if (matches) {
@@ -9033,15 +8788,14 @@ async function activate(context, {
                 }
               });
               group.hidden = providerVisible === 0 && Boolean(
-                selectedDomains.length || selectedDifficulties.length
-                  || selectedProvider || selectedSearch
+                selectedDomains.length || selectedProvider || selectedSearch
                   || hasMinCreditFilter || hasMaxCreditFilter,
               );
             });
             const emptyNotice = document.getElementById("capability-filter-empty");
             if (emptyNotice) {
               emptyNotice.hidden = totalVisible > 0 || (!selectedDomains.length
-                && !selectedDifficulties.length && !selectedProvider && !selectedSearch
+                && !selectedProvider && !selectedSearch
                 && !hasMinCreditFilter && !hasMaxCreditFilter);
             }
             const resultCount = document.getElementById("capability-result-count");
@@ -9050,7 +8804,6 @@ async function activate(context, {
               selectedSearch,
               selectedProvider,
               selectedDomains.length,
-              selectedDifficulties.length,
               hasMinCreditFilter,
               hasMaxCreditFilter,
               creditBasis === "output",
@@ -9085,12 +8838,6 @@ async function activate(context, {
                 "domain",
                 "Task domain: " + selectedDomains.join(", "),
               );
-              if (selectedDifficulties.length) addChip(
-                "difficulty",
-                "Difficulty: " + selectedDifficulties
-                  .map((difficulty) => difficulty[0].toUpperCase() + difficulty.slice(1))
-                  .join(", "),
-              );
               if (hasMinCreditFilter) addChip(
                 "minCredits",
                 "Min credits: " + (selectedMinCredits || "Invalid value"),
@@ -9104,7 +8851,6 @@ async function activate(context, {
           }
           function persistCapabilityFilters() {
             const domains = capabilitySelectedValues("capability-filter-domain");
-            const difficulties = capabilitySelectedValues("capability-filter-difficulty");
             const provider = document.getElementById("capability-filter-provider")?.value ?? "";
             const search = document.getElementById("capability-filter-search")?.value.trim() ?? "";
             const minCredits = document.getElementById("capability-filter-min-credits")?.value ?? "";
@@ -9113,7 +8859,6 @@ async function activate(context, {
             vscode.setState({
               ...(vscode.getState() ?? {}),
               capabilityFilterDomains: domains,
-              capabilityFilterDifficulties: difficulties,
               capabilityFilterProvider: provider,
               capabilityFilterSearch: search,
               capabilityFilterMinCredits: minCredits,
@@ -9123,7 +8868,6 @@ async function activate(context, {
             vscode.postMessage({
               type: "setCapabilityFilter",
               domains,
-              difficulties,
               provider,
               search,
               minCredits,
@@ -9136,9 +8880,6 @@ async function activate(context, {
             if (filter === "provider") document.getElementById("capability-filter-provider").value = "";
             if (filter === "domain") {
               setMultiSelectValues(document.getElementById("capability-filter-domain"), []);
-            }
-            if (filter === "difficulty") {
-              setMultiSelectValues(document.getElementById("capability-filter-difficulty"), []);
             }
             if (filter === "minCredits") document.getElementById("capability-filter-min-credits").value = "";
             if (filter === "maxCredits") document.getElementById("capability-filter-max-credits").value = "";
@@ -9209,22 +8950,7 @@ async function activate(context, {
               persistMatrixFilters();
             });
           });
-          document.querySelectorAll("[data-matrix-difficulty-chip]").forEach((button) => {
-            button.addEventListener("click", () => {
-              const select = document.getElementById("matrix-filter-difficulty");
-              const value = button.dataset.matrixDifficultyChip ?? "";
-              if (!value) {
-                setMultiSelectValues(select, []);
-              } else {
-                const option = Array.from(select?.options ?? [])
-                  .find((entry) => entry.value === value);
-                if (option) option.selected = !option.selected;
-              }
-              applyMatrixFilters();
-              persistMatrixFilters();
-            });
-          });
-          ["domain", "difficulty", "provider"].forEach((filter) => {
+          ["domain", "provider"].forEach((filter) => {
             document.getElementById("matrix-filter-" + filter)?.addEventListener(
               "change",
               () => {
@@ -9255,7 +8981,6 @@ async function activate(context, {
             document.getElementById("matrix-filter-search").value = "";
             document.getElementById("matrix-filter-provider").value = "";
             setMultiSelectValues(document.getElementById("matrix-filter-domain"), []);
-            setMultiSelectValues(document.getElementById("matrix-filter-difficulty"), []);
             document.getElementById("matrix-filter-min-credits").value = "";
             document.getElementById("matrix-filter-max-credits").value = "";
             setMatrixCreditBasis("input");
@@ -9278,22 +9003,7 @@ async function activate(context, {
               persistCapabilityFilters();
             });
           });
-          document.querySelectorAll("[data-difficulty-chip]").forEach((button) => {
-            button.addEventListener("click", () => {
-              const select = document.getElementById("capability-filter-difficulty");
-              if (!select) return;
-              const value = button.dataset.difficultyChip ?? "";
-              if (!value) {
-                setMultiSelectValues(select, []);
-              } else {
-                const option = Array.from(select.options).find((entry) => entry.value === value);
-                if (option) option.selected = !option.selected;
-              }
-              applyCapabilityFilters();
-              persistCapabilityFilters();
-            });
-          });
-          ["domain", "difficulty", "provider"].forEach((filter) => {
+          ["domain", "provider"].forEach((filter) => {
             document.getElementById("capability-filter-" + filter)?.addEventListener("change", () => {
               applyCapabilityFilters();
               persistCapabilityFilters();
@@ -9322,7 +9032,6 @@ async function activate(context, {
             document.getElementById("capability-filter-search").value = "";
             document.getElementById("capability-filter-provider").value = "";
             setMultiSelectValues(document.getElementById("capability-filter-domain"), []);
-            setMultiSelectValues(document.getElementById("capability-filter-difficulty"), []);
             document.getElementById("capability-filter-min-credits").value = "";
             document.getElementById("capability-filter-max-credits").value = "";
             setCapabilityCreditBasis("input");
@@ -9342,7 +9051,7 @@ async function activate(context, {
             if (!current.filePath || current.error) {
               throw new Error(current.error ?? "Workspace policy location is unavailable.");
             }
-            const document = { ...(current.rawDocument ?? { version: 1 }) };
+            const document = { ...(current.rawDocument ?? { version: POLICY_SCHEMA_VERSION }) };
             if (message.value === "inherit") delete document.enabled;
             else document.enabled = message.value === "on";
             fs.mkdirSync(path.dirname(current.filePath), { recursive: true });
@@ -9350,7 +9059,7 @@ async function activate(context, {
             workspaceFileState = readWorkspaceModelPolicyFile();
             if (workspaceFileState.error) throw new Error(workspaceFileState.error);
           } else {
-            const current = context.globalState.get(MODEL_POLICY_KEY);
+            const current = getStoredGlobalPolicy();
             if (current !== undefined && (!current || typeof current !== "object" || Array.isArray(current))) {
               throw new Error("Global model settings must be an object.");
             }
@@ -9460,9 +9169,6 @@ async function activate(context, {
         selectedCapabilityDomainFilter = normalizeCapabilityFilterSelections(
           message.domains ?? message.domain,
         );
-        selectedCapabilityDifficultyFilter = normalizeCapabilityFilterSelections(
-          message.difficulties ?? message.difficulty,
-        );
         selectedCapabilityProviderFilter = typeof message.provider === "string" ? message.provider : "";
         selectedCapabilitySearchFilter = typeof message.search === "string" ? message.search : "";
         selectedCapabilityMinCreditsFilter = typeof message.minCredits === "string"
@@ -9503,7 +9209,6 @@ async function activate(context, {
         );
         if (confirmation !== "Clear all") return;
         await context.globalState.update(MODEL_CAPABILITIES_KEY, []);
-        await context.globalState.update(MODEL_CAPABILITY_RANKINGS_KEY, []);
         if (getDomainSuitability().writable) {
           await context.globalState.update(MODEL_DOMAIN_SUITABILITY_KEY, domainSuitabilityState([]));
         }
@@ -9542,7 +9247,6 @@ async function activate(context, {
               id: current.id,
               vendor: current.vendor,
               domain: message.domain,
-              difficulty: message.difficulty,
             };
             const validation = validateModelCapability(updated, {
               models: allModelOptions,
@@ -9553,7 +9257,7 @@ async function activate(context, {
               void vscode.window.showErrorMessage(validation.reason);
               return;
             }
-            if ((updated.domain !== current.domain || updated.difficulty !== current.difficulty)
+            if (updated.domain !== current.domain
               && isCapabilityReferencedByMatrix(getModelPolicy(), current)) {
               void vscode.window.showErrorMessage(
                 "This capability is used by a Routing Matrix assignment. Explicitly change or clear that assignment before updating it.",
@@ -9564,21 +9268,6 @@ async function activate(context, {
           }
         }
         await context.globalState.update(MODEL_CAPABILITIES_KEY, capabilities);
-        const remainingCapabilityKeys = new Set(capabilities.map((capability) =>
-          `${capability.vendor}/${capability.id}|${capability.domain}|${capability.difficulty}`,
-        ));
-        const capabilityRankings = getModelCapabilityRankings();
-        const retainedRankings = capabilityRankings.filter((ranking) =>
-          remainingCapabilityKeys.has(
-            `${ranking.vendor}/${ranking.id}|${ranking.domain}|${ranking.difficulty}`,
-          ),
-        );
-        if (retainedRankings.length !== capabilityRankings.length) {
-          await context.globalState.update(
-            MODEL_CAPABILITY_RANKINGS_KEY,
-            retainedRankings,
-          );
-        }
         const suitability = getDomainSuitability();
         const retainedEvaluations = suitability.evaluations.filter((entry) =>
           capabilities.some((capability) => capability.id === entry.id
@@ -9659,22 +9348,44 @@ async function activate(context, {
         render();
         return;
       }
+      if (message.type === "chooseOrder") {
+        if (!domainTabNames.has(message.domain) || !Number.isInteger(message.source)) return;
+        const draft = currentDraft();
+        const conflict = pendingOrderConflict(draft, message.domain);
+        const list = Object.values(conflict?.sources ?? {})[message.source];
+        if (!Array.isArray(list)) return;
+        draft.domains[message.domain] = list.map((candidate) => ({ ...candidate }));
+        render();
+        return;
+      }
+      if (message.type === "setPin") {
+        if (!domainTabNames.has(message.domain)) return;
+        const draft = currentDraft();
+        if (message.model === null) {
+          delete draft.pins[message.domain];
+        } else {
+          const model = allModelOptions.find((candidate) =>
+            candidate.id === message.model?.id && candidate.vendor === message.model?.vendor);
+          if (!model) return;
+          draft.pins[message.domain] = { vendor: model.vendor, id: model.id };
+        }
+        render();
+        return;
+      }
       if (message.type === "updateCandidatePool") {
         if (!domainTabNames.has(message.domain)
-          || !["easy", "standard", "complex"].includes(message.difficulty)
           || !["add", "remove", "move"].includes(message.action)) return;
         if (message.action === "move") {
           if (message.scope !== activeTargetType
             || message.sourceDomain !== message.domain
-            || message.sourceDifficulty !== message.difficulty
             || !Number.isInteger(message.fromIndex)
             || !Number.isInteger(message.toIndex)
             || typeof message.model?.vendor !== "string"
             || typeof message.model?.id !== "string") return;
         }
         const draft = currentDraft();
-        const assignmentsDraft = normalizeDifficultyMap(draft.domains[message.domain]);
-        if (!Object.hasOwn(assignmentsDraft, message.difficulty)) {
+        let current = draft.domains[message.domain];
+        if (!Array.isArray(current)) {
           const globalDraft = activeTargetType === "workspace"
             ? savedScopeDraft("global")
             : draft;
@@ -9687,6 +9398,7 @@ async function activate(context, {
             },
             disabledModels: globalDraft.disabledModels,
             workspacePolicy: activeTargetType === "workspace" ? {
+              version: POLICY_SCHEMA_VERSION,
               domains: draft.domains,
               mode: draft.mode ?? "auto",
               disabledModels: draft.disabledModels,
@@ -9694,11 +9406,9 @@ async function activate(context, {
           };
           const inherited = resolveModelCandidatePool(candidatePolicy, {
             domain: message.domain,
-            difficulty: message.difficulty,
           }, getModelCapabilities());
-          assignmentsDraft[message.difficulty] = inherited.candidates ?? [];
+          current = inherited.candidates ?? [];
         }
-        const current = assignmentsDraft[message.difficulty] ?? [];
         let candidate = null;
         let identity = "";
         if (message.action === "add") {
@@ -9728,16 +9438,13 @@ async function activate(context, {
             || message.toIndex >= current.length) return;
           identity = sourceIdentity;
         }
-        const assignments = updateModelCandidatePool(
-          assignmentsDraft,
-          message.difficulty,
+        draft.domains[message.domain] = updateModelCandidatePool(
+          current,
           message.action,
           identity,
           candidate,
           message.action === "move" ? message.toIndex : undefined,
         );
-        if (Object.keys(assignments).length) draft.domains[message.domain] = assignments;
-        else delete draft.domains[message.domain];
         render();
         return;
       }
@@ -9750,16 +9457,24 @@ async function activate(context, {
               throw new Error(workspaceFileState.error
                 ?? "The current workspace does not have a writable settings-file location.");
             }
+            const rawDocument = workspaceFileState.rawDocument;
             const document = {
-              ...workspaceFileState.rawDocument, ...normalizeWorkspaceModelPolicy({
-                version: 1,
+              ...rawDocument,
+              // Keep the version 1 lists available for migration review.
+              ...(rawDocument?.version === 1
+                ? { migrationSource: { version: 1, domains: rawDocument.domains ?? {} } }
+                : {}),
+              ...normalizeWorkspaceModelPolicy({
+                version: POLICY_SCHEMA_VERSION,
                 ...(workspaceFileState.document.enabled !== undefined ? { enabled: workspaceFileState.document.enabled } : {}),
                 mode: draft.mode,
                 domains: draft.domains,
+                pins: draft.pins,
+                conflicts: draft.conflicts,
                 disabledModels: Array.isArray(draft.disabledModels)
                   ? draft.disabledModels
                   : null,
-              })
+              }),
             };
             fs.mkdirSync(path.dirname(workspaceFileState.filePath), { recursive: true });
             fs.writeFileSync(
@@ -9770,15 +9485,19 @@ async function activate(context, {
             workspaceFileState = readWorkspaceModelPolicyFile();
             if (workspaceFileState.error) throw new Error(workspaceFileState.error);
           } else {
-            const rawStored = context.globalState.get(MODEL_POLICY_KEY);
-            const stored = { ...rawStored, ...normalizeModelPolicy(rawStored) };
-            stored.domains = {};
-            stored.disabledModels = draft.disabledModels ?? [];
-            for (const [domain, assignments] of Object.entries(draft.domains)) {
-              const normalized = normalizeDifficultyMap(assignments);
-              if (Object.keys(normalized).length) stored.domains[domain] = normalized;
-            }
-            await context.globalState.update(MODEL_POLICY_KEY, stored);
+            const rawStored = getStoredGlobalPolicy();
+            const normalized = normalizeModelPolicy({
+              ...rawStored,
+              domains: draft.domains,
+              pins: draft.pins,
+              conflicts: draft.conflicts,
+              disabledModels: draft.disabledModels ?? [],
+            });
+            await context.globalState.update(MODEL_POLICY_KEY, {
+              ...rawStored,
+              ...normalized,
+              schemaVersion: POLICY_SCHEMA_VERSION,
+            });
             const storedModes = normalizeModelPolicyModes(
               context.globalState.get(MODEL_POLICY_MODE_KEY),
             );
@@ -9806,6 +9525,7 @@ async function activate(context, {
       if (message.type === "reset") {
         const draft = currentDraft();
         draft.domains = {};
+        draft.pins = {};
         render();
       }
     });

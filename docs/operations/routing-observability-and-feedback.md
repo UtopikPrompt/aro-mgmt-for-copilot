@@ -2,7 +2,7 @@
 
 - **Audience:** Users, maintainers, and routing reviewers.
 - **Owner:** Aro Management maintainers.
-- **Status:** Current observation model with capability-only ranking.
+- **Status:** Current observation model; observations never affect ranking.
 - **Source of truth:** `src/agentManager.js`, `src/extension.js`, and `package.json` tool contracts.
 - **Related links:** [Technical overview](../technical-overview.md), [Model routing](../models/model-routing.md), [Privacy and security](../security/privacy-and-security.md), [Approved execution flow](../approved-execution-flow.md), [Roadmap](../self-improvement-roadmap.md).
 
@@ -47,8 +47,9 @@ allow it to affect model ranking.
 ## Ranking boundary
 
 **Current:** routing history, Judge records, and feedback remain available for
-observation. Explicit configured order is preserved; capability-derived ordering
-uses only exact capability evidence and comparable benchmark rankings.
+observation. Explicit configured order is preserved; only complete, fresh,
+comparable domain quality evaluations can reorder a pool, followed otherwise by
+deterministic fallback.
 
 Persisted model-preference and availability-observation stores are not read by
 the current UI or routing runtime. Phase 2 Stage 3 quarantines their exact

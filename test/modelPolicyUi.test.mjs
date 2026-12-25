@@ -57,10 +57,6 @@ test("Model Policy UI removes stale in-memory prices when live inventory is not 
     source,
     /\.\.\.\(hasAcceptedLiveCostBasis \? model : \{\s+id: model\.id,\s+vendor: model\.vendor,\s+\}\)/,
   );
-  assert.match(
-    source,
-    /costRankingAllowed: modelInventoryStatus === "loaded"\s+\&\& modelInventorySource === "live"/,
-  );
 });
 
 test("Capability Runtime column uses accessible colored status dots and subtle loading", () => {
@@ -82,7 +78,7 @@ test("Capability Runtime column uses accessible colored status dots and subtle l
   assert.doesNotMatch(source, /PENDING · The all-provider Chat model inventory is still resolving/);
 });
 
-test("Capability page renders visible domain and difficulty chips below Search on initial load", () => {
+test("Capability page renders visible domain chips below Search on initial load", () => {
   const source = readFileSync(
     fileURLToPath(new URL("../src/extension.js", import.meta.url)),
     "utf8",
@@ -98,17 +94,12 @@ test("Capability page renders visible domain and difficulty chips below Search o
   assert.match(source, /@media \(max-width: 760px\)[\s\S]*?\.capability-search-row \{ grid-template-columns: repeat\(2/);
   assert.match(source, /@media \(max-width: 440px\)[\s\S]*?\.capability-search-row/);
   assert.match(source, /id="capability-filter-domain"/);
-  assert.match(source, /id="capability-filter-difficulty"/);
   assert.match(source, /<fieldset class="capability-chip-filter"><legend>Task domain<\/legend>/);
   assert.match(source, /data-domain-chip=""[^>]*>All</);
-  assert.match(source, /<fieldset class="capability-chip-filter"><legend>Difficulty<\/legend>/);
-  assert.match(source, /data-difficulty-chip="\$\{difficulty\}"/);
-  assert.match(source, /\.\.\.DIFFICULTIES\.map\(\(difficulty\)/);
+  assert.doesNotMatch(source, /capability-filter-difficulty|data-difficulty-chip|<legend>Difficulty<\/legend>/);
   assert.match(source, /aria-pressed=/);
   assert.match(source, /document\.querySelectorAll\("\[data-domain-chip\]"\)/);
-  assert.match(source, /document\.querySelectorAll\("\[data-difficulty-chip\]"\)/);
   assert.match(source, /<select hidden multiple id="capability-filter-domain"/);
-  assert.match(source, /<select hidden multiple id="capability-filter-difficulty"/);
   assert.match(source, /option\.selected = !option\.selected/);
   assert.match(source, /id="clear-capability-filters"/);
   assert.match(source, /id="active-filter-chips"/);
@@ -118,7 +109,7 @@ test("Capability page renders visible domain and difficulty chips below Search o
   assert.match(source, /@media \(max-width: 760px\)/);
   assert.match(source, /data-clear-filter="search"/);
   assert.match(source, /clearCapabilityFilter/);
-  assert.match(source, /matchesDomainDifficulty && matchesProvider\s+&& matchesSearch && matchesCredits/);
+  assert.match(source, /matchesDomain && matchesProvider\s+&& matchesSearch && matchesCredits/);
 });
 
 test("Capability search filtering keeps the input mounted and preserves state without rerender", () => {
@@ -146,7 +137,7 @@ test("Routing Matrix renders an accessible visible filter bar and incremental co
   assert.match(source, /id="matrix-filter-search"/);
   assert.match(source, /id="matrix-filter-provider"/);
   assert.match(source, /data-matrix-domain-chip=""/);
-  assert.match(source, /data-matrix-difficulty-chip=""/);
+  assert.doesNotMatch(source, /data-matrix-difficulty-chip/);
   assert.match(source, /id="clear-matrix-filters"/);
   assert.match(source, /id="matrix-active-filter-count"/);
   assert.match(source, /id="matrix-result-count" role="status" aria-live="polite"/);
@@ -172,24 +163,21 @@ test("Routing Matrix keeps cumulative domain chips without the duplicate domain 
   assert.match(source, /class="matrix-domain-heading"><span class="matrix-domain-disclosure-icon"[\s\S]*?<h2>\$\{escapeHtml\(domain\)\}<\/h2><\/summary>/);
 });
 
-test("Routing Matrix groups one responsive difficulty row under each domain", () => {
+test("Routing Matrix renders one responsive candidate pool under each domain", () => {
   const source = readFileSync(
     fileURLToPath(new URL("../src/extension.js", import.meta.url)),
     "utf8",
   );
 
-  assert.match(
-    source,
-    /sortedPolicyDomains\.map\(\(domain\) => \{[\s\S]*?\["easy", "standard", "complex"\]\.map\(\(difficulty\)/,
-  );
+  assert.match(source, /sortedPolicyDomains\.map\(\(domain\) => \{[\s\S]*?const domainCard = /);
+  assert.match(source, /<section class="domain-pool" data-domain="\$\{escapeHtml\(domain\)\}">/);
   assert.match(
     source,
     /<details class="matrix-domain-group" data-domain-group="\$\{escapeHtml\(domain\)\}">/,
   );
   assert.match(source, /<summary class="matrix-domain-heading">/);
-  assert.match(source, /<div class="difficulty-stack">\$\{difficultyCards\}<\/div>/);
-  assert.match(source, /\.difficulty-stack \{ display: grid; grid-template-columns: repeat\(auto-fit, minmax\(min\(300px, 100%\), 1fr\)\)/);
-  assert.match(source, /\.difficulty-card \{ min-width: 0;/);
+  assert.match(source, /\.domain-pool \{ min-width: 0;/);
+  assert.doesNotMatch(source, /difficulty-card|difficulty-stack|\["easy", "standard", "complex"\]\.map/);
   assert.match(source, /@media \(max-width: 440px\)[\s\S]*?\.candidate-add \{ grid-template-columns: 1fr; \}/);
 });
 
@@ -208,29 +196,17 @@ test("Routing Matrix domain groups start folded and use persisted native disclos
   assert.doesNotMatch(source, /details\.open = true/);
 });
 
-test("Routing Matrix filters task facets cumulatively and combines groups with AND", () => {
+test("Routing Matrix filters domains cumulatively and ignores task difficulty", () => {
   assert.equal(
-    matchesCapabilityFacets(
-      [{ domain: "Code", difficulty: "standard" }],
-      ["Code", "Debug"],
-      ["standard", "complex"],
-    ),
+    matchesCapabilityFacets([{ domain: "Code" }], ["Code", "Debug"]),
     true,
   );
   assert.equal(
-    matchesCapabilityFacets(
-      [{ domain: "Code", difficulty: "easy" }],
-      ["Code", "Debug"],
-      ["standard", "complex"],
-    ),
-    false,
+    matchesCapabilityFacets([{ domain: "Code", difficulty: "easy" }], ["Code"]),
+    true,
   );
   assert.equal(
-    matchesCapabilityFacets(
-      [{ domain: "Standard / Work", difficulty: "complex" }],
-      ["Code", "Debug"],
-      ["standard", "complex"],
-    ),
+    matchesCapabilityFacets([{ domain: "Standard / Work" }], ["Code", "Debug"]),
     false,
   );
 });
@@ -293,67 +269,26 @@ test("Routing Matrix filtering only hides rows and preserves original ranks and 
   assert.match(source, /draggable="\$\{manualPool \? "true" : "false"\}"/);
 });
 
-test("Capability domain and difficulty chips support cumulative selection and grouped reset", () => {
+test("Capability domain chips support cumulative selection and grouped reset", () => {
   const source = readFileSync(
     fileURLToPath(new URL("../src/extension.js", import.meta.url)),
     "utf8",
   );
 
   assert.match(source, /Task domain: \$\{escapeHtml\(selectedCapabilityDomainFilter\.join\(", "\)\)\}/);
-  assert.match(source, /selectedCapabilityDifficultyFilter\.map/);
   assert.match(source, /"Task domain: " \+ selectedDomains\.join\(", "\)/);
-  assert.match(source, /selectedDifficulties\s+\.map/);
   assert.match(source, /setMultiSelectValues\(document\.getElementById\("capability-filter-domain"\), \[\]\)/);
-  assert.match(source, /setMultiSelectValues\(document\.getElementById\("capability-filter-difficulty"\), \[\]\)/);
   assert.match(source, /document\.getElementById\("clear-capability-filters"\).*clear-capability-filters/s);
-  assert.match(source, /setMultiSelectValues\(document\.getElementById\("capability-filter-domain"\), \[\]\);\s+setMultiSelectValues\(document\.getElementById\("capability-filter-difficulty"\), \[\]\)/);
-  assert.match(source, /selectedDifficulties\.length,\s+hasMinCreditFilter,\s+hasMaxCreditFilter/);
+  assert.match(source, /selectedDomains\.length,\s+hasMinCreditFilter,\s+hasMaxCreditFilter/);
+  assert.doesNotMatch(source, /selectedCapabilityDifficultyFilter|selectedDifficulties/);
 });
 
-test("Capability difficulty filters combine Standard and Complex cumulatively", () => {
-  const capabilities = [
-    { domain: "Code", difficulty: "easy" },
-    { domain: "Code", difficulty: "standard" },
-    { domain: "Code", difficulty: "complex" },
-  ];
+test("Capability domain filters combine multiple domains", () => {
+  const capabilities = [{ domain: "Code" }, { domain: "Standard / Work" }];
 
-  assert.equal(matchesCapabilityFacets(capabilities, [], ["standard", "complex"]), true);
-  assert.equal(
-    matchesCapabilityFacets(
-      [{ domain: "Code", difficulty: "easy" }],
-      [],
-      ["standard", "complex"],
-    ),
-    false,
-  );
-});
-
-test("Capability domain filters combine multiple domains and AND them with difficulty", () => {
-  const capabilities = [
-    { domain: "Code", difficulty: "standard" },
-    { domain: "Standard / Work", difficulty: "easy" },
-  ];
-
-  assert.equal(
-    matchesCapabilityFacets(capabilities, ["Code", "Standard / Work"], []),
-    true,
-  );
-  assert.equal(
-    matchesCapabilityFacets(
-      [{ domain: "Code", difficulty: "easy" }, { domain: "Debug", difficulty: "complex" }],
-      ["Code"],
-      ["complex"],
-    ),
-    false,
-  );
-  assert.equal(
-    matchesCapabilityFacets(
-      [{ domain: "Code", difficulty: "complex" }],
-      ["Code", "Debug"],
-      ["standard", "complex"],
-    ),
-    true,
-  );
+  assert.equal(matchesCapabilityFacets(capabilities, ["Code", "Standard / Work"]), true);
+  assert.equal(matchesCapabilityFacets(capabilities, []), true);
+  assert.equal(matchesCapabilityFacets(capabilities, ["Debug"]), false);
 });
 
 test("Capability credit bounds default to the input dimension only", () => {

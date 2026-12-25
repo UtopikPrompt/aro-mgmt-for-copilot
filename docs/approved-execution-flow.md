@@ -51,7 +51,7 @@ flowchart TD
     LiveRoute["Use exact live-model match"]
     ConfiguredModel{"Exact configured candidate available?"}
     ConfiguredRoute["Use exact configured modelArgument; label configured-unverified and degraded"]
-    CapabilityModel{"Exact domain + difficulty capability-derived candidate available?"}
+    CapabilityModel{"Exact domain capability-derived candidate available?"}
     CapabilityRoute["Use exact capability-derived modelArgument; label liveInventoryUnavailable-exactCapability and degraded / unverified"]
     HostRoute["Omit model; use active selected-Chat host; label inventory-unavailable-selected-chat and degraded / unverified"]
     Prepare["Aro calls aroPrepareDispatch with exact exposed worker identity, fresh dispatchKey, canonical classification, and required tools"]
@@ -223,14 +223,14 @@ the smallest correctable request, and `Approved` selects exactly one plan.
 
 Aro selects only a worker currently exposed by the runtime. Catalog entries,
 disk discovery, provider aliases, and agent names do not prove live exposure.
-Required tools and the canonical task domain/difficulty determine the exact
-bounded route.
+Required tools determine the worker route; the canonical task domain alone
+determines model policy. Difficulty scopes orchestration only.
 
 Model resolution follows this precedence:
 
 1. a fresh, live-inventory exact match;
 2. an exact configured candidate;
-3. an exact domain+difficulty capability-derived candidate; then
+3. an exact domain capability-derived candidate; then
 4. the active selected-Chat host model when no modeled candidate qualifies.
 
 Configured and capability-derived fallback is degraded and unverified. It may
@@ -240,15 +240,12 @@ uses a model omission, not an invented argument. In SSH or another remote
 window, that fallback is local to the active remote extension host. Aro never
 probes or substitutes the local UI host.
 
-**Model-ranking contract:** explicit configured order is preserved. Automatic
-candidates rank by lower comparable live cost, with valid exact
-domain+difficulty comparable benchmark evidence applied afterward by Aro
-Learning. Missing, incomparable, and tradeoff prices retain stable order.
-
-**Current:** configured candidates preserve their configured order.
-Automatically derived candidates use exact capability eligibility, comparable
-live cost, then comparable benchmark evidence. Identity-only degraded inventory
-does not synthesize price data.
+**Model-ranking contract:** routing is domain-only; difficulty never changes
+model policy, score, or rank. Evidence orders a domain pool only when at least
+two eligible models have complete same-suite, same-protocol quality results no
+older than 180 days, with cost then latency breaking ties. Otherwise explicit
+configured order is preserved, then deterministic fallback. A manual pin changes
+rank only. See [Quality score and rank](models/model-routing.md#quality-score-and-rank).
 
 ## 5. Ready transition and exact invocation
 

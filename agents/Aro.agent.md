@@ -137,7 +137,14 @@ gate requires one. The exact detailed workflow is defined in
    the prepared context. `reviewPhase` is exactly `preflight` or `final`; phase
    aliases, inferred phases, and synthesized Judge identities are not accepted.
 
-Only explicit configured ordering and exact capability evidence influence model ranking.
+Explicit configured order is preserved. Model routing is domain-only:
+difficulty scopes orchestration and worker dispatch and never changes model
+policy, research, score, or rank. Evidence reorders a domain pool only when at
+least two eligible models have complete same-suite, same-protocol quality results
+no older than 180 days; otherwise configured order then deterministic fallback
+applies. The quality score is separate from the dynamic rank, a manual pin
+changes rank only, and an unevaluated model's score is unavailable, never
+estimated.
 Keep requested model, live-verified inventory identity, and resolved runtime
 model as separate facts; never collapse them.
 

@@ -401,7 +401,7 @@
         "toolReferenceName": "aroPrepareDispatch",
         "canBeReferencedInPrompt": true,
         "userDescription": "Resolve the deterministic policy, exact catalog, and tool-coverage gates for a selected exposed agent.",
-        "modelDescription": "Prepare exactly one lifecycle envelope for an Aro-selected, currently runtime-exposed candidate without selecting, classifying, or inferring exposure. purpose distinguishes planning, preflight, execution, and final. planningMode distinguishes independent single and competitive planning. Preflight references an exact planId and SHA-256 planFingerprint. Execution requires the exact recorded approved preflight request, plan, worker identity, and approved model-route fingerprint; it cannot substitute worker or route. Final requires the recorded worker completion request and exact workerResultHash. The normalized tuple produces a stable requestId; exact repeats are idempotent and changed dispatchKey reuse conflicts. A ready preparation immediately invokes that exact route. A modelArgument must be passed exactly; omission uses only the supplied omission reason. Requested identity, live inventory verification, and resolved runtime identity are separate evidence. Explicit configured order is preserved. Capability-derived candidates rank by comparable live cost first, then valid comparable benchmark evidence may override; persisted routing history, Judge outcomes, feedback, or identity-only degraded prices cannot affect rank. Catalog runtime exposure gaps are informational, not proof of absence. Tool, identity, policy, approval, and completion-link conflicts block. This coordinator records attestations supplied by Aro and never claims host-observed invocation proof.",
+        "modelDescription": "Prepare exactly one lifecycle envelope for an Aro-selected, currently runtime-exposed candidate without selecting, classifying, or inferring exposure. purpose distinguishes planning, preflight, execution, and final. planningMode distinguishes independent single and competitive planning. Preflight references an exact planId and SHA-256 planFingerprint. Execution requires the exact recorded approved preflight request, plan, worker identity, and approved model-route fingerprint; it cannot substitute worker or route. Final requires the recorded worker completion request and exact workerResultHash. The normalized tuple produces a stable requestId; exact repeats are idempotent and changed dispatchKey reuse conflicts. A ready preparation immediately invokes that exact route. A modelArgument must be passed exactly; omission uses only the supplied omission reason. Requested identity, live inventory verification, and resolved runtime identity are separate evidence. Explicit configured order is preserved. Model routing is domain-only; difficulty scopes worker dispatch and never changes model policy or score. A manual pin changes rank only. Evidence reorders candidates only with at least two eligible models holding complete same-suite, same-protocol results no older than 180 days; otherwise configured order then deterministic fallback applies. Persisted routing history, Judge outcomes, feedback, or identity-only degraded prices cannot affect rank. Catalog runtime exposure gaps are informational, not proof of absence. Tool, identity, policy, approval, and completion-link conflicts block. This coordinator records attestations supplied by Aro and never claims host-observed invocation proof.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -754,14 +754,6 @@
                       "Orchestrator"
                     ]
                   },
-                  "difficulty": {
-                    "type": "string",
-                    "enum": [
-                      "easy",
-                      "standard",
-                      "complex"
-                    ]
-                  },
                   "evidence": {
                     "type": "string",
                     "minLength": 1,
@@ -772,7 +764,6 @@
                   "vendor",
                   "modelId",
                   "domain",
-                  "difficulty",
                   "evidence"
                 ],
                 "additionalProperties": false
@@ -958,8 +949,8 @@
         "displayName": "Read Aro model policy",
         "toolReferenceName": "aroGetModelPolicy",
         "canBeReferencedInPrompt": true,
-        "userDescription": "Read the highest-ranked eligible model for a canonical task domain and difficulty, or an explicit disabled result.",
-        "modelDescription": "Read the highest-ranked eligible Routing Matrix candidate for a canonical task domain and difficulty. A fresh inventory is authoritative and requires an exact live matrix match. Explicit configured candidate ordering is preserved. Capability-derived candidates rank lower comparable live cost first, then valid comparable benchmark evidence may override; unknown, incomparable, or tradeoff costs retain stable order, and identity-only degraded inventory never invents prices. Routing history, Judge outcomes, and feedback cannot affect rank. If live inventory is unavailable or times out, resolve each requested/lower difficulty's effective explicit cell: Workspace replaces Global, an unset Workspace cell inherits Global, and an explicit [] contributes zero candidates before continuing lower. A nonempty explicit cell uses only its configured candidates and never derives additions. Only when the effective cell/property is truly absent does resolution derive candidates from exact capability declarations, then normalize and apply enablement and exclusion checks. Configured fallback is configured-unverified/liveInventoryUnavailable with selectionMatrixApplied=true and selectionMode=configured-matrix. Capability fallback is configured-unverified/liveInventoryUnavailable-exactCapability with selectionMatrixApplied=false and selectionMode=capability-matrix. Both preserve the exact canonical modelArgument and set requested/resolved verification false. If no candidate qualifies anywhere in the fallback order, retain the selected-Chat omission. The lookup is required even when the matrix is disabled. A disabled result has disabled=true and no candidates. Supply the task's canonical domain; policy resolution does not use agent names or catalog aliases. A fresh result has inventoryStatus=cached-fresh plus inventoryAgeMs and inventoryCheckedAt. To retrieve the next candidate, repeat with excludeModels containing every previously attempted exact {vendor,id} pair. Aro may try the next candidate only after a typed host pre-start failure confirming no worker tools executed; ambiguity, tool action, or free-text errors stop. For customendpoint models, use the provider name shown in Capabilities as the middle segment of the modelArgument. Returned model arguments do not prove host resolution, and fallback never supplies a resolved identity.",
+        "userDescription": "Read the highest-ranked eligible model, its dynamic rank and domain quality score evidence for a canonical task domain, or an explicit disabled result.",
+        "modelDescription": "Read the highest-ranked eligible Routing Matrix candidate for a canonical task domain. There is one candidate pool per domain; task difficulty does not affect model policy. A fresh inventory is authoritative and requires an exact live matrix match. The result separates the fixed 0-100 domain quality score (unavailable until actual evaluation records exist) from the dynamic rank #N of M among currently eligible models. Evidence orders candidates only when at least two eligible models have complete results for the same suite and protocol that are no older than 180 days; cost and latency only break score ties and stable ties keep the configured order. Otherwise the explicit configured order is preserved, then a deterministic fallback. A manual pin changes rank only, never score. Confidence is separate from score. External benchmark evidence, routing history, Judge outcomes, and feedback cannot affect rank. Workspace domain lists replace Global lists, and an explicit [] contributes zero candidates and never derives additions. A domain whose migrated difficulty lists conflict returns no route until a domain order is chosen and saved. Only a truly absent domain list derives candidates from exact capability declarations, followed by enablement and exclusion checks. If live inventory is unavailable or times out, configured fallback is configured-unverified/liveInventoryUnavailable with selectionMatrixApplied=true and selectionMode=configured-matrix, and capability fallback is configured-unverified/liveInventoryUnavailable-exactCapability with selectionMatrixApplied=false and selectionMode=capability-matrix. Both preserve the exact canonical modelArgument and set requested/resolved verification false. If no candidate qualifies, retain the selected-Chat omission. The lookup is required even when the matrix is disabled. A disabled result has disabled=true and no candidates. Supply the task's canonical domain; policy resolution does not use agent names or catalog aliases. A fresh result has inventoryStatus=cached-fresh plus inventoryAgeMs and inventoryCheckedAt. To retrieve the next candidate, repeat with excludeModels containing every previously attempted exact {vendor,id} pair. Aro may try the next candidate only after a typed host pre-start failure confirming no worker tools executed; ambiguity, tool action, or free-text errors stop. For customendpoint models, use the provider name shown in Capabilities as the middle segment of the modelArgument. Returned model arguments do not prove host resolution, and fallback never supplies a resolved identity.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -977,14 +968,6 @@
                 "Content",
                 "AI",
                 "Orchestrator"
-              ]
-            },
-            "difficulty": {
-              "type": "string",
-              "enum": [
-                "easy",
-                "standard",
-                "complex"
               ]
             },
             "excludeModels": {
@@ -1013,8 +996,7 @@
             }
           },
           "required": [
-            "domain",
-            "difficulty"
+            "domain"
           ],
           "additionalProperties": false
         }
@@ -1025,7 +1007,7 @@
         "toolReferenceName": "aroGetModelCapabilityResearchContext",
         "canBeReferencedInPrompt": true,
         "userDescription": "Read a page of model capability research tuples and current progress.",
-        "modelDescription": "Read the exact detected model inventory, existing declarations/rankings, all saved coverageProgress entries, and a page of up to 100 model/domain/difficulty tuples. Pass offset and limit to resume across pages. Use coverageProgress to inspect saved state for tuples outside the current page; blocked/unexamined tuples remain pending. This tool does not change settings.",
+        "modelDescription": "Read the exact detected model inventory, existing domain declarations, the versioned five-task benchmark suite for each domain on the page, the 0-100 quality rubric, current quality score evidence, all saved coverageProgress entries, and a page of up to 100 model/domain tuples. Pass offset and limit to resume across pages. Use coverageProgress to inspect saved state for tuples outside the current page; blocked/unexamined tuples remain pending. This tool does not change settings or run any model.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -1052,8 +1034,8 @@
         "displayName": "Apply researched model capabilities",
         "toolReferenceName": "aroApplyModelCapabilityResearch",
         "canBeReferencedInPrompt": true,
-        "userDescription": "Apply capability additions, benchmark ranks, and research progress.",
-        "modelDescription": "Apply up to 100 capability proposals, benchmark assessments, and coverage assessments per array in a batch. During an automatic research run, provide its exact researchBatchId; stale batches are rejected. Coverage updates persist exact tuple status as supported, unsupported, or blocked. Supported/unsupported require fetched official and independent public HTTPS sources from distinct hosts; supported also requires a matching existing or proposed declaration. Blocked may omit sources and does not count as complete, so it remains resumable. Benchmark assessments require a declaration and update or clear the exact tuple rank; scores compare only when benchmark, version, metric, scale, and scoring direction match. Optional domainEvaluations record shadow-only model/domain benchmark evidence, normalized to 0-100 only from a benchmark's published scaleMin/scaleMax; they require a declared capability in that domain and never affect ranking or routing. Any invalid item rejects the entire batch. This never removes capability declarations or changes model enablement/Routing Matrix assignments.",
+        "userDescription": "Apply domain capability additions, research progress, external evidence, and supplied quality evaluation records.",
+        "modelDescription": "Apply up to 100 capability proposals, coverage assessments, domain evaluations, and quality evaluation records per array in a batch. During an automatic research run, provide its exact researchBatchId; stale batches are rejected. Coverage updates persist exact model/domain status as supported, unsupported, or blocked. Supported/unsupported require attested official and independent public HTTPS sources from distinct hosts; the extension validates source shape and hosts but does not independently verify the source content. Supported also requires a matching existing or proposed declaration. Blocked may omit sources and does not count as complete, so it remains resumable. Domain evaluations record external benchmark evidence for display only, normalized to 0-100 only from the benchmark's published scaleMin/scaleMax; they never change routing order or the quality score. evaluationRecords must contain only results that were actually produced by running the domain's benchmark suite: never estimate, invent, convert external benchmarks into, or average incomparable scores, and do not run models or incur evaluation costs without explicit user authorization. Each task quality is the sum of its rubric criteria. Any invalid item rejects the entire batch. This never removes capability declarations or changes model enablement/Routing Matrix assignments.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -1089,14 +1071,6 @@
                       "Content",
                       "AI",
                       "Orchestrator"
-                    ]
-                  },
-                  "difficulty": {
-                    "type": "string",
-                    "enum": [
-                      "easy",
-                      "standard",
-                      "complex"
                     ]
                   },
                   "evidence": {
@@ -1140,142 +1114,70 @@
                   "id",
                   "vendor",
                   "domain",
-                  "difficulty",
                   "evidence",
                   "sources"
                 ],
                 "additionalProperties": false
               }
             },
-            "rankingAssessments": {
+            "evaluationRecords": {
               "type": "array",
               "maxItems": 100,
               "items": {
                 "type": "object",
                 "properties": {
-                  "id": {
-                    "type": "string"
-                  },
-                  "vendor": {
-                    "type": "string"
-                  },
+                  "id": { "type": "string", "maxLength": 200 },
+                  "vendor": { "type": "string", "maxLength": 120 },
                   "domain": {
                     "type": "string",
-                    "enum": [
-                      "General",
-                      "Code",
-                      "Infrastructure",
-                      "Data",
-                      "Security",
-                      "Business",
-                      "Architecture",
-                      "Research",
-                      "Content",
-                      "AI",
-                      "Orchestrator"
-                    ]
+                    "enum": ["General", "Code", "Infrastructure", "Data", "Security", "Business", "Architecture", "Research", "Content", "AI", "Orchestrator"]
                   },
-                  "difficulty": {
-                    "type": "string",
-                    "enum": [
-                      "easy",
-                      "standard",
-                      "complex"
-                    ]
-                  },
-                  "ranking": {
-                    "oneOf": [
-                      {
-                        "type": "null"
-                      },
-                      {
-                        "type": "object",
-                        "properties": {
-                          "benchmark": {
-                            "type": "string",
-                            "maxLength": 200
+                  "suiteId": { "type": "string", "maxLength": 40 },
+                  "suiteVersion": { "type": "string", "maxLength": 40 },
+                  "protocol": { "type": "string", "maxLength": 80 },
+                  "results": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 5,
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "taskId": { "type": "string", "maxLength": 120 },
+                        "result": { "type": "string", "maxLength": 2000 },
+                        "criteria": {
+                          "type": "object",
+                          "properties": {
+                            "correctness": { "type": "number", "minimum": 0, "maximum": 50 },
+                            "completeness": { "type": "number", "minimum": 0, "maximum": 20 },
+                            "constraints": { "type": "number", "minimum": 0, "maximum": 20 },
+                            "clarity": { "type": "number", "minimum": 0, "maximum": 10 }
                           },
-                          "version": {
-                            "type": "string",
-                            "maxLength": 100
-                          },
-                          "metric": {
-                            "type": "string",
-                            "maxLength": 200
-                          },
-                          "scale": {
-                            "type": "string",
-                            "maxLength": 100
-                          },
-                          "direction": {
-                            "type": "string",
-                            "enum": [
-                              "higher",
-                              "lower"
-                            ]
-                          },
-                          "score": {
-                            "type": "number"
-                          },
-                          "evidence": {
-                            "type": "string",
-                            "minLength": 40,
-                            "maxLength": 1000
-                          },
-                          "sources": {
-                            "type": "array",
-                            "minItems": 2,
-                            "maxItems": 4,
-                            "items": {
-                              "type": "object",
-                              "properties": {
-                                "title": {
-                                  "type": "string",
-                                  "maxLength": 300
-                                },
-                                "url": {
-                                  "type": "string",
-                                  "maxLength": 2048
-                                },
-                                "type": {
-                                  "type": "string",
-                                  "enum": [
-                                    "official",
-                                    "independent"
-                                  ]
-                                }
-                              },
-                              "required": [
-                                "title",
-                                "url",
-                                "type"
-                              ],
-                              "additionalProperties": false
-                            }
-                          }
+                          "required": ["correctness", "completeness", "constraints", "clarity"],
+                          "additionalProperties": false
                         },
-                        "required": [
-                          "benchmark",
-                          "version",
-                          "metric",
-                          "scale",
-                          "direction",
-                          "score",
-                          "evidence",
-                          "sources"
-                        ],
-                        "additionalProperties": false
-                      }
-                    ]
-                  }
+                        "quality": { "type": "number", "minimum": 0, "maximum": 100 },
+                        "inputTokens": { "type": "integer", "minimum": 0 },
+                        "outputTokens": { "type": "integer", "minimum": 0 },
+                        "costUsd": { "type": ["number", "null"], "minimum": 0 },
+                        "latencyMs": { "type": ["number", "null"], "minimum": 0 }
+                      },
+                      "required": ["taskId", "result", "criteria", "quality", "inputTokens", "outputTokens", "costUsd", "latencyMs"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "provenance": {
+                    "type": "object",
+                    "properties": {
+                      "source": { "type": "string", "maxLength": 500 },
+                      "evaluator": { "type": "string", "maxLength": 500 },
+                      "reference": { "type": "string", "maxLength": 500 }
+                    },
+                    "required": ["source", "evaluator", "reference"],
+                    "additionalProperties": false
+                  },
+                  "evaluatedAt": { "type": "string", "maxLength": 40 }
                 },
-                "required": [
-                  "id",
-                  "vendor",
-                  "domain",
-                  "difficulty",
-                  "ranking"
-                ],
+                "required": ["id", "vendor", "domain", "suiteId", "suiteVersion", "protocol", "results", "provenance", "evaluatedAt"],
                 "additionalProperties": false
               }
             },
@@ -1307,14 +1209,6 @@
                       "Orchestrator"
                     ]
                   },
-                  "difficulty": {
-                    "type": "string",
-                    "enum": [
-                      "easy",
-                      "standard",
-                      "complex"
-                    ]
-                  },
                   "status": {
                     "type": "string",
                     "enum": [
@@ -1322,9 +1216,6 @@
                       "unsupported",
                       "blocked"
                     ]
-                  },
-                  "rankingReviewed": {
-                    "type": "boolean"
                   },
                   "evidence": {
                     "type": "string",
@@ -1366,9 +1257,7 @@
                   "id",
                   "vendor",
                   "domain",
-                  "difficulty",
                   "status",
-                  "rankingReviewed",
                   "evidence",
                   "sources"
                 ],
