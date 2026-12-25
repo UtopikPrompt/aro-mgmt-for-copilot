@@ -57,6 +57,7 @@ const requiredTools = [
   "aroApplyModelCapabilityResearch",
   "aroPrepareDispatch",
   "aroCompleteDispatch",
+  "aroHashPayload",
 ];
 const requiredAgents = [
   { path: "./agents/Aro.agent.md", when: undefined },
@@ -142,14 +143,17 @@ if (
 const aroTools = aroAgent.match(/^tools:\s*\[(.*)\]$/m)?.[1] ?? "";
 const aroToolNames = [...aroTools.matchAll(/"([^"]+)"|\b(agent)\b/g)]
   .map((match) => match[1] ?? match[2]);
-if (JSON.stringify(aroToolNames) !== JSON.stringify([
+if (!/^strict-tools-list:\s*true\s*$/m.test(aroAgent)
+  || !/^deferred-tool-loading:\s*false\s*$/m.test(aroAgent)
+  || JSON.stringify(aroToolNames) !== JSON.stringify([
   "agent",
   "UtopikPrompt.aro-mgmt-for-copilot/aroPrepareDispatch",
   "UtopikPrompt.aro-mgmt-for-copilot/aroCompleteDispatch",
+  "UtopikPrompt.aro-mgmt-for-copilot/aroHashPayload",
   "UtopikPrompt.aro-mgmt-for-copilot/aroRecordMissingAgentRequest",
   "UtopikPrompt.aro-mgmt-for-copilot/aroCompleteRegressionAttempt",
-])) {
-  console.error("Aro must expose its coordinator tools, agent bridge, and regression callback.");
+]) || /memory|preference|vote/i.test(aroTools)) {
+  console.error("Aro must enforce its declared tool list and expose only coordinator tools, the agent bridge, and regression callback.");
   process.exit(1);
 }
 const prepareTool = tools.find((entry) => entry.name === "aroPrepareDispatch");
@@ -410,6 +414,7 @@ for (const activationEvent of [
   "onCommand:aro-mgmt.openRoutingInsights",
   "onCommand:aro-mgmt.openRequests",
   "onLanguageModelTool:aroRecordMissingAgentRequest",
+  "onLanguageModelTool:aroHashPayload",
   "onLanguageModelTool:aroPrepareDispatch",
   "onLanguageModelTool:aroCompleteDispatch",
   "onCommand:aro-mgmt.researchModelCapabilities",

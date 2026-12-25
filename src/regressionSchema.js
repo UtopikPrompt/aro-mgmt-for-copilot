@@ -36,6 +36,22 @@ const RESULT_FIELDS = Object.freeze([
   "model_verification",
 ]);
 
+const PROMPT_SECTIONS = Object.freeze([
+  "Task",
+  "Domain",
+  "Intent",
+  "Scope",
+  "Evidence",
+  "Acceptance criteria",
+]);
+const REGRESSION_EVIDENCE_ONLY_POLICY =
+  "Use supplied evidence only; do not request read, search, terminal, shell, or filesystem permissions, and do not delegate work requiring those tools.";
+const PROHIBITED_PROMPT_PATTERNS = Object.freeze([
+  [/\b(?:docs|src|test|tests|agents|scripts)\/[\w./-]+|\b(?:package-lock\.json|package\.json|README\.md)\b/i, "repository path"],
+  [/\b(?:npm|git|node|python|python3|bash|sh|cat|grep|rg)\s+(?:run|status|diff|ls|test|lint|install|build|prepare|clean|[\w./-]+)/i, "terminal command"],
+  [/\b(?:read|inspect|open|search)\s+(?:the\s+)?(?:named\s+)?(?:file|document|repository|worktree|source|path)\b/i, "file-reading instruction"],
+]);
+
 const RESULT_VALUES = Object.freeze({
   route: Object.freeze([
     "single", "competitive", "live", "configured", "capability",
@@ -71,6 +87,42 @@ function canonicalFingerprint(value) {
     .digest("hex");
 }
 
+function validatePromptSections(id, prompt) {
+  const errors = [];
+  for (const section of PROMPT_SECTIONS) {
+    const matches = [...prompt.matchAll(new RegExp(`\\b${section}:`, "g"))];
+    if (matches.length !== 1) {
+      errors.push(`${id} prompt must declare ${section}: exactly once.`);
+      continue;
+    }
+    const start = matches[0].index + matches[0][0].length;
+    const followingStarts = PROMPT_SECTIONS
+      .filter((candidate) => candidate !== section)
+      .map((candidate) => prompt.indexOf(`${candidate}:`, start))
+      .filter((index) => index >= 0);
+    const end = followingStarts.length ? Math.min(...followingStarts) : prompt.length;
+    const value = prompt.slice(start, end).trim();
+    const minimumWords = section === "Domain" ? 1 : section === "Intent" ? 3 : 8;
+    const wordCount = value.match(/\b[\p{L}\p{N}_./-]+\b/gu)?.length ?? 0;
+    if (wordCount < minimumWords) {
+      errors.push(`${id} prompt ${section}: value is too vague; provide a concrete request.`);
+    }
+  }
+  const task = prompt.match(/\bTask:\s*([^]*?)(?=\s+(?:Domain|Intent|Scope|Acceptance criteria):)/)?.[1]?.trim();
+  if (task && /^(?:run|execute|perform) (?:an? )?(?:easy |bounded )?(?:regression )?scenario\b/i.test(task)) {
+    errors.push(`${id} prompt Task: must name concrete work rather than ask to run a scenario.`);
+  }
+  if (!prompt.includes(REGRESSION_EVIDENCE_ONLY_POLICY)) {
+    errors.push(`${id} prompt must declare the supplied-evidence-only tool policy.`);
+  }
+  for (const [pattern, description] of PROHIBITED_PROMPT_PATTERNS) {
+    if (pattern.test(prompt)) {
+      errors.push(`${id} prompt must not contain a ${description}.`);
+    }
+  }
+  return errors;
+}
+
 function parseRegressionCatalog(markdown) {
   if (typeof markdown !== "string") {
     return malformedCatalog(["Catalog content is not text."]);
@@ -97,7 +149,12 @@ function parseRegressionCatalog(markdown) {
     for (const fieldMatch of fieldMatches) {
       const [, name, value] = fieldMatch;
       if (Object.hasOwn(fields, name)) errors.push(`${match[1]} has duplicate field ${name}.`);
-      fields[name] = value;
+      const alternatives = value.split("|").map((candidate) => candidate.trim());
+      if (alternatives.some((candidate) => !candidate)
+        || new Set(alternatives).size !== alternatives.length) {
+        errors.push(`${match[1]} field ${name} has empty or duplicate expected values.`);
+      }
+      fields[name] = alternatives;
     }
     const fieldNames = fieldMatches.map((fieldMatch) => fieldMatch[1]);
     if (fieldNames.length !== RESULT_FIELDS.length
@@ -107,8 +164,9 @@ function parseRegressionCatalog(markdown) {
       );
     }
     for (const field of RESULT_FIELDS) {
-      const value = fields[field];
-      if (!RESULT_VALUES[field].includes(value)) {
+      const alternatives = fields[field];
+      if (!Array.isArray(alternatives)
+        || alternatives.some((value) => !RESULT_VALUES[field].includes(value))) {
         errors.push(`${match[1]} field ${field} has an invalid literal value.`);
       }
     }
@@ -121,6 +179,7 @@ function parseRegressionCatalog(markdown) {
       .map((line) => line.slice(1).trimStart());
     const prompt = promptLines.join(" ").replace(/\s+/g, " ").trim();
     if (!prompt) errors.push(`${match[1]} prompt is empty.`);
+    else errors.push(...validatePromptSections(match[1], prompt));
     return { id: match[1], title, prompt, expected: fields };
   });
 
@@ -161,13 +220,18 @@ function normalizeObservedResult(value) {
 function describeRegressionResultComparison(observed, expected) {
   const normalized = normalizeObservedResult(observed);
   if (!normalized) return null;
-  const mismatches = RESULT_FIELDS
-    .filter((field) => normalized[field] !== expected?.[field])
-    .map((field) => ({
-      field,
-      expected: expected?.[field],
-      observed: normalized[field],
-    }));
+  const mismatches = RESULT_FIELDS.flatMap((field) => {
+    const expectedValues = Array.isArray(expected?.[field])
+      ? expected[field]
+      : [expected?.[field]];
+    return expectedValues.includes(normalized[field])
+      ? []
+      : [{
+        field,
+        expected: expectedValues,
+        observed: normalized[field],
+      }];
+  });
   return {
     outcome: mismatches.length ? "FAIL" : "PASS",
     schemaValid: true,
@@ -181,6 +245,8 @@ module.exports = {
   REGRESSION_TERMINAL_OUTCOMES,
   REGRESSION_EXECUTION_TTL_MS,
   EXPECTED_CATALOG_IDS,
+  PROMPT_SECTIONS,
+  REGRESSION_EVIDENCE_ONLY_POLICY,
   RESULT_FIELDS,
   RESULT_VALUES,
   canonicalFingerprint,

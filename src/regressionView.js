@@ -156,7 +156,11 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
       const mismatchFields = new Set(mismatches.map(({ field }) => field));
       const formatValue = (value) => typeof value === "string"
         ? value
-        : JSON.stringify(value);
+        : Array.isArray(value)
+          ? value.length === 1
+            ? value[0]
+            : `one of: ${value.join(", ")}`
+          : JSON.stringify(value);
       const comparisonRows = expected && observed
         ? Object.keys(expected).map((field) => `
             <tr class="${mismatchFields.has(field) ? "mismatch" : ""}">
@@ -277,7 +281,13 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
         <td><input type="checkbox" class="scenario" data-scenario="${escapeHtml(entry.id)}" checked></td>
         <td><code>${escapeHtml(entry.id)}</code><br>${escapeHtml(entry.title)}</td>
         <td>${Object.entries(entry.expected).map(([key, value]) =>
-          `<div><code>${escapeHtml(key)}</code>: ${escapeHtml(value)}</div>`).join("")}</td>
+          `<div><code>${escapeHtml(key)}</code>: ${escapeHtml(
+            Array.isArray(value)
+              ? value.length === 1
+                ? value[0]
+                : `one of: ${value.join(", ")}`
+              : value,
+          )}</div>`).join("")}</td>
       </tr>`).join("");
     const batchRows = batches.map((batch) => `
       <article class="batch-card ${batch.id === selectedBatchId ? "selected" : ""}">
@@ -635,7 +645,7 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
     const selected = batchId ? await runner.getBatch(batchId) : null;
     const scenarioCount = selected?.progress.total ?? catalogIds?.length ?? 0;
     const confirmation = await vscode.window.showWarningMessage(
-      `Open real Copilot Chat in the contributed Aro mode for ${scenarioCount} regression scenario${scenarioCount === 1 ? "" : "s"}? Confirm that this is an isolated development profile and unrelated worktree state will be preserved. Later Chat opens occur only after a terminal Aro callback.`,
+      `Open real Copilot Chat in the contributed Aro mode for ${scenarioCount} regression scenario${scenarioCount === 1 ? "" : "s"}? Complete any manual setup before starting; the batch will not pause for permission prompts. Confirm this is an isolated development profile and unrelated worktree state will be preserved. A NOT_EXECUTABLE result stops the batch.`,
       { modal: true },
       "Start automated regression",
     );

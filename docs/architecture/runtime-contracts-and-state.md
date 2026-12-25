@@ -89,7 +89,8 @@ configured/capability fallbacks.
 
 ## Ranking contract
 
-**Current:** explicit configured order is preserved. Capability-derived
-candidates are ordered only by exact capability evidence and comparable
-benchmark rankings.
+**Current:** explicit configured order is preserved. Automatic capability-derived
+candidates use lower comparable live cost first, with exact comparable benchmark
+evidence applied afterward. Unknown, incomparable, or tradeoff prices preserve
+stable order; identity-only degraded inventory does not infer a price.
 

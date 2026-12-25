@@ -1142,8 +1142,8 @@ function finiteCost(value) {
   return null;
 }
 
-function findLiveCostValue(model, dimension) {
-  if (!model || typeof model !== "object") return null;
+function findLiveCostEntry(model, dimension) {
+  if (!model || typeof model !== "object") return { value: null, unit: null };
   const patterns = {
     input: /^(input(?:cost|credits)?|costinput|prompt(?:cost|credits)?|prompttokens?)$/i,
     output: /^(output(?:cost|credits)?|costoutput|completion(?:cost|credits)?|completiontokens?)$/i,
@@ -1158,39 +1158,54 @@ function findLiveCostValue(model, dimension) {
   ]);
 
   function visit(value, depth) {
-    if (!value || typeof value !== "object" || depth > 4) return null;
+    if (!value || typeof value !== "object" || depth > 4) {
+      return { value: null, unit: null };
+    }
     for (const [key, candidate] of Object.entries(value)) {
       if (typeof candidate === "object" && candidate !== null) {
         const normalizedKey = String(key).replace(/[^a-z0-9]/gi, "").toLowerCase();
         if (containerNames.has(normalizedKey)) {
           const found = visit(candidate, depth + 1);
-          if (found !== null) return found;
+          if (found.value !== null) return found;
         }
         if (patterns[dimension].test(String(key))) {
           const nested = finiteCost(candidate.value ?? candidate.credits ?? candidate.amount ?? candidate.cost);
-          if (nested !== null) return nested;
+          if (nested !== null) {
+            return {
+              value: nested,
+              unit: typeof candidate.unit === "string" && candidate.unit.trim()
+                ? candidate.unit.trim().toLowerCase()
+                : typeof candidate.per === "string" && candidate.per.trim()
+                  ? `per-${candidate.per.trim().toLowerCase()}`
+                  : "credits-per-1m-tokens",
+            };
+          }
         }
         continue;
       }
       if (patterns[dimension].test(String(key))) {
         const found = finiteCost(candidate);
-        if (found !== null) return found;
+        if (found !== null) {
+          return { value: found, unit: "credits-per-1m-tokens" };
+        }
       }
     }
-    return null;
+    return { value: null, unit: null };
   }
 
   return visit(model, 0);
 }
 
 function resolveModelCostProfile(model) {
-  const profile = {
-    input: findLiveCostValue(model, "input"),
-    output: findLiveCostValue(model, "output"),
-    cacheRead: findLiveCostValue(model, "cacheRead"),
-    cacheWrite: findLiveCostValue(model, "cacheWrite"),
-    longContext: findLiveCostValue(model, "longContext"),
-  };
+  const entries = Object.fromEntries([
+    "input", "output", "cacheRead", "cacheWrite", "longContext",
+  ].map((dimension) => [dimension, findLiveCostEntry(model, dimension)]));
+  const profile = Object.fromEntries(
+    Object.entries(entries).map(([dimension, entry]) => [
+      dimension,
+      entry.value,
+    ]),
+  );
 
   Object.defineProperties(profile, {
     inputCost: { value: profile.input, enumerable: false },
@@ -1198,8 +1213,140 @@ function resolveModelCostProfile(model) {
     cacheReadCost: { value: profile.cacheRead, enumerable: false },
     cacheWriteCost: { value: profile.cacheWrite, enumerable: false },
     longContextCost: { value: profile.longContext, enumerable: false },
+    comparisonEntries: { value: entries, enumerable: false },
   });
   return profile;
+}
+
+function parseCapabilityCreditBounds(minRaw, maxRaw, options = {}) {
+  const minText = typeof minRaw === "string" ? minRaw.trim()
+    : minRaw === undefined || minRaw === null ? "" : String(minRaw);
+  const maxText = typeof maxRaw === "string" ? maxRaw.trim()
+    : maxRaw === undefined || maxRaw === null ? "" : String(maxRaw);
+  const parse = (text, badInput, label) => {
+    if (badInput || text && (!text.match(/^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i)
+      || !Number.isFinite(Number(text)) || Number(text) < 0)) {
+      return {
+        active: Boolean(text) || Boolean(badInput),
+        value: null,
+        error: `Enter a valid non-negative ${label} credits value.`,
+      };
+    }
+    return {
+      active: Boolean(text),
+      value: text ? Number(text) : null,
+      error: "",
+    };
+  };
+  const min = parse(minText, Boolean(options.minBadInput), "Min");
+  const max = parse(maxText, Boolean(options.maxBadInput), "Max");
+  const error = min.active && max.active && min.value > max.value
+    ? "Min credits must be less than or equal to Max credits."
+    : "";
+  if (min.error || max.error) {
+    return {
+      active: min.active || max.active,
+      min: min.value,
+      max: max.value,
+      error: min.error || max.error,
+    };
+  }
+  return { active: min.active || max.active, min: min.value, max: max.value, error };
+}
+
+function matchesCapabilityCreditBounds(input, output, bounds, basis = "input") {
+  if (!bounds?.active) return true;
+  if (bounds.error) return false;
+  if (basis !== "input" && basis !== "output") return false;
+  const selected = basis === "input" ? input : output;
+  if (typeof selected !== "number" || !Number.isFinite(selected) || selected < 0) return false;
+  return (bounds.min === null || selected >= bounds.min)
+    && (bounds.max === null || selected <= bounds.max);
+}
+
+function normalizeCapabilityFilterSelections(value) {
+  const values = Array.isArray(value) ? value : typeof value === "string" && value ? [value] : [];
+  return [...new Set(values
+    .filter((entry) => typeof entry === "string")
+    .map((entry) => entry.trim())
+    .filter(Boolean))];
+}
+
+function matchesCapabilityFacets(capabilities, domains, difficulties) {
+  const selectedDomains = normalizeCapabilityFilterSelections(domains);
+  const selectedDifficulties = normalizeCapabilityFilterSelections(difficulties)
+    .map((difficulty) => difficulty.toLowerCase());
+  if (!selectedDomains.length && !selectedDifficulties.length) return true;
+  if (!Array.isArray(capabilities)) return false;
+  return capabilities.some((capability) => {
+    const domainMatches = !selectedDomains.length
+      || selectedDomains.includes(capability?.domain);
+    const difficultyMatches = !selectedDifficulties.length
+      || selectedDifficulties.includes(
+        typeof capability?.difficulty === "string"
+          ? capability.difficulty.toLowerCase()
+          : "",
+      );
+    return domainMatches && difficultyMatches;
+  });
+}
+
+function compareComparableModelCost(left, right) {
+  const leftProfile = resolveModelCostProfile(left);
+  const rightProfile = resolveModelCostProfile(right);
+  if ([
+    leftProfile.comparisonEntries.input,
+    leftProfile.comparisonEntries.output,
+    rightProfile.comparisonEntries.input,
+    rightProfile.comparisonEntries.output,
+  ].some(({ value }) => value === null)) return null;
+  const comparisons = [];
+  for (const dimension of [
+    "input", "output", "cacheRead", "cacheWrite", "longContext",
+  ]) {
+    const leftEntry = leftProfile.comparisonEntries[dimension];
+    const rightEntry = rightProfile.comparisonEntries[dimension];
+    const leftPresent = leftEntry.value !== null;
+    const rightPresent = rightEntry.value !== null;
+    if (leftPresent !== rightPresent) return null;
+    if (!leftPresent) continue;
+    if (leftEntry.unit !== rightEntry.unit) return null;
+    comparisons.push(leftEntry.value - rightEntry.value);
+  }
+  if (!comparisons.length
+    || comparisons.some((value) => value < 0)
+      && comparisons.some((value) => value > 0)) return null;
+  return comparisons.find((value) => value !== 0) ?? 0;
+}
+
+function rankCandidatesByComparableCost(candidates, costRankingAllowed = false) {
+  if (!Array.isArray(candidates)) return candidates;
+  const baseline = candidates.map((candidate) => {
+    const { comparableCostRank: ignored, ...withoutCostRank } = candidate;
+    return withoutCostRank;
+  });
+  if (!costRankingAllowed || baseline.length < 2) return baseline;
+  const mutuallyComparable = baseline.every((candidate, index) =>
+    baseline.slice(index + 1).every((other) =>
+      compareComparableModelCost(candidate, other) !== null,
+    ),
+  );
+  if (!mutuallyComparable) return baseline;
+  const hasComparableDifference = baseline.some((candidate, index) =>
+    baseline.slice(index + 1).some((other) =>
+      compareComparableModelCost(candidate, other) !== 0,
+    ),
+  );
+  if (!hasComparableDifference) return baseline;
+  return baseline
+    .map((candidate, index) => ({ candidate, index }))
+    .sort((left, right) =>
+      compareComparableModelCost(left.candidate, right.candidate)
+      || left.index - right.index)
+    .map(({ candidate }, index) => ({
+      ...candidate,
+      comparableCostRank: index + 1,
+    }));
 }
 
 function adaptiveModelRecommendation({
@@ -1208,6 +1355,7 @@ function adaptiveModelRecommendation({
   capabilityRankings = [],
   domain = "",
   difficulty = "standard",
+  costRankingAllowed = false,
 }) {
   const declaredModels = normalizeModelCapabilities(capabilities)
     .filter((entry) => entry.domain === domain && entry.difficulty === difficulty);
@@ -1221,8 +1369,12 @@ function adaptiveModelRecommendation({
     .sort((left, right) => String(left.name ?? left.id).localeCompare(String(right.name ?? right.id))
       || left.vendor.localeCompare(right.vendor)
       || left.id.localeCompare(right.id));
-  const benchmarkOrder = rankCandidatesByCapabilityBenchmark(
+  const costOrder = rankCandidatesByComparableCost(
     defaultCandidates,
+    costRankingAllowed,
+  );
+  const benchmarkOrder = rankCandidatesByCapabilityBenchmark(
+    costOrder,
     capabilityRankings,
     domain,
     difficulty,
@@ -1233,7 +1385,9 @@ function adaptiveModelRecommendation({
     ? "none"
     : recommended?.capabilityBenchmarkRank
       ? "benchmark"
-      : "declared-capability";
+      : recommended?.comparableCostRank
+        ? "cost"
+        : "declared-capability";
   return {
     recommended,
     mode: recommended ? "capability" : "none",
@@ -1251,6 +1405,7 @@ function resolveAutoModelAssignment({
   capabilityRankings = [],
   domain = "",
   difficulty = "standard",
+  costRankingAllowed = false,
 }) {
   const candidates = normalizeModelCapabilities(capabilities)
     .filter((entry) => entry.domain === domain && entry.difficulty === difficulty)
@@ -1264,6 +1419,7 @@ function resolveAutoModelAssignment({
     capabilityRankings,
     domain,
     difficulty,
+    costRankingAllowed,
   });
   if (adaptive.recommended) {
     return {
@@ -1277,6 +1433,19 @@ function resolveAutoModelAssignment({
         id: candidate.id,
         vendor: candidate.vendor,
         name: candidate.name ?? candidate.id,
+        ...(candidate.capabilityBenchmarkRank
+          ? {
+            capabilityBenchmark: candidate.capabilityBenchmark,
+            capabilityBenchmarkVersion: candidate.capabilityBenchmarkVersion,
+            capabilityBenchmarkMetric: candidate.capabilityBenchmarkMetric,
+            capabilityBenchmarkScore: candidate.capabilityBenchmarkScore,
+            capabilityBenchmarkScale: candidate.capabilityBenchmarkScale,
+            capabilityBenchmarkRank: candidate.capabilityBenchmarkRank,
+          }
+          : {}),
+        ...(candidate.comparableCostRank
+          ? { comparableCostRank: candidate.comparableCostRank }
+          : {}),
       })),
     };
   }
@@ -1289,6 +1458,7 @@ function resolveExactEffectiveModelAssignment({
   capabilities = [],
   capabilityRankings = [],
   eligibleModels: detectedModels = [],
+  costRankingAllowed = false,
 }) {
   const normalized = normalizeModelPolicy(policy);
   const assignment = resolveModelCandidatePool(normalized, target, capabilities);
@@ -1301,12 +1471,12 @@ function resolveExactEffectiveModelAssignment({
   });
   if (assignment.source !== "none") {
     const configuredCandidates = normalizeModelCandidateList(assignment.candidates ?? assignment);
-    const candidatePool = configuredCandidates.filter((candidate) =>
-      isModelEnabled(candidate, disabledModels)
-      && eligibleModels.some((model) =>
-        model.id === candidate.id && model.vendor === candidate.vendor,
-      ),
-    );
+    const candidatePool = configuredCandidates.flatMap((candidate) => {
+      if (!isModelEnabled(candidate, disabledModels)) return [];
+      const liveModel = eligibleModels.find((model) =>
+        model.id === candidate.id && model.vendor === candidate.vendor);
+      return liveModel ? [{ ...liveModel, ...candidate }] : [];
+    });
     if (assignment.configured === true) {
       const capabilityDeclaredCandidates = candidatePool.filter((candidate) =>
         normalizeModelCapabilities(capabilities).some((entry) =>
@@ -1343,6 +1513,7 @@ function resolveExactEffectiveModelAssignment({
       capabilityRankings,
       domain: typeof target?.domain === "string" ? target.domain : "",
       difficulty: assignment.difficulty,
+      costRankingAllowed,
     });
     const orderedCandidates = adaptive.candidates ?? [];
     if (!orderedCandidates.length) {
@@ -1426,6 +1597,8 @@ function modelRoutingPresentationState({
       ? { code: "pending", label: "Live inventory pending" }
       : inventoryStatus === "error" || inventoryStatus === "rejected"
         ? { code: "rejected", label: "Live inventory rejected" }
+        : inventoryStatus === "loading"
+          ? { code: "loading", label: "Loading live inventory" }
         : { code: "unavailable", label: "Live inventory unavailable" };
   let route;
   if (!matrixEnabled) {
@@ -1458,6 +1631,35 @@ function modelRoutingPresentationState({
           : "Current live identity not established",
     },
   };
+}
+
+function runtimeStatusPresentation(presentation = {}) {
+  const inventory = presentation.inventory ?? {};
+  const route = presentation.route ?? {};
+  const identity = presentation.identity ?? {};
+
+  if (route.code === "matrix-disabled" || route.code === "disabled") {
+    return { code: "disabled", tone: "disabled", label: route.code === "matrix-disabled" ? "Disabled · Routing Matrix disabled" : "Disabled · Disabled by policy" };
+  }
+  if (inventory.code === "loading" || inventory.code === "pending") {
+    return { code: "pending", tone: "pending", label: inventory.label };
+  }
+  if (inventory.code === "rejected") {
+    return { code: "error", tone: "error", label: "Error · Live inventory rejected" };
+  }
+  if (route.code === "live-routable" || identity.liveVerified) {
+    return { code: "live", tone: "live", label: "Live · Live-inventory routable" };
+  }
+  if (route.code === "fallback-routable") {
+    return { code: "degraded", tone: "degraded", label: "Degraded · Configured fallback routable" };
+  }
+  if (identity.executionProven) {
+    return { code: "live", tone: "live", label: "Live · Execution proven" };
+  }
+  if (route.code === "no-candidate" || route.code === "no-eligible-candidate" || route.code === "unresolved") {
+    return { code: "unknown", tone: "unknown", label: "Unknown · " + route.label };
+  }
+  return { code: "unknown", tone: "unknown", label: "Unknown · Live inventory unavailable" };
 }
 
 function resolveConfiguredMatrixAssignment({
@@ -3950,9 +4152,14 @@ module.exports = {
   resolveAutoModelAssignment,
   resolveEffectiveModelAssignment,
   modelRoutingPresentationState,
+  runtimeStatusPresentation,
   resolveConfiguredMatrixAssignment,
   resolveDispatchModelAttribution,
   adaptiveModelRecommendation,
+  parseCapabilityCreditBounds,
+  matchesCapabilityCreditBounds,
+  normalizeCapabilityFilterSelections,
+  matchesCapabilityFacets,
   resolveModelCostProfile,
   MODEL_POLICY_DOMAINS,
   resolveModelPolicyDomain,

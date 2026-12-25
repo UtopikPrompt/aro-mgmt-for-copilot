@@ -12,11 +12,13 @@ const {
   createCapabilityTransferHandlers,
   handleCapabilityTransferMessage,
 } = require("./capabilityTransfer");
+const { registerPayloadHashTool } = require("./payloadHash");
 const {
   MODEL_INVENTORY_SNAPSHOT_KEY,
   normalizeModelInventorySelection,
   createModelInventorySnapshot,
   readFreshModelInventorySnapshot,
+  isLiveModelInventory,
 } = require("./modelInventorySnapshot");
 const {
   PROVIDER_DISPLAY_NAMES_KEY,
@@ -134,9 +136,14 @@ const {
   normalizeModelPolicyModes,
   resolveEffectiveModelAssignment,
   modelRoutingPresentationState,
+  runtimeStatusPresentation,
   resolveConfiguredMatrixAssignment,
   resolveDispatchModelAttribution,
   adaptiveModelRecommendation,
+  parseCapabilityCreditBounds,
+  matchesCapabilityCreditBounds,
+  normalizeCapabilityFilterSelections,
+  matchesCapabilityFacets,
   resolveModelCostProfile,
   summarizeRoutingHistory,
   normalizeRoutingHistory,
@@ -158,7 +165,7 @@ const DEFAULT_MODEL_CAPABILITY_RESEARCH_PROMPT = [
   "Record benchmark scores only when the exact models were tested on the same benchmark version, task, metric, scale, and scoring direction.",
   "Process only the exact tuple batch provided by the research controller, persist every examined tuple, and do not claim completion until progress.complete is true.",
   "Mark blocked tuples resumable, never call an unsearched tuple unsupported, and report completed/blocked/unexamined counts.",
-  "Routing uses only exact capability evidence and comparable benchmark order; routing outcomes, Judge outcomes, cost, and feedback never affect rank.",
+  "Automatic routing ranks comparable live model costs lower first, then applies valid comparable Aro Learning benchmark evidence; explicit configured order is preserved, and routing outcomes, Judge outcomes, and feedback never affect rank.",
 ].join("\n");
 const MAX_MODEL_CAPABILITY_RESEARCH_PROMPT_LENGTH = 8000;
 const AGENT_CLASSIFICATION_CLASSIFIER_VERSION = 1;
@@ -342,7 +349,22 @@ async function activate(context, {
           ?? "The VS Code Chat model inventory request was rejected.",
       };
     }
-    return readStoredModelInventorySnapshot(value);
+    const inventory = readStoredModelInventorySnapshot(value);
+    if (inventory.inventoryStatus !== "cached-fresh"
+      || terminal?.state !== "SUCCEEDED"
+      || terminal.result?.snapshot?.checkedAt !== inventory.inventoryCheckedAt
+      || !Array.isArray(terminal.result?.models)) {
+      return inventory;
+    }
+    return {
+      ...inventory,
+      modelsSource: "live",
+      models: inventory.models.map((identity) =>
+        terminal.result.models.find((model) =>
+          model?.vendor === identity.vendor && model?.id === identity.id,
+        ) ?? identity,
+      ),
+    };
   }
 
   function settleModelInventoryGeneration(generation, state, value, error) {
@@ -3122,7 +3144,7 @@ async function activate(context, {
         let inventory = readCurrentModelInventorySnapshot(
           context.workspaceState.get(MODEL_INVENTORY_SNAPSHOT_KEY),
         );
-        if (inventory.inventoryStatus !== "cached-fresh") {
+        if (!isLiveModelInventory(inventory)) {
           try {
             await refreshModelInventorySnapshot();
           } catch {
@@ -3132,7 +3154,7 @@ async function activate(context, {
             context.workspaceState.get(MODEL_INVENTORY_SNAPSHOT_KEY),
           );
         }
-        if (inventory.inventoryStatus !== "cached-fresh") {
+        if (!isLiveModelInventory(inventory)) {
           const unavailableMetadata = {
             domain: resolvePolicyDomain(input.domain),
             difficulty: input.difficulty,
@@ -3246,6 +3268,7 @@ async function activate(context, {
           capabilities,
           capabilityRankings,
           eligibleModels: routableModels,
+          costRankingAllowed: true,
         });
         const resolvedDifficulty = resolved?.difficulty ?? input.difficulty;
         const difficultyOrder = ["complex", "standard", "easy"];
@@ -3300,6 +3323,7 @@ async function activate(context, {
           capabilityRankings,
           domain,
           difficulty: resolvedDifficulty,
+          costRankingAllowed: true,
         });
         if (!resolved || resolved.source === "none") {
           return createLanguageModelToolResult({
@@ -6148,6 +6172,7 @@ async function activate(context, {
                   context.globalState.get(MODEL_CAPABILITY_RANKINGS_KEY, []),
                 ),
                 eligibleModels: modelInventory,
+                costRankingAllowed: modelInventoryStatus === "loaded",
               };
               assignments.set(taskKey, modelInventoryStatus === "loaded"
                 ? resolveEffectiveModelAssignment(resolveOptions)
@@ -6364,12 +6389,13 @@ async function activate(context, {
       const inventory = readCurrentModelInventorySnapshot(
         context.workspaceState.get(MODEL_INVENTORY_SNAPSHOT_KEY),
       );
-      if (inventory.inventoryStatus === "cached-fresh") {
+      if (isLiveModelInventory(inventory)) {
         modelInventory = Array.isArray(inventory.models)
-          ? inventory.models.map(({ id, vendor }) => ({
-            id,
-            vendor,
-            name: id,
+          ? inventory.models.map((model) => ({
+            ...model,
+            id: model.id,
+            vendor: model.vendor,
+            name: model.name ?? model.id,
           }))
           : [];
         modelInventoryStatus = "loaded";
@@ -6474,7 +6500,7 @@ async function activate(context, {
           .map((model) => typeof model?.vendor === "string" ? model.vendor.trim() : "")
           .filter(Boolean),
       ).size;
-      const providerInventoryFresh = providerInventory.inventoryStatus === "cached-fresh";
+      const providerInventoryFresh = isLiveModelInventory(providerInventory);
       const providerInventoryPending =
         providerInventory.inventoryStatus === "pending"
         || providerInventory.inventoryState === "PENDING_LATE_ALLOWED";
@@ -6511,6 +6537,7 @@ async function activate(context, {
             capabilities: routingCapabilities,
             capabilityRankings: getModelCapabilityRankings(),
             eligibleModels: providerModels,
+            costRankingAllowed: true,
           }),
         ));
       const fallbackRoutingEligible = routingMatrixEnabled
@@ -7224,12 +7251,28 @@ async function activate(context, {
     let policyModes = getModelPolicyModes();
     let activeTargetType = selection?.targetType === "workspace" ? "workspace" : "global";
     let activeSection = requestedSection;
-    let selectedCapabilityDomainFilter = typeof selection?.capabilityDomain === "string"
-      ? selection.capabilityDomain
-      : (selection?.section === "capabilities" && typeof selection?.domain === "string" ? selection.domain : "");
-    let selectedCapabilityDifficultyFilter = typeof selection?.capabilityDifficulty === "string"
-      ? selection.capabilityDifficulty
+    let selectedCapabilityDomainFilter = normalizeCapabilityFilterSelections(
+      selection?.capabilityDomain
+        ?? (selection?.section === "capabilities" ? selection?.domain : []),
+    );
+    let selectedCapabilityDifficultyFilter = normalizeCapabilityFilterSelections(
+      selection?.capabilityDifficulty,
+    );
+    let selectedCapabilityProviderFilter = typeof selection?.capabilityProvider === "string"
+      ? selection.capabilityProvider
       : "";
+    let selectedCapabilitySearchFilter = typeof selection?.capabilitySearch === "string"
+      ? selection.capabilitySearch
+      : "";
+    let selectedCapabilityMinCreditsFilter = typeof selection?.capabilityMinCredits === "string"
+      ? selection.capabilityMinCredits
+      : "";
+    let selectedCapabilityMaxCreditsFilter = typeof selection?.capabilityMaxCredits === "string"
+      ? selection.capabilityMaxCredits
+      : "";
+    let selectedCapabilityCreditBasisFilter = selection?.capabilityCreditBasis === "output"
+      ? "output"
+      : "input";
 
     function setActiveSection(section) {
       activeSection = section;
@@ -7281,13 +7324,18 @@ async function activate(context, {
       return [...models.values()];
     }
     function refreshModelOptions() {
+      const hasAcceptedLiveCostBasis = modelInventoryStatus === "loaded"
+        && modelInventorySource === "live";
       allModelOptions = available
         .slice()
         .sort((left, right) =>
           `${left.name ?? left.id}`.localeCompare(right.name ?? right.id),
         )
         .map((model) => ({
-          ...model,
+          ...(hasAcceptedLiveCostBasis ? model : {
+            id: model.id,
+            vendor: model.vendor,
+          }),
           id: model.id,
           vendor: model.vendor,
           name: model.name ?? model.id,
@@ -7406,13 +7454,33 @@ async function activate(context, {
         ? section
         : "matrix");
       if (domainTabNames.has(selection?.targetId)) selectedDomainId = selection.targetId;
-      if (typeof selection?.capabilityDomain === "string") {
-        selectedCapabilityDomainFilter = selection.capabilityDomain;
+      if (selection?.capabilityDomain !== undefined) {
+        selectedCapabilityDomainFilter = normalizeCapabilityFilterSelections(
+          selection.capabilityDomain,
+        );
       } else if (selection?.section === "capabilities" && typeof selection?.domain === "string") {
-        selectedCapabilityDomainFilter = selection.domain;
+        selectedCapabilityDomainFilter = normalizeCapabilityFilterSelections(selection.domain);
       }
-      if (typeof selection?.capabilityDifficulty === "string") {
-        selectedCapabilityDifficultyFilter = selection.capabilityDifficulty;
+      if (selection?.capabilityDifficulty !== undefined) {
+        selectedCapabilityDifficultyFilter = normalizeCapabilityFilterSelections(
+          selection.capabilityDifficulty,
+        );
+      }
+      if (typeof selection?.capabilityProvider === "string") {
+        selectedCapabilityProviderFilter = selection.capabilityProvider;
+      }
+      if (typeof selection?.capabilitySearch === "string") {
+        selectedCapabilitySearchFilter = selection.capabilitySearch;
+      }
+      if (typeof selection?.capabilityMinCredits === "string") {
+        selectedCapabilityMinCreditsFilter = selection.capabilityMinCredits;
+      }
+      if (typeof selection?.capabilityMaxCredits === "string") {
+        selectedCapabilityMaxCreditsFilter = selection.capabilityMaxCredits;
+      }
+      if (selection?.capabilityCreditBasis === "output"
+        || selection?.capabilityCreditBasis === "input") {
+        selectedCapabilityCreditBasisFilter = selection.capabilityCreditBasis;
       }
       render();
     }
@@ -7605,6 +7673,15 @@ async function activate(context, {
       const domainOptions = sortedPolicyDomains.map((domain) =>
         `<option data-domain-option="${escapeHtml(domain)}" value="${escapeHtml(domain)}" ${domain === selectedDomainId ? "selected" : ""}>${escapeHtml(domain)}</option>`,
       ).join("");
+      const matrixFilterProviders = new Map(allModelOptions
+        .filter((model) => typeof model.vendor === "string" && model.vendor.trim())
+        .map((model) => {
+          const providerId = model.vendor.trim();
+          return [providerId, getProviderDisplayName(
+            providerId,
+            context.globalState.get(PROVIDER_DISPLAY_NAMES_KEY, {}),
+          )];
+        }));
       const difficultyCards = selectedDomainId
         ? ["easy", "standard", "complex"].map((difficulty) => {
           const domain = selectedDomainId;
@@ -7614,20 +7691,55 @@ async function activate(context, {
             ...(isWorkspace ? { workspaceId: getWorkspaceKey() } : {}),
           };
           const pool = resolveModelCandidatePool(effectivePolicy, target, modelCapabilities);
-          const poolCandidates = (pool.candidates ?? []).map((candidate) => ({
-            ...candidate,
-            name: allModelOptions.find((model) =>
-              model.id === candidate.id && model.vendor === candidate.vendor,
-            )?.name ?? candidate.name ?? candidate.id,
-          }));
-          const adaptive = adaptiveModelRecommendation({
-            eligibleModels: poolCandidates.filter((candidate) =>
-              routableModelIdentities.has(`${candidate.vendor}\u0000${candidate.id}`),
+          const poolCandidates = (pool.candidates ?? []).map((candidate) => {
+            const liveModel = allModelOptions.find((model) =>
+              model.id === candidate.id && model.vendor === candidate.vendor);
+            return {
+              ...liveModel,
+              ...candidate,
+              name: liveModel?.name ?? candidate.name ?? candidate.id,
+            };
+          });
+          poolCandidates.forEach((candidate) => {
+            if (typeof candidate.vendor !== "string" || !candidate.vendor.trim()) return;
+            const providerId = candidate.vendor.trim();
+            if (!matrixFilterProviders.has(providerId)) {
+              matrixFilterProviders.set(providerId, getProviderDisplayName(
+                providerId,
+                context.globalState.get(PROVIDER_DISPLAY_NAMES_KEY, {}),
+              ));
+            }
+          });
+          const fallbackCandidates = poolCandidates.filter((candidate) =>
+            fallbackRoutableModelIdentities.has(`${candidate.vendor}\u0000${candidate.id}`)
+            && isModelEnabled(candidate, effectiveDisabled)
+            && normalizeModelCapabilities(modelCapabilities).some((entry) =>
+              entry.id === candidate.id
+              && entry.vendor === candidate.vendor
+              && entry.domain === domain
+              && entry.difficulty === difficulty,
             ),
+          );
+          const liveCandidates = poolCandidates.filter((candidate) =>
+            routableModelIdentities.has(`${candidate.vendor}\u0000${candidate.id}`)
+            && isModelEnabled(candidate, effectiveDisabled)
+            && normalizeModelCapabilities(modelCapabilities).some((entry) =>
+              entry.id === candidate.id
+              && entry.vendor === candidate.vendor
+              && entry.domain === domain
+              && entry.difficulty === difficulty,
+            ),
+          );
+          const adaptive = adaptiveModelRecommendation({
+            eligibleModels: degradedInventory
+              ? fallbackCandidates
+              : liveCandidates,
             capabilities: modelCapabilities,
             capabilityRankings: getModelCapabilityRankings(),
             domain,
             difficulty,
+            costRankingAllowed: modelInventoryStatus === "loaded"
+              && modelInventorySource === "live",
           });
           const selectedIdentities = new Set(poolCandidates.map((candidate) =>
             `${candidate.vendor}\u0000${candidate.id}`,
@@ -7644,6 +7756,8 @@ async function activate(context, {
             ? "Manual pool rank"
             : adaptive.rankBasis === "benchmark"
               ? "Comparable benchmark rank"
+              : adaptive.rankBasis === "cost"
+                ? "Comparable live price rank"
               : adaptive.recommended
                 ? "Declared capability order"
                 : modelInventoryStatus === "loading"
@@ -7655,21 +7769,8 @@ async function activate(context, {
                       : modelInventoryStatus === "loaded"
                         ? "No eligible candidates"
                         : "Candidate availability unavailable";
-          const displayRoutableModelIdentities = degradedInventory
-            ? fallbackRoutableModelIdentities
-            : routableModelIdentities;
-          const capabilityEligibleFallback = poolCandidates.filter((candidate) =>
-            displayRoutableModelIdentities.has(`${candidate.vendor}\u0000${candidate.id}`)
-            && isModelEnabled(candidate, effectiveDisabled)
-            && normalizeModelCapabilities(modelCapabilities).some((entry) =>
-              entry.id === candidate.id
-              && entry.vendor === candidate.vendor
-              && entry.domain === domain
-              && entry.difficulty === difficulty,
-            ),
-          );
-          const rankedCandidates = manualPool || degradedInventory
-            ? capabilityEligibleFallback
+          const rankedCandidates = manualPool
+            ? degradedInventory ? fallbackCandidates : liveCandidates
             : adaptive.candidates;
           const displayedIdentities = new Set(rankedCandidates.map((candidate) =>
             `${candidate.vendor}\u0000${candidate.id}`,
@@ -7710,12 +7811,32 @@ async function activate(context, {
                       : "Capability not declared";
               const evidence = stats?.capabilityBenchmarkRank
                 ? `Benchmark #${stats.capabilityBenchmarkRank} · ${stats.capabilityBenchmark} ${stats.capabilityBenchmarkVersion} · ${stats.capabilityBenchmarkMetric} ${stats.capabilityBenchmarkScore} ${stats.capabilityBenchmarkScale}`
-                : isRanked ? "Declared capability order" : status;
+                : stats?.comparableCostRank
+                  ? `Comparable live price #${stats.comparableCostRank}`
+                  : isRanked ? "Declared capability order" : status;
               const identity = escapeHtml(JSON.stringify([candidate.vendor, candidate.id]));
               const poolIndex = poolCandidates.findIndex((item) =>
                 item.vendor === candidate.vendor && item.id === candidate.id,
               );
-              return `<li class="priority-item ${isRanked ? "" : "ineligible"}" draggable="${manualPool ? "true" : "false"}" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}" data-pool-index="${poolIndex}"><span class="priority-number">${isRanked ? eligibleRank : "—"}</span><span class="candidate-info"><strong>${escapeHtml(candidate.name ?? candidate.id)}</strong><span>${escapeHtml(candidate.vendor)} · ${escapeHtml(status)} · ${escapeHtml(evidence)}</span></span><span class="priority-actions"><button class="candidate-move" data-direction="-1" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}" data-pool-index="${poolIndex}" ${poolIndex <= 0 ? "disabled" : ""} aria-label="Move ${escapeHtml(candidate.name ?? candidate.id)} up" title="Move up">↑</button><button class="candidate-move" data-direction="1" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}" data-pool-index="${poolIndex}" ${poolIndex >= poolCandidates.length - 1 ? "disabled" : ""} aria-label="Move ${escapeHtml(candidate.name ?? candidate.id)} down" title="Move down">↓</button><button class="exclude-button candidate-remove" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}" aria-label="Remove ${escapeHtml(candidate.name ?? candidate.id)} from this candidate pool" title="Remove from candidate pool"><span class="exclude-icon" aria-hidden="true"></span></button></span></li>`;
+              const liveCandidate = modelInventoryStatus === "loaded"
+                && modelInventorySource === "live"
+                ? allModelOptions.find((model) =>
+                  model.id === candidate.id && model.vendor === candidate.vendor)
+                : null;
+              const candidateCostProfile = liveCandidate
+                ? resolveModelCostProfile(liveCandidate)
+                : null;
+              const candidateInputCredit = candidateCostProfile?.comparisonEntries.input;
+              const candidateOutputCredit = candidateCostProfile?.comparisonEntries.output;
+              const matrixInputCredit = candidateInputCredit?.unit === "credits-per-1m-tokens"
+                && Number.isFinite(candidateInputCredit.value)
+                ? candidateInputCredit.value
+                : "";
+              const matrixOutputCredit = candidateOutputCredit?.unit === "credits-per-1m-tokens"
+                && Number.isFinite(candidateOutputCredit.value)
+                ? candidateOutputCredit.value
+                : "";
+              return `<li class="priority-item ${isRanked ? "" : "ineligible"}" draggable="${manualPool ? "true" : "false"}" data-matrix-candidate data-task-domain="${escapeHtml(domain)}" data-task-difficulty="${difficulty}" data-provider-id="${escapeHtml(candidate.vendor)}" data-provider-name="${escapeHtml(getProviderDisplayName(candidate.vendor, context.globalState.get(PROVIDER_DISPLAY_NAMES_KEY, {})))}" data-model-name="${escapeHtml(candidate.name ?? candidate.id)}" data-model-id="${escapeHtml(candidate.id)}" data-credit-input="${matrixInputCredit}" data-credit-output="${matrixOutputCredit}" data-original-rank="${isRanked ? eligibleRank : ""}" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}" data-pool-index="${poolIndex}"><span class="priority-number">${isRanked ? eligibleRank : "—"}</span><span class="candidate-info"><strong>${escapeHtml(candidate.name ?? candidate.id)}</strong><span>${escapeHtml(candidate.vendor)} · ${escapeHtml(status)} · ${escapeHtml(evidence)}</span></span><span class="priority-actions"><button class="candidate-move" data-direction="-1" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}" data-pool-index="${poolIndex}" ${poolIndex <= 0 ? "disabled" : ""} aria-label="Move ${escapeHtml(candidate.name ?? candidate.id)} up" title="Move up">↑</button><button class="candidate-move" data-direction="1" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}" data-pool-index="${poolIndex}" ${poolIndex >= poolCandidates.length - 1 ? "disabled" : ""} aria-label="Move ${escapeHtml(candidate.name ?? candidate.id)} down" title="Move down">↓</button><button class="exclude-button candidate-remove" data-domain="${escapeHtml(domain)}" data-difficulty="${difficulty}" data-model="${identity}" aria-label="Remove ${escapeHtml(candidate.name ?? candidate.id)} from this candidate pool" title="Remove from candidate pool"><span class="exclude-icon" aria-hidden="true"></span></button></span></li>`;
             }).join("");
           const emptyPoolMessage = poolCandidates.length === 0
             ? `<p class="empty-pool">No modeled candidates are configured for this task. This is distinct from disabled candidates; selected Chat remains available as the non-matrix host route.</p>`
@@ -7760,10 +7881,10 @@ async function activate(context, {
         : "";
       const inventoryMessage = modelInventoryStatus === "loading"
         ? hasInventory
-          ? `<p class="inventory-state" role="status">Refreshing detected Copilot chat models. The saved model inventory remains editable.</p>`
-          : `<p class="inventory-state" role="status">Loading detected Copilot chat models…</p>`
+          ? `<p class="inventory-state inventory-loading" role="status"><span class="loading-spinner" aria-hidden="true"></span><span>Refreshing detected Copilot chat models. The saved model inventory remains editable.</span></p>`
+          : `<p class="inventory-state inventory-loading" role="status"><span class="loading-spinner" aria-hidden="true"></span><span>Loading detected Copilot chat models…</span></p>`
         : modelInventoryStatus === "pending"
-          ? `<p class="inventory-state" role="status">PENDING · The all-provider Chat model inventory is still resolving. A late result remains allowed; eligible configured or capability-derived fallback candidates remain routable as degraded and unverified identities, not live routing successes.</p>`
+          ? `<p class="inventory-state inventory-loading" role="status"><span class="loading-spinner" aria-hidden="true"></span><span>Checking model availability…</span></p>`
         : modelInventoryStatus === "error"
           ? hasInventory
             ? modelInventorySource === "configured"
@@ -7780,18 +7901,55 @@ async function activate(context, {
         .map((domain) => `<option value="${escapeHtml(domain)}">${escapeHtml(domain)}</option>`)
         .join("");
       const capabilityFilterDomainOptions = [
-        `<option value="">All domains</option>`,
         ...[...capabilityDomainNames]
           .sort((left, right) => left.localeCompare(right))
-          .map((domain) => `<option value="${escapeHtml(domain)}" ${domain === selectedCapabilityDomainFilter ? "selected" : ""}>${escapeHtml(domain)}</option>`),
+          .map((domain) => `<option value="${escapeHtml(domain)}" ${selectedCapabilityDomainFilter.includes(domain) ? "selected" : ""}>${escapeHtml(domain)}</option>`),
+      ].join("");
+      const capabilityDomainChipOptions = [
+        `<button type="button" class="capability-chip${selectedCapabilityDomainFilter.length === 0 ? " selected" : ""}" data-domain-chip="" aria-pressed="${selectedCapabilityDomainFilter.length === 0}">All</button>`,
+        ...[...capabilityDomainNames]
+          .sort((left, right) => left.localeCompare(right))
+          .map((domain) => `<button type="button" class="capability-chip${selectedCapabilityDomainFilter.includes(domain) ? " selected" : ""}" data-domain-chip="${escapeHtml(domain)}" aria-pressed="${selectedCapabilityDomainFilter.includes(domain)}">${escapeHtml(domain)}</button>`),
       ].join("");
       const capabilityFilterDifficultyOptions = [
-        `<option value="">All difficulties</option>`,
         ...DIFFICULTIES.map((difficulty) => {
           const label = `${difficulty[0].toUpperCase()}${difficulty.slice(1)}`;
-          return `<option value="${difficulty}" ${difficulty === selectedCapabilityDifficultyFilter ? "selected" : ""}>${label}</option>`;
+          return `<option value="${difficulty}" ${selectedCapabilityDifficultyFilter.includes(difficulty) ? "selected" : ""}>${label}</option>`;
         }),
       ].join("");
+      const capabilityDifficultyChipOptions = [
+        `<button type="button" class="capability-chip${selectedCapabilityDifficultyFilter.length === 0 ? " selected" : ""}" data-difficulty-chip="" aria-pressed="${selectedCapabilityDifficultyFilter.length === 0}">All</button>`,
+        ...DIFFICULTIES.map((difficulty) => {
+          const label = `${difficulty[0].toUpperCase()}${difficulty.slice(1)}`;
+          const selected = selectedCapabilityDifficultyFilter.includes(difficulty);
+          return `<button type="button" class="capability-chip${selected ? " selected" : ""}" data-difficulty-chip="${difficulty}" aria-pressed="${selected}">${label}</button>`;
+        }),
+      ].join("");
+      const capabilityProviderOptions = [...new Map(
+        allModelOptions
+          .filter((model) => typeof model.vendor === "string" && model.vendor.trim())
+          .map((model) => {
+            const providerId = model.vendor.trim();
+            return [providerId, getProviderDisplayName(
+              providerId,
+              context.globalState.get(PROVIDER_DISPLAY_NAMES_KEY, {}),
+            )];
+          }),
+      ).entries()]
+        .sort((left, right) => left[1].localeCompare(right[1]) || left[0].localeCompare(right[0]))
+        .map(([providerId, providerName]) =>
+          `<option value="${escapeHtml(providerId)}" ${providerId === selectedCapabilityProviderFilter ? "selected" : ""}>${escapeHtml(providerName)}</option>`)
+        .join("");
+      const matrixProviderOptions = [...matrixFilterProviders.entries()]
+        .sort((left, right) =>
+          left[1].localeCompare(right[1]) || left[0].localeCompare(right[0]))
+        .map(([providerId, providerName]) =>
+          `<option value="${escapeHtml(providerId)}">${escapeHtml(providerName)}</option>`)
+        .join("");
+      const selectedCapabilityCreditBounds = parseCapabilityCreditBounds(
+        selectedCapabilityMinCreditsFilter,
+        selectedCapabilityMaxCreditsFilter,
+      );
       const workspaceEligibility = isWorkspace
         ? `<fieldset class="eligibility-mode" aria-describedby="workspace-enablement-help"><legend>Workspace model enablement</legend><label><input type="radio" name="eligibility-mode" data-eligibility-mode="inherit" ${inheritsGlobalEligibility ? "checked" : ""}> Use Global enabled models</label><label><input type="radio" name="eligibility-mode" data-eligibility-mode="restrict" ${inheritsGlobalEligibility ? "" : "checked"}> Restrict further</label><p id="workspace-enablement-help">Inherited controls are disabled because they follow Global. Choose <strong>Restrict further</strong> to stage additional Workspace disablements. Global disabled models remain unavailable; Workspace may disable additional models.</p></fieldset>`
         : "";
@@ -7842,7 +8000,7 @@ async function activate(context, {
           const showLongContextColumn = group.members.some((model) =>
             resolveModelCostProfile(model).longContext !== null,
           );
-          const models = group.members.map((model) => {
+          const models = group.members.map((model, originalIndex) => {
             const enabled = isModelEnabled(model, effectiveDisabled);
             const modelHasProvider = typeof model.vendor === "string" && model.vendor.trim();
             const canEditEnabled = (!isWorkspace || !inheritsGlobalEligibility)
@@ -7887,6 +8045,7 @@ async function activate(context, {
               modelRoutable: degradedInventory && enabled,
               executionProven,
             });
+            const runtimeStatus = runtimeStatusPresentation(runtimePresentation);
             const enabledStatus = modelInventorySource === "configured"
               ? enabled
                 ? "Enabled in routing policy · configured identity remains eligible for fallback evaluation"
@@ -7896,12 +8055,40 @@ async function activate(context, {
               : "Disabled in routing policy · excluded independently of inventory";
             const costProfile = resolveModelCostProfile(model);
             model.costProfile = costProfile;
-            const matchesFilter = (!selectedCapabilityDomainFilter && !selectedCapabilityDifficultyFilter)
-              || declared.some(({ capability }) => {
-                const matchDomain = !selectedCapabilityDomainFilter || capability.domain === selectedCapabilityDomainFilter;
-                const matchDiff = !selectedCapabilityDifficultyFilter || capability.difficulty.toLowerCase() === selectedCapabilityDifficultyFilter.toLowerCase();
-                return matchDomain && matchDiff;
-              });
+            const inputCreditEntry = costProfile.comparisonEntries.input;
+            const outputCreditEntry = costProfile.comparisonEntries.output;
+            const validLiveCreditBasis = modelInventoryStatus === "loaded"
+              && modelInventorySource === "live";
+            const inputCredit = validLiveCreditBasis
+              && inputCreditEntry.unit === "credits-per-1m-tokens"
+              && Number.isFinite(inputCreditEntry.value) ? inputCreditEntry.value : null;
+            const outputCredit = validLiveCreditBasis
+              && outputCreditEntry.unit === "credits-per-1m-tokens"
+              && Number.isFinite(outputCreditEntry.value) ? outputCreditEntry.value : null;
+            const providerIdForFilter = typeof model.vendor === "string" ? model.vendor.trim() : "";
+            const searchHaystack = [
+              model.name,
+              model.id,
+              model.vendor,
+              providerDisplayName,
+            ].filter(Boolean).join(" ").toLowerCase();
+            const matchesSearch = !selectedCapabilitySearchFilter
+              || searchHaystack.includes(selectedCapabilitySearchFilter.trim().toLowerCase());
+            const matchesProvider = !selectedCapabilityProviderFilter
+              || providerIdForFilter === selectedCapabilityProviderFilter;
+            const matchesDomainDifficulty = matchesCapabilityFacets(
+              declared.map(({ capability }) => capability),
+              selectedCapabilityDomainFilter,
+              selectedCapabilityDifficultyFilter,
+            );
+            const matchesCredits = matchesCapabilityCreditBounds(
+              inputCredit,
+              outputCredit,
+              selectedCapabilityCreditBounds,
+              selectedCapabilityCreditBasisFilter,
+            );
+            const matchesFilter = matchesSearch && matchesProvider
+              && matchesDomainDifficulty && matchesCredits;
             if (matchesFilter) {
               providerMatchingCount++;
               totalMatchingModels++;
@@ -7912,7 +8099,9 @@ async function activate(context, {
                 difficulty: capability.difficulty.toLowerCase(),
               }))
             ));
-            return `<tr data-provider-model data-capabilities="${capabilitiesPayload}"${matchesFilter ? "" : " hidden"}>
+            const declaredSort = declared.map(({ capability }) =>
+              `${capability.domain} ${capability.difficulty}`).join(" ").toLowerCase();
+            return `<tr data-provider-model data-provider-id="${escapeHtml(providerIdForFilter)}" data-provider-name="${escapeHtml(providerDisplayName)}" data-model-name="${escapeHtml(model.name)}" data-model-id="${escapeHtml(model.id)}" data-capabilities="${capabilitiesPayload}" data-credit-input="${inputCredit === null ? "" : inputCredit}" data-credit-output="${outputCredit === null ? "" : outputCredit}" data-original-index="${originalIndex}" data-sort-model="${escapeHtml(model.name)}" data-sort-enabled="${enabled ? "1" : "0"}" data-sort-declared="${escapeHtml(declaredSort)}" data-sort-input="${costProfile.input === null ? "" : costProfile.input}" data-sort-output="${costProfile.output === null ? "" : costProfile.output}" data-sort-cache-read="${costProfile.cacheRead === null ? "" : costProfile.cacheRead}" data-sort-cache-write="${costProfile.cacheWrite === null ? "" : costProfile.cacheWrite}" data-sort-long-context="${costProfile.longContext === null ? "" : costProfile.longContext}" data-sort-runtime="${escapeHtml(runtimeStatus.label)}"${matchesFilter ? "" : " hidden"}>
               <td><span class="model-name">${escapeHtml(model.name)}</span><br><span class="model-meta">${modelHasProvider
                 ? `${escapeHtml(model.vendor)} · ${escapeHtml(model.id)}${modelInventorySource === "configured" ? " · Configured/saved" : ""}`
                 : `Provider metadata unavailable · ${escapeHtml(model.id)}`}</span></td>
@@ -7938,14 +8127,25 @@ async function activate(context, {
               ${showLongContextColumn
                 ? `<td><span class="cost-value cost-long-context">${costProfile.longContext === null ? "—" : costProfile.longContext.toLocaleString(undefined, { maximumFractionDigits: 6 })}</span></td>`
                 : ""}
-              <td><span class="badge">${escapeHtml(runtimePresentation.route.code === "disabled"
-                ? runtimePresentation.route.label
-                : runtimePresentation.identity.label)}</span></td>
+              <td><span class="runtime-status runtime-${runtimeStatus.tone}" data-runtime-status="${runtimeStatus.code}" role="img" aria-label="${escapeHtml(runtimeStatus.label)}" title="${escapeHtml(runtimeStatus.label)}"></span></td>
             </tr>`;
           }).join("");
-          const isProviderHidden = (Boolean(selectedCapabilityDomainFilter) || Boolean(selectedCapabilityDifficultyFilter)) && providerMatchingCount === 0;
+          const isProviderHidden = (Boolean(selectedCapabilitySearchFilter)
+            || Boolean(selectedCapabilityProviderFilter)
+            || selectedCapabilityDomainFilter.length > 0
+            || selectedCapabilityDifficultyFilter.length > 0
+            || selectedCapabilityCreditBounds.active) && providerMatchingCount === 0;
           const modelListId = `capability-models-${groupIndex}`;
-          return `<section class="provider-group capability-provider"${isProviderHidden ? " hidden" : ""}><details data-provider-details="${escapeHtml(providerId || group.name)}"><summary class="provider-disclosure"><span class="provider-disclosure-icon" aria-hidden="true">▸</span><span>${escapeHtml(providerDisplayName)}</span><small>Vendor ID: ${escapeHtml(providerId || group.name)}</small></summary><div class="capability-model-list" id="${modelListId}"><table><thead><tr><th>Model</th><th>Enabled</th><th>Declared capabilities</th><th><span>Credits / 1M</span><br><small>Input</small></th><th><span>Credits / 1M</span><br><small>Output</small></th>${showCacheColumns ? '<th><span>Credits / 1M</span><br><small>Cache read</small></th><th><span>Credits / 1M</span><br><small>Cache write</small></th>' : ""}${showLongContextColumn ? '<th><span>Credits / 1M</span><br><small>Long context</small></th>' : ""}<th>Runtime</th></tr></thead><tbody>${models}</tbody></table></div></details><div class="provider-actions">${providerCount}${providerResearchButton}${providerToggle ? ` ${providerToggle}` : ""}${providerNameControls ? ` ${providerNameControls}` : ""}${transferControls ? ` ${transferControls}` : ""}</div></section>`;
+          return `<section class="provider-group capability-provider"${isProviderHidden ? " hidden" : ""}><details data-provider-details="${escapeHtml(providerId || group.name)}"><summary class="provider-disclosure"><span class="provider-disclosure-icon" aria-hidden="true">▸</span><span>${escapeHtml(providerDisplayName)}</span><small>Vendor ID: ${escapeHtml(providerId || group.name)}</small></summary><div class="capability-model-list" id="${modelListId}"><table><thead><tr>
+            <th scope="col" data-capability-sort-column="model" aria-sort="none"><button type="button" class="sort-button" data-capability-sort="model" aria-label="Sort by Model">Model <span class="sort-indicator" aria-hidden="true">↕</span></button></th>
+            <th scope="col" data-capability-sort-column="enabled" aria-sort="none"><button type="button" class="sort-button" data-capability-sort="enabled" aria-label="Sort by Enabled">Enabled <span class="sort-indicator" aria-hidden="true">↕</span></button></th>
+            <th scope="col" data-capability-sort-column="declared" aria-sort="none"><button type="button" class="sort-button" data-capability-sort="declared" aria-label="Sort by Declared capabilities">Declared capabilities <span class="sort-indicator" aria-hidden="true">↕</span></button></th>
+            <th scope="col" data-capability-sort-column="input" aria-sort="none"><button type="button" class="sort-button" data-capability-sort="input" aria-label="Sort by Input credits"><span>Credits / 1M</span><br><small>Input</small> <span class="sort-indicator" aria-hidden="true">↕</span></button></th>
+            <th scope="col" data-capability-sort-column="output" aria-sort="none"><button type="button" class="sort-button" data-capability-sort="output" aria-label="Sort by Output credits"><span>Credits / 1M</span><br><small>Output</small> <span class="sort-indicator" aria-hidden="true">↕</span></button></th>
+            ${showCacheColumns ? `<th scope="col" data-capability-sort-column="cacheRead" aria-sort="none"><button type="button" class="sort-button" data-capability-sort="cacheRead" aria-label="Sort by Cache read credits"><span>Credits / 1M</span><br><small>Cache read</small> <span class="sort-indicator" aria-hidden="true">↕</span></button></th><th scope="col" data-capability-sort-column="cacheWrite" aria-sort="none"><button type="button" class="sort-button" data-capability-sort="cacheWrite" aria-label="Sort by Cache write credits"><span>Credits / 1M</span><br><small>Cache write</small> <span class="sort-indicator" aria-hidden="true">↕</span></button></th>` : ""}
+            ${showLongContextColumn ? `<th scope="col" data-capability-sort-column="longContext" aria-sort="none"><button type="button" class="sort-button" data-capability-sort="longContext" aria-label="Sort by Long context credits"><span>Credits / 1M</span><br><small>Long context</small> <span class="sort-indicator" aria-hidden="true">↕</span></button></th>` : ""}
+            <th scope="col" data-capability-sort-column="runtime" aria-sort="none"><button type="button" class="sort-button" data-capability-sort="runtime" aria-label="Sort by Runtime">Runtime <span class="sort-indicator" aria-hidden="true">↕</span></button></th>
+          </tr></thead><tbody>${models}</tbody></table></div></details><div class="provider-actions">${providerCount}${providerResearchButton}${providerToggle ? ` ${providerToggle}` : ""}${providerNameControls ? ` ${providerNameControls}` : ""}${transferControls ? ` ${transferControls}` : ""}</div></section>`;
         }).join("")
         : "";
       const capabilityPage = `<section class="view-page">
@@ -7953,23 +8153,46 @@ async function activate(context, {
         <div class="capability-research">
           <button class="action primary" id="research-model-capabilities" aria-label="Research all capabilities"><span class="research-icon" aria-hidden="true"></span>Research all</button>
           <button class="action" id="refresh-models" ${modelInventoryStatus === "loading" ? "disabled" : ""}>Refresh inventory</button>
-          <button class="action" id="clear-all-capabilities" ${modelCapabilities.length === 0 ? "disabled" : ""}>Clear all</button>
+          <button class="action" id="clear-all-capabilities" ${modelCapabilities.length === 0 ? "disabled" : ""}>Clear declarations</button>
           <button class="action toolbar-end" id="researcher-settings">Research settings</button>
         </div>
-        <div class="toolbar capability-filters">
-          <label class="field-label" for="capability-filter-domain">Domain</label>
-          <select id="capability-filter-domain" aria-label="Filter models by domain" ${modelInventoryStatus === "loading" ? "disabled" : ""}>${capabilityFilterDomainOptions}</select>
-          <label class="field-label" for="capability-filter-difficulty">Difficulty</label>
-          <select id="capability-filter-difficulty" aria-label="Filter models by difficulty" ${modelInventoryStatus === "loading" ? "disabled" : ""}>${capabilityFilterDifficultyOptions}</select>
+        <div class="capability-filter-toolbar" role="search" aria-label="Filter capabilities">
+          <div class="capability-search-row">
+            <label class="capability-search"><span class="field-label">Search</span><input type="search" id="capability-filter-search" value="${escapeHtml(selectedCapabilitySearchFilter)}" placeholder="Search models or providers" aria-label="Search capability models"></label>
+            <label class="capability-provider-filter"><span class="field-label">Provider</span><select id="capability-filter-provider" aria-label="Filter models by provider" ${modelInventoryStatus === "loading" ? "disabled" : ""}><option value="">All providers</option>${capabilityProviderOptions}</select></label>
+            <fieldset class="capability-credit-basis"><legend class="field-label">Credit basis</legend><div class="capability-credit-basis-options"><label><input type="radio" name="capability-credit-basis" data-credit-basis="input" value="input" ${selectedCapabilityCreditBasisFilter === "input" ? "checked" : ""}>Input</label><label><input type="radio" name="capability-credit-basis" data-credit-basis="output" value="output" ${selectedCapabilityCreditBasisFilter === "output" ? "checked" : ""}>Output</label></div></fieldset>
+            <label class="capability-credit-filter"><span class="field-label">Min credits</span><input type="number" min="0" step="any" inputmode="decimal" id="capability-filter-min-credits" value="${escapeHtml(selectedCapabilityMinCreditsFilter)}" aria-label="Minimum ${selectedCapabilityCreditBasisFilter} credits" aria-describedby="capability-credit-filter-error" aria-invalid="${selectedCapabilityCreditBounds.error ? "true" : "false"}"></label>
+            <label class="capability-credit-filter"><span class="field-label">Max credits</span><input type="number" min="0" step="any" inputmode="decimal" id="capability-filter-max-credits" value="${escapeHtml(selectedCapabilityMaxCreditsFilter)}" aria-label="Maximum ${selectedCapabilityCreditBasisFilter} credits" aria-describedby="capability-credit-filter-error" aria-invalid="${selectedCapabilityCreditBounds.error ? "true" : "false"}"></label>
+            <span class="result-count" id="capability-result-count" role="status" aria-live="polite">${totalMatchingModels} ${totalMatchingModels === 1 ? "result" : "results"}</span>
+          </div>
+          <details class="capability-filter-details" id="capability-filter-details" open>
+            <summary>Filters <span class="active-filter-count" id="active-filter-count">${([selectedCapabilitySearchFilter, selectedCapabilityProviderFilter, selectedCapabilityDomainFilter.length, selectedCapabilityDifficultyFilter.length, selectedCapabilityMinCreditsFilter, selectedCapabilityMaxCreditsFilter, selectedCapabilityCreditBasisFilter === "output"].filter(Boolean).length)}</span></summary>
+            <div class="capability-filter-fields">
+              <fieldset class="capability-chip-filter"><legend>Task domain</legend><div class="capability-chip-group" aria-label="Task domain choices">${capabilityDomainChipOptions}</div><select hidden multiple id="capability-filter-domain" aria-label="Filter models by task domain" ${modelInventoryStatus === "loading" ? "disabled" : ""}>${capabilityFilterDomainOptions}</select></fieldset>
+              <fieldset class="capability-chip-filter"><legend>Difficulty</legend><div class="capability-chip-group" aria-label="Difficulty choices">${capabilityDifficultyChipOptions}</div><select hidden multiple id="capability-filter-difficulty" aria-label="Filter models by difficulty" ${modelInventoryStatus === "loading" ? "disabled" : ""}>${capabilityFilterDifficultyOptions}</select></fieldset>
+              <button class="action" id="clear-capability-filters" type="button" ${!selectedCapabilitySearchFilter && !selectedCapabilityProviderFilter && selectedCapabilityDomainFilter.length === 0 && selectedCapabilityDifficultyFilter.length === 0 && !selectedCapabilityMinCreditsFilter && !selectedCapabilityMaxCreditsFilter && selectedCapabilityCreditBasisFilter === "input" ? "disabled" : ""}>Clear all</button>
+              <p class="capability-credit-filter-error" id="capability-credit-filter-error" role="alert"${selectedCapabilityCreditBounds.error ? "" : " hidden"}>${escapeHtml(selectedCapabilityCreditBounds.error)}</p>
+            </div>
+          </details>
         </div>
-        <p class="muted small">Difficulty: <span class="pill capability" data-difficulty="Easy">Easy</span><span class="pill capability" data-difficulty="Standard">Standard</span><span class="pill capability" data-difficulty="Complex">Complex</span></p>
+        <div class="capability-filter-summary">
+          <div class="active-filter-chips" id="active-filter-chips" aria-label="Active filters">
+            ${selectedCapabilitySearchFilter ? `<button class="filter-chip" type="button" data-clear-filter="search" aria-label="Remove search filter ${escapeHtml(selectedCapabilitySearchFilter)}">Search: ${escapeHtml(selectedCapabilitySearchFilter)} <span aria-hidden="true">×</span></button>` : ""}
+            ${selectedCapabilityProviderFilter ? `<button class="filter-chip" type="button" data-clear-filter="provider" aria-label="Remove provider filter">${escapeHtml(getProviderDisplayName(selectedCapabilityProviderFilter, context.globalState.get(PROVIDER_DISPLAY_NAMES_KEY, {})))} <span aria-hidden="true">×</span></button>` : ""}
+            ${selectedCapabilityDomainFilter.length ? `<button class="filter-chip" type="button" data-clear-filter="domain" aria-label="Remove task domain filters">Task domain: ${escapeHtml(selectedCapabilityDomainFilter.join(", "))} <span aria-hidden="true">×</span></button>` : ""}
+            ${selectedCapabilityDifficultyFilter.length ? `<button class="filter-chip" type="button" data-clear-filter="difficulty" aria-label="Remove difficulty filters">Difficulty: ${escapeHtml(selectedCapabilityDifficultyFilter.map((difficulty) => difficulty[0].toUpperCase() + difficulty.slice(1)).join(", "))} <span aria-hidden="true">×</span></button>` : ""}
+            ${selectedCapabilityMinCreditsFilter ? `<button class="filter-chip" type="button" data-clear-filter="minCredits" aria-label="Remove minimum credits filter">Min credits: ${escapeHtml(selectedCapabilityMinCreditsFilter)} <span aria-hidden="true">×</span></button>` : ""}
+            ${selectedCapabilityMaxCreditsFilter ? `<button class="filter-chip" type="button" data-clear-filter="maxCredits" aria-label="Remove maximum credits filter">Max credits: ${escapeHtml(selectedCapabilityMaxCreditsFilter)} <span aria-hidden="true">×</span></button>` : ""}
+            ${selectedCapabilityCreditBasisFilter === "output" ? `<button class="filter-chip" type="button" data-clear-filter="creditBasis" aria-label="Reset credit basis to input">Credit basis: Output <span aria-hidden="true">×</span></button>` : ""}
+          </div>
+        </div>
         ${fileLabel}
         ${workspaceEligibility}
         ${inventoryMessage}
         ${modelInventoryStatus === "loaded" && allModelOptions.length > 0 && modelCapabilities.length === 0
           ? `<p class="unknown-capability">No model capabilities declared. All model/domain/difficulty suitability is currently unknown.</p>`
           : ""}
-        <p class="notice" id="capability-filter-empty"${totalMatchingModels === 0 && (selectedCapabilityDomainFilter || selectedCapabilityDifficultyFilter) ? "" : " hidden"}>No models match the selected domain and difficulty filter.</p>
+        <p class="notice" id="capability-filter-empty"${totalMatchingModels === 0 && (selectedCapabilitySearchFilter || selectedCapabilityProviderFilter || selectedCapabilityDomainFilter.length || selectedCapabilityDifficultyFilter.length || selectedCapabilityCreditBounds.active) ? "" : " hidden"}>No models match the selected filters.</p>
         ${capabilityGroups}
         <div class="actions">
           <button class="action primary" id="save" ${isDirty && !(isWorkspace && (!hasWorkspaceFile || workspaceFileState.error)) ? "" : "disabled"}>Save</button>
@@ -7993,6 +8216,29 @@ async function activate(context, {
           ${isWorkspace ? " · Workspace effective: " + (workspaceFileState.document.enabled === undefined
           ? (policy.enabled === false ? "Off" : "On")
           : workspaceFileState.document.enabled ? "On" : "Off") : ""} · Saved immediately.</div>
+        <div class="capability-filter-toolbar matrix-filter-toolbar" role="search" aria-label="Filter routing matrix candidates">
+          <div class="capability-search-row">
+            <label class="capability-search"><span class="field-label">Search</span><input type="search" id="matrix-filter-search" placeholder="Search models or providers" aria-label="Search routing matrix models"></label>
+            <label class="capability-provider-filter"><span class="field-label">Provider</span><select id="matrix-filter-provider" aria-label="Filter routing matrix candidates by provider"><option value="">All providers</option>${matrixProviderOptions}</select></label>
+            <fieldset class="capability-credit-basis"><legend class="field-label">Credit basis</legend><div class="capability-credit-basis-options"><label><input type="radio" name="matrix-credit-basis" data-matrix-credit-basis="input" value="input" checked>Input</label><label><input type="radio" name="matrix-credit-basis" data-matrix-credit-basis="output" value="output">Output</label></div></fieldset>
+            <label class="capability-credit-filter"><span class="field-label">Min credits</span><input type="number" min="0" step="any" inputmode="decimal" id="matrix-filter-min-credits" aria-label="Minimum input credits" aria-describedby="matrix-credit-filter-error" aria-invalid="false"></label>
+            <label class="capability-credit-filter"><span class="field-label">Max credits</span><input type="number" min="0" step="any" inputmode="decimal" id="matrix-filter-max-credits" aria-label="Maximum input credits" aria-describedby="matrix-credit-filter-error" aria-invalid="false"></label>
+            <span class="result-count" id="matrix-result-count" role="status" aria-live="polite">0 results</span>
+          </div>
+          <details class="capability-filter-details" id="matrix-filter-details" open>
+            <summary>Filters <span class="active-filter-count" id="matrix-active-filter-count">0</span></summary>
+            <div class="capability-filter-fields">
+              <fieldset class="capability-chip-filter"><legend>Task domain</legend><div class="capability-chip-group" aria-label="Routing matrix task domain choices"><button type="button" class="capability-chip selected" data-matrix-domain-chip="" aria-pressed="true">All</button>${[...capabilityDomainNames].sort((left, right) => left.localeCompare(right)).map((domain) => `<button type="button" class="capability-chip" data-matrix-domain-chip="${escapeHtml(domain)}" aria-pressed="false">${escapeHtml(domain)}</button>`).join("")}</div><select hidden multiple id="matrix-filter-domain" aria-label="Filter routing matrix candidates by task domain">${capabilityDomainOptions}</select></fieldset>
+              <fieldset class="capability-chip-filter"><legend>Difficulty</legend><div class="capability-chip-group" aria-label="Routing matrix difficulty choices"><button type="button" class="capability-chip selected" data-matrix-difficulty-chip="" aria-pressed="true">All</button>${DIFFICULTIES.map((difficulty) => `<button type="button" class="capability-chip" data-matrix-difficulty-chip="${difficulty}" aria-pressed="false">${difficulty[0].toUpperCase()}${difficulty.slice(1)}</button>`).join("")}</div><select hidden multiple id="matrix-filter-difficulty" aria-label="Filter routing matrix candidates by difficulty">${DIFFICULTIES.map((difficulty) => `<option value="${difficulty}">${difficulty[0].toUpperCase()}${difficulty.slice(1)}</option>`).join("")}</select></fieldset>
+              <button class="action" id="clear-matrix-filters" type="button" disabled>Clear all</button>
+              <p class="capability-credit-filter-error" id="matrix-credit-filter-error" role="alert" hidden></p>
+            </div>
+          </details>
+        </div>
+        <div class="capability-filter-summary matrix-filter-summary">
+          <div class="active-filter-chips" id="matrix-active-filter-chips" aria-label="Active routing matrix filters"></div>
+        </div>
+        <p class="notice" id="matrix-filter-empty" hidden>No candidates match the selected filters.</p>
         <div class="toolbar">
           <label class="field-label" for="domain">Domain</label>
           <select id="domain">${domainOptions}</select>
@@ -8027,6 +8273,40 @@ async function activate(context, {
           .subtle { max-width: 760px; } .status-line { display: flex; align-items: center; gap: 7px; color: var(--muted); white-space: nowrap; }
           .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--vscode-editorWarning-foreground); }
           .toolbar, .actions, .capability-research { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 16px 0; }
+          .capability-filter-toolbar { display: grid; gap: 8px 12px; margin: 16px 0 8px; }
+          .capability-search-row { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(150px, 0.6fr) auto 112px 112px auto; align-items: end; gap: 12px; }
+          .capability-search { display: grid; gap: 4px; min-width: 0; }
+          .capability-provider-filter, .capability-credit-filter { display: grid; gap: 4px; min-width: 0; }
+          .capability-provider-filter select { width: 100%; min-width: 150px; }
+          .capability-credit-filter input { width: 112px; min-height: 30px; }
+          .capability-credit-basis { min-width: 0; margin: 0; padding: 0; border: 0; }
+          .capability-credit-basis legend { margin-bottom: 4px; }
+          .capability-credit-basis-options { display: flex; align-items: center; min-height: 30px; padding: 4px 7px; border: 1px solid var(--vscode-dropdown-border); border-radius: 3px; background: var(--vscode-dropdown-background); }
+          .capability-credit-basis-options label { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; margin-right: 8px; }
+          .capability-credit-basis-options label:last-child { margin-right: 0; }
+          .capability-search-row .result-count { align-self: end; white-space: nowrap; margin-bottom: 7px; }
+          .capability-search input { width: 100%; min-height: 30px; padding: 5px 9px; border: 1px solid var(--vscode-dropdown-border); border-radius: 3px; color: var(--vscode-input-foreground); background: var(--vscode-input-background); }
+          .capability-filter-details { min-width: 0; }
+          .capability-filter-details > summary { display: none; }
+          .capability-filter-fields { display: flex; align-items: end; flex-wrap: wrap; gap: 10px 12px; }
+          .capability-filter-fields label { display: grid; gap: 4px; }
+          .capability-filter-fields select { max-width: 180px; }
+          .capability-chip-filter { min-width: 0; margin: 0; padding: 0; border: 0; }
+          .capability-chip-filter legend { margin-bottom: 4px; font-size: 12px; }
+          .capability-chip-group { display: flex; flex-wrap: wrap; gap: 5px; }
+          .capability-chip { min-height: 28px; padding: 4px 9px; border: 1px solid var(--border); border-radius: 14px; color: var(--vscode-foreground); background: var(--raised); cursor: pointer; }
+          .capability-chip:hover { border-color: var(--accent); }
+          .capability-chip.selected, .capability-chip[aria-pressed="true"] { border-color: var(--button); color: var(--button-text); background: var(--button); }
+          .capability-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+          .capability-filter-fields input[type="number"] { width: 112px; min-height: 30px; padding: 5px 9px; color: var(--vscode-input-foreground); background: var(--vscode-input-background); border: 1px solid var(--vscode-input-border, var(--vscode-dropdown-border)); border-radius: 3px; }
+          .capability-filter-fields input[aria-invalid="true"] { border-color: var(--vscode-errorForeground); }
+          .capability-credit-filter-error { flex-basis: 100%; margin: 0; color: var(--vscode-errorForeground); font-size: 12px; }
+          .capability-filter-summary { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; margin-bottom: 10px; }
+          .active-filter-chips { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+          .filter-chip { display: inline-flex; align-items: center; gap: 6px; min-height: 26px; max-width: 100%; padding: 3px 8px; border: 1px solid var(--border); border-radius: 13px; color: var(--vscode-foreground); background: var(--raised); overflow-wrap: anywhere; }
+          .filter-chip span { color: var(--muted); font-size: 14px; line-height: 1; }
+          .result-count { flex: 0 0 auto; color: var(--muted); font-size: 12px; }
+          .active-filter-count { display: inline-grid; place-items: center; min-width: 18px; height: 18px; margin-left: 4px; border-radius: 9px; color: var(--button-text); background: var(--button); font-size: 11px; }
           .matrix-head { align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
           .routing-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-left: auto; max-width: 100%; }
           .routing-status { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -8079,6 +8359,17 @@ async function activate(context, {
           .capability-model-list th { color: var(--muted); font-size: 11px; font-weight: 600; white-space: nowrap; }
           .model-name { font-weight: 600; } .model-meta, .model-enabled-status, .unknown-capability { color: var(--muted); font-size: 11px; }
           .badge { color: var(--vscode-editorWarning-foreground); font-size: 11px; white-space: nowrap; }
+          .runtime-status { display: inline-block; width: 10px; height: 10px; border-radius: 50%; border: 1px solid transparent; vertical-align: middle; }
+          .runtime-live { background: var(--vscode-charts-green); box-shadow: 0 0 0 2px color-mix(in srgb, var(--vscode-charts-green) 18%, transparent); }
+          .runtime-pending { background: var(--vscode-charts-blue); box-shadow: 0 0 0 2px color-mix(in srgb, var(--vscode-charts-blue) 18%, transparent); }
+          .runtime-degraded { background: var(--vscode-charts-orange); box-shadow: 0 0 0 2px color-mix(in srgb, var(--vscode-charts-orange) 18%, transparent); }
+          .runtime-error { background: var(--vscode-errorForeground); box-shadow: 0 0 0 2px color-mix(in srgb, var(--vscode-errorForeground) 18%, transparent); }
+          .runtime-disabled { background: var(--vscode-descriptionForeground); opacity: .65; }
+          .runtime-unknown { background: transparent; border-color: var(--vscode-descriptionForeground); opacity: .75; }
+          .inventory-loading { display: flex; align-items: center; gap: 8px; }
+          .loading-spinner { width: 12px; height: 12px; flex: 0 0 12px; border: 2px solid color-mix(in srgb, var(--vscode-charts-blue) 28%, transparent); border-top-color: var(--vscode-charts-blue); border-radius: 50%; animation: aro-loading-spin 900ms linear infinite; }
+          @keyframes aro-loading-spin { to { transform: rotate(360deg); } }
+          @media (prefers-reduced-motion: reduce) { .loading-spinner { animation: none; border-style: dotted; } .provider-disclosure-icon { transition: none; } }
           .capability-editor { margin-top: 6px; color: var(--muted); font-size: 11px; }
           .capability-editor summary { cursor: pointer; } .capability-editor .capability-model { margin-top: 6px; color: var(--vscode-foreground); font-size: 13px; }
           .capability-model { padding: 10px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); }
@@ -8091,8 +8382,8 @@ async function activate(context, {
           .eligibility-mode label { display: inline-flex; gap: 6px; margin: 4px 16px 4px 0; } .eligibility-mode p { color: var(--muted); }
           select { min-height: 30px; background: var(--vscode-dropdown-background); color: var(--vscode-dropdown-foreground); border: 1px solid var(--vscode-dropdown-border); border-radius: 3px; }
           .file-path { overflow-wrap: anywhere; } .error { padding: 10px; color: var(--vscode-errorForeground); }
-          @media (max-width: 760px) { .page { padding: 17px 14px; } .page-head { display: block; } .page-head.matrix-head { display: flex; } .status-line { margin-top: 10px; } }
-          @media (max-width: 440px) { .topbar { padding: 7px 10px; } .page { padding: 14px 10px; } .scope { gap: 5px; } .scope .field-label { display: none; } .candidate-add { grid-template-columns: 1fr; } .priority-item { grid-template-columns: 22px minmax(0, 1fr) auto; } .capability-row, .capability-add-row { grid-template-columns: 1fr; } }
+          @media (max-width: 760px) { .page { padding: 17px 14px; } .page-head { display: block; } .page-head.matrix-head { display: flex; } .status-line { margin-top: 10px; } .capability-search-row { grid-template-columns: repeat(2, minmax(0, 1fr)); } .capability-search { grid-column: 1 / -1; } .capability-provider-filter { grid-column: 1 / -1; } .capability-provider-filter select { min-width: 0; } .capability-credit-basis { grid-column: 1 / -1; } .capability-credit-filter input { width: 100%; } .capability-search-row .result-count { justify-self: end; } .capability-filter-details { width: 100%; } .capability-filter-details > summary { display: none; } .capability-filter-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; margin-top: 8px; } .capability-filter-fields label { min-width: 0; } .capability-filter-fields select, .capability-filter-fields input[type="number"] { width: 100%; max-width: none; } .capability-chip-filter { grid-column: 1 / -1; } .capability-credit-filter-error { grid-column: 1 / -1; } .capability-filter-summary { align-items: flex-start; } }
+          @media (max-width: 440px) { .topbar { padding: 7px 10px; } .page { padding: 14px 10px; } .scope { gap: 5px; } .scope .field-label { display: none; } .candidate-add { grid-template-columns: 1fr; } .priority-item { grid-template-columns: 22px minmax(0, 1fr) auto; } .capability-row, .capability-add-row { grid-template-columns: 1fr; } .capability-search-row, .capability-filter-details[open] > .capability-filter-fields { grid-template-columns: 1fr; } .capability-search-row .result-count { grid-column: 1; } .capability-search, .capability-provider-filter, .capability-credit-basis { grid-column: 1; } .capability-filter-summary { flex-direction: column; } .result-count { align-self: flex-end; } .provider-actions { position: static; margin-top: 8px; flex-wrap: wrap; } }
         </style></head>
         <body>
           <header class="topbar"><span class="crumb">Aro Management / ${activeSection === "capabilities" ? "Capabilities" : "Routing Matrix"}</span><label class="scope"><span class="field-label">Scope</span><select id="target-type" aria-label="Model policy scope">${scopeOptions}</select></label></header>
@@ -8280,12 +8571,339 @@ async function activate(context, {
             })));
           document.getElementById("researcher-settings")?.addEventListener("click", () =>
             vscode.postMessage({ type: "openResearcherSettings" }));
+          const parseCapabilityCreditBounds = ${parseCapabilityCreditBounds.toString()};
+          const matchesCapabilityCreditBounds = ${matchesCapabilityCreditBounds.toString()};
+          const normalizeCapabilityFilterSelections = ${normalizeCapabilityFilterSelections.toString()};
+          const matchesCapabilityFacets = ${matchesCapabilityFacets.toString()};
+          function capabilitySelectedValues(id) {
+            const select = document.getElementById(id);
+            return select ? Array.from(select.selectedOptions, (option) => option.value) : [];
+          }
+          function capabilityCreditBasis() {
+            return document.querySelector('input[name="capability-credit-basis"]:checked')?.value
+              === "output" ? "output" : "input";
+          }
+          function setCapabilityCreditBasis(value) {
+            const basis = value === "output" ? "output" : "input";
+            document.querySelectorAll('input[name="capability-credit-basis"]').forEach((radio) => {
+              radio.checked = radio.value === basis;
+            });
+          }
+          function setMultiSelectValues(select, values) {
+            const selected = new Set(values);
+            Array.from(select?.options ?? []).forEach((option) => {
+              option.selected = selected.has(option.value);
+            });
+          }
+          function matrixSelectedValues(id) {
+            const select = document.getElementById(id);
+            return select ? Array.from(select.selectedOptions, (option) => option.value) : [];
+          }
+          function matrixCreditBasis() {
+            return document.querySelector('input[name="matrix-credit-basis"]:checked')?.value
+              === "output" ? "output" : "input";
+          }
+          function setMatrixCreditBasis(value) {
+            const basis = value === "output" ? "output" : "input";
+            document.querySelectorAll('input[name="matrix-credit-basis"]').forEach((radio) => {
+              radio.checked = radio.value === basis;
+            });
+          }
+          function matrixCreditFilterState() {
+            const minInput = document.getElementById("matrix-filter-min-credits");
+            const maxInput = document.getElementById("matrix-filter-max-credits");
+            return parseCapabilityCreditBounds(
+              minInput?.value ?? "",
+              maxInput?.value ?? "",
+              {
+                minBadInput: Boolean(minInput?.validity.badInput),
+                maxBadInput: Boolean(maxInput?.validity.badInput),
+              },
+            );
+          }
+          function syncMatrixChipSelection() {
+            const selectedDomains = new Set(matrixSelectedValues("matrix-filter-domain"));
+            const selectedDifficulties = new Set(
+              matrixSelectedValues("matrix-filter-difficulty"),
+            );
+            document.querySelectorAll("[data-matrix-domain-chip]").forEach((button) => {
+              const value = button.dataset.matrixDomainChip ?? "";
+              const selected = value === ""
+                ? selectedDomains.size === 0
+                : selectedDomains.has(value);
+              button.classList.toggle("selected", selected);
+              button.setAttribute("aria-pressed", String(selected));
+            });
+            document.querySelectorAll("[data-matrix-difficulty-chip]").forEach((button) => {
+              const value = button.dataset.matrixDifficultyChip ?? "";
+              const selected = value === ""
+                ? selectedDifficulties.size === 0
+                : selectedDifficulties.has(value);
+              button.classList.toggle("selected", selected);
+              button.setAttribute("aria-pressed", String(selected));
+            });
+          }
+          function applyMatrixFilters() {
+            const searchInput = document.getElementById("matrix-filter-search");
+            const providerSelect = document.getElementById("matrix-filter-provider");
+            const minInput = document.getElementById("matrix-filter-min-credits");
+            const maxInput = document.getElementById("matrix-filter-max-credits");
+            if (!searchInput || !providerSelect || !minInput || !maxInput) return;
+            syncMatrixChipSelection();
+            const selectedDomains = matrixSelectedValues("matrix-filter-domain");
+            const selectedDifficulties = matrixSelectedValues("matrix-filter-difficulty");
+            const selectedSearch = searchInput.value.trim();
+            const selectedProvider = providerSelect.value.trim();
+            const selectedMinCredits = minInput.value.trim();
+            const selectedMaxCredits = maxInput.value.trim();
+            const hasMinCreditFilter = Boolean(selectedMinCredits || minInput.validity.badInput);
+            const hasMaxCreditFilter = Boolean(selectedMaxCredits || maxInput.validity.badInput);
+            const creditBasis = matrixCreditBasis();
+            const creditBounds = matrixCreditFilterState();
+            const creditError = document.getElementById("matrix-credit-filter-error");
+            if (creditError) {
+              creditError.textContent = creditBounds.error;
+              creditError.hidden = !creditBounds.error;
+            }
+            minInput.setAttribute("aria-invalid", String(Boolean(creditBounds.error)));
+            maxInput.setAttribute("aria-invalid", String(Boolean(creditBounds.error)));
+            minInput.setAttribute("aria-label", "Minimum " + creditBasis + " credits");
+            maxInput.setAttribute("aria-label", "Maximum " + creditBasis + " credits");
+            let totalVisible = 0;
+            document.querySelectorAll("[data-matrix-candidate]").forEach((row) => {
+              const matchesTask = matchesCapabilityFacets(
+                [{
+                  domain: row.dataset.taskDomain,
+                  difficulty: row.dataset.taskDifficulty,
+                }],
+                selectedDomains,
+                selectedDifficulties,
+              );
+              const haystack = [
+                row.dataset.modelName,
+                row.dataset.modelId,
+                row.dataset.providerId,
+                row.dataset.providerName,
+              ].filter(Boolean).join(" ").toLowerCase();
+              const matchesSearch = !selectedSearch
+                || haystack.includes(selectedSearch.toLowerCase());
+              const matchesProvider = !selectedProvider
+                || row.dataset.providerId === selectedProvider;
+              const inputCredit = row.dataset.creditInput === ""
+                ? null : Number(row.dataset.creditInput);
+              const outputCredit = row.dataset.creditOutput === ""
+                ? null : Number(row.dataset.creditOutput);
+              const matchesCredits = matchesCapabilityCreditBounds(
+                inputCredit,
+                outputCredit,
+                creditBounds,
+                creditBasis,
+              );
+              const matches = matchesTask && matchesSearch
+                && matchesProvider && matchesCredits;
+              row.hidden = !matches;
+              if (matches) totalVisible++;
+            });
+            const activeCount = [
+              selectedSearch,
+              selectedProvider,
+              selectedDomains.length,
+              selectedDifficulties.length,
+              hasMinCreditFilter,
+              hasMaxCreditFilter,
+              creditBasis === "output",
+            ].filter(Boolean).length;
+            document.querySelectorAll(".difficulty-card").forEach((card) => {
+              const cardVisible = card.querySelectorAll(
+                "[data-matrix-candidate]:not([hidden])",
+              ).length > 0;
+              card.hidden = activeCount > 0 && !cardVisible;
+            });
+            const resultCount = document.getElementById("matrix-result-count");
+            if (resultCount) {
+              resultCount.textContent = String(totalVisible) + " "
+                + (totalVisible === 1 ? "result" : "results");
+            }
+            const countBadge = document.getElementById("matrix-active-filter-count");
+            if (countBadge) countBadge.textContent = String(activeCount);
+            const clearButton = document.getElementById("clear-matrix-filters");
+            if (clearButton) clearButton.disabled = activeCount === 0;
+            const emptyNotice = document.getElementById("matrix-filter-empty");
+            if (emptyNotice) emptyNotice.hidden = activeCount === 0 || totalVisible > 0;
+            const chips = document.getElementById("matrix-active-filter-chips");
+            if (chips) {
+              chips.replaceChildren();
+              const addChip = (filter, label) => {
+                const button = document.createElement("button");
+                button.type = "button";
+                button.className = "filter-chip";
+                button.dataset.clearMatrixFilter = filter;
+                button.setAttribute("aria-label", "Remove " + filter + " filter");
+                button.append(document.createTextNode(String(label) + " "));
+                const close = document.createElement("span");
+                close.setAttribute("aria-hidden", "true");
+                close.textContent = "×";
+                button.append(close);
+                button.addEventListener("click", () => clearMatrixFilter(filter));
+                chips.append(button);
+              };
+              if (selectedSearch) addChip("search", "Search: " + selectedSearch);
+              if (selectedProvider) {
+                const option = providerSelect.options[providerSelect.selectedIndex];
+                addChip("provider", option?.textContent || selectedProvider);
+              }
+              if (selectedDomains.length) addChip(
+                "domain",
+                "Task domain: " + selectedDomains.join(", "),
+              );
+              if (selectedDifficulties.length) addChip(
+                "difficulty",
+                "Difficulty: " + selectedDifficulties
+                  .map((difficulty) =>
+                    difficulty[0].toUpperCase() + difficulty.slice(1))
+                  .join(", "),
+              );
+              if (hasMinCreditFilter) addChip(
+                "minCredits",
+                "Min credits: " + (selectedMinCredits || "Invalid value"),
+              );
+              if (hasMaxCreditFilter) addChip(
+                "maxCredits",
+                "Max credits: " + (selectedMaxCredits || "Invalid value"),
+              );
+              if (creditBasis === "output") addChip(
+                "creditBasis",
+                "Credit basis: Output",
+              );
+            }
+          }
+          function persistMatrixFilters() {
+            const state = vscode.getState() ?? {};
+            vscode.setState({
+              ...state,
+              matrixFilterDomains: matrixSelectedValues("matrix-filter-domain"),
+              matrixFilterDifficulties: matrixSelectedValues("matrix-filter-difficulty"),
+              matrixFilterProvider:
+                document.getElementById("matrix-filter-provider")?.value ?? "",
+              matrixFilterSearch:
+                document.getElementById("matrix-filter-search")?.value ?? "",
+              matrixFilterMinCredits:
+                document.getElementById("matrix-filter-min-credits")?.value ?? "",
+              matrixFilterMaxCredits:
+                document.getElementById("matrix-filter-max-credits")?.value ?? "",
+              matrixFilterCreditBasis: matrixCreditBasis(),
+            });
+          }
+          function clearMatrixFilter(filter) {
+            if (filter === "search") document.getElementById("matrix-filter-search").value = "";
+            if (filter === "provider") document.getElementById("matrix-filter-provider").value = "";
+            if (filter === "domain") {
+              setMultiSelectValues(document.getElementById("matrix-filter-domain"), []);
+            }
+            if (filter === "difficulty") {
+              setMultiSelectValues(document.getElementById("matrix-filter-difficulty"), []);
+            }
+            if (filter === "minCredits") {
+              document.getElementById("matrix-filter-min-credits").value = "";
+            }
+            if (filter === "maxCredits") {
+              document.getElementById("matrix-filter-max-credits").value = "";
+            }
+            if (filter === "creditBasis") setMatrixCreditBasis("input");
+            applyMatrixFilters();
+            persistMatrixFilters();
+          }
+          function restoreMatrixFilters() {
+            if (!document.getElementById("matrix-filter-search")) return;
+            const state = vscode.getState() ?? {};
+            setMultiSelectValues(
+              document.getElementById("matrix-filter-domain"),
+              normalizeCapabilityFilterSelections(state.matrixFilterDomains),
+            );
+            setMultiSelectValues(
+              document.getElementById("matrix-filter-difficulty"),
+              normalizeCapabilityFilterSelections(state.matrixFilterDifficulties),
+            );
+            document.getElementById("matrix-filter-provider").value =
+              typeof state.matrixFilterProvider === "string"
+                ? state.matrixFilterProvider : "";
+            document.getElementById("matrix-filter-search").value =
+              typeof state.matrixFilterSearch === "string"
+                ? state.matrixFilterSearch : "";
+            document.getElementById("matrix-filter-min-credits").value =
+              typeof state.matrixFilterMinCredits === "string"
+                ? state.matrixFilterMinCredits : "";
+            document.getElementById("matrix-filter-max-credits").value =
+              typeof state.matrixFilterMaxCredits === "string"
+                ? state.matrixFilterMaxCredits : "";
+            setMatrixCreditBasis(state.matrixFilterCreditBasis);
+            applyMatrixFilters();
+          }
+          function capabilityCreditFilterState() {
+            const minInput = document.getElementById("capability-filter-min-credits");
+            const maxInput = document.getElementById("capability-filter-max-credits");
+            return parseCapabilityCreditBounds(
+              minInput?.value ?? "",
+              maxInput?.value ?? "",
+              {
+                minBadInput: Boolean(minInput?.validity.badInput),
+                maxBadInput: Boolean(maxInput?.validity.badInput),
+              },
+            );
+          }
+          function syncCapabilityChipSelection() {
+            const domainSelect = document.getElementById("capability-filter-domain");
+            const difficultySelect = document.getElementById("capability-filter-difficulty");
+            const selectedDomains = new Set(capabilitySelectedValues("capability-filter-domain"));
+            const selectedDifficulties = new Set(
+              capabilitySelectedValues("capability-filter-difficulty"),
+            );
+            document.querySelectorAll("[data-domain-chip]").forEach((button) => {
+              const value = button.dataset.domainChip ?? "";
+              const selected = value === ""
+                ? selectedDomains.size === 0
+                : selectedDomains.has(value);
+              button.classList.toggle("selected", selected);
+              button.setAttribute("aria-pressed", String(selected));
+            });
+            document.querySelectorAll("[data-difficulty-chip]").forEach((button) => {
+              const value = button.dataset.difficultyChip ?? "";
+              const selected = value === ""
+                ? selectedDifficulties.size === 0
+                : selectedDifficulties.has(value);
+              button.classList.toggle("selected", selected);
+              button.setAttribute("aria-pressed", String(selected));
+            });
+          }
           function applyCapabilityFilters() {
             const domainSelect = document.getElementById("capability-filter-domain");
             const difficultySelect = document.getElementById("capability-filter-difficulty");
-            if (!domainSelect || !difficultySelect) return;
-            const selectedDomain = domainSelect.value.trim();
-            const selectedDifficulty = difficultySelect.value.trim().toLowerCase();
+            const providerSelect = document.getElementById("capability-filter-provider");
+            const searchInput = document.getElementById("capability-filter-search");
+            const minInput = document.getElementById("capability-filter-min-credits");
+            const maxInput = document.getElementById("capability-filter-max-credits");
+            if (!domainSelect || !difficultySelect || !providerSelect || !searchInput
+              || !minInput || !maxInput) return;
+            syncCapabilityChipSelection();
+            const selectedDomains = capabilitySelectedValues("capability-filter-domain");
+            const selectedDifficulties = capabilitySelectedValues("capability-filter-difficulty");
+            const selectedProvider = providerSelect.value.trim();
+            const selectedSearch = searchInput.value.trim();
+            const selectedMinCredits = minInput.value.trim();
+            const selectedMaxCredits = maxInput.value.trim();
+            const creditBasis = capabilityCreditBasis();
+            const creditBounds = capabilityCreditFilterState();
+            const hasMinCreditFilter = Boolean(selectedMinCredits || minInput.validity.badInput);
+            const hasMaxCreditFilter = Boolean(selectedMaxCredits || maxInput.validity.badInput);
+            const creditError = document.getElementById("capability-credit-filter-error");
+            if (creditError) {
+              creditError.textContent = creditBounds.error;
+              creditError.hidden = !creditBounds.error;
+            }
+            minInput.setAttribute("aria-invalid", String(Boolean(creditBounds.error)));
+            maxInput.setAttribute("aria-invalid", String(Boolean(creditBounds.error)));
+            minInput.setAttribute("aria-label", "Minimum " + creditBasis + " credits");
+            maxInput.setAttribute("aria-label", "Maximum " + creditBasis + " credits");
             let totalVisible = 0;
             document.querySelectorAll(".provider-group.capability-provider").forEach((group) => {
               let providerVisible = 0;
@@ -8294,47 +8912,333 @@ async function activate(context, {
                 try {
                   capabilities = JSON.parse(row.dataset.capabilities || "[]");
                 } catch { capabilities = []; }
-                const matches = (!selectedDomain && !selectedDifficulty) || capabilities.some((cap) => {
-                  const matchDomain = !selectedDomain || cap.domain === selectedDomain;
-                  const matchDiff = !selectedDifficulty || cap.difficulty === selectedDifficulty;
-                  return matchDomain && matchDiff;
-                });
+                const matchesDomainDifficulty = matchesCapabilityFacets(
+                  capabilities,
+                  selectedDomains,
+                  selectedDifficulties,
+                );
+                const matchesProvider = !selectedProvider || row.dataset.providerId === selectedProvider;
+                const haystack = [
+                  row.dataset.modelName,
+                  row.dataset.modelId,
+                  row.dataset.providerId,
+                  row.dataset.providerName,
+                ].filter(Boolean).join(" ").toLowerCase();
+                const matchesSearch = !selectedSearch || haystack.includes(selectedSearch.toLowerCase());
+                const inputCredit = row.dataset.creditInput === ""
+                  ? null : Number(row.dataset.creditInput);
+                const outputCredit = row.dataset.creditOutput === ""
+                  ? null : Number(row.dataset.creditOutput);
+                const matchesCredits = matchesCapabilityCreditBounds(
+                  inputCredit,
+                  outputCredit,
+                  creditBounds,
+                  creditBasis,
+                );
+                const matches = matchesDomainDifficulty && matchesProvider
+                  && matchesSearch && matchesCredits;
                 row.hidden = !matches;
                 if (matches) {
                   providerVisible++;
                   totalVisible++;
                 }
               });
-              group.hidden = providerVisible === 0 && (Boolean(selectedDomain) || Boolean(selectedDifficulty));
+              group.hidden = providerVisible === 0 && Boolean(
+                selectedDomains.length || selectedDifficulties.length
+                  || selectedProvider || selectedSearch
+                  || hasMinCreditFilter || hasMaxCreditFilter,
+              );
             });
             const emptyNotice = document.getElementById("capability-filter-empty");
             if (emptyNotice) {
-              emptyNotice.hidden = totalVisible > 0 || (!selectedDomain && !selectedDifficulty);
+              emptyNotice.hidden = totalVisible > 0 || (!selectedDomains.length
+                && !selectedDifficulties.length && !selectedProvider && !selectedSearch
+                && !hasMinCreditFilter && !hasMaxCreditFilter);
+            }
+            const resultCount = document.getElementById("capability-result-count");
+            if (resultCount) resultCount.textContent = String(totalVisible) + " " + (totalVisible === 1 ? "result" : "results");
+            const activeCount = [
+              selectedSearch,
+              selectedProvider,
+              selectedDomains.length,
+              selectedDifficulties.length,
+              hasMinCreditFilter,
+              hasMaxCreditFilter,
+              creditBasis === "output",
+            ].filter(Boolean).length;
+            const countBadge = document.getElementById("active-filter-count");
+            if (countBadge) countBadge.textContent = String(activeCount);
+            const clearButton = document.getElementById("clear-capability-filters");
+            if (clearButton) clearButton.disabled = activeCount === 0;
+            const chips = document.getElementById("active-filter-chips");
+            if (chips) {
+              chips.replaceChildren();
+              const addChip = (filter, label) => {
+                const button = document.createElement("button");
+                button.type = "button";
+                button.className = "filter-chip";
+                button.dataset.clearFilter = filter;
+                button.setAttribute("aria-label", "Remove " + filter + " filter");
+                button.append(document.createTextNode(String(label) + " "));
+                const close = document.createElement("span");
+                close.setAttribute("aria-hidden", "true");
+                close.textContent = "×";
+                button.append(close);
+                button.addEventListener("click", () => clearCapabilityFilter(filter));
+                chips.append(button);
+              };
+              if (selectedSearch) addChip("search", "Search: " + selectedSearch);
+              if (selectedProvider) {
+                const providerOption = providerSelect.options[providerSelect.selectedIndex];
+                addChip("provider", providerOption?.textContent || selectedProvider);
+              }
+              if (selectedDomains.length) addChip(
+                "domain",
+                "Task domain: " + selectedDomains.join(", "),
+              );
+              if (selectedDifficulties.length) addChip(
+                "difficulty",
+                "Difficulty: " + selectedDifficulties
+                  .map((difficulty) => difficulty[0].toUpperCase() + difficulty.slice(1))
+                  .join(", "),
+              );
+              if (hasMinCreditFilter) addChip(
+                "minCredits",
+                "Min credits: " + (selectedMinCredits || "Invalid value"),
+              );
+              if (hasMaxCreditFilter) addChip(
+                "maxCredits",
+                "Max credits: " + (selectedMaxCredits || "Invalid value"),
+              );
+              if (creditBasis === "output") addChip("creditBasis", "Credit basis: Output");
             }
           }
-          document.getElementById("capability-filter-domain")?.addEventListener("change", (event) => {
-            applyCapabilityFilters();
+          function persistCapabilityFilters() {
+            const domains = capabilitySelectedValues("capability-filter-domain");
+            const difficulties = capabilitySelectedValues("capability-filter-difficulty");
+            const provider = document.getElementById("capability-filter-provider")?.value ?? "";
+            const search = document.getElementById("capability-filter-search")?.value.trim() ?? "";
+            const minCredits = document.getElementById("capability-filter-min-credits")?.value ?? "";
+            const maxCredits = document.getElementById("capability-filter-max-credits")?.value ?? "";
+            const creditBasis = capabilityCreditBasis();
             vscode.setState({
               ...(vscode.getState() ?? {}),
-              capabilityFilterDomain: event.target.value,
+              capabilityFilterDomains: domains,
+              capabilityFilterDifficulties: difficulties,
+              capabilityFilterProvider: provider,
+              capabilityFilterSearch: search,
+              capabilityFilterMinCredits: minCredits,
+              capabilityFilterMaxCredits: maxCredits,
+              capabilityFilterCreditBasis: creditBasis,
             });
             vscode.postMessage({
               type: "setCapabilityFilter",
-              domain: event.target.value,
-              difficulty: document.getElementById("capability-filter-difficulty")?.value ?? "",
+              domains,
+              difficulties,
+              provider,
+              search,
+              minCredits,
+              maxCredits,
+              creditBasis,
+            });
+          }
+          function clearCapabilityFilter(filter) {
+            if (filter === "search") document.getElementById("capability-filter-search").value = "";
+            if (filter === "provider") document.getElementById("capability-filter-provider").value = "";
+            if (filter === "domain") {
+              setMultiSelectValues(document.getElementById("capability-filter-domain"), []);
+            }
+            if (filter === "difficulty") {
+              setMultiSelectValues(document.getElementById("capability-filter-difficulty"), []);
+            }
+            if (filter === "minCredits") document.getElementById("capability-filter-min-credits").value = "";
+            if (filter === "maxCredits") document.getElementById("capability-filter-max-credits").value = "";
+            if (filter === "creditBasis") setCapabilityCreditBasis("input");
+            applyCapabilityFilters();
+            persistCapabilityFilters();
+          }
+          let capabilitySortState = { column: "", direction: "ascending" };
+          function applyCapabilitySort() {
+            document.querySelectorAll(".capability-provider tbody").forEach((tbody) => {
+              if (!capabilitySortState.column) return;
+              const numeric = ["enabled", "input", "output", "cacheRead", "cacheWrite", "longContext"].includes(capabilitySortState.column);
+              const rows = [...tbody.querySelectorAll("[data-provider-model]")];
+              rows.sort((left, right) => {
+                const property = "sort" + capabilitySortState.column[0].toUpperCase() + capabilitySortState.column.slice(1);
+                const leftValue = left.dataset[property] ?? "";
+                const rightValue = right.dataset[property] ?? "";
+                let comparison = 0;
+                if (numeric) {
+                  const leftNumber = leftValue === "" ? null : Number(leftValue);
+                  const rightNumber = rightValue === "" ? null : Number(rightValue);
+                  if (leftNumber === null && rightNumber !== null) return 1;
+                  else if (leftNumber !== null && rightNumber === null) return -1;
+                  else if (leftNumber !== null && rightNumber !== null) comparison = leftNumber - rightNumber;
+                } else {
+                  comparison = leftValue.localeCompare(rightValue, undefined, { sensitivity: "base", numeric: true });
+                }
+                if (comparison === 0) {
+                  comparison = Number(left.dataset.originalIndex) - Number(right.dataset.originalIndex);
+                  return comparison;
+                }
+                return comparison * (capabilitySortState.direction === "ascending" ? 1 : -1);
+              });
+              rows.forEach((row) => tbody.append(row));
+            });
+            document.querySelectorAll("[data-capability-sort-column]").forEach((header) => {
+              const active = header.dataset.capabilitySortColumn === capabilitySortState.column;
+              header.setAttribute("aria-sort", active ? capabilitySortState.direction : "none");
+              const indicator = header.querySelector(".sort-indicator");
+              if (indicator) indicator.textContent = active
+                ? (capabilitySortState.direction === "ascending" ? "↑" : "↓")
+                : "↕";
+            });
+          }
+          document.querySelectorAll("[data-capability-sort]").forEach((button) => {
+            button.addEventListener("click", () => {
+              const column = button.dataset.capabilitySort;
+              if (capabilitySortState.column === column) {
+                capabilitySortState.direction = capabilitySortState.direction === "ascending" ? "descending" : "ascending";
+              } else {
+                capabilitySortState = { column, direction: "ascending" };
+              }
+              applyCapabilitySort();
             });
           });
-          document.getElementById("capability-filter-difficulty")?.addEventListener("change", (event) => {
+          document.querySelectorAll("[data-matrix-domain-chip]").forEach((button) => {
+            button.addEventListener("click", () => {
+              const select = document.getElementById("matrix-filter-domain");
+              const value = button.dataset.matrixDomainChip ?? "";
+              if (!value) {
+                setMultiSelectValues(select, []);
+              } else {
+                const option = Array.from(select?.options ?? [])
+                  .find((entry) => entry.value === value);
+                if (option) option.selected = !option.selected;
+              }
+              applyMatrixFilters();
+              persistMatrixFilters();
+            });
+          });
+          document.querySelectorAll("[data-matrix-difficulty-chip]").forEach((button) => {
+            button.addEventListener("click", () => {
+              const select = document.getElementById("matrix-filter-difficulty");
+              const value = button.dataset.matrixDifficultyChip ?? "";
+              if (!value) {
+                setMultiSelectValues(select, []);
+              } else {
+                const option = Array.from(select?.options ?? [])
+                  .find((entry) => entry.value === value);
+                if (option) option.selected = !option.selected;
+              }
+              applyMatrixFilters();
+              persistMatrixFilters();
+            });
+          });
+          ["domain", "difficulty", "provider"].forEach((filter) => {
+            document.getElementById("matrix-filter-" + filter)?.addEventListener(
+              "change",
+              () => {
+                applyMatrixFilters();
+                persistMatrixFilters();
+              },
+            );
+          });
+          document.getElementById("matrix-filter-search")?.addEventListener("input", () => {
+            applyMatrixFilters();
+            persistMatrixFilters();
+          });
+          ["min-credits", "max-credits"].forEach((filter) => {
+            document.getElementById("matrix-filter-" + filter)?.addEventListener(
+              "input",
+              () => {
+                applyMatrixFilters();
+                persistMatrixFilters();
+              },
+            );
+          });
+          document.querySelectorAll('input[name="matrix-credit-basis"]').forEach((radio) =>
+            radio.addEventListener("change", () => {
+              applyMatrixFilters();
+              persistMatrixFilters();
+            }));
+          document.getElementById("clear-matrix-filters")?.addEventListener("click", () => {
+            document.getElementById("matrix-filter-search").value = "";
+            document.getElementById("matrix-filter-provider").value = "";
+            setMultiSelectValues(document.getElementById("matrix-filter-domain"), []);
+            setMultiSelectValues(document.getElementById("matrix-filter-difficulty"), []);
+            document.getElementById("matrix-filter-min-credits").value = "";
+            document.getElementById("matrix-filter-max-credits").value = "";
+            setMatrixCreditBasis("input");
+            applyMatrixFilters();
+            persistMatrixFilters();
+          });
+          restoreMatrixFilters();
+          document.querySelectorAll("[data-domain-chip]").forEach((button) => {
+            button.addEventListener("click", () => {
+              const select = document.getElementById("capability-filter-domain");
+              if (!select) return;
+              const value = button.dataset.domainChip ?? "";
+              if (!value) {
+                setMultiSelectValues(select, []);
+              } else {
+                const option = Array.from(select.options).find((entry) => entry.value === value);
+                if (option) option.selected = !option.selected;
+              }
+              applyCapabilityFilters();
+              persistCapabilityFilters();
+            });
+          });
+          document.querySelectorAll("[data-difficulty-chip]").forEach((button) => {
+            button.addEventListener("click", () => {
+              const select = document.getElementById("capability-filter-difficulty");
+              if (!select) return;
+              const value = button.dataset.difficultyChip ?? "";
+              if (!value) {
+                setMultiSelectValues(select, []);
+              } else {
+                const option = Array.from(select.options).find((entry) => entry.value === value);
+                if (option) option.selected = !option.selected;
+              }
+              applyCapabilityFilters();
+              persistCapabilityFilters();
+            });
+          });
+          ["domain", "difficulty", "provider"].forEach((filter) => {
+            document.getElementById("capability-filter-" + filter)?.addEventListener("change", () => {
+              applyCapabilityFilters();
+              persistCapabilityFilters();
+            });
+          });
+          document.getElementById("capability-filter-search")?.addEventListener("input", () => {
             applyCapabilityFilters();
-            vscode.setState({
-              ...(vscode.getState() ?? {}),
-              capabilityFilterDifficulty: event.target.value,
+            window.clearTimeout(window.__aroCapabilitySearchTimer);
+            window.__aroCapabilitySearchTimer = window.setTimeout(persistCapabilityFilters, 250);
+          });
+          ["min-credits", "max-credits"].forEach((filter) => {
+            document.getElementById("capability-filter-" + filter)?.addEventListener("input", () => {
+              applyCapabilityFilters();
+              window.clearTimeout(window.__aroCapabilityCreditTimer);
+              window.__aroCapabilityCreditTimer = window.setTimeout(persistCapabilityFilters, 250);
             });
-            vscode.postMessage({
-              type: "setCapabilityFilter",
-              domain: document.getElementById("capability-filter-domain")?.value ?? "",
-              difficulty: event.target.value,
-            });
+          });
+          document.querySelectorAll('input[name="capability-credit-basis"]').forEach((radio) =>
+            radio.addEventListener("change", () => {
+              applyCapabilityFilters();
+              persistCapabilityFilters();
+            }));
+          document.querySelectorAll("[data-clear-filter]").forEach((button) =>
+            button.addEventListener("click", () => clearCapabilityFilter(button.dataset.clearFilter)));
+          document.getElementById("clear-capability-filters")?.addEventListener("click", () => {
+            document.getElementById("capability-filter-search").value = "";
+            document.getElementById("capability-filter-provider").value = "";
+            setMultiSelectValues(document.getElementById("capability-filter-domain"), []);
+            setMultiSelectValues(document.getElementById("capability-filter-difficulty"), []);
+            document.getElementById("capability-filter-min-credits").value = "";
+            document.getElementById("capability-filter-max-credits").value = "";
+            setCapabilityCreditBasis("input");
+            applyCapabilityFilters();
+            persistCapabilityFilters();
           });
         </script></body></html>`;
     }
@@ -8470,9 +9374,23 @@ async function activate(context, {
         return;
       }
       if (message.type === "setCapabilityFilter" || message.type === "filterCapabilities") {
-        selectedCapabilityDomainFilter = typeof message.domain === "string" ? message.domain : "";
-        selectedCapabilityDifficultyFilter = typeof message.difficulty === "string" ? message.difficulty : "";
-        render();
+        selectedCapabilityDomainFilter = normalizeCapabilityFilterSelections(
+          message.domains ?? message.domain,
+        );
+        selectedCapabilityDifficultyFilter = normalizeCapabilityFilterSelections(
+          message.difficulties ?? message.difficulty,
+        );
+        selectedCapabilityProviderFilter = typeof message.provider === "string" ? message.provider : "";
+        selectedCapabilitySearchFilter = typeof message.search === "string" ? message.search : "";
+        selectedCapabilityMinCreditsFilter = typeof message.minCredits === "string"
+          ? message.minCredits
+          : "";
+        selectedCapabilityMaxCreditsFilter = typeof message.maxCredits === "string"
+          ? message.maxCredits
+          : "";
+        selectedCapabilityCreditBasisFilter = message.creditBasis === "output"
+          ? "output"
+          : "input";
         return;
       }
       if (message.type === "select") {
@@ -8886,12 +9804,13 @@ async function activate(context, {
       const inventory = readCurrentModelInventorySnapshot(
         context.workspaceState.get(MODEL_INVENTORY_SNAPSHOT_KEY),
       );
-      if (inventory.inventoryStatus === "cached-fresh") {
+      if (isLiveModelInventory(inventory)) {
         available = Array.isArray(inventory.models)
-          ? inventory.models.map(({ vendor, id }) => ({
-            vendor,
-            id,
-            name: id,
+          ? inventory.models.map((model) => ({
+            ...model,
+            vendor: model.vendor,
+            id: model.id,
+            name: model.name ?? model.id,
           }))
           : [];
         modelInventoryStatus = "loaded";
@@ -9212,6 +10131,7 @@ async function activate(context, {
     registerRoutingTools(),
     ...registerAgentCatalogTools(),
     registerDispatchCoordinatorTools(),
+    registerPayloadHashTool(vscode, createLanguageModelToolResult),
     vscode.commands.registerCommand(
       "aro-mgmt.openRegressionStatus",
       () => regressionStatusView.show(),

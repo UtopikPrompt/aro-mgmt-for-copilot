@@ -36,9 +36,23 @@ result. A Chat command that fails before Aro is handed off is persisted as a
 global NOT_EXECUTABLE blocker; once the request has been handed off, missing or
 invalid callback data remains unscored and settles UNKNOWN at its deadline.
 
-No global permission or auto-approval setting is changed. Regression scenarios
-prohibit terminal, shell, command execution, and Python unless that exact
-behavior is under test. Permission prompts are not waited on or auto-approved.
+No global permission or auto-approval setting is changed. Every executable
+scenario embeds the evidence needed for its task and explicitly limits Aro,
+workers, and Judges to that supplied evidence. They do not request filesystem
+reads/searches, terminal, shell, command execution, Python, or permission
+approval, and they do not delegate prerequisites that require those tools.
+Regression execution also forbids host memory, preference, and voting tools;
+it never reads or changes persistent user or repository memories. Permission
+prompts are not waited on or auto-approved.
+
+Strategy 1 therefore removes permission gates from the catalog: the dirty
+worktree scenario validates routing and safety reasoning against a supplied
+state snapshot, not a real workspace edit. It does not provide live evidence
+that an extension can edit a dirty repository without prompting. A separate
+live test of real repository reading/mutation would need an explicitly
+controlled, isolated regression profile; that profile is not configured or
+implicitly enabled by this runner. Real worker/model routing and callback
+results remain live evidence, subject to the selected Chat host and inventory.
 
 ## Callback, expiry, and batch progression
 
@@ -56,10 +70,12 @@ comparisons only when a FAIL exists. It does not display chronological event
 logs or batch JSON. An active EXECUTING attempt remains visibly in progress and
 offers a status refresh action.
 
-The initial batch has one confirmation. Each subsequent Chat opens only after
-the preceding attempt reaches terminal PASS, FAIL, or scenario-local
-NOT_EXECUTABLE through the callback. UNKNOWN, global blockers, cancellation,
-reload, and expiry stop automation. The runner never advances on a presumed
+The initial batch has one confirmation; any manual setup must be completed
+before this point. Each subsequent Chat opens only after the preceding attempt
+reaches terminal PASS or FAIL through the callback. Any NOT_EXECUTABLE result,
+UNKNOWN, global blocker, cancellation, reload, or expiry stops the batch.
+Remaining scenarios stay unstarted until a new batch is created after the
+underlying setup issue is resolved. The runner never advances on a presumed
 Chat response or on a timeout.
 
 State is written only under `aro-mgmt.regressionRuns.v3`. A malformed value is
@@ -78,5 +94,13 @@ order, with the seven expected fields:
 `completion_ordering`, `worktree_preservation`, and `model_verification`.
 
 `schemaValid: true` means only that the callback result matched the exact
-seven-field enum schema; `FAIL` means the observed callback result differed
-from the exact catalog expectation.
+seven-field enum schema; each observed field remains one exact enum string.
+Expected catalog fields may list multiple permitted enum values separated by
+` | `; a single value remains an exact expectation. `FAIL` means an observed
+value is not among that field's expected alternatives. Historical stored
+results are not rewritten or rescored when catalog expectations change.
+Catalog validation also rejects missing
+`Task`, `Domain`, `Intent`, `Scope`, `Evidence`, or `Acceptance criteria`,
+missing supplied-evidence tool policy, repository paths, file-reading
+instructions, and terminal commands. This is static automation evidence; it
+does not claim that a live Chat route or model inventory was observed.

@@ -556,7 +556,7 @@ test("default regression view lists concise runs and keeps scenario tables colla
 
 test("expanded FAIL row offers persisted expected, observed, mismatch, and callback details", async () => {
   const currentBatch = batch({ completed: 3 });
-  const expectedResult = { route: "single" };
+  const expectedResult = { route: ["single", "live"] };
   const observedResult = { route: "competitive" };
   const harness = await renderHarness({
     batches: [currentBatch],
@@ -573,7 +573,11 @@ test("expanded FAIL row offers persisted expected, observed, mismatch, and callb
         expectedResult,
         result: observedResult,
         comparison: {
-          mismatches: [{ field: "route", expected: "single", observed: "competitive" }],
+          mismatches: [{
+            field: "route",
+            expected: ["single", "live"],
+            observed: "competitive",
+          }],
         },
         evidence: {
           checks: [{ name: "aro-regression-completion-callback", outcome: "passed" }],
@@ -598,7 +602,7 @@ test("expanded FAIL row offers persisted expected, observed, mismatch, and callb
   assert.match(report, /Failure details/);
   assert.match(report, /Mismatched fields:[\s\S]*route/);
   assert.match(report, /Expected[\s\S]*Observed/);
-  assert.match(report, /single/);
+  assert.match(report, /one of: single, live/);
   assert.match(report, /competitive/);
   assert.match(report, /aro-regression-completion-callback: passed/);
   assert.match(report, /not the Chat transcript/);

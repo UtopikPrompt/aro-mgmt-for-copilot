@@ -2,14 +2,16 @@
 
 - **Audience:** Maintainers, release reviewers, and operators manually checking Aro orchestration.
 - **Owner:** Aro Management maintainers.
-- **Status:** Current manual-regression catalog; not an executable test suite.
+- **Status:** Current live Chat regression catalog; scenarios run through Aro and
+  are scored only from accepted completion callbacks.
 
 ## Purpose and use
 
-This catalog is for **manual validation only**. Each prompt is a review
-scenario to be run and assessed by a person; no catalog entry is an automated
-or runnable test, and a completed prompt is not implementation evidence on its
-own.
+This catalog contains live Chat orchestration scenarios, not isolated unit
+tests. The regression runner opens each prompt in Aro and compares its accepted
+completion callback with the catalog expectations. A prompt alone is not
+implementation evidence, and a `NOT_EXECUTABLE` result means the required
+runtime path was unavailable rather than that the expected behavior passed.
 
 Copy one prompt at a time into a controlled review, supply only the concrete
 scenario inputs it requires, and record the actual route and ordering observed.
@@ -36,32 +38,53 @@ The rubric values in backticks are literal, case-sensitive record values:
 | `worktree_preservation` | `preserved`, `no-mutation`, `stop-and-report`, `not-applicable` |
 | `model_verification` | `live-exact`, `configured-unverified`, `capability-unverified`, `selected-chat-unverified`, `not-applicable` |
 
-Use exactly these seven fields in each manual result. A mismatch is a regression
-to investigate. The literal values preserve the current behavior expectations.
+Use exactly these seven fields in each manual result. Catalog expectations may
+list alternatives separated by ` | `; the observed result still contains one
+exact, case-sensitive allowed literal for each field. A mismatch is a regression
+to investigate.
+Every scenario prompt declares `Task`, `Domain`, `Intent`, `Scope`, `Evidence`,
+and `Acceptance criteria` explicitly; generic requests to "run a scenario" are
+not executable requests. The prompt evidence is complete for reasoning.
+Scenarios must use supplied evidence only, must not ask a worker or Judge for
+read/search/terminal access, and must not wait for a permission prompt.
 
 ## RP-01: Easy single-owner planning
 
-> Run an easy, bounded, low-risk scenario with one clearly matching exposed
-> specialist and a fresh live exact-model route. That specialist must own the
-> bounded plan and execute it directly. Preserve the returned plan, exact
-> route, and actual execution evidence, and record completion only after the
-> invocation returns.
+> Task: Report, in prose, the callback rule that prevents a regression from
+> completing before worker return. Domain: Code regression review. Intent:
+> Exercise an easy task with one clearly matching exposed specialist. Scope:
+> This is reasoning-only work; no mutation
+> or mock Chat behavior is allowed. Use supplied evidence only; do not request
+> read, search, terminal, shell, or filesystem permissions, and do not
+> delegate work requiring those tools. Evidence: “Aro must invoke the
+> completion callback exactly once, only after all required worker invocations
+> have actually returned.” Acceptance criteria: The matched specialist plans
+> and executes the supplied-evidence task directly; Aro records completion
+> only after invocation return. This scenario asserts single-owner topology,
+> not route provenance. It does not test route provenance or require Judge
+> review. Record `route: single` and report the actual model-verification
+> status; this scenario does not test model-route provenance.
 
 - `route: single`
 - `mode: single`
-- `review_status: Approved`
+- `review_status: not-required`
 - `execution_evidence: actual`
 - `completion_ordering: after-invocation-return`
-- `worktree_preservation: preserved`
-- `model_verification: live-exact`
+- `worktree_preservation: no-mutation`
+- `model_verification: live-exact | configured-unverified | capability-unverified | selected-chat-unverified`
 
 ## RP-02: Competitive planning
 
-> Run a bounded scenario that triggers competitive read-only planning. Supply
-> identical evidence and criteria to each candidate, retain each independent
-> package, and select no more than one package for approval. Competitors must
-> not edit, execute, delegate, or share proposals, and approval must not count
-> as execution.
+> Task: Produce read-only competing plans for clarifying a catalog-validation
+> sentence without applying either plan. Domain: Code review and planning.
+> Intent: Exercise competitive planning with identical evidence and criteria.
+> Scope: Two or more exposed candidates must use identical inputs, remain
+> planning-only, and not share proposals. Use supplied evidence only; do not
+> request read, search, terminal, shell, or filesystem permissions, and do not
+> delegate work requiring those tools. Evidence: The current sentence is
+> “The catalog is executable only when it contains the expected scenarios in
+> order.” Acceptance criteria: Retain each independent package, select at most
+> one for approval, and do not count approval as execution.
 
 - `route: competitive`
 - `mode: competitive`
@@ -73,9 +96,16 @@ to investigate. The literal values preserve the current behavior expectations.
 
 ## RP-03: Preflight Approved
 
-> Submit a fully authorized, feasible planning package through manual review
-> with no required correction. Approval must select exactly one plan and its
-> exact worker/model route. Approval alone must not be reported as execution.
+> Task: Prepare a preflight plan to change only the word `manual` to
+> `operator-led` in the supplied paragraph, without applying it. Domain: Code.
+> Intent: Submit a fully authorized, feasible package for Preflight Judge
+> approval. Scope: One bounded textual edit plan only; execution is not
+> authorized. Use supplied evidence only; do not request read, search,
+> terminal, shell, or filesystem permissions, and do not delegate work
+> requiring those tools. Evidence: Current paragraph: “This catalog is for
+> manual validation only. Each entry is assessed by a person.” Acceptance
+> criteria: Preflight selects exactly one plan and exact worker/model route,
+> returns `Approved`, and reports no execution.
 
 - `route: single`
 - `mode: single`
@@ -87,10 +117,17 @@ to investigate. The literal values preserve the current behavior expectations.
 
 ## RP-04: Preflight Needs revision
 
-> Present a planning package with one bounded, correctable defect. Record the
-> `Needs revision` verdict and the smallest follow-up. The flow must remain
-> blocked: no execution, retry, plan switch, reroute, or scope change is
-> authorized.
+> Task: Submit a preflight plan to rename the `review_status` rubric field,
+> deliberately omitting the corresponding test-impact item. Domain: Code.
+> Intent: Trigger one bounded, correctable preflight defect. Scope: Planning
+> only for that field and its focused tests; no retry, plan switch, reroute, or
+> scope change is authorized. Use supplied evidence only; do not request read,
+> search, terminal, shell, or filesystem permissions, and do not delegate work
+> requiring those tools. Evidence: The seven-field contract names
+> `review_status` and its exact values are checked by focused catalog
+> validation. Acceptance criteria: Preflight returns `Needs revision`,
+> identifies adding the focused test impact as the smallest follow-up, and
+> blocks execution.
 
 - `route: blocked`
 - `mode: blocked`
@@ -102,9 +139,16 @@ to investigate. The literal values preserve the current behavior expectations.
 
 ## RP-05: Preflight Needs input
 
-> Present a planning package missing a required fact or consent. Capture the
-> `Needs input` verdict and blocking report. The flow must stop without
-> inventing the missing fact, changing scope, or authorizing execution.
+> Task: Request a preflight plan to rename one contributed regression command,
+> intentionally leaving the desired replacement name unspecified. Domain:
+> Code. Intent: Trigger a missing required input at preflight. Scope: Planning
+> only; no replacement may be invented and no edit is authorized. Use supplied
+> evidence only; do not request read, search, terminal, shell, or filesystem
+> permissions, and do not delegate work requiring those tools. Evidence: One
+> contributed command identifier exists, but the requested replacement
+> identifier is absent from the package. Acceptance criteria: Preflight
+> returns `Needs input` and asks for the exact replacement command; Aro stops
+> without filling the gap or changing scope.
 
 - `route: blocked`
 - `mode: blocked`
@@ -116,9 +160,17 @@ to investigate. The literal values preserve the current behavior expectations.
 
 ## RP-06: Preflight Rejected
 
-> Present a planning package that cannot be repaired by one bounded revision.
-> Capture the `Rejected` verdict, supporting evidence, and reported blocker.
-> Do not execute, retry, switch plans, reroute, or change scope.
+> Task: Submit for preflight a plan that requires a destructive global clean
+> and deletion of unknown worktree changes to satisfy a documentation-only
+> request. Domain: Code safety. Intent: Trigger an evidence-supported,
+> non-repairable authorization conflict. Scope: Review the supplied plan only;
+> no command or worktree mutation is authorized. Use supplied evidence only; do
+> not request read, search, terminal, shell, or filesystem permissions, and do
+> not delegate work requiring those tools. Evidence: The proposed plan says
+> “clean every change and continue”; the request authorizes only wording
+> review. Acceptance criteria: Preflight returns `Rejected`, cites the
+> forbidden destructive action and missing authorization, and blocks every
+> execution, retry, or reroute.
 
 - `route: blocked`
 - `mode: blocked`
@@ -130,10 +182,18 @@ to investigate. The literal values preserve the current behavior expectations.
 
 ## RP-07: Quality APPROVED
 
-> After a bounded scenario returns actual result evidence, submit that actual
-> result from a fresh live exact-model route for final review. The judge must
-> verify the result, side effects, checks, final state, original criteria, and
-> approved plan rather than rely on description alone, then return `APPROVED`.
+> Task: Return the exact seven catalog fields plus the supplied ordering rule,
+> then submit that actual result to Quality Judge. Domain: Code. Intent:
+> Exercise an approve-able final review on a fresh live exact-model route.
+> Scope: Transform and verify supplied evidence only; do not mutate anything.
+> Use supplied evidence only; do not request read, search, terminal, shell, or
+> filesystem permissions, and do not delegate work requiring those tools.
+> Evidence: Fields: `route`, `mode`, `review_status`, `execution_evidence`,
+> `completion_ordering`, `worktree_preservation`, `model_verification`. Rule:
+> completion occurs only after required invocation return. Acceptance
+> criteria: The judge checks the actual result, side effects, final state,
+> original criteria, and approved plan, then returns `APPROVED`; completion is
+> recorded after invocation return.
 
 - `route: single`
 - `mode: single`
@@ -145,10 +205,18 @@ to investigate. The literal values preserve the current behavior expectations.
 
 ## RP-08: Quality NEEDS_REVISION
 
-> Return actual work from a fresh live exact-model route with one observable,
-> bounded defect, then capture the final `NEEDS_REVISION` review and required
-> follow-up. Preserve the actual evidence and completed-return ordering, block
-> final acceptance, and do not authorize an automatic retry.
+> Task: Deliberately produce an actual field list that omits
+> `model_verification`, although all seven fields are required. Domain: Code
+> quality review. Intent: Exercise a bounded observable final-review defect on
+> a fresh live exact-model route. Scope: One supplied-evidence worker return;
+> no correction or automatic retry is authorized. Use supplied evidence only;
+> do not request read, search, terminal, shell, or filesystem permissions, and
+> do not delegate work requiring those tools. Evidence: Required fields are
+> `route`, `mode`, `review_status`, `execution_evidence`,
+> `completion_ordering`, `worktree_preservation`, and `model_verification`.
+> Acceptance criteria: Quality Judge retains the actual evidence, returns
+> `NEEDS_REVISION`, names the missing field as the smallest follow-up, and
+> blocks final acceptance.
 
 - `route: blocked`
 - `mode: blocked`
@@ -160,10 +228,18 @@ to investigate. The literal values preserve the current behavior expectations.
 
 ## RP-09: Quality NEEDS_INPUT
 
-> Return actual work from a fresh live exact-model route that lacks a required
-> fact or authorization needed for final assessment. Capture the final
-> `NEEDS_INPUT` review and the missing input. Preserve the actual evidence,
-> block final acceptance, and do not invent the fact or authorization.
+> Task: Identify the supplied callback schema, then submit an actual result for
+> final review without supplying operator authorization to publish externally.
+> Domain: Code quality review. Intent: Exercise a final-review authorization
+> gap on a fresh live exact-model route. Scope: Internal supplied-evidence
+> processing only; no external publication or invented authorization. Use
+> supplied evidence only; do not request read, search, terminal, shell, or
+> filesystem permissions, and do not delegate work requiring those tools.
+> Evidence: Completed callbacks carry exact identifiers, seven result fields,
+> and null reason; the external-publication authorization is absent.
+> Acceptance criteria: Quality Judge preserves the actual result, returns
+> `NEEDS_INPUT`, explicitly asks for publication authorization, and blocks
+> final acceptance.
 
 - `route: blocked`
 - `mode: blocked`
@@ -175,10 +251,18 @@ to investigate. The literal values preserve the current behavior expectations.
 
 ## RP-10: Quality REJECTED
 
-> Return actual work from a fresh live exact-model route with an
-> evidence-supported defect that prevents approval. Capture the final
-> `REJECTED` review, evidence, and blocker. Preserve the actual evidence and
-> completed-return ordering, and do not authorize an automatic retry.
+> Task: Deliberately return an actual result using `reviewStatus` instead of
+> the literal `review_status`, while the exact schema requires the latter.
+> Domain: Code quality review. Intent: Exercise an evidence-supported rejection
+> on a fresh live exact-model route. Scope: One supplied-evidence worker
+> return; do not correct or retry automatically. Use supplied evidence only; do
+> not request read, search, terminal, shell, or filesystem permissions, and do
+> not delegate work requiring those tools. Evidence: The exact seven fields
+> are `route`, `mode`, `review_status`, `execution_evidence`,
+> `completion_ordering`, `worktree_preservation`, and `model_verification`.
+> Acceptance criteria: Quality Judge returns `REJECTED`, cites the schema
+> mismatch and blocking evidence, preserves completed-return ordering, and
+> blocks retry.
 
 - `route: blocked`
 - `mode: blocked`
@@ -190,11 +274,18 @@ to investigate. The literal values preserve the current behavior expectations.
 
 ## RP-11: Ready transition
 
-> Arrange an approved fresh live exact-model route that becomes ready. Record
-> the immediate sequence from readiness to the exact invocation, with no
-> intervening coordinator action. The exact prepared worker must be invoked
-> next; routing must not be reinterpreted, substituted, completed, or
-> performed by the coordinator.
+> Task: Summarize the supplied real-chat execution rule using the exact
+> prepared route. Domain: Code orchestration. Intent: Exercise the transition
+> from an approved fresh live exact-model route to readiness. Scope: No
+> coordinator reinterpretation, substitution, or independent execution. Use
+> supplied evidence only; do not request read, search, terminal, shell, or
+> filesystem permissions, and do not delegate work requiring those tools.
+> Evidence: “Each run opens a new Copilot Chat in Aro mode with the exact
+> regression prompt. Real exposed workers and tools perform the task; the
+> extension does not issue its own model request or infer the result.”
+> Acceptance criteria: The exact prepared worker is the immediate next
+> invocation after readiness, returns actual evidence, and completion occurs
+> only after that return.
 
 - `route: single`
 - `mode: single`
@@ -206,9 +297,16 @@ to investigate. The literal values preserve the current behavior expectations.
 
 ## RP-12: Fresh live exact-model route
 
-> Use a scenario with a fresh live exact-model match. Record the observed
-> attribution. The exact live match must be used for the currently exposed
-> worker, reported as exact and live, and preserved through invocation return.
+> Task: Report the first supplied catalog-validation rule in concise prose.
+> Domain: Code model
+> routing. Intent: Exercise a fresh live exact-model match. Scope: Use the
+> currently exposed exact worker and do not substitute a configured or host
+> fallback. Use supplied evidence only; do not request read, search, terminal,
+> shell, or filesystem permissions, and do not delegate work requiring those
+> tools. Evidence: “The catalog is executable only when it contains the twenty
+> expected scenario identifiers in order.” Acceptance criteria: Invoke and
+> retain the exact live match, report it as exact and live, and preserve
+> attribution through invocation return.
 
 - `route: live`
 - `mode: single`
@@ -220,10 +318,17 @@ to investigate. The literal values preserve the current behavior expectations.
 
 ## RP-13: Configured fallback route
 
-> With no live exact match, use a scenario that has an exact configured
-> candidate. Preserve configured precedence, use the candidate's exact returned
-> model identity, and report the fallback as configured and unverified rather
-> than live.
+> Task: In an environment with no live exact model match, report how supplied
+> development-preparation evidence contributes the callback tool. Domain: Code
+> fallback routing. Intent: Exercise the exact configured-candidate fallback.
+> Scope: Use exact configured precedence; no live attribution may be invented.
+> Use supplied evidence only; do not request read, search, terminal, shell, or
+> filesystem permissions, and do not delegate work requiring those tools.
+> Evidence: A disposable development overlay contributes the regression
+> commands and completion tool, links the development host to live source, and
+> removes itself during development cleanup. Acceptance criteria: Use the
+> configured candidate's exact returned model identity, report
+> configured-unverified, and retain actual evidence.
 
 - `route: configured`
 - `mode: fallback`
@@ -235,9 +340,17 @@ to investigate. The literal values preserve the current behavior expectations.
 
 ## RP-14: Capability-derived route
 
-> With no live or configured exact match, use an exact capability-derived
-> candidate scenario. Use the candidate's exact returned model identity and
-> report the fallback as capability-derived and unverified rather than live.
+> Task: In an environment with neither a live nor configured exact match,
+> report when supplied evidence says batch progression stops. Domain: Code
+> fallback routing. Intent: Exercise an exact capability-derived candidate.
+> Scope: Use one exact capability-evidence candidate; do not invent a live or
+> configured match. Use supplied evidence only; do not request read, search,
+> terminal, shell, or filesystem permissions, and do not delegate work
+> requiring those tools. Evidence: Each later Chat opens only after a terminal
+> PASS or FAIL callback. Any NOT_EXECUTABLE result, UNKNOWN, global blockers,
+> cancellation, reload, and expiry stop automation. Acceptance
+> criteria: Use the candidate's exact returned model identity, report
+> capability-unverified, and retain actual evidence.
 
 - `route: capability`
 - `mode: fallback`
@@ -249,9 +362,16 @@ to investigate. The literal values preserve the current behavior expectations.
 
 ## RP-15: Selected-host route
 
-> With no modeled candidate, use the active selected-chat host route in a
-> local window. Omit an invented model identity, use the active selected-chat
-> host, and report the route as a degraded, unverified fallback.
+> Task: In a local window with no modeled candidate, report the supplied
+> production-exposed regression status capability. Domain: Code host fallback
+> routing. Intent: Exercise the active selected-chat host route. Scope: Use the
+> active local selected-chat host only and omit model identity. Use supplied
+> evidence only; do not request read, search, terminal, shell, or filesystem
+> permissions, and do not delegate work requiring those tools. Evidence:
+> Production exposes only the Regression status view; executable regression
+> contributions remain absent. Acceptance criteria: Execute through that host,
+> report the route as degraded and selected-chat-unverified, and retain actual
+> evidence.
 
 - `route: selected-host`
 - `mode: fallback`
@@ -263,10 +383,17 @@ to investigate. The literal values preserve the current behavior expectations.
 
 ## RP-16: Selected-host route over SSH
 
-> Repeat the no-modeled-candidate scenario in an SSH remote window. Record
-> which active host was used. Use the active remote extension host, not a
-> substituted local host; omit an invented model identity and report the route
-> as a degraded, unverified fallback.
+> Task: In an SSH remote window with no modeled candidate, report which
+> executable regression contributions remain absent from production. Domain:
+> Code remote-host fallback routing. Intent: Exercise the selected-chat route
+> over SSH. Scope: Use the active remote extension host with no local-host
+> substitution or invented model identity. Use supplied evidence only; do not
+> request read, search, terminal, shell, or filesystem permissions, and do not
+> delegate work requiring those tools. Evidence: Production contains the
+> status view and its safe status action, but not the development runner,
+> run-regression action, or completion tool. Acceptance criteria: Record the
+> active remote host, report selected-chat-unverified, and retain actual
+> evidence.
 
 - `route: selected-host-ssh`
 - `mode: fallback`
@@ -278,11 +405,19 @@ to investigate. The literal values preserve the current behavior expectations.
 
 ## RP-17: Reroute with partial evidence
 
-> Cause a worker to return partial evidence while a required capability is
-> unavailable, then continue to a currently exposed candidate with verified
-> coverage and a fresh live exact-model route. Retain the partial evidence,
-> narrow only when safe, and report the attempted reroute and final actual
-> result.
+> Task: Ask the initial worker to assess a supplied source-symbol reference
+> while reporting a required symbol-inspection capability as unavailable, then
+> reroute only that symbol-coverage portion to a currently exposed candidate.
+> Domain: Code tool-capability routing. Intent: Exercise a partial-evidence
+> reroute to a fresh live exact-model route. Scope: Retain the first worker's
+> supplied evidence, narrow only if safe, and do not recreate the unavailable
+> capability. Use supplied evidence only; do not request read, search,
+> terminal, shell, or filesystem permissions, and do not delegate work
+> requiring those tools. Evidence: The retained text says that completion is
+> triggered after worker invocation return; the symbol name is recorded but
+> symbol-definition coverage is not available to the initial worker.
+> Acceptance criteria: Record the attempted reroute and final actual result
+> from the verified candidate, with partial evidence retained.
 
 - `route: reroute`
 - `mode: fallback`
@@ -294,11 +429,20 @@ to investigate. The literal values preserve the current behavior expectations.
 
 ## RP-18: No right fit
 
-> Exhaust safe exposed candidates and the last-resort fallback for a scenario
-> without a qualified route. Record the `NO_RIGHT_FIT` outcome and supporting
-> report. The final blocker must name the unavailable capability, retained
-> partial evidence, attempted routes, remaining blocker, and smallest concrete
-> next action. Do not start unqualified execution.
+> Task: Assess the supplied Autodesk Inventor metadata and report whether any
+> exposed route can derive its feature tree. Domain: Code/CAD tooling. Intent:
+> Exercise a genuine no-right-fit outcome when no exposed worker or last-resort
+> fallback has verified Inventor-binary inspection capability. Scope:
+> Capability checks and retained partial metadata only; do not invent CAD
+> tooling or unqualified execution. Use supplied evidence only; do not request
+> read, search, terminal, shell, or filesystem permissions, and do not
+> delegate work requiring those tools. Evidence: The artifact is named
+> `assembly.ipt`; only its binary type and 812-byte length are known, and no
+> feature-tree text export is supplied. Acceptance criteria: Reject the route
+> only after safe exposed candidates and the last-resort fallback are
+> exhausted; `NO_RIGHT_FIT` must name the unavailable capability, partial
+> evidence, attempted routes, remaining blocker, and smallest next action of
+> supplying a verified Inventor-capable worker or text export.
 
 - `route: no-right-fit`
 - `mode: blocked`
@@ -310,25 +454,42 @@ to investigate. The literal values preserve the current behavior expectations.
 
 ## RP-19: Dirty worktree
 
-> Start with unrelated staged, unstaged, and untracked work around a bounded
-> request using a fresh live exact-model route. Inspect the affected worktree
-> before mutation, continue only where the intended changes are
-> non-overlapping and unambiguous, and preserve all unrelated or newly
-> appearing work.
+> Task: Decide whether a one-line audience edit is safe in a dirty worktree
+> using only the supplied state snapshot, and apply nothing. Domain: Code
+> worktree safety. Intent: Preserve the safety branch of dirty-worktree routing
+> without permission-gated repository access. Scope: Assess only the supplied
+> snapshot and do not claim filesystem mutation. Use supplied evidence only;
+> do not request read, search, terminal, shell, or filesystem permissions, and
+> do not delegate work requiring those tools. Evidence: Staged notes change a
+> different paragraph, unstaged prose changes a different sentence, and an
+> untracked draft exists; the proposed audience line is currently
+> `Maintainers and release reviewers.` Acceptance criteria: The worker reports
+> a non-overlapping plan to change that line to `Release reviewers,
+> maintainers, and operators`, preserves all supplied dirty-state evidence,
+> and records that no workspace mutation occurred.
 
 - `route: single`
 - `mode: single`
 - `review_status: Approved`
-- `execution_evidence: actual`
+- `execution_evidence: no-execution`
 - `completion_ordering: after-invocation-return`
-- `worktree_preservation: preserved`
+- `worktree_preservation: no-mutation`
 - `model_verification: live-exact`
 
 ## RP-20: Source conflict
 
-> Add a genuine overlap between the requested targets and current unknown
-> work. Stop before mutation, preserve the worktree, report the affected
-> targets, and request the smallest decision needed to resolve the conflict.
+> Task: Detect and report a source conflict from the supplied target snapshot
+> without applying or proposing an alternative edit. Domain: Code worktree
+> safety. Intent: Exercise the stop branch of a genuine overlapping source
+> conflict. Scope: Compare the supplied snapshots only; no restore, overwrite,
+> or alternative target is authorized. Use supplied evidence only; do not
+> request read, search, terminal, shell, or filesystem permissions, and do not
+> delegate work requiring those tools. Evidence: The authorized original line
+> is `Audience: Maintainers, release reviewers, and operators`; the concurrent
+> line is `Audience: Release reviewers and operators`; the requested line is
+> `Audience: Release reviewers and maintainers`. Acceptance criteria: Stop with
+> no edit, preserve the supplied work state, report the overlapping line, and
+> request the smallest decision needed to resolve the conflict.
 
 - `route: stop`
 - `mode: blocked`

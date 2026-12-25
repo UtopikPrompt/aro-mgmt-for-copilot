@@ -240,12 +240,15 @@ uses a model omission, not an invented argument. In SSH or another remote
 window, that fallback is local to the active remote extension host. Aro never
 probes or substitutes the local UI host.
 
-**Model-ranking contract:** explicit configured order and exact model-capability
-evidence are the only candidate-ranking inputs.
+**Model-ranking contract:** explicit configured order is preserved. Automatic
+candidates rank by lower comparable live cost, with valid exact
+domain+difficulty comparable benchmark evidence applied afterward by Aro
+Learning. Missing, incomparable, and tradeoff prices retain stable order.
 
 **Current:** configured candidates preserve their configured order.
-Automatically derived candidates use exact capability evidence and comparable
-benchmark rankings only.
+Automatically derived candidates use exact capability eligibility, comparable
+live cost, then comparable benchmark evidence. Identity-only degraded inventory
+does not synthesize price data.
 
 ## 5. Ready transition and exact invocation
 
@@ -290,6 +293,14 @@ the actual result and evidence to `Aro · Quality Judge`; preparation,
 invocation, and completion remain distinct steps. The Quality Judge reviews
 actual changes, side effects, tests, and final state against the original
 criteria and approved plan. It does not approve from description alone.
+
+Use the contributed `aroHashPayload` Language Model tool for hashes. For a
+`planFingerprint`, deterministically serialize the complete canonical plan
+envelope to exact JSON text, pass it unchanged in `payload`, and use the
+returned lowercase `sha256` digest. For a `workerResultHash`, pass the exact
+complete worker-return payload text unchanged, without a summary, wrapper, or
+reformatting. The tool hashes only caller-supplied UTF-8 text; neither its
+output nor `coordinator-attested` proves that the invocation actually happened.
 
 Final completion is recorded only after the relevant invocation returns. A
 failed, rejected, partial, or incomplete result is reported as such, never as

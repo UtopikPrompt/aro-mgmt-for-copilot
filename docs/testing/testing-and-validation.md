@@ -42,6 +42,12 @@ runner.
 The checkout includes the regression runner test suite under
 `test/*.test.mjs`; each run must report the concrete command and outcome.
 
+The regression catalog test additionally requires self-contained `Evidence`
+and an explicit supplied-evidence-only policy in every scenario. It rejects
+repository paths, file-reading instructions, and terminal commands so normal
+scenarios do not depend on permission-gated host tools. This validates the
+catalog contract, not live Chat behavior.
+
 **Current:** `npm run lint` executes `node scripts/validate.mjs`. It validates
 extension contributions/registrations, agent definitions, and Extension Host
 launch configuration as implemented by that script.

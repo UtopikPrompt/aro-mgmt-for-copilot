@@ -2,7 +2,7 @@
 
 - **Audience:** Maintainers, Aro callers, and routing reviewers.
 - **Owner:** Aro Management maintainers.
-- **Status:** Current behavior and capability-only ranking contract.
+- **Status:** Current behavior and cost-first automatic ranking contract.
 - **Source of truth:** `src/agentManager.js`, `src/extension.js`, and the [Approved execution flow](../approved-execution-flow.md#4-model-and-worker-routing).
 - **Related links:** [Technical overview](../technical-overview.md), [Agent inventory](../agents/agent-inventory-and-classification.md), [Runtime state](../architecture/runtime-contracts-and-state.md), [Approved execution flow](../approved-execution-flow.md), [Roadmap](../self-improvement-roadmap.md).
 
@@ -45,8 +45,11 @@ exact domain+difficulty capability candidates, then the active selected-Chat
 host model. Configured and capability paths are degraded and unverified.
 
 **Current:** explicit configured ordering is preserved. Automatically derived
-candidates are ordered only by capability evidence and comparable benchmark
-rankings. Eligibility remains a separate concern.
+candidates are ranked by lower comparable live cost first. Comparisons use only
+matching known cost dimensions and units; missing, incomparable, or tradeoff
+prices retain stable order. Valid exact-domain+difficulty comparable benchmark
+evidence from Aro Learning is applied after cost and may override it. Identity-only
+degraded inventory does not infer prices. Eligibility remains separate.
 
 ## Resolution truth
 

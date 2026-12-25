@@ -30,6 +30,7 @@
     "onLanguageModelTool:aroUpdateAgentCatalog",
     "onLanguageModelTool:aroRecordUserFeedback",
     "onLanguageModelTool:aroRecordMissingAgentRequest",
+    "onLanguageModelTool:aroHashPayload",
     "onCommand:aro-mgmt.openDiagnostics",
     "onCommand:aro-mgmt.runHealthCheck",
     "onCommand:aro-mgmt.copyDiagnostics",
@@ -185,6 +186,26 @@
       }
     ],
     "languageModelTools": [
+      {
+        "name": "aroHashPayload",
+        "displayName": "Hash exact payload text",
+        "toolReferenceName": "aroHashPayload",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Return the SHA-256 digest of the exact supplied UTF-8 text.",
+        "modelDescription": "Compute SHA-256 over the exact caller-supplied payload string encoded as UTF-8. Do not normalize, canonicalize, wrap, or store it. This digest only identifies the supplied text; it does not prove an invocation occurred or that the text came from a worker.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "payload": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "payload"
+          ],
+          "additionalProperties": false
+        }
+      },
       {
         "name": "aroRecordUserFeedback",
         "displayName": "Record optional Aro feedback",
@@ -380,7 +401,7 @@
         "toolReferenceName": "aroPrepareDispatch",
         "canBeReferencedInPrompt": true,
         "userDescription": "Resolve the deterministic policy, exact catalog, and tool-coverage gates for a selected exposed agent.",
-        "modelDescription": "Prepare exactly one lifecycle envelope for an Aro-selected, currently runtime-exposed candidate without selecting, classifying, or inferring exposure. purpose distinguishes planning, preflight, execution, and final. planningMode distinguishes independent single and competitive planning. Preflight references an exact planId and SHA-256 planFingerprint. Execution requires the exact recorded approved preflight request, plan, worker identity, and approved model-route fingerprint; it cannot substitute worker or route. Final requires the recorded worker completion request and exact workerResultHash. The normalized tuple produces a stable requestId; exact repeats are idempotent and changed dispatchKey reuse conflicts. A ready preparation immediately invokes that exact route. A modelArgument must be passed exactly; omission uses only the supplied omission reason. Requested identity, live inventory verification, and resolved runtime identity are separate evidence. No persisted routing history, Judge outcome, cost, or feedback may rerank a candidate. Explicit configured order is preserved; capability-derived candidates are ordered only by capability evidence and comparable benchmark rankings. Catalog runtime exposure gaps are informational, not proof of absence. Tool, identity, policy, approval, and completion-link conflicts block. This coordinator records attestations supplied by Aro and never claims host-observed invocation proof.",
+        "modelDescription": "Prepare exactly one lifecycle envelope for an Aro-selected, currently runtime-exposed candidate without selecting, classifying, or inferring exposure. purpose distinguishes planning, preflight, execution, and final. planningMode distinguishes independent single and competitive planning. Preflight references an exact planId and SHA-256 planFingerprint. Execution requires the exact recorded approved preflight request, plan, worker identity, and approved model-route fingerprint; it cannot substitute worker or route. Final requires the recorded worker completion request and exact workerResultHash. The normalized tuple produces a stable requestId; exact repeats are idempotent and changed dispatchKey reuse conflicts. A ready preparation immediately invokes that exact route. A modelArgument must be passed exactly; omission uses only the supplied omission reason. Requested identity, live inventory verification, and resolved runtime identity are separate evidence. Explicit configured order is preserved. Capability-derived candidates rank by comparable live cost first, then valid comparable benchmark evidence may override; persisted routing history, Judge outcomes, feedback, or identity-only degraded prices cannot affect rank. Catalog runtime exposure gaps are informational, not proof of absence. Tool, identity, policy, approval, and completion-link conflicts block. This coordinator records attestations supplied by Aro and never claims host-observed invocation proof.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -938,7 +959,7 @@
         "toolReferenceName": "aroGetModelPolicy",
         "canBeReferencedInPrompt": true,
         "userDescription": "Read the highest-ranked eligible model for a canonical task domain and difficulty, or an explicit disabled result.",
-        "modelDescription": "Read the highest-ranked eligible Routing Matrix candidate for a canonical task domain and difficulty. A fresh inventory is authoritative and requires an exact live matrix match. Explicit configured candidate ordering is preserved. Capability-derived candidates use only exact capability evidence and comparable benchmark rankings; routing history, Judge outcomes, cost, and feedback cannot affect rank. If live inventory is unavailable or times out, resolve each requested/lower difficulty's effective explicit cell: Workspace replaces Global, an unset Workspace cell inherits Global, and an explicit [] contributes zero candidates before continuing lower. A nonempty explicit cell uses only its configured candidates and never derives additions. Only when the effective cell/property is truly absent does resolution derive candidates from exact capability declarations, then normalize and apply enablement and exclusion checks. Configured fallback is configured-unverified/liveInventoryUnavailable with selectionMatrixApplied=true and selectionMode=configured-matrix. Capability fallback is configured-unverified/liveInventoryUnavailable-exactCapability with selectionMatrixApplied=false and selectionMode=capability-matrix. Both preserve the exact canonical modelArgument and set requested/resolved verification false. If no candidate qualifies anywhere in the fallback order, retain the selected-Chat omission. The lookup is required even when the matrix is disabled. A disabled result has disabled=true and no candidates. Supply the task's canonical domain; policy resolution does not use agent names or catalog aliases. A fresh result has inventoryStatus=cached-fresh plus inventoryAgeMs and inventoryCheckedAt. To retrieve the next candidate, repeat with excludeModels containing every previously attempted exact {vendor,id} pair. Aro may try the next candidate only after a typed host pre-start failure confirming no worker tools executed; ambiguity, tool action, or free-text errors stop. For customendpoint models, use the provider name shown in Capabilities as the middle segment of the modelArgument. Returned model arguments do not prove host resolution, and fallback never supplies a resolved identity.",
+        "modelDescription": "Read the highest-ranked eligible Routing Matrix candidate for a canonical task domain and difficulty. A fresh inventory is authoritative and requires an exact live matrix match. Explicit configured candidate ordering is preserved. Capability-derived candidates rank lower comparable live cost first, then valid comparable benchmark evidence may override; unknown, incomparable, or tradeoff costs retain stable order, and identity-only degraded inventory never invents prices. Routing history, Judge outcomes, and feedback cannot affect rank. If live inventory is unavailable or times out, resolve each requested/lower difficulty's effective explicit cell: Workspace replaces Global, an unset Workspace cell inherits Global, and an explicit [] contributes zero candidates before continuing lower. A nonempty explicit cell uses only its configured candidates and never derives additions. Only when the effective cell/property is truly absent does resolution derive candidates from exact capability declarations, then normalize and apply enablement and exclusion checks. Configured fallback is configured-unverified/liveInventoryUnavailable with selectionMatrixApplied=true and selectionMode=configured-matrix. Capability fallback is configured-unverified/liveInventoryUnavailable-exactCapability with selectionMatrixApplied=false and selectionMode=capability-matrix. Both preserve the exact canonical modelArgument and set requested/resolved verification false. If no candidate qualifies anywhere in the fallback order, retain the selected-Chat omission. The lookup is required even when the matrix is disabled. A disabled result has disabled=true and no candidates. Supply the task's canonical domain; policy resolution does not use agent names or catalog aliases. A fresh result has inventoryStatus=cached-fresh plus inventoryAgeMs and inventoryCheckedAt. To retrieve the next candidate, repeat with excludeModels containing every previously attempted exact {vendor,id} pair. Aro may try the next candidate only after a typed host pre-start failure confirming no worker tools executed; ambiguity, tool action, or free-text errors stop. For customendpoint models, use the provider name shown in Capabilities as the middle segment of the modelArgument. Returned model arguments do not prove host resolution, and fallback never supplies a resolved identity.",
         "inputSchema": {
           "type": "object",
           "properties": {

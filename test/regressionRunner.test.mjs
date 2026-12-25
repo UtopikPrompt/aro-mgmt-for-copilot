@@ -19,7 +19,12 @@ const {
   REGRESSION_STORE_KEY,
   createRegressionRunner,
 } = require("../src/regressionRunner.js");
-const { parseRegressionCatalog } = require("../src/regressionSchema.js");
+const {
+  parseRegressionCatalog,
+  REGRESSION_EVIDENCE_ONLY_POLICY,
+  describeRegressionResultComparison,
+  RESULT_FIELDS,
+} = require("../src/regressionSchema.js");
 
 const temporaryDirectories = [];
 after(() => {
@@ -32,6 +37,14 @@ const catalogPath = fileURLToPath(
   new URL("../docs/testing/regression-prompts.md", import.meta.url),
 );
 const catalog = parseRegressionCatalog(readFileSync(catalogPath, "utf8"));
+const catalogSource = readFileSync(catalogPath, "utf8");
+
+function representativeExpectedResult(expected) {
+  return Object.fromEntries(Object.entries(expected).map(([field, values]) => [
+    field,
+    Array.isArray(values) ? values[0] : values,
+  ]));
+}
 
 function createStore() {
   const directory = mkdtempSync(path.join(tmpdir(), "aro-regression-state-"));
@@ -75,7 +88,8 @@ function createHarness({
       if (override !== undefined) return override;
     } else {
       const catalogId = request.query.match(/^Catalog ID: (RP-\d{2})$/m)?.[1];
-      const result = catalog.entries.find((entry) => entry.id === catalogId)?.expected;
+      const expected = catalog.entries.find((entry) => entry.id === catalogId)?.expected;
+      const result = representativeExpectedResult(expected);
       await runner.complete({
         runId: request.runId,
         correlationId: request.correlationId,
@@ -126,7 +140,204 @@ async function waitFor(predicate) {
   assert.fail("condition was not reached");
 }
 
-test("Aro exposes the callback and its prompt requires exactly one post-completion invocation", () => {
+test("regression catalog prompts are self-contained and permission-free", () => {
+  assert.equal(catalog.executable, true, catalog.errors.join("\n"));
+  for (const entry of catalog.entries) {
+    for (const section of [
+      "Task", "Domain", "Intent", "Scope", "Evidence", "Acceptance criteria",
+    ]) {
+      assert.match(entry.prompt, new RegExp(`\\b${section}:\\s+\\S`), `${entry.id} ${section}`);
+    }
+    assert.doesNotMatch(
+      entry.prompt,
+      /Task:\s+(?:run|execute|perform) (?:an? )?(?:easy |bounded )?(?:regression )?scenario\b/i,
+      `${entry.id} task`,
+    );
+    assert.ok(
+      entry.prompt.includes(REGRESSION_EVIDENCE_ONLY_POLICY),
+      `${entry.id} evidence-only policy`,
+    );
+    assert.doesNotMatch(
+      entry.prompt,
+      /\b(?:docs|src|test|tests|agents|scripts)\/[\w./-]+|\b(?:package-lock\.json|package\.json|README\.md)\b/i,
+      `${entry.id} repository path`,
+    );
+    assert.doesNotMatch(
+      entry.prompt,
+      /\b(?:npm|git|node|python|python3|bash|sh|cat|grep|rg)\s+(?:run|status|diff|ls|test|lint|install|build|prepare|clean|[\w./-]+)/i,
+      `${entry.id} terminal command`,
+    );
+  }
+});
+
+test("catalog alternatives are general, validated enum lists; RP-01 topology and RP-12/RP-13 provenance stay distinct", () => {
+  const rp01 = catalog.entries.find(({ id }) => id === "RP-01");
+  assert.deepEqual(rp01.expected.route, ["single"]);
+  assert.deepEqual(rp01.expected.mode, ["single"]);
+  assert.deepEqual(rp01.expected.model_verification, [
+    "live-exact",
+    "configured-unverified",
+    "capability-unverified",
+    "selected-chat-unverified",
+  ]);
+
+  for (const [id, route] of [["RP-12", "live"], ["RP-13", "configured"]]) {
+    const entry = catalog.entries.find((candidate) => candidate.id === id);
+    assert.deepEqual(entry.expected.route, [route]);
+    const observed = representativeExpectedResult(entry.expected);
+    assert.equal(describeRegressionResultComparison(observed, entry.expected).outcome, "PASS");
+    observed.route = route === "live" ? "configured" : "live";
+    const comparison = describeRegressionResultComparison(observed, entry.expected);
+    assert.equal(comparison.outcome, "FAIL");
+    assert.deepEqual(comparison.mismatches.map(({ field }) => field), ["route"]);
+  }
+
+  const invalidValue = catalogSource.replace(
+    "- `mode: single`",
+    "- `mode: single | invented-mode`",
+  );
+  assert.equal(parseRegressionCatalog(invalidValue).executable, false);
+  const duplicateValue = catalogSource.replace(
+    "- `mode: single`",
+    "- `mode: single | single`",
+  );
+  assert.equal(parseRegressionCatalog(duplicateValue).executable, false);
+});
+
+test("RP-01 accepts single-owner topology across supported model provenance and rejects competitive topology", async () => {
+  const results = [
+    {
+      route: "single",
+      mode: "single",
+      review_status: "not-required",
+      execution_evidence: "actual",
+      completion_ordering: "after-invocation-return",
+      worktree_preservation: "no-mutation",
+      model_verification: "configured-unverified",
+    },
+    {
+      route: "single",
+      mode: "single",
+      review_status: "not-required",
+      execution_evidence: "actual",
+      completion_ordering: "after-invocation-return",
+      worktree_preservation: "no-mutation",
+      model_verification: "live-exact",
+    },
+    {
+      route: "configured",
+      mode: "single",
+      review_status: "not-required",
+      execution_evidence: "actual",
+      completion_ordering: "after-invocation-return",
+      worktree_preservation: "no-mutation",
+      model_verification: "configured-unverified",
+    },
+    {
+      route: "single",
+      mode: "competitive",
+      review_status: "not-required",
+      execution_evidence: "actual",
+      completion_ordering: "after-invocation-return",
+      worktree_preservation: "no-mutation",
+      model_verification: "configured-unverified",
+    },
+    {
+      route: "single",
+      mode: "single",
+      review_status: "not-required",
+      execution_evidence: "actual",
+      completion_ordering: "after-invocation-return",
+      worktree_preservation: "no-mutation",
+      model_verification: "capability-unverified",
+    },
+    {
+      route: "single",
+      mode: "single",
+      review_status: "not-required",
+      execution_evidence: "actual",
+      completion_ordering: "after-invocation-return",
+      worktree_preservation: "no-mutation",
+      model_verification: "selected-chat-unverified",
+    },
+  ];
+
+  for (const [index, result] of results.entries()) {
+    const harness = createHarness({
+      executeOverride: async (request, { complete }) => {
+        await complete({
+          runId: request.runId,
+          correlationId: request.correlationId,
+          requestId: request.requestId,
+          outcome: "completed",
+          reason: null,
+          result,
+        });
+        return undefined;
+      },
+    });
+    const completed = await harness.runner.begin({
+      catalogId: "RP-01",
+      preflight: preflight(),
+    });
+    assert.equal(completed.outcome, [2, 3].includes(index) ? "FAIL" : "PASS");
+
+    const run = await harness.runner.get(completed.runId);
+    const event = run.events.at(-1);
+    assert.deepEqual(Object.keys(event.result), RESULT_FIELDS);
+    assert.deepEqual(event.result, result);
+    if ([2, 3].includes(index)) {
+      assert.deepEqual(
+        event.comparison.mismatches.map(({ field }) => field),
+        [index === 2 ? "route" : "mode"],
+      );
+    }
+  }
+
+  const prompt = catalog.entries.find(({ id }) => id === "RP-01").prompt;
+  assert.match(prompt, /does not test route provenance/i);
+  assert.match(prompt, /does not test route provenance or require Judge review/i);
+  assert.match(prompt, /Record `route: single` and report the actual model-verification status/i);
+});
+
+test("regression catalog rejects an RP-01 prompt reduced to a vague scenario request", () => {
+  const vagueSource = catalogSource.replace(
+    /(## RP-01: Easy single-owner planning\n)[\s\S]*?(?=\n- `route:)/,
+    "$1\n> Run the regression scenario.\n",
+  );
+  const parsed = parseRegressionCatalog(vagueSource);
+  assert.equal(parsed.executable, false);
+  assert.ok(parsed.errors.some((error) => /RP-01.*Task:/i.test(error)));
+});
+
+test("regression catalog rejects permission-gated file reads and terminal commands", () => {
+  const marker = "Domain: Code regression review.";
+  const withRead = catalogSource.replace(
+    marker,
+    "Read the repository document before continuing. " + marker,
+  );
+  const parsedRead = parseRegressionCatalog(withRead);
+  assert.equal(parsedRead.executable, false);
+  assert.ok(parsedRead.errors.some((error) => /RP-01.*file-reading instruction/i.test(error)));
+
+  const withPath = catalogSource.replace(
+    marker,
+    "Use docs/testing/regression-runner.md before continuing. " + marker,
+  );
+  const parsedPath = parseRegressionCatalog(withPath);
+  assert.equal(parsedPath.executable, false);
+  assert.ok(parsedPath.errors.some((error) => /RP-01.*repository path/i.test(error)));
+
+  const withCommand = catalogSource.replace(
+    marker,
+    "Run `npm test` before continuing. " + marker,
+  );
+  const parsedCommand = parseRegressionCatalog(withCommand);
+  assert.equal(parsedCommand.executable, false);
+  assert.ok(parsedCommand.errors.some((error) => /RP-01.*terminal command/i.test(error)));
+});
+
+test("Aro exposes the callback and constrains regression delegates to supplied evidence", () => {
   const source = readFileSync(
     fileURLToPath(new URL("../agents/Aro.agent.md", import.meta.url)),
     "utf8",
@@ -142,6 +353,9 @@ test("Aro exposes the callback and its prompt requires exactly one post-completi
   );
   assert.match(source, /aroCompleteRegressionAttempt.*exactly once/i);
   assert.match(source, /After every\s+required worker invocation has actually returned/i);
+  assert.match(source, /Use supplied evidence only/i);
+  assert.match(source, /never ask a delegate to invoke/i);
+  assert.match(source, /stop\s+immediately without waiting\s+for approval/i);
   assert.deepEqual(callback.inputSchema.required, [
     "runId", "correlationId", "requestId", "outcome", "result", "reason",
   ]);
@@ -157,7 +371,7 @@ test("Aro exposes the callback and its prompt requires exactly one post-completi
 test("callback validates exact IDs and result schema, then persists a scored result", async () => {
   const harness = createHarness({
     executeOverride: async (request, { complete }) => {
-      const result = catalog.entries[0].expected;
+      const result = representativeExpectedResult(catalog.entries[0].expected);
       const rejected = await complete({
         runId: request.runId,
         correlationId: request.correlationId,
@@ -201,6 +415,9 @@ test("callback validates exact IDs and result schema, then persists a scored res
   assert.equal(harness.executions.length, 1);
   const request = harness.executions[0];
   assert.match(request.query, /contributed Copilot Chat agent mode/i);
+  assert.match(request.query, /Use supplied evidence only/i);
+  assert.match(request.query, /do not request or invoke filesystem reads, searches, terminal/i);
+  assert.match(request.query, /do not delegate work that requires those tools/i);
   assert.match(request.query, /Run ID: run-/);
   assert.match(request.query, /Correlation ID: correlation-/);
   assert.match(request.query, /Request ID: request-/);
@@ -268,7 +485,7 @@ test("a later Chat handoff is not opened while the prior callback is outstanding
     requestId: first.requestId,
     outcome: "completed",
     reason: null,
-    result: catalog.entries[0].expected,
+    result: representativeExpectedResult(catalog.entries[0].expected),
   });
   assert.equal(completed.outcome, "PASS");
   await waitFor(() => harness.executions.length === 2);
@@ -281,25 +498,21 @@ test("a later Chat handoff is not opened while the prior callback is outstanding
     requestId: second.requestId,
     outcome: "completed",
     reason: null,
-    result: catalog.entries[1].expected,
+    result: representativeExpectedResult(catalog.entries[1].expected),
   });
   await waitFor(() => harness.runner.automationStatus() === null);
 });
 
-test("Aro callback outcome not-executable is persisted and then advances to the next scenario", async () => {
-  let count = 0;
+test("Aro callback outcome not-executable stops the batch before later scenarios", async () => {
   const harness = createHarness({
     executeOverride: async (request, { complete }) => {
-      count += 1;
       await complete({
         runId: request.runId,
         correlationId: request.correlationId,
         requestId: request.requestId,
-        outcome: count === 1 ? "not-executable" : "completed",
-        reason: count === 1
-          ? "A required worker tool is unavailable in this Chat session."
-          : null,
-        result: count === 1 ? null : catalog.entries[1].expected,
+        outcome: "not-executable",
+        reason: "A required worker tool is unavailable in this Chat session.",
+        result: null,
       });
       return undefined;
     },
@@ -309,20 +522,18 @@ test("Aro callback outcome not-executable is persisted and then advances to the 
   });
   await harness.runner.startBatchAutomation(batch.id, preflight());
 
-  await waitFor(async () =>
-    (await harness.runner.getBatch(batch.id)).progress.completed === 2
-      && harness.runner.automationStatus() === null);
+  await waitFor(() => harness.runner.automationStatus() === null);
+  assert.equal(harness.executions.length, 1);
   const progress = (await harness.runner.getBatch(batch.id)).progress;
   assert.deepEqual(progress.outcomes, [
     { catalogId: "RP-01", outcome: "NOT_EXECUTABLE", scope: "scenario" },
-    { catalogId: "RP-02", outcome: "PASS" },
+    { catalogId: "RP-02", outcome: "NOT_STARTED" },
   ]);
-  const [firstRun] = await harness.runner.list();
-  assert.equal(
-    firstRun.events.at(-1).reason,
-    "A required worker tool is unavailable in this Chat session.",
-  );
-  assert.equal(count, 2);
+  assert.equal(progress.executionEligibility.eligible, false);
+  assert.match(progress.executionEligibility.reason, /RP-01 is NOT_EXECUTABLE/);
+  const blockedRestart = await harness.runner.startBatchAutomation(batch.id, preflight());
+  assert.equal(blockedRestart.outcome, "BLOCKED");
+  assert.equal(harness.executions.length, 1);
 });
 
 test("a Chat start failure before Aro handoff persists global NOT_EXECUTABLE and never scores PASS", async () => {

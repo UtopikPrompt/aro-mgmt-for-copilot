@@ -463,7 +463,7 @@ function createRegressionRunner({
       REGRESSION_TERMINAL_OUTCOMES.includes(outcome)).length;
     const stopped = outcomes.find((item) =>
       ["CANCELLING", "UNKNOWN", "BLOCKED", "CANCELLED"].includes(item.outcome)
-      || (item.outcome === "NOT_EXECUTABLE" && item.scope !== "scenario"));
+      || item.outcome === "NOT_EXECUTABLE");
     const activeCorrelationIds = store.runs.flatMap((run) =>
       run.attempts.filter((attempt) =>
         ["PREFLIGHT", "EXECUTING", "CANCELLING"]
@@ -474,7 +474,7 @@ function createRegressionRunner({
       : outcomes.find(({ outcome }) => outcome === "NOT_STARTED")?.catalogId ?? null;
     const canStartAutomation = !stopped && activeCorrelationIds.length === 0
       && outcomes.every(({ outcome }) =>
-        ["NOT_STARTED", "PASS", "FAIL", "NOT_EXECUTABLE"].includes(outcome));
+        ["NOT_STARTED", "PASS", "FAIL"].includes(outcome));
     const executionReason = activeCorrelationIds.length
       ? `Handoff blocked while an active regression correlation is awaiting settlement (${activeCorrelationIds.join(", ")}).`
       : stopped
@@ -708,8 +708,8 @@ function createRegressionRunner({
     });
     const prompt = [
       "You are Aro in the contributed Copilot Chat agent mode. Execute this regression scenario through your actual dispatch and worker/tool workflow. Do not manufacture tools, routing, worker returns, or results.",
-      "Regression tool policy: do not use terminal, shell, command execution, or Python unless the Scenario text explicitly says that exact behavior is under test. Never use those tools to manufacture evidence. Never auto-approve or change host tool permissions.",
-      "If execution cannot be completed, report outcome=not-executable, result=null, and a concise reason naming the concrete unavailable prerequisite or blocker. Do not call a permission request acceptable just because it appeared, and never change host permissions.",
+      "Regression tool policy: treat the Scenario text as the complete evidence package. Use supplied evidence only. Do not request or invoke filesystem reads, searches, terminal, shell, command execution, or Python, and do not delegate work that requires those tools. Never auto-approve or change host tool permissions.",
+      "If the scenario's purpose genuinely requires repository/host access, report outcome=not-executable, result=null, and a concise reason naming the concrete unavailable prerequisite or blocker. Stop immediately rather than waiting for permission. Do not call a permission request acceptable just because it appeared, and never change host permissions.",
       `Plan ID: ${PLAN_METADATA.planId}`,
       `Plan fingerprint: ${PLAN_METADATA.fingerprint}`,
       `Run ID: ${operationRunId}`,
@@ -947,9 +947,8 @@ function createRegressionRunner({
             requestId,
           };
         }));
-        if (report.outcome === "NOT_EXECUTABLE"
-          && report.scope === "scenario") {
-          await advanceAutomation(report.runId, report.outcome);
+        if (report.outcome === "NOT_EXECUTABLE") {
+          stopAutomation("scenario-not-executable");
         }
         return report;
       }
@@ -981,7 +980,7 @@ function createRegressionRunner({
   async function advanceAutomation(runId, outcome) {
     const currentAutomation = automation;
     if (!currentAutomation) return null;
-    if (!["PASS", "FAIL", "NOT_EXECUTABLE"].includes(outcome)) {
+    if (!AUTOMATION_ADVANCE_OUTCOMES.includes(outcome)) {
       stopAutomation(`terminal-${outcome.toLowerCase()}`);
       return null;
     }
@@ -993,11 +992,6 @@ function createRegressionRunner({
     if (automation !== currentAutomation) return null;
     if (!run || run.batchId !== currentAutomation.batchId) {
       stopAutomation("batch-mismatch");
-      return null;
-    }
-    if (outcome === "NOT_EXECUTABLE"
-      && run.attempts.at(-1)?.outcomeScope !== "scenario") {
-      stopAutomation(`terminal-${outcome.toLowerCase()}`);
       return null;
     }
     const batch = await transact(() => {
