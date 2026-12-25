@@ -14,12 +14,21 @@ const {
   PHASE2_CLEANUP_RETAIN_MS,
   PHASE2_CLEANUP_MATRIX,
 } = require("../src/phase2Cleanup.js");
+const { RESULT_FIELDS, RESULT_VALUES } = require("../src/regressionSchema.js");
 
 const manifest = JSON.parse(fs.readFileSync("package.json", "utf8"));
 const regressionContributions = JSON.parse(
   fs.readFileSync("scripts/dev-host/regression-contributions.json", "utf8"),
 );
 const developmentManifest = mergeManifests(manifest, regressionContributions);
+if (
+  Object.hasOwn(manifest, "enabledApiProposals")
+  || Object.hasOwn(regressionContributions, "enabledApiProposals")
+  || Object.hasOwn(developmentManifest, "enabledApiProposals")
+) {
+  console.error("Regression Chat handoff must not require a proposed Language Model API.");
+  process.exit(1);
+}
 const dependencies = manifest.extensionDependencies ?? [];
 const commands = manifest.contributes?.commands ?? [];
 const requiredCommands = [
@@ -138,26 +147,29 @@ if (JSON.stringify(aroToolNames) !== JSON.stringify([
   "UtopikPrompt.aro-mgmt-for-copilot/aroPrepareDispatch",
   "UtopikPrompt.aro-mgmt-for-copilot/aroCompleteDispatch",
   "UtopikPrompt.aro-mgmt-for-copilot/aroRecordMissingAgentRequest",
+  "UtopikPrompt.aro-mgmt-for-copilot/aroCompleteRegressionAttempt",
 ])) {
-  console.error("Aro must use only agent, dispatch coordinator, and missing-request tools.");
+  console.error("Aro must expose its coordinator tools, agent bridge, and regression callback.");
   process.exit(1);
 }
 const prepareTool = tools.find((entry) => entry.name === "aroPrepareDispatch");
 const completeTool = tools.find((entry) => entry.name === "aroCompleteDispatch");
-const regressionCompleteTool = developmentManifest.contributes?.languageModelTools?.find(
-  (entry) => entry.name === "aroCompleteRegressionAttempt",
-);
 const regressionStatusCommand = commands.find(
   (entry) => entry.command === "aro-mgmt.openRegressionStatus",
 );
+const regressionCallbackTool = regressionContributions.contributes?.languageModelTools
+  ?.find((entry) => entry.name === "aroCompleteRegressionAttempt");
 const regressionIds = [
   "aroMgmt.regression.enabled",
   "aro-mgmt.openRegressionRunner",
   "aro-mgmt.runRegression",
-  "aroCompleteRegressionAttempt",
 ];
 if (regressionIds.some((id) => JSON.stringify(manifest).includes(id))) {
   console.error("Production manifest must not contain development regression contribution IDs.");
+  process.exit(1);
+}
+if (tools.some((entry) => entry.name === "aroCompleteRegressionAttempt")) {
+  console.error("The regression completion callback must remain development-only.");
   process.exit(1);
 }
 if (
@@ -169,12 +181,12 @@ if (
   process.exit(1);
 }
 if (
-  !regressionContributions.activationEvents?.includes(
-    "onLanguageModelTool:aroCompleteRegressionAttempt",
-  )
-  || !regressionContributions.activationEvents?.includes("onCommand:aro-mgmt.runRegression")
+  !regressionContributions.activationEvents?.includes("onCommand:aro-mgmt.runRegression")
   || !regressionContributions.activationEvents?.includes(
     "onCommand:aro-mgmt.openRegressionRunner",
+  )
+  || !regressionContributions.activationEvents?.includes(
+    "onLanguageModelTool:aroCompleteRegressionAttempt",
   )
   || !regressionContributions.contributes?.commands?.some(
     (entry) => entry.command === "aro-mgmt.runRegression",
@@ -185,7 +197,23 @@ if (
   || Object.keys(regressionContributions.contributes ?? {}).some(
     (name) => !["commands", "languageModelTools"].includes(name),
   )
-  || !regressionCompleteTool
+  || !regressionCallbackTool
+  || regressionCallbackTool.inputSchema?.additionalProperties !== false
+  || JSON.stringify(regressionCallbackTool.inputSchema?.required)
+    !== JSON.stringify([
+      "runId", "correlationId", "requestId", "outcome", "result", "reason",
+    ])
+  || JSON.stringify(regressionCallbackTool.inputSchema?.properties?.reason?.type)
+    !== JSON.stringify(["string", "null"])
+  || regressionCallbackTool.inputSchema?.properties?.reason?.maxLength !== 500
+  || regressionCallbackTool.inputSchema?.properties?.result?.additionalProperties !== false
+  || JSON.stringify(regressionCallbackTool.inputSchema?.properties?.result?.required)
+    !== JSON.stringify(RESULT_FIELDS)
+  || RESULT_FIELDS.some((field) =>
+    JSON.stringify(regressionCallbackTool.inputSchema?.properties?.result
+      ?.properties?.[field]?.enum) !== JSON.stringify(RESULT_VALUES[field]))
+  || JSON.stringify(regressionCallbackTool.inputSchema?.properties?.outcome?.enum)
+    !== JSON.stringify(["completed", "not-executable"])
 ) {
   console.error("Development regression contribution fragment is incomplete.");
   process.exit(1);
@@ -247,17 +275,18 @@ if (
   process.exit(1);
 }
 
+const regressionChatHandoffSource = fs.readFileSync("./src/regressionChatHandoff.js", "utf8");
 if (
-  regressionCompleteTool?.inputSchema?.additionalProperties !== false
-  || JSON.stringify(Object.keys(regressionCompleteTool?.inputSchema?.properties ?? {}).sort())
-    !== JSON.stringify(["correlationId", "evidence", "requestId", "result", "runId"])
-  || JSON.stringify(regressionCompleteTool?.inputSchema?.required)
-    !== JSON.stringify(["runId", "correlationId", "requestId", "result", "evidence"])
-  || !regressionCompleteTool?.modelDescription?.includes("non-secret workflow linkage")
-  || !regressionCompleteTool?.modelDescription?.includes("coordinator-attested")
-  || /callbackToken|callbackChallenge/.test(JSON.stringify(regressionCompleteTool))
+  !regressionChatHandoffSource.includes('"workbench.action.chat.newChat"')
+  || !regressionChatHandoffSource.includes('"workbench.action.chat.open"')
+  || !regressionChatHandoffSource.includes('mode: CHAT_MODE')
+  || regressionChatHandoffSource.includes("vscode.lm")
+  || regressionChatHandoffSource.includes("sendRequest")
+  || !regressionChatHandoffSource.includes('const CHAT_MODE = "Aro"')
+  || !fs.readFileSync("./src/extension.js", "utf8")
+    .includes('registerTool("aroCompleteRegressionAttempt"')
 ) {
-  console.error("Invalid bounded regression completion correlation contract.");
+  console.error("Regression execution must hand the exact prompt to the contributed Aro Chat mode.");
   process.exit(1);
 }
 
@@ -514,7 +543,7 @@ if (
   || modulePreamble.includes("./regressionView")
   || extensionSource.includes("getConfiguration().get(\"aroMgmt.regression.enabled\"")
   || !extensionSource.includes("loadedManifest = context.extension?.packageJSON")
-  || !extensionSource.includes("const { createRegressionRunner } = require(\"./regressionRunner\")")
+  || !extensionSource.includes("createRegressionRunner")
   || !extensionSource.includes("const { createRegressionStatusView } = require(\"./regressionStatusView\")")
   || !extensionSource.includes('timingEnabled\n    && loadedCommands.some(({ command }) => command === regressionContributionIds.runCommand)')
   || !extensionSource.includes("regressionRunner\n              ? regressionContributionIds.openCommand")
@@ -539,6 +568,7 @@ if (
 const vscodeIgnore = fs.readFileSync(".vscodeignore", "utf8").split(/\r?\n/);
 for (const path of [
   "src/regressionRunner.js",
+  "src/regressionChatHandoff.js",
   "src/regressionSchema.js",
   "src/regressionView.js",
 ]) {

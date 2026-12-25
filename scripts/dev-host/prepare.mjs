@@ -48,6 +48,17 @@ function mergeUniqueArray(base = [], additions = [], identity, label) {
 
 export function mergeManifests(production, fragment) {
   const merged = clone(production);
+  if (fragment.enabledApiProposals !== undefined) {
+    if (!Array.isArray(fragment.enabledApiProposals)) {
+      throw new Error("Development enabledApiProposals must be an array.");
+    }
+    merged.enabledApiProposals = mergeUniqueArray(
+      production.enabledApiProposals ?? [],
+      fragment.enabledApiProposals,
+      (entry) => entry,
+      "enabled API proposal",
+    );
+  }
   merged.activationEvents = mergeUniqueArray(
     production.activationEvents ?? [],
     fragment.activationEvents ?? [],

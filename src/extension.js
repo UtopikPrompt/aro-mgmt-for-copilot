@@ -494,65 +494,52 @@ async function activate(context, {
     && context.extensionMode === vscode.ExtensionMode.Development;
   const loadedManifest = context.extension?.packageJSON ?? {};
   const loadedCommands = loadedManifest.contributes?.commands ?? [];
-  const loadedTools = loadedManifest.contributes?.languageModelTools ?? [];
   const loadedActivationEvents = loadedManifest.activationEvents ?? [];
   const { createRegressionStatusView } = require("./regressionStatusView");
   const regressionStatusView = createRegressionStatusView({ vscode });
   const regressionContributionIds = {
     openCommand: ["aro-mgmt", "openRegressionRunner"].join("."),
     runCommand: ["aro-mgmt", "runRegression"].join("."),
-    completionTool: ["aroComplete", "RegressionAttempt"].join(""),
   };
   const regressionContributionsLoaded = timingEnabled
     && loadedCommands.some(({ command }) => command === regressionContributionIds.runCommand)
-    && loadedTools.some(({ name }) => name === regressionContributionIds.completionTool)
-    && loadedActivationEvents.includes(`onCommand:${regressionContributionIds.runCommand}`)
-    && loadedActivationEvents.includes(
-      `onLanguageModelTool:${regressionContributionIds.completionTool}`,
-    );
+    && loadedActivationEvents.includes(`onCommand:${regressionContributionIds.runCommand}`);
   let regressionRunner = null;
   let regressionView = null;
-  const regressionToolRegistrations = [];
   if (regressionContributionsLoaded) {
     const { createRegressionRunner } = require("./regressionRunner");
+    const { createRegressionChatHandoff } = require("./regressionChatHandoff");
     const { createRegressionView } = require("./regressionView");
+    const openRegressionChat = createRegressionChatHandoff(vscode);
     regressionRunner = createRegressionRunner({
       stateStore: context.workspaceState,
       catalogPath: path.join(context.extensionPath, "docs", "testing", "regression-prompts.md"),
-      async handoff(query) {
-        output.appendLine("[Aro Management regression] handoff begin.");
-        try {
-          await vscode.commands.executeCommand("workbench.action.chat.newChat");
-          await vscode.commands.executeCommand("workbench.action.chat.open", {
-            mode: "agent",
-            query,
-            isPartialQuery: false,
-          });
-          output.appendLine("[Aro Management regression] handoff accepted.");
-          return { accepted: true, outcome: "HANDOFF_ACCEPTED" };
-        } catch {
-          output.appendLine(
-            "[Aro Management regression] ERROR handoff failed: Chat command pair did not complete.",
-          );
-          throw new Error("Regression Chat handoff command failed.");
-        }
+      execute: async ({ query, callback, signal, onHandoff }) => {
+        if (signal.aborted) throw new Error("The local regression handoff was cancelled.");
+        const abort = new Promise((_, reject) => {
+          signal.addEventListener("abort", () => {
+            reject(new Error("The local regression handoff was cancelled or expired."));
+          }, { once: true });
+        });
+        return Promise.race([
+          openRegressionChat({ query, callback, onHandoff }),
+          abort,
+        ]);
       },
     });
+    context.subscriptions.push(vscode.lm.registerTool("aroCompleteRegressionAttempt", {
+      async invoke({ input }) {
+        return createLanguageModelToolResult(
+          await regressionRunner.complete(input),
+        );
+      },
+    }));
     regressionView = createRegressionView({
       vscode,
       context,
       runner: regressionRunner,
       runCommandId: regressionContributionIds.runCommand,
     });
-    regressionToolRegistrations.push(
-      vscode.lm.registerTool(regressionContributionIds.completionTool, {
-        async invoke({ input }) {
-          const result = await regressionRunner.complete(input);
-          regressionView.refresh();
-          return createLanguageModelToolResult(result);
-        },
-      }),
-    );
   }
   function logTiming(label) {
     if (!timingEnabled) return;
@@ -7562,7 +7549,6 @@ async function activate(context, {
       const mode = activeDraft.mode ?? "auto";
       const isDirty = scopeHasUnsavedChanges(activeTargetType);
       const hasWorkspaceFile = Boolean(workspaceFileState.filePath);
-      const conflicts = assignmentConflicts(activeDraft);
       const hasInventory = available.length > 0;
       const effectiveDisabled = effectiveDraftDisabledModels(activeTargetType, activeDraft);
       const inheritsGlobalEligibility = isWorkspace
@@ -7789,9 +7775,6 @@ async function activate(context, {
           : allModelOptions.length === 0
             ? `<p class="inventory-state" role="status">No detected chat models. An empty inventory does not imply access or permission; there are currently no models to offer for routing.</p>`
             : "";
-      const conflictNotice = conflicts.length
-        ? `<div class="error" role="status"><p>${conflicts.length} Routing Matrix assignment${conflicts.length === 1 ? " has" : "s have"} a live-policy conflict. Disabled candidates are policy exclusions; candidates absent from an accepted live inventory are a separate live conflict. Pending or rejected inventory alone does not conflict: eligible configured or capability-derived fallback candidates remain routable.</p><ul>${conflicts.map((conflict) => `<li>${escapeHtml(conflict.domain)} · ${escapeHtml(conflict.difficulty)}: ${escapeHtml(conflict.model.name ?? conflict.model.id)} · ${conflict.reason === "disabled-by-policy" ? "Disabled by policy" : "Absent from accepted live inventory"}${conflict.inherited ? " (inherited Global)" : ""}</li>`).join("")}</ul><button class="action section-link" data-section="matrix">Open Routing Matrix</button></div>`
-        : "";
       const capabilityDomainOptions = [...capabilityDomainNames]
         .sort((left, right) => left.localeCompare(right))
         .map((domain) => `<option value="${escapeHtml(domain)}">${escapeHtml(domain)}</option>`)
@@ -7983,7 +7966,6 @@ async function activate(context, {
         ${fileLabel}
         ${workspaceEligibility}
         ${inventoryMessage}
-        ${conflictNotice}
         ${modelInventoryStatus === "loaded" && allModelOptions.length > 0 && modelCapabilities.length === 0
           ? `<p class="unknown-capability">No model capabilities declared. All model/domain/difficulty suitability is currently unknown.</p>`
           : ""}
@@ -8017,7 +7999,6 @@ async function activate(context, {
           <button class="action toolbar-end" id="refresh-routing-models" ${modelInventoryStatus === "loading" ? "disabled" : ""}>Refresh inventory</button>
         </div>
         ${fileLabel}
-        ${conflictNotice}
         ${inventoryMessage}
         <div class="difficulty-stack">${difficultyCards}</div>
         <div class="actions">
@@ -9231,7 +9212,6 @@ async function activate(context, {
     registerRoutingTools(),
     ...registerAgentCatalogTools(),
     registerDispatchCoordinatorTools(),
-    ...regressionToolRegistrations,
     vscode.commands.registerCommand(
       "aro-mgmt.openRegressionStatus",
       () => regressionStatusView.show(),
@@ -9243,32 +9223,65 @@ async function activate(context, {
       ),
       vscode.commands.registerCommand(regressionContributionIds.runCommand, async (options) => {
         try {
-          const result = await regressionRunner.begin({
-            catalogId: options?.catalogId,
-            runId: options?.runId,
-            batchId: options?.batchId,
-            preflight: options?.preflight,
-            explicitConfirmation: options?.explicitConfirmation,
-          });
-          if (result.outcome !== "HANDOFF_ACCEPTED") {
-            const reason = result.errors?.join(" ") || "Regression handoff was not accepted.";
+          const result = options?.action === "startBatchAutomation"
+            ? await regressionRunner.startBatchAutomation(
+              options.batchId,
+              options.preflight,
+            )
+            : await regressionRunner.begin({
+              catalogId: options?.catalogId,
+              runId: options?.runId,
+              batchId: options?.batchId,
+              preflight: options?.preflight,
+              explicitConfirmation: options?.explicitConfirmation,
+            });
+          if (!["AWAITING_CALLBACK", "PASS", "FAIL", "NOT_EXECUTABLE"]
+            .includes(result.outcome)) {
+            const reason = result.errors?.join(" ") || "Regression execution did not complete.";
             output.appendLine(
-              "[Aro Management regression] ERROR handoff failed: runner rejected the handoff.",
+              `[Aro Management regression] ERROR execution incomplete: ${result.outcome}: ${reason}`,
             );
             regressionView.refresh();
-            return { accepted: false, outcome: result.outcome, reason };
+            return {
+              accepted: false,
+              outcome: result.outcome,
+              reason,
+              activeCorrelationIds: (await regressionRunner.list()).flatMap((run) =>
+                run.attempts.filter((attempt) =>
+                  ["PREFLIGHT", "EXECUTING", "CANCELLING"]
+                    .includes(attempt.state))
+                  .map((attempt) => attempt.correlationId)),
+              runId: result.runId,
+              correlationId: result.correlationId,
+              requestId: result.requestId,
+            };
           }
           regressionView.refresh();
-          return { accepted: true, outcome: "HANDOFF_ACCEPTED" };
-        } catch {
+          return {
+            accepted: true,
+            outcome: result.outcome,
+            runId: result.runId,
+            correlationId: result.correlationId,
+            requestId: result.requestId,
+          };
+        } catch (error) {
           output.appendLine(
-            "[Aro Management regression] ERROR handoff failed: runner did not return an accepted result.",
+            `[Aro Management regression] ERROR execution failed: ${error?.message
+              || "runner did not return an accepted result."}`,
           );
           regressionView.refresh();
           return {
             accepted: false,
-            outcome: "HANDOFF_FAILED",
-            reason: "Regression Chat handoff failed.",
+            outcome: "EXECUTION_FAILED",
+            reason: error?.message || "Regression Language Model execution failed.",
+            activeCorrelationIds: (await regressionRunner.list()).flatMap((run) =>
+              run.attempts.filter((attempt) =>
+                ["PREFLIGHT", "EXECUTING", "CANCELLING"]
+                  .includes(attempt.state))
+                .map((attempt) => attempt.correlationId)),
+            runId: error?.runId,
+            correlationId: error?.correlationId,
+            requestId: error?.requestId,
           };
         }
       }),

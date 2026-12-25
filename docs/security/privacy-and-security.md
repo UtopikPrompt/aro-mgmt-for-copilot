@@ -29,19 +29,19 @@ redaction summary, and assert that raw sensitive values are excluded.
 allowlisted context. GitHub preview/search/link operations use bounded saved
 fields and explicit user actions.
 
-**Current:** development regression callbacks use no bearer secret. The visible
-Chat handoff contains only non-secret run, correlation, and request IDs plus
-instructions to call the Management-owned completion tool. The extension-owned
-correlation registry requires the exact active typed tuple before a 30-minute
-expiry and writes terminal state atomically, rejecting duplicate, late,
-cancelled, expired, or mismatched callbacks.
+**Current:** development regression opens real Copilot Chat in the contributed
+Aro mode. Aro's callback tool is available only in the disposable development
+overlay. The extension validates the exact attempt IDs and structured result;
+it does not capture Chat responses or claim transcript-level observation.
+Correlation state is one-active-correlation and time-bounded; terminal writes
+are atomic. Raw prompts, transcripts, credentials, file content, and absolute
+paths are not retained.
 
-**Known limitation:** VS Code language-model tool input is model-authored and
-visible in Chat context, so no secure hidden challenge or one-time capability
-can be passed through that API without exposing it. Callback evidence is
-therefore explicitly `coordinator-attested`, not host-observed and not
-caller-authenticated. A caller with the visible tuple can attempt a callback;
-this contract authenticates only the active workflow linkage, not the caller.
+**Known limitation:** receiving a valid completion-tool invocation confirms
+only that the callback reached the extension. It is not independent
+verification of the Chat transcript, model identity, or truthfulness of Aro's
+result; the prompt requires the callback only after actual completion, and a
+missing callback remains UNKNOWN rather than being inferred from Chat state.
 
 ## Outbound actions
 

@@ -4,8 +4,7 @@ const REGRESSION_SCHEMA_VERSION = 3;
 const REGRESSION_STATES = Object.freeze([
   "NOT_STARTED",
   "PREFLIGHT",
-  "HANDOFF_ACCEPTED",
-  "AWAITING_CALLBACK",
+  "EXECUTING",
   "CANCELLING",
   "PASS",
   "FAIL",
@@ -22,7 +21,7 @@ const REGRESSION_TERMINAL_OUTCOMES = Object.freeze([
   "CANCELLED",
   "NOT_EXECUTABLE",
 ]);
-const REGRESSION_CALLBACK_TTL_MS = 30 * 60 * 1000;
+const REGRESSION_EXECUTION_TTL_MS = 30 * 60 * 1000;
 const EXPECTED_CATALOG_IDS = Object.freeze(
   Array.from({ length: 20 }, (_, index) => `RP-${String(index + 1).padStart(2, "0")}`),
 );
@@ -159,24 +158,33 @@ function normalizeObservedResult(value) {
   return result;
 }
 
-function compareRegressionResult(observed, expected) {
+function describeRegressionResultComparison(observed, expected) {
   const normalized = normalizeObservedResult(observed);
   if (!normalized) return null;
-  return RESULT_FIELDS.every((field) => normalized[field] === expected[field])
-    ? "PASS"
-    : "FAIL";
+  const mismatches = RESULT_FIELDS
+    .filter((field) => normalized[field] !== expected?.[field])
+    .map((field) => ({
+      field,
+      expected: expected?.[field],
+      observed: normalized[field],
+    }));
+  return {
+    outcome: mismatches.length ? "FAIL" : "PASS",
+    schemaValid: true,
+    mismatches,
+  };
 }
 
 module.exports = {
   REGRESSION_SCHEMA_VERSION,
   REGRESSION_STATES,
   REGRESSION_TERMINAL_OUTCOMES,
-  REGRESSION_CALLBACK_TTL_MS,
+  REGRESSION_EXECUTION_TTL_MS,
   EXPECTED_CATALOG_IDS,
   RESULT_FIELDS,
   RESULT_VALUES,
   canonicalFingerprint,
   parseRegressionCatalog,
   normalizeObservedResult,
-  compareRegressionResult,
+  describeRegressionResultComparison,
 };

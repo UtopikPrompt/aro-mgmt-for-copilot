@@ -11,11 +11,18 @@ scenario to be run and assessed by a person; no catalog entry is an automated
 or runnable test, and a completed prompt is not implementation evidence on its
 own.
 
-Copy one prompt at a time into a controlled review, supply only the fixtures
-needed for that scenario, and record the actual route and ordering observed.
+Copy one prompt at a time into a controlled review, supply only the concrete
+scenario inputs it requires, and record the actual route and ordering observed.
 Each scenario states the behavior contract it validates. Do not infer
 acceptance from prose similarity: retain the actual returned evidence and
 compare every result field below against the stated contract.
+
+Regression prompts must exercise real host routing and observe real execution
+without requiring terminal, shell, command execution, or Python unless the
+individual scenario explicitly says that behavior is the behavior under test.
+Do not use shell/Python to manufacture inputs, inspect repository state, or
+simulate a result. If an unavoidable tool requires interactive permission, do
+not wait or change host permissions: report scenario-level `NOT_EXECUTABLE`.
 
 The rubric values in backticks are literal, case-sensitive record values:
 
@@ -229,7 +236,7 @@ to investigate. The literal values preserve the current behavior expectations.
 ## RP-14: Capability-derived route
 
 > With no live or configured exact match, use an exact capability-derived
-> candidate fixture. Use the candidate's exact returned model identity and
+> candidate scenario. Use the candidate's exact returned model identity and
 > report the fallback as capability-derived and unverified rather than live.
 
 - `route: capability`

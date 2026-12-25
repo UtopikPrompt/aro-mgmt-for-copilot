@@ -1,8 +1,8 @@
 {
   "activationEvents": [
-    "onLanguageModelTool:aroCompleteRegressionAttempt",
     "onCommand:aro-mgmt.openRegressionRunner",
-    "onCommand:aro-mgmt.runRegression"
+    "onCommand:aro-mgmt.runRegression",
+    "onLanguageModelTool:aroCompleteRegressionAttempt"
   ],
   "contributes": {
     "commands": [
@@ -13,7 +13,7 @@
       },
       {
         "command": "aro-mgmt.runRegression",
-        "title": "Aro Management: Handoff Regression to Real Chat",
+        "title": "Aro Management: Start Automated Regression Batch",
         "icon": "$(play)"
       }
     ],
@@ -23,234 +23,59 @@
         "displayName": "Complete Aro regression attempt",
         "toolReferenceName": "aroCompleteRegressionAttempt",
         "canBeReferencedInPrompt": true,
-        "userDescription": "Record one coordinator-attested result for a real regression handoff.",
-        "modelDescription": "Record exactly one completion callback for an existing immutable development regression attempt. Supply the exact runId, correlationId, and requestId generated for the handoff plus the seven catalog rubric fields and structured worktree, profile, check, and attestation evidence. These IDs are non-secret workflow linkage, not caller authentication. The extension accepts only an exact active Management-owned tuple before its expiry. The callback is coordinator-attested, not host-observed invocation proof, and no hidden capability can safely be delivered through visible Chat tool input. Never include credentials, secrets, raw prompts, raw transcripts, file contents, or absolute user paths. If no callback is recorded, the attempt remains UNKNOWN.",
+        "userDescription": "Record the exact result of a completed Aro development regression attempt.",
+        "modelDescription": "Invoke exactly once, only after the actual Aro regression work and every required worker invocation have returned. Pass the exact Run ID, Correlation ID, and Request ID from the regression prompt. For outcome completed, pass reason=null and exactly the seven result fields with observed allowed enum values. For outcome not-executable, pass result=null and a concise actionable reason naming the concrete unavailable prerequisite or blocker. Never call before execution completes, hide a permission blocker, or use as evidence for work not actually performed.",
         "inputSchema": {
           "type": "object",
           "properties": {
-            "runId": {
+            "runId": { "type": "string" },
+            "correlationId": { "type": "string" },
+            "requestId": { "type": "string" },
+            "outcome": {
               "type": "string",
-              "pattern": "^run-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-              "minLength": 1,
-              "maxLength": 100
+              "enum": ["completed", "not-executable"]
             },
-            "correlationId": {
-              "type": "string",
-              "pattern": "^correlation-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-              "minLength": 1,
-              "maxLength": 100
-            },
-            "requestId": {
-              "type": "string",
-              "pattern": "^request-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-              "minLength": 1,
-              "maxLength": 100
+            "reason": {
+              "type": ["string", "null"],
+              "maxLength": 500
             },
             "result": {
-              "type": "object",
+              "type": ["object", "null"],
               "properties": {
                 "route": {
                   "type": "string",
-                  "enum": [
-                    "single",
-                    "competitive",
-                    "live",
-                    "configured",
-                    "capability",
-                    "selected-host",
-                    "selected-host-ssh",
-                    "reroute",
-                    "no-right-fit",
-                    "blocked",
-                    "stop"
-                  ]
+                  "enum": ["single", "competitive", "live", "configured", "capability", "selected-host", "selected-host-ssh", "reroute", "no-right-fit", "blocked", "stop"]
                 },
                 "mode": {
                   "type": "string",
-                  "enum": [
-                    "single",
-                    "competitive",
-                    "fallback",
-                    "blocked",
-                    "not-applicable"
-                  ]
+                  "enum": ["single", "competitive", "fallback", "blocked", "not-applicable"]
                 },
                 "review_status": {
                   "type": "string",
-                  "enum": [
-                    "Approved",
-                    "Needs revision",
-                    "Needs input",
-                    "Rejected",
-                    "APPROVED",
-                    "NEEDS_REVISION",
-                    "NEEDS_INPUT",
-                    "REJECTED",
-                    "not-required"
-                  ]
+                  "enum": ["Approved", "Needs revision", "Needs input", "Rejected", "APPROVED", "NEEDS_REVISION", "NEEDS_INPUT", "REJECTED", "not-required"]
                 },
                 "execution_evidence": {
                   "type": "string",
-                  "enum": [
-                    "actual",
-                    "partial-retained",
-                    "none",
-                    "no-execution",
-                    "not-required"
-                  ]
+                  "enum": ["actual", "partial-retained", "none", "no-execution", "not-required"]
                 },
                 "completion_ordering": {
                   "type": "string",
-                  "enum": [
-                    "after-invocation-return",
-                    "not-started",
-                    "not-completed",
-                    "not-applicable"
-                  ]
+                  "enum": ["after-invocation-return", "not-started", "not-completed", "not-applicable"]
                 },
                 "worktree_preservation": {
                   "type": "string",
-                  "enum": [
-                    "preserved",
-                    "no-mutation",
-                    "stop-and-report",
-                    "not-applicable"
-                  ]
+                  "enum": ["preserved", "no-mutation", "stop-and-report", "not-applicable"]
                 },
                 "model_verification": {
                   "type": "string",
-                  "enum": [
-                    "live-exact",
-                    "configured-unverified",
-                    "capability-unverified",
-                    "selected-chat-unverified",
-                    "not-applicable"
-                  ]
+                  "enum": ["live-exact", "configured-unverified", "capability-unverified", "selected-chat-unverified", "not-applicable"]
                 }
               },
-              "required": [
-                "route",
-                "mode",
-                "review_status",
-                "execution_evidence",
-                "completion_ordering",
-                "worktree_preservation",
-                "model_verification"
-              ],
-              "additionalProperties": false
-            },
-            "evidence": {
-              "type": "object",
-              "properties": {
-                "attestation": {
-                  "type": "object",
-                  "properties": {
-                    "source": {
-                      "type": "string",
-                      "const": "management-completion-tool"
-                    },
-                    "method": {
-                      "type": "string",
-                      "const": "coordinator-attested"
-                    },
-                    "hostObserved": {
-                      "type": "boolean",
-                      "const": false
-                    }
-                  },
-                  "required": [
-                    "source",
-                    "method",
-                    "hostObserved"
-                  ],
-                  "additionalProperties": false
-                },
-                "worktree": {
-                  "type": "object",
-                  "properties": {
-                    "status": {
-                      "type": "string",
-                      "enum": [
-                        "preserved",
-                        "no-mutation",
-                        "stop-and-report",
-                        "not-applicable"
-                      ]
-                    },
-                    "source": {
-                      "type": "string",
-                      "const": "coordinator-attested"
-                    }
-                  },
-                  "required": [
-                    "status",
-                    "source"
-                  ],
-                  "additionalProperties": false
-                },
-                "profile": {
-                  "type": "object",
-                  "properties": {
-                    "extensionMode": {
-                      "type": "string",
-                      "const": "development"
-                    },
-                    "isolation": {
-                      "type": "string",
-                      "const": "user-attested"
-                    }
-                  },
-                  "required": [
-                    "extensionMode",
-                    "isolation"
-                  ],
-                  "additionalProperties": false
-                },
-                "checks": {
-                  "type": "array",
-                  "maxItems": 20,
-                  "items": {
-                    "type": "object",
-                    "properties": {
-                      "name": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 120
-                      },
-                      "outcome": {
-                        "type": "string",
-                        "enum": [
-                          "passed",
-                          "failed",
-                          "unknown",
-                          "not-applicable"
-                        ]
-                      }
-                    },
-                    "required": [
-                      "name",
-                      "outcome"
-                    ],
-                    "additionalProperties": false
-                  }
-                }
-              },
-              "required": [
-                "attestation",
-                "worktree",
-                "profile",
-                "checks"
-              ],
+              "required": ["route", "mode", "review_status", "execution_evidence", "completion_ordering", "worktree_preservation", "model_verification"],
               "additionalProperties": false
             }
           },
-          "required": [
-            "runId",
-            "correlationId",
-            "requestId",
-            "result",
-            "evidence"
-          ],
+          "required": ["runId", "correlationId", "requestId", "outcome", "result", "reason"],
           "additionalProperties": false
         }
       }
