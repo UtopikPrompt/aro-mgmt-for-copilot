@@ -32,9 +32,51 @@ reviewed coverage and all declared tuples have reviewed rankings. Research
 does not infer a universal domain/difficulty score from an overall
 leaderboard.
 
+## Domain benchmark suitability (shadow)
+
+**Current:** research may also submit `domainEvaluations`: one benchmark
+result for an exact model and canonical domain, with the same official and
+independent source validation as ranks. The model needs a declared capability
+in that domain. Evidence is shown per domain in the Routing Matrix and per
+model in Capabilities.
+
+**Contract:** suitability is advisory. It never changes candidate membership,
+order, enablement, or routing, and manual Routing Matrix assignments remain
+authoritative. Easy/Standard/Complex cells are unchanged. Outcomes, Judge
+verdicts, and feedback are not inputs.
+
+**Current:** rules applied to the evidence:
+
+- A 0–100 score exists only when the benchmark publishes a fixed
+  `scaleMin`/`scaleMax`: the score's position in that range, inverted when
+  lower is better. Results without a published range are kept but not scored.
+- Scores are never blended. The domain's reference benchmark is the one that
+  covers the most models (then the most recently published). Only models with
+  identical benchmark, version, metric, scale, direction, and range receive a
+  shadow rank, and at least two are required.
+- Freshness uses the source's `publishedAt`: `current` up to 180 days,
+  `stale` after that, `unknown` when absent.
+- Confidence is separate from the score: `none` without a score; `moderate`
+  when the shown result is current and at least two different benchmarks have
+  current scores; otherwise `low`. There is no `high` level without measured
+  task samples. A result is provisional unless ranked with `moderate`
+  confidence.
+- Cost is shown separately and is not part of the score.
+
+**Current:** evidence accumulates per benchmark, version, and metric (20 most
+recent per model and domain); resubmitting the same one replaces it. State is
+`aro-mgmt.modelDomainSuitability.v1` with `schemaVersion: 1`. An unrecognized
+schema reads as empty and is not overwritten. Clearing or deleting capability
+declarations removes the matching evidence. Provider JSON import/export does
+not include it.
+
+**Planned:** measured task benchmarks and any automatic rank changes need
+approved task fixtures, scoring rubrics, and cross-benchmark weights first.
+
 ## State and policy effects
 
-**Current:** research updates capability declarations and rankings only. It
+**Current:** research updates capability declarations, rankings, coverage, and
+domain benchmark evidence only. It
 does not enable models, alter explicit Routing Matrix assignments, or convert
 display labels into model identities.
 

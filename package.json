@@ -1053,7 +1053,7 @@
         "toolReferenceName": "aroApplyModelCapabilityResearch",
         "canBeReferencedInPrompt": true,
         "userDescription": "Apply capability additions, benchmark ranks, and research progress.",
-        "modelDescription": "Apply up to 100 capability proposals, benchmark assessments, and coverage assessments per array in a batch. During an automatic research run, provide its exact researchBatchId; stale batches are rejected. Coverage updates persist exact tuple status as supported, unsupported, or blocked. Supported/unsupported require fetched official and independent public HTTPS sources from distinct hosts; supported also requires a matching existing or proposed declaration. Blocked may omit sources and does not count as complete, so it remains resumable. Benchmark assessments require a declaration and update or clear the exact tuple rank; scores compare only when benchmark, version, metric, scale, and scoring direction match. Any invalid item rejects the entire batch. This never removes capability declarations or changes model enablement/Routing Matrix assignments.",
+        "modelDescription": "Apply up to 100 capability proposals, benchmark assessments, and coverage assessments per array in a batch. During an automatic research run, provide its exact researchBatchId; stale batches are rejected. Coverage updates persist exact tuple status as supported, unsupported, or blocked. Supported/unsupported require fetched official and independent public HTTPS sources from distinct hosts; supported also requires a matching existing or proposed declaration. Blocked may omit sources and does not count as complete, so it remains resumable. Benchmark assessments require a declaration and update or clear the exact tuple rank; scores compare only when benchmark, version, metric, scale, and scoring direction match. Optional domainEvaluations record shadow-only model/domain benchmark evidence, normalized to 0-100 only from a benchmark's published scaleMin/scaleMax; they require a declared capability in that domain and never affect ranking or routing. Any invalid item rejects the entire batch. This never removes capability declarations or changes model enablement/Routing Matrix assignments.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -1372,6 +1372,55 @@
                   "evidence",
                   "sources"
                 ],
+                "additionalProperties": false
+              }
+            },
+            "domainEvaluations": {
+              "type": "array",
+              "maxItems": 100,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": { "type": "string" },
+                  "vendor": { "type": "string" },
+                  "domain": {
+                    "type": "string",
+                    "enum": ["General", "Code", "Infrastructure", "Data", "Security", "Business", "Architecture", "Research", "Content", "AI", "Orchestrator"]
+                  },
+                  "evaluation": {
+                    "type": "object",
+                    "properties": {
+                      "benchmark": { "type": "string", "maxLength": 200 },
+                      "version": { "type": "string", "maxLength": 100 },
+                      "metric": { "type": "string", "maxLength": 200 },
+                      "scale": { "type": "string", "maxLength": 100 },
+                      "direction": { "type": "string", "enum": ["higher", "lower"] },
+                      "score": { "type": "number" },
+                      "scaleMin": { "type": "number" },
+                      "scaleMax": { "type": "number" },
+                      "publishedAt": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+                      "evidence": { "type": "string", "minLength": 40, "maxLength": 1000 },
+                      "sources": {
+                        "type": "array",
+                        "minItems": 2,
+                        "maxItems": 4,
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "title": { "type": "string", "maxLength": 300 },
+                            "url": { "type": "string", "maxLength": 2048 },
+                            "type": { "type": "string", "enum": ["official", "independent"] }
+                          },
+                          "required": ["title", "url", "type"],
+                          "additionalProperties": false
+                        }
+                      }
+                    },
+                    "required": ["benchmark", "version", "metric", "scale", "direction", "score", "evidence", "sources"],
+                    "additionalProperties": false
+                  }
+                },
+                "required": ["id", "vendor", "domain", "evaluation"],
                 "additionalProperties": false
               }
             }

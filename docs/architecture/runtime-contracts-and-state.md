@@ -31,6 +31,7 @@ worker or Judge actually returns. See the
 | Disabled agents/groups | Global | Visibility and enablement preferences; hiding Aro never disables it |
 | Model policy | Workspace/global configuration and Memento | Canonical domain+difficulty pools, explicit replacement/inheritance, exact ordered identities |
 | Model capabilities/rankings | Global/workspace state as implemented by settings flow | Exact model/domain/difficulty declarations plus comparable benchmark rankings |
+| Domain benchmark suitability | Global state, key `aro-mgmt.modelDomainSuitability.v1` | Schema 1 shadow evidence per model/domain benchmark; never a routing input; unknown schemas are not overwritten. See [Model capability research](../models/model-capability-research.md#domain-benchmark-suitability-shadow) |
 | Model inventory snapshot | Workspace state, key `aro-mgmt.modelInventorySnapshot.v1` | Schema 1, ISO `checkedAt`, identity-only models, 60-second freshness |
 | Dispatch coordinator | Workspace state, key `aro-mgmt.dispatchCoordinator.v1` | Stable prepared records and completion deduplication |
 | Routing/Judge/feedback | Workspace/global Memento | Separate histories; attribution is not runtime verification |

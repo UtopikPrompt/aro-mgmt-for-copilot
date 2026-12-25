@@ -11,6 +11,27 @@ const {
   parseCapabilityCreditBounds,
 } = require("../src/agentManager.js");
 
+test("Routing Matrix navigation refreshes absent or stale inventory once and preserves cached inventory", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+
+  assert.match(source, /refreshInventoryIfNeeded: async \(\) => \{/);
+  assert.match(source, /if \(isLiveModelInventory\(inventory\)\) return false;/);
+  assert.match(source, /if \(terminalModelInventoryGeneration\?\.state === "REJECTED"\) return false;/);
+  assert.match(source, /else if \(requestedSection === "matrix"\) \{\s+await modelSettingsState\.refreshInventoryIfNeeded\?\.\(\);/);
+  assert.match(source, /else if \(requestedSection === "matrix"\) \{\s+void modelSettingsState\.refreshInventoryIfNeeded\?\.\(\);/);
+  assert.match(source, /if \(activeModelInventoryGeneration\) \{\s+return waitForModelPolicyInventory/);
+  assert.doesNotMatch(source, /activationModelInventoryRefreshPromise\s*=\s*refreshModelInventorySnapshot\(\)/);
+  assert.match(source, /let modelInventoryStatus = "idle"/);
+  assert.match(source, /id="refresh-routing-models"/);
+  assert.match(
+    source,
+    /message\.type === "refreshModels"[\s\S]*?refreshModelInventory\(\{ force: true, explicitRefresh: true \}\)/,
+  );
+});
+
 test("Model Policy UI does not render the Routing Matrix assignment conflict alert", () => {
   const source = readFileSync(
     fileURLToPath(new URL("../src/extension.js", import.meta.url)),
@@ -135,6 +156,58 @@ test("Routing Matrix renders an accessible visible filter bar and incremental co
   assert.match(source, /restoreMatrixFilters\(\)/);
 });
 
+test("Routing Matrix keeps cumulative domain chips without the duplicate domain dropdown", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+
+  assert.match(source, /aria-label="Routing matrix task domain choices"/);
+  assert.match(source, /data-matrix-domain-chip=""/);
+  assert.match(source, /id="matrix-filter-domain"/);
+  assert.doesNotMatch(source, /<select id="domain">/);
+  assert.doesNotMatch(source, /selectedDomainId/);
+  assert.doesNotMatch(source, /type: "selectDomain"/);
+  assert.match(source, /id="target-type" aria-label="Model policy scope"/);
+  assert.match(source, /class="matrix-domain-heading"><span class="matrix-domain-disclosure-icon"[\s\S]*?<h2>\$\{escapeHtml\(domain\)\}<\/h2><\/summary>/);
+});
+
+test("Routing Matrix groups one responsive difficulty row under each domain", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+
+  assert.match(
+    source,
+    /sortedPolicyDomains\.map\(\(domain\) => \{[\s\S]*?\["easy", "standard", "complex"\]\.map\(\(difficulty\)/,
+  );
+  assert.match(
+    source,
+    /<details class="matrix-domain-group" data-domain-group="\$\{escapeHtml\(domain\)\}">/,
+  );
+  assert.match(source, /<summary class="matrix-domain-heading">/);
+  assert.match(source, /<div class="difficulty-stack">\$\{difficultyCards\}<\/div>/);
+  assert.match(source, /\.difficulty-stack \{ display: grid; grid-template-columns: repeat\(auto-fit, minmax\(min\(300px, 100%\), 1fr\)\)/);
+  assert.match(source, /\.difficulty-card \{ min-width: 0;/);
+  assert.match(source, /@media \(max-width: 440px\)[\s\S]*?\.candidate-add \{ grid-template-columns: 1fr; \}/);
+});
+
+test("Routing Matrix domain groups start folded and use persisted native disclosures", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+
+  assert.match(source, /<details class="matrix-domain-group" data-domain-group=/);
+  assert.doesNotMatch(source, /<details class="matrix-domain-group"[^\n]*open/);
+  assert.match(source, /expandedRoutingMatrixDomains = new Set/);
+  assert.match(source, /details\.open = expandedRoutingMatrixDomains\.has\(domain\)/);
+  assert.match(source, /details\.addEventListener\("toggle"/);
+  assert.match(source, /expandedRoutingMatrixDomains: \[\.\.\.expandedRoutingMatrixDomains\]/);
+  assert.doesNotMatch(source, /details\.open = true/);
+});
+
 test("Routing Matrix filters task facets cumulatively and combines groups with AND", () => {
   assert.equal(
     matchesCapabilityFacets(
@@ -174,6 +247,25 @@ test("Routing Matrix credit filters use only the selected live price dimension",
   assert.equal(matchesCapabilityCreditBounds(3, null, bounds, "output"), false);
 });
 
+test("Routing Matrix candidate rows display live Input and Output credits with unavailable values neutral", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+
+  assert.match(source, /function formatModelCredit\(value\)/);
+  assert.match(source, /<span class="candidate-pricing"/);
+  assert.match(source, /<b>Input<\/b>/);
+  assert.match(source, /<b>Output<\/b>/);
+  assert.match(source, /\/ 1M/);
+  assert.match(source, /role="img" aria-label="Input credits unavailable"/);
+  assert.match(source, /role="img" aria-label="Output credits unavailable"/);
+  assert.match(source, /modelInventoryStatus === "loaded"\s+\&\& modelInventorySource === "live"/);
+  assert.doesNotMatch(source, /matrixInputLabel === null[\s\S]*?matrixInputCredit\s*\?\s*0/);
+  assert.match(source, /costProfile\.comparisonEntries\.input/);
+  assert.match(source, /costProfile\.comparisonEntries\.output/);
+});
+
 test("Routing Matrix filtering only hides rows and preserves original ranks and state isolation", () => {
   const source = readFileSync(
     fileURLToPath(new URL("../src/extension.js", import.meta.url)),
@@ -194,6 +286,11 @@ test("Routing Matrix filtering only hides rows and preserves original ranks and 
   assert.match(source, /matrixFilterDomains:/);
   assert.match(source, /capabilityFilterDomains:/);
   assert.doesNotMatch(source, /matrixFilterDomains: domains,\s+capabilityFilterDomains: domains/);
+  assert.match(source, /group\.hidden = activeCount > 0 && !groupVisible/);
+  assert.match(source, /querySelectorAll\("\.matrix-assignment"\)/);
+  assert.match(source, /querySelectorAll\("\.candidate-remove"\)/);
+  assert.match(source, /querySelectorAll\("\.candidate-move"\)/);
+  assert.match(source, /draggable="\$\{manualPool \? "true" : "false"\}"/);
 });
 
 test("Capability domain and difficulty chips support cumulative selection and grouped reset", () => {
