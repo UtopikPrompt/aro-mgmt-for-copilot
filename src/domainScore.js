@@ -23,12 +23,26 @@ const QUALITY_RUBRIC = Object.freeze({
 });
 
 const SUITE_TASKS = {
-  General: [
-    ["summarize", "Summarize a mixed-topic note into decisions, open questions, and owners."],
-    ["plan", "Turn a vague request into an ordered plan with explicit assumptions."],
-    ["clarify", "Identify the ambiguity in a request and ask the smallest set of questions."],
-    ["compare", "Compare two options against stated criteria and recommend one."],
-    ["instructions", "Follow a multi-constraint formatting instruction exactly."],
+  Product: [
+    ["requirements", "Extract testable requirements from stakeholder notes."],
+    ["prioritize", "Prioritize a backlog with a transparent rationale."],
+    ["forecast", "Build a simple forecast and state its assumptions."],
+    ["proposal", "Draft a concise decision proposal with trade-offs."],
+    ["risk", "Identify delivery risks and mitigations."],
+  ],
+  Experience: [
+    ["workflow", "Design a user workflow for a stated outcome and constraint set."],
+    ["wireframe", "Structure a screen for clear hierarchy and task completion."],
+    ["interaction", "Specify interaction states and failure behavior."],
+    ["accessibility", "Identify barriers and propose accessible alternatives."],
+    ["responsive", "Adapt an interface to different viewport constraints."],
+  ],
+  Architecture: [
+    ["design", "Design a component boundary for stated requirements."],
+    ["tradeoff", "Record an architecture decision with rejected alternatives."],
+    ["scaling", "Find the scaling bottleneck in a described system."],
+    ["contract", "Define an interface contract including failure behavior."],
+    ["evolution", "Plan an incremental migration between two designs."],
   ],
   Code: [
     ["implement", "Implement a specified function including its edge cases."],
@@ -51,26 +65,19 @@ const SUITE_TASKS = {
     ["migration", "Plan a lossless, idempotent data migration."],
     ["analysis", "Interpret a result table without overclaiming."],
   ],
+  AI: [
+    ["prompt", "Write a system prompt with testable behavior."],
+    ["evaluate", "Design an evaluation that detects a stated failure mode."],
+    ["agent", "Define tools and stopping rules for an agent."],
+    ["failure", "Diagnose why a model pipeline produced a wrong answer."],
+    ["safety", "Identify prompt-injection exposure and mitigations."],
+  ],
   Security: [
     ["audit", "Find exploitable weaknesses in a code sample."],
     ["threat-model", "Threat-model a described system and rank risks."],
     ["remediate", "Propose a fix for a vulnerability without breaking behavior."],
     ["secrets", "Handle an exposed credential safely and completely."],
     ["policy", "Write least-privilege access rules for stated roles."],
-  ],
-  Business: [
-    ["requirements", "Extract testable requirements from stakeholder notes."],
-    ["prioritize", "Prioritize a backlog with a transparent rationale."],
-    ["forecast", "Build a simple forecast and state its assumptions."],
-    ["proposal", "Draft a concise decision proposal with trade-offs."],
-    ["risk", "Identify delivery risks and mitigations."],
-  ],
-  Architecture: [
-    ["design", "Design a component boundary for stated requirements."],
-    ["tradeoff", "Record an architecture decision with rejected alternatives."],
-    ["scaling", "Find the scaling bottleneck in a described system."],
-    ["contract", "Define an interface contract including failure behavior."],
-    ["evolution", "Plan an incremental migration between two designs."],
   ],
   Research: [
     ["synthesize", "Synthesize supplied sources and separate fact from inference."],
@@ -86,14 +93,7 @@ const SUITE_TASKS = {
     ["localize", "Adapt text for another audience without changing meaning."],
     ["structure", "Restructure long material into a navigable outline."],
   ],
-  AI: [
-    ["prompt", "Write a system prompt with testable behavior."],
-    ["evaluate", "Design an evaluation that detects a stated failure mode."],
-    ["agent", "Define tools and stopping rules for an agent."],
-    ["failure", "Diagnose why a model pipeline produced a wrong answer."],
-    ["safety", "Identify prompt-injection exposure and mitigations."],
-  ],
-  Orchestrator: [
+  Coordination: [
     ["route", "Route requests to the most suitable specialist with a reason."],
     ["decompose", "Decompose a goal into independent, verifiable steps."],
     ["handoff", "Write a self-contained handoff for another worker."],

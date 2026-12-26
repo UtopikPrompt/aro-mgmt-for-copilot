@@ -119,34 +119,57 @@ test("Marketplace notification uses canonical plugin installed state", () => {
   assert.equal(typeof isAroAgentsPluginInstalled, "function");
 });
 
-test("Plugin install links are blocked with copy guidance in remote and web environments", async () => {
-  for (const vscode of [
-    {
-      env: { remoteName: "ssh-remote", appName: "Visual Studio Code", uiKind: 1 },
-    },
-    {
-      env: { remoteName: null, appName: "Visual Studio Code", uiKind: 2 },
-    },
+test("Plugin install links block affirmative web contexts only", async () => {
+  for (const env of [
+    { remoteName: null, appName: "Visual Studio Code", uiKind: 2 },
+    { remoteName: null, appName: "Visual Studio Code", uiKind: "web" },
+    { remoteName: null, appName: "Visual Studio Code for vscode.dev", uiKind: 1 },
+    { remoteName: "ssh-remote", appName: "GitHub.dev Web", uiKind: 1 },
   ]) {
-    assert.equal(isLocalDesktopEnvironment(vscode), false);
+    const openedUris = [];
     let warning;
     let copied;
-    vscode.Uri = { parse: (value) => ({ value }) };
-    vscode.env.clipboard = { writeText: async (value) => { copied = value; } };
-    vscode.window = {
-      showWarningMessage: async (message) => {
-        warning = message;
-        return "Copy Plugin Link";
+    const vscode = {
+      env: {
+        ...env,
+        openExternal: async (uri) => {
+          openedUris.push(uri);
+          return true;
+        },
+        clipboard: {
+          writeText: async (value) => {
+            copied = value;
+          },
+        },
       },
-      showInformationMessage: async () => {},
+      Uri: { parse: (value) => ({ value }) },
+      window: {
+        showWarningMessage: async (message) => {
+          warning = message;
+          return "Copy Plugin Link";
+        },
+        showInformationMessage: async () => {},
+      },
     };
+
+    assert.equal(isLocalDesktopEnvironment(vscode), false);
     const result = await openPluginInstallLink(vscode, "aro-agents");
-    assert.equal(result.reason, "remote-or-web");
+    assert.deepEqual(result, { opened: false, reason: "remote-or-web" });
     assert.match(warning, /local VS Code desktop window/i);
     assert.equal(
       copied,
       "vscode://chat-plugin/install?source=UtopikPrompt%2Faro-marketplace&plugin=aro-agents&harness=copilot",
     );
+    assert.deepEqual(openedUris, []);
+  }
+
+  for (const env of [
+    { remoteName: "ssh-remote", appName: "Visual Studio Code", uiKind: 1 },
+    { remoteName: "dev-container", appName: "Unknown Code Host", uiKind: 1 },
+    { remoteName: "ssh-remote", appName: "Visual Studio Code" },
+    { remoteName: null, appName: "Unknown Code Host" },
+  ]) {
+    assert.equal(isLocalDesktopEnvironment({ env }), true);
   }
 });
 
@@ -185,13 +208,17 @@ test("Desktop plugin install offers copy and marketplace fallback when external 
   assert.deepEqual(result, { opened: false, reason: "desktop-open-failed" });
 });
 
-test("Desktop plugin install reports success for successful external opening", async () => {
+test("Remote desktop with uiKind 1 opens plugin install link successfully", async () => {
+  const openedUris = [];
   const vscode = {
     env: {
-      remoteName: null,
+      remoteName: "ssh-remote",
       appName: "Visual Studio Code",
       uiKind: 1,
-      openExternal: async () => true,
+      openExternal: async (uri) => {
+        openedUris.push(uri.value);
+        return true;
+      },
     },
     Uri: { parse: (value) => ({ value }) },
     ConfigurationTarget: { Global: 1 },
@@ -208,8 +235,12 @@ test("Desktop plugin install reports success for successful external opening", a
     },
   };
 
+  assert.equal(isLocalDesktopEnvironment(vscode), true);
   const result = await openPluginInstallLink(vscode, "aro-agents");
   assert.deepEqual(result, { opened: true, reason: null });
+  assert.deepEqual(openedUris, [
+    "vscode://chat-plugin/install?source=UtopikPrompt%2Faro-marketplace&plugin=aro-agents&harness=copilot",
+  ]);
 });
 
 test("Desktop plugin install handles synchronous throws, promise rejections, and rejecting thenables", async () => {
@@ -377,7 +408,7 @@ test("Add Aro Marketplace command and tree expose the plus icon", () => {
   );
   assert.match(
     extensionSource,
-    /"Add Aro's Marketplace"[\s\S]*?marketplaceRegisteredCache[\s\S]*?\n\s+"add",/,
+    /statusNode\(\s*"Add Aro's Marketplace",\s*"",\s*"add",\s*\)/,
   );
 
   const packageJson = JSON.parse(readFileSync(
@@ -401,13 +432,37 @@ test("Marketplace tree keeps plugin cards and exactly one Marketplace refresh", 
     "utf8",
   );
   assert.match(extensionSource, /let pluginInstallationStatesCache = null/);
-  assert.match(extensionSource, /statusNode\("Install"/);
-  assert.match(extensionSource, /statusNode\("Update"/);
+  assert.match(extensionSource, /statusNode\("Install Aro Agents",/);
+  assert.match(extensionSource, /statusNode\("Install Aro Skills",/);
+  assert.match(extensionSource, /statusNode\("Update Aro Agent Monitor",/);
+  assert.doesNotMatch(extensionSource, /statusNode\("Install",|statusNode\("Update",/);
   assert.match(extensionSource, /contextValue = "marketplace"/);
   assert.doesNotMatch(extensionSource, /statusNode\("Refresh"/);
   assert.doesNotMatch(extensionSource, /statusNode\("Manage"/);
   assert.doesNotMatch(extensionSource, /aro-mgmt\.managePlugins/);
   assert.match(extensionSource, /"Add Aro's Marketplace"/);
+  const marketplaceActions = extensionSource.match(
+    /const marketplace = sectionNode\("Marketplace"[\s\S]*?\n\s*\]\);/,
+  )?.[0];
+  assert.ok(marketplaceActions);
+  assert.match(
+    marketplaceActions,
+    /statusNode\(\s*"Add Aro's Marketplace",\s*"",\s*"add",\s*\)/,
+  );
+  assert.match(
+    marketplaceActions,
+    /statusNode\(\s*"Browse Marketplace",\s*"",\s*"globe",\s*\)/,
+  );
+  const addAction = marketplaceActions.match(
+    /\(\(\) => \{\n\s+const node = statusNode\(\n\s+"Add Aro's Marketplace"[\s\S]*?\n\s+return node;/,
+  )?.[0];
+  const browseAction = marketplaceActions.match(
+    /\(\(\) => \{\n\s+const node = statusNode\(\n\s+"Browse Marketplace"[\s\S]*?\n\s+return node;/,
+  )?.[0];
+  assert.ok(addAction);
+  assert.ok(browseAction);
+  assert.doesNotMatch(addAction, /node\.description/);
+  assert.doesNotMatch(browseAction, /node\.description/);
   assert.doesNotMatch(extensionSource, /Reinstall Agents|Reinstall Skills|Reinstall \/ Update Canvas|Checking Agents|Checking Skills|Checking Canvas/);
   assert.doesNotMatch(extensionSource, /Agents install unavailable|Skills install unavailable|Canvas install unavailable/);
   assert.match(extensionSource, /Use Browse Marketplace/);

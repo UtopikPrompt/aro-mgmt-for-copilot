@@ -390,7 +390,7 @@
         "toolReferenceName": "aroPrepareDispatch",
         "canBeReferencedInPrompt": true,
         "userDescription": "Resolve the deterministic policy, exact catalog, and tool-coverage gates for a selected exposed agent.",
-        "modelDescription": "Prepare exactly one lifecycle envelope for an Aro-selected, currently runtime-exposed candidate without selecting, classifying, or inferring exposure. purpose distinguishes planning, preflight, execution, and final. planningMode distinguishes independent single and competitive planning. Preflight references an exact planId and SHA-256 planFingerprint. Execution requires the exact recorded approved preflight request, plan, worker identity, and approved model-route fingerprint; it cannot substitute worker or route. Final requires the recorded worker completion request and exact workerResultHash. The normalized tuple produces a stable requestId; exact repeats are idempotent and changed dispatchKey reuse conflicts. A ready preparation immediately invokes that exact route. A modelArgument must be passed exactly; omission uses only the supplied omission reason. Requested identity, live inventory verification, and resolved runtime identity are separate evidence. Aro dynamically ranks candidates by domain plus task complexity: complexity is task metadata (five factors, integers 0-20, total 0-100, separate confidence), never a model score. Models rank by user-confirmed local quality for similar complexity, then domain quality (at least 5 fresh results no older than 180 days and 0.70 confidence), then comparable benchmark evidence, then input plus output credits with unknown last. Unconfirmed results, routing history, feedback, or identity-only degraded prices cannot affect learned rank. Catalog runtime exposure gaps are informational, not proof of absence. Tool, identity, policy, approval, and completion-link conflicts block. This coordinator records attestations supplied by Aro and never claims host-observed invocation proof.",
+        "modelDescription": "Prepare exactly one lifecycle envelope for an Aro-selected, currently runtime-exposed candidate without selecting, classifying, or inferring exposure. purpose distinguishes planning, preflight, execution, and final. planningMode distinguishes independent single and competitive planning. Preflight references an exact planId and SHA-256 planFingerprint. Execution requires the exact recorded approved preflight request, plan, worker identity, and approved model-route fingerprint; it cannot substitute worker or route. Final requires the recorded worker completion request and exact workerResultHash. The normalized tuple produces a stable requestId; exact repeats are idempotent and changed dispatchKey reuse conflicts. A ready preparation immediately invokes that exact route. A modelArgument must be passed exactly; omission uses only the supplied omission reason. Requested identity, live inventory verification, and resolved runtime identity are separate evidence. The canonical task `domain` supplied by Aro takes precedence over candidate `modelPolicyDomain`. Use `Coordination` as the deterministic task-domain fallback when no narrower canonical task domain applies. The fallback is used only in the preparation's required task `domain`; never infer or persist it as a candidate assignment. A missing candidate `modelPolicyDomain` is non-blocking, and candidate-domain mismatch is diagnostic; neither changes the canonical task domain or model policy. Aro dynamically ranks candidates by domain plus task complexity: complexity is task metadata (five factors, integers 0-20, total 0-100, separate confidence), never a model score. Models rank by user-confirmed local quality for similar complexity, then domain quality (at least 5 fresh results no older than 180 days and 0.70 confidence), then comparable benchmark evidence, then input plus output credits with unknown last. Unconfirmed results, routing history, feedback, or identity-only degraded prices cannot affect learned rank. Catalog runtime exposure gaps are informational, not proof of absence. Tool, identity, policy, approval, and completion-link conflicts block. This coordinator records attestations supplied by Aro and never claims host-observed invocation proof.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -411,19 +411,7 @@
             },
             "domain": {
               "type": "string",
-              "enum": [
-                "General",
-                "Code",
-                "Infrastructure",
-                "Data",
-                "Security",
-                "Business",
-                "Architecture",
-                "Research",
-                "Content",
-                "AI",
-                "Orchestrator"
-              ]
+              "enum": ["Product", "Experience", "Architecture", "Code", "Infrastructure", "Data", "AI", "Security", "Research", "Content", "Coordination"]
             },
             "complexity": {
               "type": "object",
@@ -739,19 +727,7 @@
                   },
                   "domain": {
                     "type": "string",
-                    "enum": [
-                      "General",
-                      "Code",
-                      "Infrastructure",
-                      "Data",
-                      "Security",
-                      "Business",
-                      "Architecture",
-                      "Research",
-                      "Content",
-                      "AI",
-                      "Orchestrator"
-                    ]
+                    "enum": ["Product", "Experience", "Architecture", "Code", "Infrastructure", "Data", "AI", "Security", "Research", "Content", "Coordination"]
                   },
                   "evidence": {
                     "type": "string",
@@ -891,7 +867,7 @@
         "toolReferenceName": "aroUpdateAgentCatalog",
         "canBeReferencedInPrompt": true,
         "userDescription": "Update display groups and exact canonical model-policy domains for discovered agents.",
-        "modelDescription": "Update agent catalog metadata only; do not edit or disable agents. Keep human-readable display domain separate from modelPolicyDomain. When an agent has no existing assignment and modelPolicyDomain is supplied, save Aro's canonical selection through the normal agent setting flow; preserve explicit user and existing assignments and never change a read-only agent whose frontmatter declares modelPolicyDomain. modelPolicyDomain must be exactly one of General, Code, Infrastructure, Data, Security, Business, Architecture, Research, Content, AI, Orchestrator; noncanonical values are rejected.",
+        "modelDescription": "Update agent catalog metadata only; do not edit or disable agents. Keep human-readable display domain separate from modelPolicyDomain. When an agent has no existing assignment and modelPolicyDomain is supplied, save Aro's canonical selection through the normal agent setting flow; preserve explicit user and existing assignments and never change a read-only agent whose frontmatter declares modelPolicyDomain. modelPolicyDomain must be exactly one of Product, Experience, Architecture, Code, Infrastructure, Data, AI, Security, Research, Content, Coordination; noncanonical values are rejected.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -908,19 +884,7 @@
                   },
                   "modelPolicyDomain": {
                     "type": "string",
-                    "enum": [
-                      "General",
-                      "Code",
-                      "Infrastructure",
-                      "Data",
-                      "Security",
-                      "Business",
-                      "Architecture",
-                      "Research",
-                      "Content",
-                      "AI",
-                      "Orchestrator"
-                    ]
+                    "enum": ["Product", "Experience", "Architecture", "Code", "Infrastructure", "Data", "AI", "Security", "Research", "Content", "Coordination"]
                   },
                   "description": {
                     "type": "string"
@@ -968,19 +932,7 @@
             },
             "domain": {
               "type": "string",
-              "enum": [
-                "General",
-                "Code",
-                "Infrastructure",
-                "Data",
-                "Security",
-                "Business",
-                "Architecture",
-                "Research",
-                "Content",
-                "AI",
-                "Orchestrator"
-              ]
+              "enum": ["Product", "Experience", "Architecture", "Code", "Infrastructure", "Data", "AI", "Security", "Research", "Content", "Coordination"]
             },
             "excludeModels": {
               "type": "array",
@@ -1071,19 +1023,7 @@
                   },
                   "domain": {
                     "type": "string",
-                    "enum": [
-                      "General",
-                      "Code",
-                      "Infrastructure",
-                      "Data",
-                      "Security",
-                      "Business",
-                      "Architecture",
-                      "Research",
-                      "Content",
-                      "AI",
-                      "Orchestrator"
-                    ]
+                    "enum": ["Product", "Experience", "Architecture", "Code", "Infrastructure", "Data", "AI", "Security", "Research", "Content", "Coordination"]
                   },
                   "evidence": {
                     "type": "string",
@@ -1142,7 +1082,7 @@
                   "vendor": { "type": "string", "maxLength": 120 },
                   "domain": {
                     "type": "string",
-                    "enum": ["General", "Code", "Infrastructure", "Data", "Security", "Business", "Architecture", "Research", "Content", "AI", "Orchestrator"]
+                    "enum": ["Product", "Experience", "Architecture", "Code", "Infrastructure", "Data", "AI", "Security", "Research", "Content", "Coordination"]
                   },
                   "suiteId": { "type": "string", "maxLength": 40 },
                   "suiteVersion": { "type": "string", "maxLength": 40 },
@@ -1207,19 +1147,7 @@
                   },
                   "domain": {
                     "type": "string",
-                    "enum": [
-                      "General",
-                      "Code",
-                      "Infrastructure",
-                      "Data",
-                      "Security",
-                      "Business",
-                      "Architecture",
-                      "Research",
-                      "Content",
-                      "AI",
-                      "Orchestrator"
-                    ]
+                    "enum": ["Product", "Experience", "Architecture", "Code", "Infrastructure", "Data", "AI", "Security", "Research", "Content", "Coordination"]
                   },
                   "status": {
                     "type": "string",
@@ -1286,7 +1214,7 @@
                   "vendor": { "type": "string" },
                   "domain": {
                     "type": "string",
-                    "enum": ["General", "Code", "Infrastructure", "Data", "Security", "Business", "Architecture", "Research", "Content", "AI", "Orchestrator"]
+                    "enum": ["Product", "Experience", "Architecture", "Code", "Infrastructure", "Data", "AI", "Security", "Research", "Content", "Coordination"]
                   },
                   "evaluation": {
                     "type": "object",

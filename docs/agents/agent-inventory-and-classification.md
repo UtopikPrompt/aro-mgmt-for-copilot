@@ -30,10 +30,13 @@ exposure; current disk-only discovery gaps are informational only.
 
 ## Classification
 
-**Current:** canonical `modelPolicyDomain` values are `General`, `Code`,
-`Infrastructure`, `Data`, `Security`, `Business`, `Architecture`, `Research`,
-`Content`, `AI`, and `Orchestrator`. A human-readable display domain is
-separate.
+**Current:** canonical `modelPolicyDomain` values are `Product`, `Experience`,
+`Architecture`, `Code`, `Infrastructure`, `Data`, `AI`, `Security`, `Research`,
+`Content`, and `Coordination`. A human-readable display domain is separate.
+
+Route by the primary deliverable. Concerns such as security, accessibility,
+performance, privacy, reliability, observability, compliance, and cost are
+represented as orthogonal tags rather than additional primary domains.
 
 ## Agent domain-setting model
 
@@ -92,9 +95,13 @@ inventory refresh can retry eligible uncertain records.
 
 ## Routing use
 
-**Contract:** candidate classification and candidate-domain mismatch are
-diagnostic. The canonical task `domain` supplied by Aro controls policy and
-never falls back to `General`.
+**Contract:** the canonical task `domain` supplied by Aro controls policy and
+always takes precedence over a candidate `modelPolicyDomain`. If no narrower
+canonical task domain applies, Aro supplies `Coordination` as the deterministic
+task-domain fallback. This is not a candidate-domain assignment: preparation
+does not infer or persist a fallback, and a missing candidate
+`modelPolicyDomain` is non-blocking. Candidate classification and a
+candidate-domain mismatch remain diagnostic rather than policy inputs.
 
 ## Visibility
 

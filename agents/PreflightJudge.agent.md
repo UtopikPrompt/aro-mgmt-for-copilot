@@ -5,7 +5,7 @@ description: "Independently reviews proposed plans for Aro dispatches before exe
 user-invocable: false
 disable-model-invocation: false
 tools: [ read, search ]
-modelPolicyDomain: Orchestrator
+modelPolicyDomain: Coordination
 ---
 
 # Aro · Preflight Judge

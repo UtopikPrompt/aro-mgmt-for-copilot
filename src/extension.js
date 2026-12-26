@@ -2780,6 +2780,16 @@ async function activate(context, {
               }
             }
           }
+          const candidateModelPolicyDomain = candidateResult.status === "ready"
+            ? candidateResult.candidate.modelPolicyDomain ?? null
+            : null;
+          if (candidateModelPolicyDomain
+            && candidateModelPolicyDomain !== normalized.domain) {
+            result.diagnostics = {
+              ...(result.diagnostics ?? {}),
+              candidateDomainMismatch: true,
+            };
+          }
           store.preparations[requestId] = {
             input: normalized,
             inputFingerprint,
@@ -9562,13 +9572,13 @@ async function activate(context, {
         (() => {
           const node = statusNode(
             "Add Aro's Marketplace",
-            marketplaceRegisteredCache === true ? "Registered" : marketplaceRegisteredCache === false ? "Not registered" : "Checking",
+            "",
             "add",
           );
           node.tooltip = marketplaceRegisteredCache === true
             ? "The canonical Aro Marketplace is registered."
             : "Register the canonical Aro Marketplace.";
-          node.accessibilityInformation = { label: `${node.label}. ${node.description}` };
+          node.accessibilityInformation = { label: node.label };
           node.command = {
             command: "aro-mgmt.addMarketplace",
             title: "Add Aro's Marketplace",
@@ -9578,11 +9588,11 @@ async function activate(context, {
         (() => {
           const node = statusNode(
             "Browse Marketplace",
-            marketplaceRegisteredCache === true ? "Registered" : marketplaceRegisteredCache === false ? "Not registered" : "Checking",
+            "",
             "globe",
           );
           node.tooltip = "Open the canonical Aro Marketplace in Copilot.";
-          node.accessibilityInformation = { label: `${node.label}. ${node.description}` };
+          node.accessibilityInformation = { label: node.label };
           node.command = {
             command: "aro-mgmt.openMarketplace",
             title: "Open Copilot Plugin Marketplace",
@@ -9606,7 +9616,7 @@ async function activate(context, {
                 : state === "Installed"
                   ? "Installed"
                   : reason ?? "Not installed";
-          const node = statusNode("Install", description, "extensions");
+          const node = statusNode("Install Aro Agents", description, "extensions");
           node.tooltip = checkingSupport
             ? "Checking whether Copilot Chat plugin support is available."
             : state === "Unknown"
@@ -9642,7 +9652,7 @@ async function activate(context, {
                 : state === "Installed"
                   ? "Installed"
                   : reason ?? "Not installed";
-          const node = statusNode("Install", description, "extensions");
+          const node = statusNode("Install Aro Skills", description, "extensions");
           node.tooltip = checkingSupport
             ? "Checking whether Copilot Chat plugin support is available."
             : state === "Unknown"
@@ -9678,7 +9688,7 @@ async function activate(context, {
                 : state === "Installed"
                   ? "Installed"
                   : reason ?? "Not installed";
-          const node = statusNode("Update", description, "extensions");
+          const node = statusNode("Update Aro Agent Monitor", description, "extensions");
           node.tooltip = checkingSupport
             ? "Checking whether Copilot Chat plugin support is available."
             : state === "Unknown"

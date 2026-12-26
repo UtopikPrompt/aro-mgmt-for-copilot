@@ -22,17 +22,17 @@ const LEGACY_MODEL_POLICY_KEY = "aro-mgmt.modelPolicy.v1";
 const MODEL_POLICY_MODE_KEY = "aro-mgmt.modelPolicyMode.v1";
 const MODEL_POLICY_MODES = ["auto"];
 const MODEL_POLICY_DOMAINS = Object.freeze([
-  "General",
+  "Product",
+  "Experience",
+  "Architecture",
   "Code",
   "Infrastructure",
   "Data",
+  "AI",
   "Security",
-  "Business",
-  "Architecture",
   "Research",
   "Content",
-  "AI",
-  "Orchestrator",
+  "Coordination",
 ]);
 // Attribution values for optional user feedback records only; they never
 // participate in dispatch or model policy.
@@ -2912,16 +2912,16 @@ function summarizeRoutingHistory(history) {
 }
 
 const ALWAYS_ENABLED_AGENT_IDS = ["Aro"];
-const ORCHESTRATOR_DOMAIN = "Orchestrator";
+const ORCHESTRATOR_DOMAIN = "Coordination";
 const MISCELLANEOUS_DOMAIN = "Miscellaneous";
 
 const SPECIAL_DOMAINS = {
-  Aro: "Orchestrator",
-  PreflightJudge: "Orchestrator",
-  QualityJudge: "Orchestrator",
-  AgentOptimizer: "Orchestrator",
-  ContextSummarizer: "Orchestrator",
-  BrainstormingPartner: "General",
+  Aro: "Coordination",
+  PreflightJudge: "Coordination",
+  QualityJudge: "Coordination",
+  AgentOptimizer: "Coordination",
+  ContextSummarizer: "Coordination",
+  BrainstormingPartner: "Research",
   DiagramSpecialist: "Architecture",
 };
 

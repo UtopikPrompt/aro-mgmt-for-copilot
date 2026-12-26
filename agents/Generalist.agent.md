@@ -5,7 +5,7 @@ description: "Provide last-resort general implementation or review only after sp
 user-invocable: false
 disable-model-invocation: false
 tools: [ "*" ]
-modelPolicyDomain: General
+modelPolicyDomain: Coordination
 ---
 
 ## Efficient File Reading

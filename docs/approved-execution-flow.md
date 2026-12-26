@@ -225,7 +225,12 @@ the smallest correctable request, and `Approved` selects exactly one plan.
 Aro selects only a worker currently exposed by the runtime. Catalog entries,
 disk discovery, provider aliases, and agent names do not prove live exposure.
 Required tools determine the worker route; the canonical task domain plus task
-complexity determine model policy.
+complexity determine model policy. The canonical task `domain` supplied by Aro
+takes precedence over a candidate's `modelPolicyDomain`. If no narrower
+canonical task domain applies, use `Coordination` as the deterministic
+task-domain fallback. This required preparation value is never inferred or
+persisted as a candidate assignment. A missing candidate
+`modelPolicyDomain` is non-blocking, and a mismatch remains diagnostic.
 
 Model resolution follows this precedence:
 
@@ -254,7 +259,8 @@ while that model remains eligible. See
 For every invocation, including Judges, Aro calls `aroPrepareDispatch` with a
 fresh unique `dispatchKey`, the exact exposed worker identity, canonical
 classification, and required tools. Preparation is `ready` with exactly one
-of:
+of the following. The required task domain is present even when the candidate
+has no assigned `modelPolicyDomain`:
 
 - an exact `modelArgument`, which Aro passes as the subagent's exact top-level
   `model` argument; or

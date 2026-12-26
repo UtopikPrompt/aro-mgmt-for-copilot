@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import {
+  mkdtempSync, readFileSync, rmSync, writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import Module, { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
@@ -38,7 +42,7 @@ function memento() {
   };
 }
 
-async function activateCoordinator() {
+async function activateCoordinator({ extraExtensions = [] } = {}) {
   const tools = new Map();
   const models = [["cheap", 1], ["costly", 9]].map(([id, price]) => ({
     vendor: "provider", id, name: id, family: id, inputCost: price, outputCost: price,
@@ -56,7 +60,10 @@ async function activateCoordinator() {
       },
       selectChatModels: async () => models,
     }),
-    extensions: inert({ all: [extension], getExtension: () => extension }),
+    extensions: inert({
+      all: [extension, ...extraExtensions],
+      getExtension: (id) => id === extension.id ? extension : undefined,
+    }),
     workspace: inert({
       workspaceFolders: undefined,
       getConfiguration: () => inert({
@@ -80,7 +87,9 @@ async function activateCoordinator() {
     subscriptions: [],
   };
   try {
-    await require("../src/extension.js").activate(context);
+    const extensionModulePath = require.resolve("../src/extension.js");
+    delete require.cache[extensionModulePath];
+    await require(extensionModulePath).activate(context);
   } finally {
     Module._load = load;
   }
@@ -91,15 +100,41 @@ async function activateCoordinator() {
   return { context, invoke };
 }
 
-test("dispatch complexity and final quality become evidence that needs user confirmation", async () => {
-  const { context, invoke } = await activateCoordinator();
+test("no-domain candidate routes ready and dispatch evidence uses task policy", async () => {
+  const extensionPath = mkdtempSync(join(tmpdir(), "aro-no-domain-"));
+  const agentPath = "./NoDomainWorker.agent.md";
+  writeFileSync(join(extensionPath, "NoDomainWorker.agent.md"), [
+    "---",
+    'name: "Aro · No Domain Worker"',
+    'description: "Test worker with known tools and no model policy domain."',
+    "tools: [ read ]",
+    "---",
+    "",
+    "# No Domain Worker",
+    "",
+  ].join("\n"));
+  const noDomainExtension = {
+    id: "tests.no-domain-workers",
+    extensionPath,
+    packageJSON: {
+      name: "no-domain-workers",
+      contributes: { chatAgents: [{ path: agentPath }] },
+    },
+  };
+  process.once("exit", () => {
+    rmSync(extensionPath, { recursive: true, force: true });
+  });
+
+  const { context, invoke } = await activateCoordinator({
+    extraExtensions: [noDomainExtension],
+  });
   const complexity = {
     scope: 4, dependencies: 4, uncertainty: 4, consequences: 4, verification: 4,
     confidence: 0.9,
   };
   const worker = {
-    candidateAgentId: "GeneralCodingSpecialist",
-    candidateAgentName: "Aro · General Coding Specialist",
+    candidateAgentId: "NoDomainWorker",
+    candidateAgentName: "Aro · No Domain Worker",
     domain: "Code",
     complexity,
     requiredTools: ["read"],
@@ -107,14 +142,14 @@ test("dispatch complexity and final quality become evidence that needs user conf
   const judge = {
     candidateAgentId: "QualityJudge",
     candidateAgentName: "Aro · Quality Judge",
-    domain: "General",
+    domain: "Coordination",
     complexity,
     requiredTools: ["read"],
   };
   const preflight = {
     candidateAgentId: "PreflightJudge",
     candidateAgentName: "Aro · Preflight Judge",
-    domain: "General",
+    domain: "Coordination",
     complexity,
     requiredTools: ["read"],
   };
@@ -131,6 +166,10 @@ test("dispatch complexity and final quality become evidence that needs user conf
   const planning = await invoke("aroPrepareDispatch",
     { ...worker, dispatchKey: "plan", purpose: "planning" });
   assert.equal(planning.status, "ready", JSON.stringify(planning));
+  assert.equal(planning.catalog.agents[0].modelPolicyDomain, null);
+  assert.equal(planning.domain, "Code");
+  assert.equal(planning.policy.domain, "Code");
+  assert.equal(context.globalState.get("aro-mgmt.agentCatalog.v1"), undefined);
   assert.match(planning.routeFingerprint, /^[a-f0-9]{64}$/);
   assert.equal(planning.modelIdentityEvidence.resolved, null);
 
@@ -190,4 +229,56 @@ test("dispatch complexity and final quality become evidence that needs user conf
   assert.deepEqual(observation.specialist, { quality: 70, confidence: 0.9 });
   assert.equal(observation.confirmed, null);
   assert.equal(observation.runtimeResolved, null);
+});
+
+test("candidate domain mismatch is diagnostic without changing task policy or assignment", async () => {
+  const extensionPath = mkdtempSync(join(tmpdir(), "aro-domain-mismatch-"));
+  process.once("exit", () => {
+    rmSync(extensionPath, { recursive: true, force: true });
+  });
+  const agentPath = "./DomainMismatchWorker.agent.md";
+  writeFileSync(join(extensionPath, "DomainMismatchWorker.agent.md"), [
+    "---",
+    'name: "Aro · Domain Mismatch Worker"',
+    'description: "Test worker assigned to a different canonical domain."',
+    "tools: [ read ]",
+    "modelPolicyDomain: Coordination",
+    "---",
+    "",
+    "# Domain Mismatch Worker",
+    "",
+  ].join("\n"));
+  const mismatchExtension = {
+    id: "tests.domain-mismatch-workers",
+    extensionPath,
+    packageJSON: {
+      name: "domain-mismatch-workers",
+      contributes: { chatAgents: [{ path: agentPath }] },
+    },
+  };
+  const { context, invoke } = await activateCoordinator({
+    extraExtensions: [mismatchExtension],
+  });
+  const preparation = await invoke("aroPrepareDispatch", {
+    candidateAgentId: "DomainMismatchWorker",
+    candidateAgentName: "Aro · Domain Mismatch Worker",
+    domain: "Code",
+    complexity: {
+      scope: 4, dependencies: 4, uncertainty: 4, consequences: 4, verification: 4,
+      confidence: 0.9,
+    },
+    requiredTools: ["read"],
+    dispatchKey: "domain-mismatch",
+    purpose: "planning",
+  });
+
+  assert.equal(preparation.status, "ready", JSON.stringify(preparation));
+  assert.equal(preparation.diagnostics.candidateDomainMismatch, true);
+  assert.equal(preparation.domain, "Code");
+  assert.equal(preparation.policy.domain, "Code");
+  assert.equal(
+    preparation.catalog.agents[0].modelPolicyDomain,
+    "Coordination",
+  );
+  assert.equal(context.globalState.get("aro-mgmt.agentCatalog.v1"), undefined);
 });

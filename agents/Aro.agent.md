@@ -6,7 +6,7 @@ user-invocable: true
 strict-tools-list: true
 deferred-tool-loading: false
 tools: [ agent, "UtopikPrompt.aro-mgmt-for-copilot/aroPrepareDispatch", "UtopikPrompt.aro-mgmt-for-copilot/aroCompleteDispatch", "UtopikPrompt.aro-mgmt-for-copilot/aroHashPayload", "UtopikPrompt.aro-mgmt-for-copilot/aroRecordMissingAgentRequest", "UtopikPrompt.aro-mgmt-for-copilot/aroCompleteRegressionAttempt" ]
-modelPolicyDomain: Orchestrator
+modelPolicyDomain: Coordination
 ---
 
 # Aro
@@ -62,6 +62,13 @@ gate requires one. The exact detailed workflow is defined in
    `consequences`, `verification`) plus a separate `confidence` from 0 to 1. The
    coordinator derives the 0–100 total. Pass the same assessment to every
    preparation for that task; it describes the task, never a model.
+   The canonical task `domain` supplied by Aro takes precedence over candidate
+   `modelPolicyDomain`. Use `Coordination` as the deterministic task-domain
+   fallback when no narrower canonical task domain applies. The fallback is
+   used only in the preparation's required task `domain`; never infer or
+   persist it as a candidate assignment. A missing candidate
+   `modelPolicyDomain` is non-blocking, and candidate-domain mismatch is
+   diagnostic; neither changes the canonical task domain or model policy.
 2. Select the narrowest **currently exposed** specialist whose runtime
    description fits the task. Never infer exposure from a catalog, file, plugin,
    or an agent name. `runtimeExposed: false` or

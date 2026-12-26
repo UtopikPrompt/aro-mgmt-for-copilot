@@ -68,10 +68,10 @@ const requiredAgents = [
   },
 ];
 const requiredAgentDomains = {
-  "./agents/Aro.agent.md": "Orchestrator",
-  "./agents/Generalist.agent.md": "General",
-  "./agents/PreflightJudge.agent.md": "Orchestrator",
-  "./agents/QualityJudge.agent.md": "Orchestrator",
+  "./agents/Aro.agent.md": "Coordination",
+  "./agents/Generalist.agent.md": "Coordination",
+  "./agents/PreflightJudge.agent.md": "Coordination",
+  "./agents/QualityJudge.agent.md": "Coordination",
   "./agents/ModelCapabilityResearcher.agent.md": "Research",
 };
 const tools = manifest.contributes?.languageModelTools ?? [];
@@ -159,6 +159,13 @@ if (!/^strict-tools-list:\s*true\s*$/m.test(aroAgent)
 }
 const prepareTool = tools.find((entry) => entry.name === "aroPrepareDispatch");
 const completeTool = tools.find((entry) => entry.name === "aroCompleteDispatch");
+const taskDomainFallbackPhrases = [
+  "The canonical task `domain` supplied by Aro takes precedence over candidate `modelPolicyDomain`.",
+  "Use `Coordination` as the deterministic task-domain fallback when no narrower canonical task domain applies.",
+  "A missing candidate `modelPolicyDomain` is non-blocking, and candidate-domain mismatch is diagnostic; neither changes the canonical task domain or model policy.",
+];
+const compactContractText = (text) => text.replace(/\s+/g, " ").trim();
+const compactAroAgent = compactContractText(aroAgent);
 const regressionStatusCommand = commands.find(
   (entry) => entry.command === "aro-mgmt.openRegressionStatus",
 );
@@ -254,6 +261,9 @@ if (
   || !prepareTool.inputSchema?.properties?.planFingerprint?.pattern
   || !prepareTool.inputSchema?.properties?.preflightApprovalRequestId
   || !prepareTool.modelDescription?.includes("Aro dynamically ranks candidates")
+  || taskDomainFallbackPhrases.some((phrase) =>
+    !prepareTool.modelDescription.includes(phrase)
+    || !compactAroAgent.includes(phrase))
   || completeTool?.inputSchema?.type !== "object"
   || completeTool.inputSchema.additionalProperties !== false
   || JSON.stringify(completeTool.inputSchema.required) !== JSON.stringify([

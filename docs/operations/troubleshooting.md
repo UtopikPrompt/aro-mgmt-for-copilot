@@ -21,7 +21,7 @@
 | --- | --- | --- |
 | Copilot agent exists on disk but is not routable | Catalog membership is not runtime exposure | Confirm runtime exposure independently; inspect exact identity and tool declaration |
 | Model is listed but inventory is pending/rejected | Inventory state is degraded | Review the reported host state; eligible configured/capability fallback may remain explicit and unverified |
-| Candidate is not eligible | Check enabled/disabled, pool, exact capability, exclusions, and tool coverage separately | Correct the smallest setting; do not infer General or a live match |
+| Candidate is not eligible | Check enabled/disabled, pool, exact capability, exclusions, and tool coverage separately | Correct the smallest setting; do not infer a canonical domain or live match |
 | Requested model differs from resolved identity | Requested argument is not proof of resolution | Record only verified resolution evidence; do not synthesize identity |
 | Health check fails | Copilot Chat is missing or inactive | Install/activate the required extension, then rerun |
 | Native Aro plugin says Unknown | Native Agent Plugins cannot be inventoried through VS Code extension metadata | Follow the plugin's own confirmed state; Unknown is not proof of absence |

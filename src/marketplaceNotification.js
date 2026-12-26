@@ -14,11 +14,13 @@ const LOCAL_PLUGIN_LINK_MESSAGE =
   "This plugin link can only be opened in a local VS Code desktop window. Open this command in your local VS Code instance.";
 
 function isLocalDesktopEnvironment(vscode) {
-  const remoteName = vscode?.env?.remoteName;
   const uiKind = vscode?.env?.uiKind;
-  if (typeof remoteName === "string" && remoteName.trim()) return false;
+  const appName = vscode?.env?.appName;
   if (uiKind === 2 || uiKind === "web") return false;
-  if (/vscode\.dev|github\.dev/i.test(vscode?.env?.appName ?? "")) return false;
+  if (
+    typeof appName === "string"
+    && /vscode\.dev|github\.dev/i.test(appName)
+  ) return false;
   return true;
 }
 

@@ -386,12 +386,12 @@ test("Frontmatter modelPolicyDomain is fixed and overrides stale catalog guesses
   const staleHumanClassification = {
     status: "human-verified",
     method: "human",
-    domain: "General",
+    domain: "Product",
   };
   const resolved = resolveAgentClassification({
     catalogEntry: {
-      domain: "General",
-      modelPolicyDomain: "General",
+      domain: "Product",
+      modelPolicyDomain: "Product",
       classification: staleHumanClassification,
     },
     declaredDomain: "Architecture",
