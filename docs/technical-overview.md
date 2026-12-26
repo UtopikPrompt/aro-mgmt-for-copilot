@@ -42,10 +42,10 @@ exposed specialists may be dispatched, and a `ready` preparation immediately
 leads to the exact worker or Judge invocation. Completion is recorded only
 after that invocation returns.
 
-**Current:** explicit configured order is preserved. Every eligible model is a
-candidate in every domain; auto-managed models order by user-confirmed local
-quality for similar task complexity, then domain quality, then comparable
-benchmark evidence, then credits. See [Model routing](models/model-routing.md). Dispatch
+**Current:** Aro dynamically ranks every eligible, non-disabled model for each
+domain. Candidates order by user-confirmed local quality for similar task
+complexity, then domain quality, then comparable benchmark evidence, then
+credits. See [Model routing](models/model-routing.md). Dispatch
 lifecycle records require exact plan approval and coordinator-attested
 invocation returns; that attestation is not host-observed proof.
 

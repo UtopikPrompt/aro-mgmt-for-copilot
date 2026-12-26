@@ -353,7 +353,7 @@ function evidenceConfidence(evidence, comparableCount) {
 }
 
 // Cost, then latency, break exact quality ties only when every tied model has
-// the measure; otherwise the incoming (manual) order is kept.
+// the measure; otherwise the incoming deterministic order is kept.
 function orderByEvidence(entries) {
   const byScore = [...entries].sort((left, right) =>
     right.evidence.qualityScore - left.evidence.qualityScore || left.index - right.index);
@@ -378,13 +378,12 @@ function orderByEvidence(entries) {
   return ordered;
 }
 
-// `candidates` must be the currently eligible models in configured (or
-// deterministic fallback) order. A pin changes routing rank, never the score.
+// `candidates` must be the currently eligible models in deterministic fallback
+// order. Evidence changes rank, never the score.
 function rankDomainCandidates({
   candidates = [],
   domain = "",
   records = [],
-  pin = null,
   now = new Date(),
 } = {}) {
   const entries = candidates.map((candidate, index) => ({
@@ -397,13 +396,8 @@ function rankDomainCandidates({
   let ordered = evidenceOrdered
     ? [...orderByEvidence(current), ...entries.filter((entry) => !current.includes(entry))]
     : entries;
-  const pinned = pin
-    ? ordered.find((entry) =>
-      entry.candidate.vendor === pin.vendor && entry.candidate.id === pin.id)
-    : null;
-  if (pinned) ordered = [pinned, ...ordered.filter((entry) => entry !== pinned)];
   return {
-    basis: pinned ? "user-pin" : evidenceOrdered ? "evidence" : "configured",
+    basis: evidenceOrdered ? "evidence" : "configured",
     comparableCount: current.length,
     candidates: ordered.map((entry, position) => ({
       ...entry.candidate,
@@ -411,7 +405,6 @@ function rankDomainCandidates({
       confidence: evidenceConfidence(entry.evidence, current.length),
       rank: position + 1,
       rankOf: ordered.length,
-      pinnedByUser: entry === pinned,
     })),
   };
 }

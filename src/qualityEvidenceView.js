@@ -45,7 +45,7 @@ function renderQualityEvidenceSection({ store, liveModels = [], escapeHtml }) {
         <td>${escapeHtml(signals)}<br><label>Rating <select data-quality-rating ${binding} aria-label="${escapeHtml(`Rating for ${label}`)}"${readOnly}>${ratingOptions}</select></label></td>
         <td>
           <select id="quality-model-${index}" aria-label="${escapeHtml(`Observed model for ${label}`)}" aria-describedby="quality-confirm-warning"${readOnly}><option value="" selected disabled>${liveModels.length ? "Select observed model" : "Live inventory unavailable"}</option>${options}</select>
-          <button class="action" type="button" data-quality-confirm="quality-model-${index}" ${binding} aria-label="${escapeHtml(`${entry.confirmed ? "Change" : "Confirm"} model for ${label}`)}"${readOnly}>${entry.confirmed ? "Change" : "Confirm"}</button>
+          <button class="action" type="button" data-quality-confirm="quality-model-${index}" ${binding} aria-label="${escapeHtml(`Change model for ${label}`)}"${readOnly}>Change</button>
           ${entry.confirmed ? `<button class="action" type="button" data-quality-revoke ${binding} aria-label="${escapeHtml(`Remove confirmation for ${label}`)}"${readOnly}>Remove</button>` : ""}
         </td>
       </tr>`;
@@ -123,8 +123,6 @@ async function handleQualityEvidenceMessage(message, {
 }
 
 const RANK_REASON_LABELS = Object.freeze({
-  "user-pin": "Pinned by user",
-  "user-order": "Your saved order",
   "learned-complexity": "Learned quality for similar complexity",
   "learned-domain": "Learned domain quality",
   evidence: "Benchmark evidence",

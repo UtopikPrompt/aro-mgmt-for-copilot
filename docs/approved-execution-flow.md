@@ -242,9 +242,10 @@ window, that fallback is local to the active remote extension host. Aro never
 probes or substitutes the local UI host.
 
 **Model-ranking contract:** every eligible, non-disabled model is a candidate.
-Pins, then saved order, win; other models order by user-confirmed local quality
-for similar complexity, then domain quality, then comparable benchmark evidence
-no older than 180 days, then lowest credits. Execution reuses the approved route
+Other models order dynamically by user-confirmed local quality for similar
+complexity, then domain quality, then comparable benchmark evidence no older
+than 180 days, then lowest credits. Aro owns task-to-agent and task-to-model
+selection; execution reuses the approved route
 while that model remains eligible. See
 [Candidate order](models/model-routing.md#candidate-order).
 

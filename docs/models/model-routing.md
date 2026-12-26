@@ -13,9 +13,7 @@
 | Routing Matrix globally off or workspace explicitly off | **Contract**: do no live inventory check | `ready` with `disabled:true`; omit `model`, use selected Chat |
 | Policy read or validation fails | **Current**: block | Resolver error; no dispatch |
 | Fresh live inventory has an eligible exact candidate | **Current**: rank and select from allowed pool | Exact `modelArgument`, live match |
-| Inventory unavailable but effective domain list is explicit and nonempty | **Current**: resolve from locally known identities | `configured-unverified`; `selectionMatrixApplied:true` |
-| Inventory unavailable, no domain list, and exact capability identities are known | **Current**: resolve from those identities | `configured-unverified/liveInventoryUnavailable-exactCapability` |
-| Explicit domain list is `[]` | **Current**: no saved order; every eligible model stays a candidate | Automatic order applies |
+| Inventory unavailable and exact capability identities are known | **Current**: resolve from those identities | `configured-unverified/liveInventoryUnavailable-exactCapability` |
 | No candidate qualifies | **Current**: omit `model` | `inventory-unavailable-selected-chat` |
 | Candidate is enabled and eligible but exact tool coverage is unknown | **Current**: block preparation | Do not infer tool coverage |
 | Candidate exactness, identity, or catalog selector is ambiguous | **Current**: block preparation | Return precise conflict/ambiguity |
@@ -26,11 +24,10 @@
 ## Policy inputs
 
 **Current:** each lookup uses the canonical task `domain`, model enablement,
-the domain's saved order and pin, per-domain exclusions, optional task
-complexity, and local quality evidence. Every globally eligible model that is
-not disabled by policy is a candidate in every domain, including models
-discovered later. A manual list orders its entries and never removes unlisted
-models. A worker's name or catalog alias does not determine policy.
+optional task complexity, and local quality evidence. Every globally eligible
+model that is not disabled by policy is a candidate in every domain, including
+models discovered later. Aro dynamically ranks candidates. A worker's name or
+catalog alias does not determine policy.
 
 **Current:** a single lookup returns only the highest-ranked eligible identity.
 Subsequent candidates are obtained by adding every attempted exact
@@ -53,11 +50,9 @@ difficulty-based routing cells.
 
 **Current:**
 
-1. A user pin.
-2. The explicit saved order, in the configured sequence.
-3. Auto-managed models with supported learned quality, highest first.
-4. Auto-managed models with comparable benchmark evidence.
-5. All others by input plus output credits per 1M tokens, lowest first. Unknown
+1. Auto-managed models with supported learned quality, highest first.
+2. Auto-managed models with comparable benchmark evidence.
+3. All others by input plus output credits per 1M tokens, lowest first. Unknown
    credits sort last and are never treated as zero.
 
 **Contract:** precedence for inventory is fresh live inventory, then locally
@@ -88,7 +83,7 @@ inventory availability, and coordinator attestations never rank or exclude.
 
 Learned quality is used only with at least five distinct results no older than
 180 days and aggregate confidence of 0.70 or more. Results for similar tasks
-(mean absolute difference of at most 4 per complexity factor) are preferred,
+(mean absolute difference of at most 4 per complexity factor) are used,
 then all domain results, then the non-learned order. Sparse or stale evidence
 never disqualifies a model.
 
@@ -96,11 +91,9 @@ never disqualifies a model.
 
 **Current:** an auto-managed model is excluded from a domain after at least five
 fresh results below 60 with aggregate confidence of 0.80 or more. It is
-reinstated after three later results averaging at least 70 with confidence 0.80,
-when the low results age out, or by **Restore**/**Reinstate** in the Routing
-Matrix. Pinned and manually listed models are not auto-excluded. **Exclude**
-removes a model regardless of pin or order. Exclude and restore choices are
-stored per domain on this machine and apply to every workspace.
+reinstated after three later results averaging at least 70 with confidence 0.80
+or when the low results age out. This exclusion is automatic routing evidence,
+not a fixed candidate order.
 
 ## Quality score and rank
 
@@ -113,7 +106,7 @@ kept separate:
   `aro-domain-quality.v1`). Each task is scored as correctness (50),
   completeness (20), constraints (20), and clarity (10).
 - **Rank** is `#N of M` among the currently eligible models of a domain. It
-  changes with eligibility, pins, and evidence; the score does not.
+  changes with eligibility and evidence; the score does not.
 
 Each evaluation record holds suite and version, model and domain, and per task
 the result, quality, input and output tokens, cost, and latency, plus
@@ -126,8 +119,8 @@ score is unavailable until records are supplied through
 
 Ordering rules:
 
-1. Benchmark evidence never outranks a pin, a saved order, or supported
-   learned quality, and never changes because of them.
+1. Benchmark evidence never outranks supported learned quality and never changes
+   because of it.
 2. When at least two eligible auto-managed models have complete results for the
    same suite and protocol, no older than 180 days, those models order by score.
    Lower total cost, then lower latency, break score ties.
@@ -139,15 +132,12 @@ fewer than two models are comparable; `high` at 90 days or newer; else
 
 ## Migration
 
-**Current:** released version 1 settings and version 2 policies are migrated
-to version 3. Previous Easy/Standard/Complex pools become one deterministic
-list per domain by reading easy, standard, then complex. Exact `{vendor,id}`
-duplicates are removed as they are encountered, so the first occurrence wins.
-Explicit empty and manual lists, pins, disabled models, modes, and workspace
-replacement/inheritance semantics are preserved. No complexity is inferred
-from historical difficulty. Stale migration conflict metadata is removed from
-current and previous records. Unknown or newer schemas are preserved and
-read-only.
+**Current:** released version 1 and version 2 policy state migrates to version
+3 without preserving legacy candidate pools or explicit candidate order.
+Model enable/disable policy and Routing Matrix enablement remain policy inputs.
+No complexity is inferred from historical difficulty. Stale migration metadata
+is removed from current and previous records. Unknown or newer schemas are
+preserved and read-only.
 
 ## Resolution truth
 

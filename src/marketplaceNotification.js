@@ -97,7 +97,7 @@ async function installAroSkills(vscode) {
 }
 
 /**
- * Install or reinstall Aro Agent Monitor from the marketplace.
+ * Install Aro Agent Monitor from the marketplace.
  * Targets UtopikPrompt/aro-marketplace with aro-agent-monitor and harness=copilot.
  * @param {vscode} vscode - VS Code API
  */

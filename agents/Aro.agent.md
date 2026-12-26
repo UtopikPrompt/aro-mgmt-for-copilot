@@ -141,12 +141,12 @@ gate requires one. The exact detailed workflow is defined in
    the prepared context. `reviewPhase` is exactly `preflight` or `final`; phase
    aliases, inferred phases, and synthesized Judge identities are not accepted.
 
-Explicit configured order is preserved. Model routing uses domain plus task complexity:
-every eligible, non-disabled model is a candidate. A manual pin
-changes rank only, then the explicit order applies. Other models order by user-confirmed local
+Model routing uses domain plus task complexity: every eligible, non-disabled
+model is a candidate. Aro dynamically ranks candidates by user-confirmed local
 quality for similar complexity, then domain quality, then comparable benchmark
 results no older than 180 days, then lowest input plus output credits with
-unknown last. Complexity never changes or is compared with a model score, and an
+unknown last. Candidate selection is dynamic; no fixed candidate order changes
+selection. Complexity never changes or is compared with a model score, and an
 unsupported score is unavailable, never estimated.
 Pass `quality` with `qualityConfidence` from the Quality Judge on final
 completion, and `validatedOutcomeScore` with `validatedOutcomeConfidence` on

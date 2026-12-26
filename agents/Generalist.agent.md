@@ -89,7 +89,7 @@ reason=<why no fit>; suggested_role=<missing role>; evidence=<checks performed>;
 dedup_key=<privacy-safe stable key>; target_repository=UtopikPrompt/aro-agents-for-copilot
 ```
 
-Preferred structured shape:
+Structured shape:
 
 ```json
 {

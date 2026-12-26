@@ -117,10 +117,7 @@ function normalizeEvidenceStore(value) {
   if (!isObject(value)) {
     return { ...empty, writable: false, learningEnabled: false };
   }
-  let exclusions = value.exclusions;
-  if (value.schemaVersion === 1) {
-    exclusions = value.overrides;
-  } else if (value.schemaVersion !== QUALITY_EVIDENCE_SCHEMA_VERSION) {
+  if (value.schemaVersion !== QUALITY_EVIDENCE_SCHEMA_VERSION) {
     return { ...empty, writable: false, learningEnabled: false };
   }
   return {
@@ -128,17 +125,7 @@ function normalizeEvidenceStore(value) {
     learningEnabled: value.learningEnabled !== false,
     observations: (Array.isArray(value.observations) ? value.observations : [])
       .map(normalizeObservation).filter(Boolean).slice(-MAX_OBSERVATIONS),
-    exclusions: (Array.isArray(exclusions) ? exclusions : [])
-      .filter((entry) => text(entry?.domain) && identity(entry)
-        && ["exclude", "restore"].includes(entry.action) && timestamp(entry.at))
-      .map((entry) => ({
-        domain: entry.domain,
-        ...identity(entry),
-        action: entry.action,
-        at: entry.at,
-        setLastBy: "user",
-      }))
-      .slice(-MAX_EXCLUSIONS),
+    exclusions: [],
   };
 }
 
@@ -214,20 +201,6 @@ function setRating(store, binding, rating) {
   return updateObservation(store, binding, (entry) => ({ ...entry, rating }));
 }
 
-function setExclusion(store, { domain, vendor, id, action }, now = new Date()) {
-  if (!store.writable) return { error: "evidence-read-only" };
-  if (!text(domain) || !identity({ vendor, id })
-    || !["exclude", "restore"].includes(action)) return { error: "invalid-exclusion" };
-  const others = store.exclusions.filter((entry) =>
-    entry.domain !== domain || !sameModel(entry, { vendor, id }));
-  return {
-    store: {
-      ...store,
-      exclusions: [...others, { domain, vendor, id, action, at: now.toISOString(), setLastBy: "user" }]
-        .slice(-MAX_EXCLUSIONS),
-    },
-  };
-}
 
 // Judge 50%, validated specialist outcome 30%, user rating 20%, renormalized
 // over the signals present so that a missing rating is neutral.
@@ -279,14 +252,10 @@ function complexityDistance(left, right) {
 
 // Derived from fresh evidence, so exclusions lapse as evidence ages out.
 function exclusionState(store, model, domain, fresh) {
-  const exclusion = store.exclusions.find((entry) =>
-    entry.domain === domain && sameModel(entry, model));
-  if (exclusion?.action === "exclude") return "user";
   let excluded = false;
   let low = [];
   let later = [];
   for (const entry of fresh) {
-    if (exclusion?.action === "restore" && entry.observation.createdAt <= exclusion.at) continue;
     if (!excluded) {
       if (entry.quality >= LOW_QUALITY_THRESHOLD) continue;
       low.push(entry);
@@ -356,7 +325,6 @@ module.exports = {
   recordJudge,
   revokeConfirmation,
   serializeEvidenceStore,
-  setExclusion,
   setRating,
   summarizeModelQuality,
 };

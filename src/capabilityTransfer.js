@@ -306,7 +306,7 @@ function createCapabilityTransferHandlers({
       }
       if (!sameCapabilities(preview.additions, latest.additions)) {
         throw new Error(
-          "Capabilities changed while the preview was open. Reopen the import to review the current changes.",
+          "Capabilities changed while the preview was open. Reopen the import to apply the current changes.",
         );
       }
       if (latest.additions.length > 0) {

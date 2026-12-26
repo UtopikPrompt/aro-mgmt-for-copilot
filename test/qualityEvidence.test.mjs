@@ -14,7 +14,6 @@ const {
   recordJudge,
   revokeConfirmation,
   serializeEvidenceStore,
-  setExclusion,
   setRating,
   summarizeModelQuality,
 } = require("../src/qualityEvidence.js");
@@ -98,7 +97,7 @@ test("quality support needs five confident results no older than 180 days", () =
   assert.equal(stale.exclusion, "none");
 });
 
-test("similar complexity is preferred and otherwise falls back to the domain", () => {
+test("similar complexity is ranked first and otherwise falls back to the domain", () => {
   const store = observeMany(5, { quality: 90, complexity: complexityOf(2) },
     observeMany(5, { quality: 60, complexity: complexityOf(18) }));
   const near = summarize(store, alpha, complexityOf(6));
@@ -155,33 +154,22 @@ test("low quality excludes reversibly and three good later results reinstate", (
   assert.equal(summarize(excluded).exclusion, "auto");
   assert.equal(summarize(observeMany(2, { quality: 80 }, excluded)).exclusion, "auto");
   assert.equal(summarize(observeMany(3, { quality: 70 }, excluded)).exclusion, "none");
-
-  const restored = setExclusion(excluded,
-    { domain: "Code", ...alpha, action: "restore" }, now).store;
-  assert.equal(summarize(restored).exclusion, "none");
-  const userSet = setExclusion(restored,
-    { domain: "Code", ...alpha, action: "exclude" }, now).store;
-  assert.equal(summarize(userSet).exclusion, "user");
 });
 
-test("ordering keeps every model and honors pins, explicit order and exclusions", () => {
+test("ordering keeps every model and applies automatic low-quality exclusion", () => {
   const ids = (result) => result.candidates.map(({ id }) => id);
   const order = (options) => orderRoutingCandidates({
     models: live, domain: "Code", now, ...options,
   });
   assert.deepEqual(ids(order()), ["alpha", "beta", "aaa-unpriced"]);
   assert.equal(order().candidates[2].credits, null);
-  assert.deepEqual(ids(order({ listed: [beta] })), ["beta", "alpha", "aaa-unpriced"]);
 
   const learned = observeMany(5, { model: beta, quality: 95 });
   assert.equal(ids(order({ qualityEvidence: learned }))[0], "beta");
   assert.equal(order({ qualityEvidence: learned }).candidates[0].rankReason, "learned-domain");
-  assert.equal(ids(order({ qualityEvidence: learned, listed: [alpha] }))[0], "alpha");
-  assert.equal(ids(order({ qualityEvidence: learned, pin: unpriced }))[0], "aaa-unpriced");
 
   const low = observeMany(5, { quality: 20 });
   assert.deepEqual(order({ qualityEvidence: low }).excluded.map(({ id }) => id), ["alpha"]);
-  assert.deepEqual(order({ qualityEvidence: low, listed: [alpha] }).excluded, []);
 });
 
 test("the store is bounded, holds no free text and leaves newer schemas read-only", () => {
@@ -191,7 +179,7 @@ test("the store is bounded, holds no free text and leaves newer schemas read-onl
   }, now);
   assert.doesNotMatch(JSON.stringify(serializeEvidenceStore(store)), /secret/);
   const full = normalizeEvidenceStore({
-    schemaVersion: 1,
+    schemaVersion: 2,
     observations: Array.from({ length: MAX_OBSERVATIONS + 5 },
       () => store.observations[0]),
     overrides: [],
@@ -204,8 +192,6 @@ test("the store is bounded, holds no free text and leaves newer schemas read-onl
   assert.equal(newer.writable, false);
   assert.equal(recordExecution(newer, { ...binding, domain: "Code" }, now), null);
   assert.equal(confirmModel(newer, binding, alpha, live).error, "evidence-read-only");
-  assert.equal(setExclusion(newer,
-    { domain: "Code", ...alpha, action: "exclude" }).error, "evidence-read-only");
 });
 
 test("UI messages confirm, toggle learning and reset only after confirmation", async () => {
@@ -256,7 +242,7 @@ test("the evidence section escapes values, preselects no model and labels contro
   assert.match(html, /<option value="" selected disabled>Select observed model<\/option>/);
   assert.equal(html.match(/ selected/g).length, 2, "placeholder and No rating only");
   assert.match(html, /Confirm a model only if you observed it/);
-  assert.match(html, /aria-label="Confirm model for Code result/);
+  assert.match(html, /aria-label="Change model for Code result/);
   assert.match(html, /Unverified/);
   assert.match(html, /Runtime-resolved: unavailable/);
 });

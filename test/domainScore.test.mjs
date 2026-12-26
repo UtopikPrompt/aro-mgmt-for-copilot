@@ -170,7 +170,7 @@ test("evidence orders only with two current comparable models within 180 days", 
   assert.equal(stale.confidence, "low");
 });
 
-test("cost then latency break ties and remaining ties keep saved order", () => {
+test("cost then latency break ties and remaining ties keep deterministic order", () => {
   assert.deepEqual(order(rank([
     record(alpha, 80, { costUsd: 0.02 }), record(beta, 80, { costUsd: 0.01 }),
   ])), ["beta", "alpha"]);
@@ -190,21 +190,10 @@ test("cost then latency break ties and remaining ties keep saved order", () => {
   ])), ["alpha", "beta"]);
 });
 
-test("a user pin changes rank only and never the evidence score", () => {
-  const records = [record(alpha, 70), record(beta, 90)];
-  const pinned = rank(records, [alpha, beta], { pin: alpha });
-  assert.equal(pinned.basis, "user-pin");
-  assert.deepEqual(order(pinned), ["alpha", "beta"]);
-  assert.equal(pinned.candidates[0].qualityScore, 70);
-  assert.equal(pinned.candidates[0].pinnedByUser, true);
-  assert.equal(pinned.candidates[1].qualityScore, 90);
-});
-
-test("live and fallback resolvers apply evidence to auto-managed models but not explicit order", () => {
+test("live and fallback resolvers apply evidence to dynamically selected models", () => {
   const evaluationRecords = [record(alpha, 70), record(beta, 90)];
   for (const [policy, rankBasis, id] of [
     [{ mode: "auto" }, "evidence", "beta"],
-    [{ mode: "auto", domains: { Code: [alpha, beta] } }, "user-order", "alpha"],
   ]) {
     for (const resolved of [
       resolveEffectiveModelAssignment({
@@ -222,14 +211,8 @@ test("live and fallback resolvers apply evidence to auto-managed models but not 
   }
 });
 
-test("without evidence explicit order wins and auto-managed models order by credits", () => {
+test("without evidence auto-managed models order by credits", () => {
   const priced = [{ ...alpha, inputCost: 9, outputCost: 9 }, { ...beta, inputCost: 1, outputCost: 1 }];
-  const configured = resolveEffectiveModelAssignment({
-    policy: { mode: "auto", domains: { Code: [beta, alpha] } },
-    target: { domain: "Code" }, eligibleModels: priced, now,
-  });
-  assert.equal(configured.rankBasis, "user-order");
-  assert.deepEqual(configured.candidates.map(({ id }) => id), ["beta", "alpha"]);
   const derived = recommendDomainModel({
     eligibleModels: priced, domain: "Code", now,
   });

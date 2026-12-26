@@ -28,8 +28,7 @@ worker or Judge actually returns. See the
 | State family | Scope | Current contract |
 | --- | --- | --- |
 | Agent catalog/classification | Workspace/global Memento depending on the setting | Versioned domain classification with status, method, provenance, confidence, evidence, and fingerprints |
-| Disabled agents/groups | Global | Visibility and enablement preferences; hiding Aro never disables it |
-| Model policy | Workspace/global configuration and Memento | Version 3: one deterministic pool per canonical domain, pins, explicit replacement/inheritance, exact ordered identities |
+| Model policy | Workspace/global configuration and Memento | Routing Matrix enablement and model enable/disable policy; Aro resolves candidates dynamically |
 | Model capabilities | Global/workspace state as implemented by settings flow | Exact model/domain declarations |
 | Domain quality evaluations | Global state, key `aro-mgmt.modelDomainScores.v1` | Schema 1 supplied records per model/domain/suite version; unknown schemas are not overwritten |
 | Domain benchmark suitability | Global state, key `aro-mgmt.modelDomainSuitability.v1` | Schema 1 attested external evidence, reference only, never a routing input; unknown schemas are not overwritten. See [Model capability research](../models/model-capability-research.md#domain-benchmark-suitability) |
@@ -75,10 +74,8 @@ pending after 10 seconds, while late success remains generation-guarded.
 
 ## Configuration precedence
 
-**Current:** Routing Matrix scope is Workspace setting, then Global. A
-Workspace candidate list replaces rather than merges Global. A list orders its
-entries; it does not remove other eligible models, and `[]` means no manual
-order.
+**Current:** Routing Matrix scope is Workspace setting, then Global. Legacy
+candidate lists and explicit candidate order are not policy inputs.
 
 ## Safety on unknown state
 
@@ -91,9 +88,9 @@ configured/capability fallbacks.
 
 ## Ranking contract
 
-**Current:** explicit configured order is preserved. Model routing uses domain
-plus task complexity: auto-managed models order by user-confirmed local quality,
-then comparable benchmark evidence no older than 180 days, then credits.
+**Current:** Aro dynamically ranks candidates using domain plus task complexity:
+models order by user-confirmed local quality, then comparable benchmark evidence
+no older than 180 days, then credits.
 Unevaluated scores are unavailable. Quality evidence is a separate bounded
 `globalState` store (`aro-mgmt.qualityEvidence.v1`). See
 [Model routing](../models/model-routing.md#candidate-order).

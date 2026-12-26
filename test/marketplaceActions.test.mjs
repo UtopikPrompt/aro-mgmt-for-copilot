@@ -188,15 +188,12 @@ test("Marketplace tree keeps plugin cards and exactly one Marketplace refresh", 
     "utf8",
   );
   assert.match(extensionSource, /let pluginInstallationStatesCache = null/);
-  assert.match(extensionSource, /Reinstall Agents/);
-  assert.match(extensionSource, /Reinstall Skills/);
-  assert.match(extensionSource, /Reinstall \/ Update Canvas/);
-  assert.match(extensionSource, /Install Agents/);
-  assert.match(extensionSource, /Install Skills/);
-  assert.match(extensionSource, /Install Canvas/);
-  assert.match(extensionSource, /Agents install unavailable/);
-  assert.match(extensionSource, /Skills install unavailable/);
-  assert.match(extensionSource, /Canvas install unavailable/);
+  assert.match(extensionSource, /statusNode\("Install"/);
+  assert.match(extensionSource, /statusNode\("Update"/);
+  assert.match(extensionSource, /statusNode\("Refresh"/);
+  assert.match(extensionSource, /statusNode\("Manage"/);
+  assert.doesNotMatch(extensionSource, /Reinstall Agents|Reinstall Skills|Reinstall \/ Update Canvas|Checking Agents|Checking Skills|Checking Canvas/);
+  assert.doesNotMatch(extensionSource, /Agents install unavailable|Skills install unavailable|Canvas install unavailable/);
   assert.match(extensionSource, /Use Manage Plugins or Browse Marketplace/);
   assert.match(extensionSource, /Installing Aro Agents is unavailable/);
   assert.match(extensionSource, /Installing Aro Skills is unavailable/);
@@ -205,17 +202,14 @@ test("Marketplace tree keeps plugin cards and exactly one Marketplace refresh", 
   assert.match(extensionSource, /aro-mgmt\.installAroAgentMonitor/);
   assert.match(extensionSource, /aro-mgmt\.updateAroAgentMonitor/);
   assert.doesNotMatch(extensionSource, /Refresh Agents status|Refresh Skills status|Refresh Canvas status/);
-  assert.match(extensionSource, /Refresh Marketplace status/);
+  assert.match(extensionSource, /statusNode\("Refresh"/);
   assert.match(extensionSource, /accessibilityInformation = \{ label:/);
   assert.match(extensionSource, /aro-mgmt\.refreshMarketplaceStatus/);
   assert.doesNotMatch(extensionSource, /Refresh Agents status|Refresh Skills status|Refresh Canvas status/);
-  assert.equal(
-    (extensionSource.match(/statusNode\("Refresh Marketplace status"/g) ?? []).length,
-    1,
-  );
+  assert.equal((extensionSource.match(/statusNode\("Refresh"/g) ?? []).length, 1);
   assert.match(extensionSource, /command: "aro-mgmt\.managePlugins"/);
   assert.match(extensionSource, /Copilot Chat plugin management is unavailable/);
-  assert.match(extensionSource, /"Refresh status"[\s\S]*"Open Marketplace"/);
+  assert.match(extensionSource, /"Refresh"[\s\S]*"Open Marketplace"/);
   assert.doesNotMatch(extensionSource, /Update Aro Agents|Uninstall Aro Agents|Update Aro Skills|Uninstall Aro Skills/);
   assert.doesNotMatch(extensionSource, /<button[^>]*><button/);
 

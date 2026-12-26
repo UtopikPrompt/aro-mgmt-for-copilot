@@ -62,15 +62,9 @@ test("external suitability research does not score or order candidates", () => {
   assert.equal(result.candidates[1].qualityScore, null);
 });
 
-test("explicit configured candidate order is preserved", () => {
+test("Aro dynamically ranks eligible candidates", () => {
   const policy = {
     mode: "auto",
-    domains: {
-      Code: [
-        { vendor: "provider", id: "alpha" },
-        { vendor: "provider", id: "beta" },
-      ],
-    },
   };
   const result = resolveEffectiveModelAssignment({
     policy,
@@ -79,10 +73,9 @@ test("explicit configured candidate order is preserved", () => {
     eligibleModels: liveModels,
   });
 
-  assert.deepEqual(result.candidates.map(({ id }) => id), ["alpha", "beta"]);
-  assert.equal(result.rankBasis, "user-order");
-  assert.equal(result.recommended?.id, undefined);
-  assert.equal(result.id, "alpha");
+  assert.deepEqual(result.candidates.map(({ id }) => id), ["beta", "alpha"]);
+  assert.equal(result.rankBasis, "credits");
+  assert.equal(result.id, "beta");
 });
 
 test("identity-only snapshots order unknown credits by name until live prices return", () => {

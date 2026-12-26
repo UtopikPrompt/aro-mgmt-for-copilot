@@ -12,14 +12,12 @@ const {
 } = require("../src/policyMigration.js");
 const {
   normalizeWorkspaceModelPolicy,
-  resolveModelPolicy,
 } = require("../src/agentManager.js");
 
 const model = (id) => ({ id, vendor: "provider", name: id });
 const [a, b, c] = ["a", "b", "c"].map(model);
-const ids = (list) => list.map(({ id }) => id);
 
-test("difficulty lists migrate in easy, standard, complex order with first occurrence winning", () => {
+test("legacy difficulty candidate lists are removed during migration", () => {
   const legacy = {
     enabled: false,
     domains: {
@@ -33,15 +31,7 @@ test("difficulty lists migrate in easy, standard, complex order with first occur
   const migrated = migrateLegacyPolicy(legacy);
   assert.equal(migrated.schemaVersion, POLICY_SCHEMA_VERSION);
   assert.equal(migrated.enabled, false);
-  assert.deepEqual(
-    migrated.domains.Code,
-    [
-      b,
-      { ...a, name: "easy" },
-      c,
-      { id: "a", vendor: "other", name: "other a" },
-    ],
-  );
+  assert.equal(Object.hasOwn(migrated, "domains"), false);
   assert.equal(Object.hasOwn(migrated, "conflicts"), false);
   assert.deepEqual(
     legacy.domains.Code.easy,
@@ -51,48 +41,39 @@ test("difficulty lists migrate in easy, standard, complex order with first occur
   assert.deepEqual(migrateLegacyPolicy(legacy), migrated);
 });
 
-test("contradictory and disjoint legacy lists use deterministic migration", () => {
+test("contradictory legacy candidate lists are discarded", () => {
   for (const cells of [
     { easy: [a, b], complex: [b, a] },
     { easy: [a], complex: [b] },
   ]) {
     const migrated = migrateLegacyPolicy({ domains: { Code: cells } });
-    assert.deepEqual(ids(migrated.domains.Code), ["a", "b"]);
-    assert.equal(resolveModelPolicy(migrated, { domain: "Code" }).source, "domain");
+    assert.equal(Object.hasOwn(migrated, "domains"), false);
   }
 });
 
-test("empty legacy cells migrate deterministically without suppressing routing", () => {
+test("empty legacy candidate lists are discarded", () => {
   const empty = migrateLegacyPolicy({
     domains: { Code: { easy: [], standard: [], complex: [] } },
   });
-  assert.deepEqual(empty.domains.Code, []);
-  assert.equal(resolveModelPolicy(empty, { domain: "Code" }).source, "domain");
-  assert.deepEqual(
-    migrateLegacyPolicy({ domains: { Code: { easy: [], complex: [a] } } }).domains.Code,
-    [a],
-  );
+  assert.equal(Object.hasOwn(empty, "domains"), false);
 });
 
-test("workspace migration keeps explicit replacement semantics", () => {
+test("workspace migration removes obsolete candidate pool state", () => {
   const raw = { version: 1, domains: { Code: { complex: [b, c] } } };
   const migrated = migrateLegacyWorkspacePolicy(raw);
   assert.equal(migrated.version, POLICY_SCHEMA_VERSION);
-  assert.deepEqual(ids(migrated.domains.Code), ["b", "c"]);
-  assert.equal(Object.hasOwn(migrated.domains, "Data"), false, "unset domains still inherit");
+  assert.equal(Object.hasOwn(migrated, "domains"), false);
   assert.equal(Object.hasOwn(migrated, "migrationSource"), false);
   assert.deepEqual(migrateLegacyWorkspacePolicy(migrated), migrated);
 });
 
 test("released v1 and v2 migrate once while current and unknown schemas are preserved", () => {
-  const previous = { version: 2, domains: { Code: [a], Data: [] }, pins: { Code: a },
+  const previous = { version: 2, domains: { Code: [a], Data: [] },
     disabledModels: [b], conflicts: [{ domain: "Debug" }],
     migrationSource: { version: 1, domains: {} }, mode: "auto", enabled: false };
   const migrated = migrateLegacyWorkspacePolicy(previous);
   assert.deepEqual(migrated, {
     version: POLICY_SCHEMA_VERSION,
-    domains: previous.domains,
-    pins: previous.pins,
     disabledModels: previous.disabledModels,
     mode: previous.mode,
     enabled: previous.enabled,
@@ -105,7 +86,7 @@ test("released v1 and v2 migrate once while current and unknown schemas are pres
       conflicts: [{ domain: "Code" }],
       migrationSource: { version: 1 },
     }),
-    { schemaVersion: POLICY_SCHEMA_VERSION, domains: { Code: [a] } },
+    { schemaVersion: POLICY_SCHEMA_VERSION },
   );
   assert.deepEqual(
     migratePreviousPolicy({
@@ -114,7 +95,7 @@ test("released v1 and v2 migrate once while current and unknown schemas are pres
       conflicts: [{ domain: "Code" }],
       migrationSource: { version: 1 },
     }),
-    { schemaVersion: POLICY_SCHEMA_VERSION, domains: { Code: [a] } },
+    { schemaVersion: POLICY_SCHEMA_VERSION },
   );
   const unknown = { schemaVersion: 9, custom: true };
   assert.equal(migratePreviousPolicy(unknown), unknown);
@@ -126,7 +107,7 @@ test("released v1 and v2 migrate once while current and unknown schemas are pres
   };
   assert.deepEqual(
     migrateLegacyWorkspacePolicy(staleCurrent),
-    { version: POLICY_SCHEMA_VERSION, domains: { Code: [a] } },
+    { version: POLICY_SCHEMA_VERSION },
   );
   const future = { version: 9, custom: true };
   assert.equal(migrateLegacyWorkspacePolicy(future), future);

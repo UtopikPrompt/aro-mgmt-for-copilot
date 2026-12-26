@@ -94,7 +94,7 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
     }[state] ?? (state ? "Waiting" : "Not run");
   }
 
-  async function render(preferredSelection = null) {
+  async function render(selection = null) {
     if (!panel) return;
     await runner.initialized;
     if (!panel) return;
@@ -111,16 +111,16 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
     const [batches, runs] = health.writable
       ? await Promise.all([runner.listBatches(), runner.list()])
       : [[], []];
-    if (preferredSelection?.selectedBatchId
+    if (selection?.selectedBatchId
       && batches.some((batch) =>
-        batch.id === preferredSelection.selectedBatchId)) {
-      selectedBatchId = preferredSelection.selectedBatchId;
+        batch.id === selection.selectedBatchId)) {
+      selectedBatchId = selection.selectedBatchId;
     }
-    if (preferredSelection
-      && Object.hasOwn(preferredSelection, "expandedBatchId")) {
+    if (selection
+      && Object.hasOwn(selection, "expandedBatchId")) {
       expandedBatchId = batches.some((batch) =>
-        batch.id === preferredSelection.expandedBatchId)
-        ? preferredSelection.expandedBatchId
+        batch.id === selection.expandedBatchId)
+        ? selection.expandedBatchId
         : null;
     }
     const selected = batches.find((batch) => batch.id === selectedBatchId)
@@ -161,7 +161,7 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
       : visibleActiveAttempt?.attempt.state === "EXECUTING"
         ? `Aro is running ${visibleActiveAttempt.run.title ?? visibleActiveAttempt.run.catalogId} in Copilot Chat. Waiting for the result.`
         : visibleActiveAttempt
-          ? `Aro is ${stateLabel(visibleActiveAttempt.attempt.state).toLowerCase()}. Use Refresh status to check progress.`
+          ? `Aro is ${stateLabel(visibleActiveAttempt.attempt.state).toLowerCase()}. Use Refresh to check progress.`
           : "Starting the regression in Copilot Chat.";
     const selectedOutcomes = selected?.progress.outcomes ?? [];
     const completed = selected?.progress.completed ?? 0;
@@ -432,7 +432,7 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
             ${isRunning ? `
               <div class="running-status" role="status" aria-live="polite">
                 <span>${escapeHtml(activeProgressMessage)}</span>
-                <button class="action secondary" data-control="refresh">Refresh status</button>
+                <button class="action secondary" data-control="refresh">Refresh</button>
                 ${runningAttempt ? `<button class="action secondary" data-control="cancel"
                   data-run="${escapeHtml(runningAttempt.run.id)}"
                   data-correlation="${escapeHtml(runningAttempt.attempt.id)}">Stop tracking</button>
@@ -469,7 +469,7 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
                 <button class="action" id="startRegression"
                   data-enabled="${primaryCanRun}"
                   ${primaryCanRun ? "" : "disabled"}>
-                  ${isRunning ? "Running" : "Start run"}
+                  Start run
                 </button>
               </div>
             </section>
@@ -676,7 +676,7 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
                 const start = document.getElementById("startRegression");
                 if (start) {
                   start.disabled = true;
-                  start.textContent = data.label || "Starting…";
+                  start.textContent = "Start run";
                 }
                 if (status) {
                   status.hidden = false;

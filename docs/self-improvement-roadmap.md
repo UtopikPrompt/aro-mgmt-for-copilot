@@ -314,7 +314,7 @@ At catalog scale, this design keeps the Aro first prompt proportional to the
 routing metadata and two compact MCP tool schemas rather than the number of
 skills. Full skill instructions enter context only after routing and task
 matching. For small, stable skill sets, native Agent Plugin discovery remains
-the simpler option; this lazy MCP path is the preferred default for large or
+the simpler option; this lazy MCP path is the default for large or
 frequently changing catalogs.
 
 Skill discovery must enforce the same authorization and isolation boundaries as

@@ -6,7 +6,6 @@ user-invocable: false
 disable-model-invocation: false
 tools: [ read, search ]
 modelPolicyDomain: Orchestrator
-model-policy: preferred
 ---
 
 # Aro · Preflight Judge

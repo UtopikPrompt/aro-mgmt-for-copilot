@@ -16,14 +16,11 @@ const {
 } = require("./policyMigration");
 
 const MANAGEMENT_EXTENSION_ID = "UtopikPrompt.aro-mgmt-for-copilot";
-const DISABLED_AGENTS_KEY = "aro-mgmt.disabledAgents";
-const DISABLED_AGENT_GROUPS_KEY = "aro-mgmt.disabledAgentGroups";
-const DISABLED_CONTEXT_PREFIX = "aroMgmt.agentDisabled.";
 const MODEL_POLICY_KEY = "aro-mgmt.modelPolicy.v3";
 const PREVIOUS_MODEL_POLICY_KEY = "aro-mgmt.modelPolicy.v2";
 const LEGACY_MODEL_POLICY_KEY = "aro-mgmt.modelPolicy.v1";
 const MODEL_POLICY_MODE_KEY = "aro-mgmt.modelPolicyMode.v1";
-const MODEL_POLICY_MODES = ["auto", "manual"];
+const MODEL_POLICY_MODES = ["auto"];
 const MODEL_POLICY_DOMAINS = Object.freeze([
   "General",
   "Code",
@@ -622,10 +619,6 @@ function normalizeDispatchCoordinatorStore(value) {
   return { schemaVersion: 2, preparations, completions };
 }
 
-function getDisabledContextKey(agentId) {
-  return `${DISABLED_CONTEXT_PREFIX}${agentId}`;
-}
-
 function parseAgentName(source, fallbackName) {
   const frontmatter = source.match(/^---\s*\r?\n([\s\S]*?)\r?\n---(?:\s*\r?\n|$)/)?.[1];
   const nameLine = frontmatter?.match(/^name:\s*(.*?)\s*$/m)?.[1];
@@ -711,103 +704,25 @@ function normalizeModelCandidateList(value) {
   return candidates;
 }
 
-function normalizeDomainAssignments(value) {
-  const domains = value && typeof value === "object" && !Array.isArray(value)
-    ? value
-    : {};
-  const normalized = {};
-  for (const [domain, candidates] of Object.entries(domains)) {
-    if (!MODEL_POLICY_DOMAINS.includes(domain) || !Array.isArray(candidates)) continue;
-    normalized[domain] = normalizeModelCandidateList(candidates);
-  }
-  return normalized;
-}
-
-function normalizeDomainPins(value) {
-  const pins = {};
-  for (const domain of MODEL_POLICY_DOMAINS) {
-    const candidate = normalizeModelCandidate(value?.[domain]);
-    if (candidate) pins[domain] = { vendor: candidate.vendor, id: candidate.id };
-  }
-  return pins;
-}
-
 function normalizeWorkspaceModelPolicy(value) {
   const source = value && typeof value === "object" && !Array.isArray(value)
     ? value
     : {};
   const policy = migrateLegacyWorkspacePolicy(source);
-  const domains = normalizeDomainAssignments(policy.domains);
   return {
     version: POLICY_SCHEMA_VERSION,
     ...(typeof policy.enabled === "boolean" ? { enabled: policy.enabled } : {}),
     mode: normalizeModelPolicyMode(policy.mode) ?? "auto",
-    domains,
-    pins: normalizeDomainPins(policy.pins),
     disabledModels: policy.disabledModels === undefined || policy.disabledModels === null
       ? null
       : normalizeDisabledModels(policy.disabledModels),
   };
 }
 
-function updateModelCandidatePool(assignment, action, identity, candidate, toIndex) {
-  const current = Array.isArray(assignment)
-    ? normalizeModelCandidateList(assignment)
-    : undefined;
-  if (!["add", "remove", "move"].includes(action)) return current;
-  const list = [...(current ?? [])];
-  const keyOf = (model) => `${model.vendor}\u0000${model.id}`;
-  if (action === "add") {
-    const normalized = normalizeModelCandidate(candidate);
-    if (normalized && !list.some((item) => keyOf(item) === keyOf(normalized))) {
-      list.push(normalized);
-    }
-  } else if (action === "remove") {
-    const index = list.findIndex((item) => keyOf(item) === identity);
-    if (index >= 0) list.splice(index, 1);
-  } else {
-    const normalizedIdentity = typeof identity === "string"
-      ? identity
-      : typeof candidate?.vendor === "string" && typeof candidate?.id === "string"
-        ? `${candidate.vendor}\u0000${candidate.id}`
-        : "";
-    if (typeof candidate === "object" && candidate
-      && `${candidate.vendor}\u0000${candidate.id}` !== normalizedIdentity) {
-      return current;
-    }
-    const sourceIndex = typeof identity === "number"
-      ? identity
-      : Number.isInteger(candidate?.fromIndex)
-        ? candidate.fromIndex
-        : list.findIndex((item) => keyOf(item) === normalizedIdentity);
-    const destinationIndex = Number.isInteger(toIndex)
-      ? toIndex
-      : Number.isInteger(candidate?.toIndex)
-        ? candidate.toIndex
-        : -1;
-    if (!Number.isInteger(sourceIndex) || sourceIndex < 0
-      || sourceIndex >= list.length
-      || !Number.isInteger(destinationIndex) || destinationIndex < 0
-      || destinationIndex >= list.length
-      || keyOf(list[sourceIndex]) !== normalizedIdentity) {
-      return current;
-    }
-    if (sourceIndex !== destinationIndex) {
-      const [moved] = list.splice(sourceIndex, 1);
-      list.splice(destinationIndex, 0, moved);
-    }
-  }
-  if (list.length || action === "remove") return list;
-  return undefined;
-}
-
 function normalizeModelPolicy(value) {
   const policy = value && typeof value === "object" ? value : {};
-  const domains = normalizeDomainAssignments(policy.domains);
   return {
     ...(typeof policy.enabled === "boolean" ? { enabled: policy.enabled } : {}),
-    domains,
-    pins: normalizeDomainPins(policy.pins),
     mode: normalizeModelPolicyMode(policy.mode),
     disabledModels: normalizeDisabledModels(policy.disabledModels),
     modes: normalizeModelPolicyModes(policy.modes),
@@ -823,25 +738,9 @@ function isModelPolicyEnabled(policy) {
 }
 
 function resolveModelPolicy(policy, target) {
-  const normalized = normalizeModelPolicy(policy);
-  const domain = target?.domain;
-  const workspaceScope = target?.workspacePolicy ?? normalized.workspacePolicy;
-  for (const [source, scope] of [["workspace", workspaceScope], ["domain", normalized]]) {
-    if (!domain || !scope) continue;
-    if (Object.hasOwn(scope.domains ?? {}, domain)) {
-      const candidates = normalizeModelCandidateList(scope.domains[domain]);
-      return {
-        source,
-        ...(candidates[0] ?? {}),
-        candidates,
-        configured: candidates.length > 0,
-      };
-    }
-  }
   return { source: "none", configured: false };
 }
 
-// The explicit (manual) order only. It never limits which models are eligible.
 function resolveModelCandidatePool(policy, target) {
   return resolveModelPolicy(policy, target);
 }
@@ -965,22 +864,14 @@ function normalizeModelPolicyMode(value) {
 
 function normalizeModelPolicyModes(value) {
   const modes = value && typeof value === "object" ? value : {};
-  const normalized = {
+  return {
     system: normalizeModelPolicyMode(modes.system),
     domains: {},
   };
-  for (const [domain, mode] of Object.entries(modes.domains && typeof modes.domains === "object" ? modes.domains : {})) {
-    if (!MODEL_POLICY_DOMAINS.includes(domain)) continue;
-    const normalizedMode = normalizeModelPolicyMode(mode);
-    if (normalizedMode) normalized.domains[domain] = normalizedMode;
-  }
-  return normalized;
 }
 
 function resolveModelPolicyMode(modes, target) {
   const normalized = normalizeModelPolicyModes(modes);
-  const domainMode = target?.domain ? normalized.domains[target.domain] : null;
-  if (domainMode) return { source: "domain", mode: domainMode };
   if (normalized.system) return { source: "system", mode: normalized.system };
   return { source: "default", mode: "auto" };
 }
@@ -1154,14 +1045,11 @@ function compareByCredits(left, right) {
     : (left.credits ?? Infinity) - (right.credits ?? Infinity);
 }
 
-// Order: pin, explicit list, then auto-managed models by supported learned
-// quality, comparable benchmark evidence, and finally credits. Every supplied
-// model stays a candidate unless excluded by the user or, when auto-managed, by
-// fresh low-quality evidence.
+// Aro-managed order: supported learned quality, comparable benchmark evidence,
+// and finally credits. Every supplied model remains a candidate unless fresh
+// low-quality evidence automatically excludes it.
 function orderRoutingCandidates({
   models = [],
-  listed = [],
-  pin = null,
   domain = "",
   complexity = null,
   evaluationRecords = [],
@@ -1173,22 +1061,16 @@ function orderRoutingCandidates({
   const benchmark = rankDomainCandidates({
     candidates: models, domain, records: evaluationRecords, now,
   });
-  const pinKey = pin ? keyOf(pin) : null;
-  const listedKeys = listed.map(keyOf);
   const excluded = [];
   const available = new Map();
   for (const entry of benchmark.candidates) {
     const key = keyOf(entry);
     const learnedQuality = summarizeModelQuality(store, entry, domain, complexity, now);
-    const manualOrder = key === pinKey || listedKeys.includes(key);
     const candidate = { ...entry, credits: modelCredits(entry), learnedQuality };
-    if (learnedQuality.exclusion === "user"
-      || (learnedQuality.exclusion === "auto" && !manualOrder)) {
+    if (learnedQuality.exclusion === "auto") {
       excluded.push({
         ...candidate,
-        reason: learnedQuality.exclusion === "user"
-          ? "excluded-by-user"
-          : "excluded-low-quality",
+        reason: "excluded-low-quality",
       });
       continue;
     }
@@ -1201,13 +1083,6 @@ function orderRoutingCandidates({
     available.delete(key);
     ordered.push({ ...candidate, rankReason });
   };
-  if (pinKey) take(pinKey, "user-pin");
-  for (const entry of listed) {
-    const key = keyOf(entry);
-    const candidate = available.get(key);
-    if (candidate) available.set(key, { ...candidate, name: entry.name ?? candidate.name });
-    take(key, "user-order");
-  }
   [...available.values()]
     .filter((candidate) => candidate.learnedQuality.support)
     .sort((left, right) => right.learnedQuality.quality - left.learnedQuality.quality
@@ -1231,7 +1106,6 @@ function orderRoutingCandidates({
     ...candidate,
     rank: index + 1,
     rankOf: ordered.length,
-    pinnedByUser: candidate.rankReason === "user-pin",
   }));
   return {
     basis: candidates[0]?.rankReason ?? "none",
@@ -1241,19 +1115,17 @@ function orderRoutingCandidates({
   };
 }
 
-// Auto-managed recommendation for a domain without an explicit order.
+// Auto-managed recommendation for a domain.
 function recommendDomainModel({
   eligibleModels = [],
   evaluationRecords = [],
   domain = "",
   complexity = null,
   qualityEvidence,
-  pin = null,
   now = new Date(),
 }) {
   const ranking = orderRoutingCandidates({
     models: eligibleModels,
-    pin,
     domain,
     complexity,
     evaluationRecords,
@@ -1280,7 +1152,6 @@ function resolveEffectiveModelAssignment({
   now = new Date(),
 }) {
   const normalized = normalizeModelPolicy(policy);
-  const assignment = resolveModelCandidatePool(normalized, target);
   const workspaceScope = target?.workspacePolicy ?? normalized.workspacePolicy;
   const disabledModels = effectiveDisabledModels(normalized, workspaceScope);
   const eligibleModels = resolveEffectiveEligibleModels({
@@ -1289,11 +1160,8 @@ function resolveEffectiveModelAssignment({
     detectedModels,
   });
   const domain = typeof target?.domain === "string" ? target.domain : "";
-  const listed = normalizeModelCandidateList(assignment.candidates ?? []);
   const ranking = orderRoutingCandidates({
     models: eligibleModels.filter((model) => isModelEnabled(model, disabledModels)),
-    listed,
-    pin: workspaceScope?.pins?.[domain] ?? normalized.pins[domain] ?? null,
     domain,
     complexity: target?.complexity ?? null,
     evaluationRecords,
@@ -1303,18 +1171,18 @@ function resolveEffectiveModelAssignment({
   if (!ranking.candidates.length) {
     return {
       source: "none",
-      configured: listed.length > 0,
+      configured: false,
       eligible: false,
       candidates: [],
       excluded: ranking.excluded,
       reason: "No eligible model is available for the current policy.",
     };
   }
-  const source = listed.length ? assignment.source : "auto";
+  const source = "auto";
   return {
     ...ranking.candidates[0],
     source,
-    configured: listed.length > 0,
+    configured: false,
     eligible: true,
     candidates: ranking.candidates,
     excluded: ranking.excluded,
@@ -1418,10 +1286,8 @@ function resolveConfiguredMatrixAssignment({
   const excluded = new Set((Array.isArray(excludeModels) ? excludeModels : [])
     .map((model) => `${model?.vendor}\u0000${model?.id}`));
   const normalized = normalizeModelPolicy(policy);
-  const assignment = resolveModelCandidatePool(normalized, target);
   // Without live inventory, only identities already known locally can be named.
   const knownModels = normalizeModelCandidateList([
-    ...(assignment.candidates ?? []),
     ...normalizeModelCapabilities(capabilities).map(({ id, vendor }) => ({ id, vendor })),
   ]).filter((candidate) => !excluded.has(`${candidate.vendor}\u0000${candidate.id}`));
   if (knownModels.length) {
@@ -3476,10 +3342,8 @@ function recordDiscoveredAgent(collection, agent) {
 
 function discoverCopilotPluginAgents(
   agentsById,
-  disabledAgentIds,
   pluginRoots,
 ) {
-  const disabled = new Set(disabledAgentIds);
   const roots = typeof pluginRoots === "string"
     ? [{
       directory: path.join(pluginRoots, "installed-plugins"),
@@ -3530,7 +3394,7 @@ function discoverCopilotPluginAgents(
             id,
             name,
             domain: getAgentDomain(id, source, name),
-            enabled: isAlwaysEnabled(id) || !disabled.has(id),
+            enabled: true,
             filePath,
             source,
             provider,
@@ -3633,7 +3497,6 @@ function getHostAgentDiscoveryRoots(vscode, copilotHome, options = {}) {
 
 function getAgents(
   vscode,
-  disabledAgentIds = [],
   copilotHome = path.join(os.homedir(), ".copilot"),
   options = {},
 ) {
@@ -3663,7 +3526,6 @@ function getAgents(
     sourcesById.set(source.extensionId, source);
   }
   const sources = [...sourcesById.values()];
-  const disabled = new Set(disabledAgentIds);
   const discoveredAgents = [];
 
   for (const { extension, extensionId, providerName } of sources) {
@@ -3685,7 +3547,7 @@ function getAgents(
         id,
         name,
         domain: getAgentDomain(id, source, name),
-        enabled: isAlwaysEnabled(id) || !disabled.has(id),
+        enabled: true,
         filePath,
         source,
         provider,
@@ -3713,7 +3575,6 @@ function getAgents(
   const hostRoots = getHostAgentDiscoveryRoots(vscode, copilotHome, options);
   discoverCopilotPluginAgents(
     discoveredAgents,
-    disabledAgentIds,
     hostRoots.pluginRoots,
   );
 
@@ -3748,7 +3609,7 @@ function getAgents(
           id,
           name,
           domain: getAgentDomain(id, source, name),
-          enabled: isAlwaysEnabled(id) || !disabled.has(id),
+          enabled: true,
           filePath,
           source,
           manageable: false,
@@ -3809,8 +3670,6 @@ function getAgents(
 
 module.exports = {
   MANAGEMENT_EXTENSION_ID,
-  DISABLED_AGENTS_KEY,
-  DISABLED_AGENT_GROUPS_KEY,
   MODEL_POLICY_KEY,
   MODEL_POLICY_MODE_KEY,
   MODEL_POLICY_MODES,
@@ -3876,7 +3735,6 @@ module.exports = {
   isVerifiedAgentClassification,
   resolveAgentClassification,
   getAgents,
-  getDisabledContextKey,
   getAgentDisplayName,
   getAgentDomain,
   groupAgentsByDomain,
@@ -3894,12 +3752,10 @@ module.exports = {
   groupModelsByProvider,
   effectiveDisabledModels,
   resolveEffectiveEligibleModels,
-  normalizeDomainAssignments,
   normalizeModelCapabilities,
   normalizeModelCapabilityResearchProgress,
   validateModelCapability,
   normalizeWorkspaceModelPolicy,
-  updateModelCandidatePool,
   normalizeModelPolicy,
   isModelPolicyEnabled,
   resolveModelCandidatePool,

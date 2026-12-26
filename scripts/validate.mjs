@@ -60,11 +60,11 @@ const requiredTools = [
 const requiredAgents = [
   { path: "./agents/Aro.agent.md", when: undefined },
   { path: "./agents/Generalist.agent.md", when: undefined },
-  { path: "./agents/PreflightJudge.agent.md", when: "!aroMgmt.agentDisabled.PreflightJudge" },
-  { path: "./agents/QualityJudge.agent.md", when: "!aroMgmt.agentDisabled.QualityJudge" },
+  { path: "./agents/PreflightJudge.agent.md", when: undefined },
+  { path: "./agents/QualityJudge.agent.md", when: undefined },
   {
     path: "./agents/ModelCapabilityResearcher.agent.md",
-    when: "!aroMgmt.agentDisabled.ModelCapabilityResearcher",
+    when: undefined,
   },
 ];
 const requiredAgentDomains = {
@@ -98,10 +98,9 @@ for (const [path, phrases] of [
     "workerResultHash",
     "preflightApprovalRequestId",
     "workerCompletionRequestId",
-    "Explicit configured order is preserved",
+    "Aro dynamically ranks candidates",
     "Model routing uses domain plus task complexity",
     "no older than 180 days",
-    "changes rank only",
   ]],
   ["./agents/PreflightJudge.agent.md", [
     "planFingerprint",
@@ -254,7 +253,7 @@ if (
   !== JSON.stringify(PLANNING_MODES)
   || !prepareTool.inputSchema?.properties?.planFingerprint?.pattern
   || !prepareTool.inputSchema?.properties?.preflightApprovalRequestId
-  || !prepareTool.modelDescription?.includes("Explicit configured order is preserved")
+  || !prepareTool.modelDescription?.includes("Aro dynamically ranks candidates")
   || completeTool?.inputSchema?.type !== "object"
   || completeTool.inputSchema.additionalProperties !== false
   || JSON.stringify(completeTool.inputSchema.required) !== JSON.stringify([

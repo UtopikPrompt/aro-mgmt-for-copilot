@@ -679,7 +679,7 @@ test("running view shows waiting status with expiry and plain recovery actions",
 
   assert.match(
     visible,
-    /id="startRegression"[\s\S]*?disabled>\s*Running\s*</,
+    /id="startRegression"[\s\S]*?disabled>\s*Start run\s*</,
   );
   assert.match(visible, /Waiting for Aro to finish/i);
   assert.match(visible, /2026-01-01T00:30:00\.000Z/);
@@ -719,7 +719,7 @@ test("active EXECUTING status remains visible and offers a refresh action withou
   const visible = defaultView(html);
 
   assert.match(visible, /Aro is running Scenario 2 in Copilot Chat/);
-  assert.match(visible, /data-control="refresh">Refresh status<\/button>/);
+  assert.match(visible, /data-control="refresh">Refresh<\/button>/);
   assert.doesNotMatch(visible, />Stop tracking<\/button>/);
 });
 

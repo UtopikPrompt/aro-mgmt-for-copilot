@@ -1,7 +1,7 @@
 # Aro Management for Copilot
 
-Manage your Aro agent ecosystem in VS Code: configure agents, shape model
-routing, research model capabilities, and review routing outcomes.
+Manage your Aro agent ecosystem in VS Code: assign agent domains, manage model
+enablement, discover model capabilities, and review routing outcomes.
 
 ![Aro Management for Copilot banner](resources/banner.jpg)
 
@@ -24,8 +24,9 @@ worker/model route and does not call completion before that invocation
 returns. Model precedence is live inventory, locally known identities, then
 active host; degraded routes remain explicitly unverified and remote/SSH host
 fallback is host-local. Every eligible model is a candidate in every domain.
-Pins and your saved order win; other models order by quality you have
-confirmed for similar tasks, then benchmark evidence, then lowest credits.
+Other models rank dynamically by quality you have confirmed for similar tasks,
+then benchmark evidence, then lowest credits. Aro owns task-to-agent and
+task-to-model selection.
 Invocation returns are recorded from an explicit coordinator attestation plus
 result hash; that attestation is not host-observed proof.
 

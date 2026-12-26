@@ -109,9 +109,9 @@ test("Agent page merges domain classification and routing preference controls", 
   assert.match(agent, /data-save/);
   assert.match(agent, /data-clear/);
   assert.match(agent, /renderAroProvenanceIcon\(provenanceKind/);
-  assert.match(agent, /data-agent-preference/);
   assert.match(agent, /Aro-set|User-set|Inherited/);
   assert.match(agent, /agent-provenance-group/);
+  assert.doesNotMatch(agent, /data-agent-preference|data-routing-preference|Host-managed/);
   assert.doesNotMatch(agent, /Read-only routing|Show Aro in Agent Catalog|toggleAroVisibility/);
   assert.doesNotMatch(agent, /<th>Set last by<\/th>|<th>Evidence<\/th>|<th>Actions<\/th>/);
   assert.doesNotMatch(source, /const inventoryNode|"Classification"/);
@@ -205,7 +205,7 @@ test("Health view renders provider inventory as compact status cards", () => {
   assert.doesNotMatch(health, /inventory-notice|Models could not be checked|Checking available models/);
   assert.match(health, /<div class="section-head"><h2 id="provider-inventory-heading">Available models and routing impact<\/h2><button/);
   assert.match(health, /id="refresh-inventory"/);
-  assert.match(health, /\$\{providerRefreshing \? "Refreshing…" : "Refresh"\}/);
+  assert.match(health, />Refresh<\/button>/);
   assert.match(health, /<div class="health-grid" aria-label="Provider inventory assessment">/);
 });
 
@@ -298,7 +298,7 @@ test("Operations views use canonical Judge labels and plain next steps", () => {
 
   assert.match(routing, /Local agent draft ready/);
   assert.doesNotMatch(routing, /Local draft ready/);
-  assert.match(routing, /Task priority is separate from model quality ranking/);
+  assert.doesNotMatch(routing, /domain-add-button|candidate-move|candidate-remove/);
   assert.match(routing, /Domain quality rank/);
   assert.match(routing, /<th>Approved<\/th>\s*<th>Needs revision<\/th>\s*<th>Needs input<\/th>\s*<th>Rejected<\/th>/);
   assert.match(routing, /No model results yet/);
@@ -373,6 +373,32 @@ test("Routing Matrix uses one Save and Reset action model", () => {
   assert.match(matrix, /<button class="action primary" id="save"/);
   assert.match(matrix, /<button class="action" id="reset">Reset<\/button>/);
   assert.doesNotMatch(matrix, /id="discard"|Routing changes stay in the active|Unsaved changes|No unsaved changes/);
+});
+
+test("Candidate list uses dynamic candidate status only", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+  assert.doesNotMatch(source, /candidate-move|candidate-remove|domain-add-button|updateCandidatePool|qualityExclusion|draggable=|data-pool-index/);
+  assert.match(source, /Aro automatic candidate ranking/);
+  assert.match(source, /Candidate status/);
+});
+
+test("Setting UI uses neutral change copy instead of review terminology", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+  const transfer = readFileSync(
+    fileURLToPath(new URL("../src/capabilityTransfer.js", import.meta.url)),
+    "utf8",
+  );
+
+  assert.doesNotMatch(source, /Review the Routing Matrix|review the current changes/i);
+  assert.doesNotMatch(transfer, /Review the Routing Matrix|review the current changes/i);
+  assert.match(source, /Adjust the Routing Matrix settings/);
+  assert.match(transfer, /Reopen the import to apply the current changes/);
 });
 
 test("Routing Matrix has no visible conflict or draft explanation block", () => {
@@ -534,13 +560,12 @@ test("Domain assignment rows collapse unranked detail into a warning tooltip and
     costUsd: null,
     latencyMs: null,
     provenance: { source: "test" },
-    pinnedByUser: true,
   };
   const scored = renderRow(new Map([["Code", [scoredEntry]]]));
   assert.ok(scored.includes(`class="fact-chip capability-score-chip tone-good"`));
   assert.ok(scored.includes(`class="fact-chip-icon fact-chip-icon-check" aria-hidden="true">✓</span>`));
   assert.ok(scored.includes(`class="fact-chip capability-confidence-chip tone-good"`));
-  assert.doesNotMatch(scored, /aria-label="User set it last|aria-label="Pinned by user|<span aria-hidden="true">✎/);
+  assert.doesNotMatch(scored, /aria-label="User set it last|<span aria-hidden="true">✎/);
 });
 
 test("Capability page renders visible domain chips below Search on initial load", () => {
@@ -625,7 +650,8 @@ test("Routing Matrix keeps cumulative domain chips without the duplicate domain 
   assert.doesNotMatch(source, /selectedDomainId/);
   assert.doesNotMatch(source, /type: "selectDomain"/);
   assert.match(source, /id="target-type" aria-label="Model policy scope"/);
-  assert.match(source, /class="matrix-domain-heading"><span class="matrix-domain-disclosure-icon"[\s\S]*?<h2>\$\{escapeHtml\(domain\)\}<\/h2><button type="button" class="domain-add-button"/);
+  assert.match(source, /class="matrix-domain-heading"><span class="matrix-domain-disclosure-icon"[\s\S]*?<h2>\$\{escapeHtml\(domain\)\}<\/h2>/);
+  assert.doesNotMatch(source, /domain-add-button|candidate-move|candidate-remove|updateCandidatePool|qualityExclusion/);
 });
 
 test("Routing Matrix renders one responsive candidate pool under each domain", () => {
@@ -643,8 +669,7 @@ test("Routing Matrix renders one responsive candidate pool under each domain", (
   assert.match(source, /<summary class="matrix-domain-heading">/);
   assert.match(source, /\.domain-pool \{ min-width: 0;/);
   assert.doesNotMatch(source, /difficulty-card|difficulty-stack|\["easy", "standard", "complex"\]\.map/);
-  assert.match(source, /data-domain-add="\$\{escapeHtml\(domain\)\}"[\s\S]*?>\+<\/button>/);
-  assert.doesNotMatch(source, /Add to saved order|Choose an enabled model/);
+  assert.doesNotMatch(source, /data-domain-add|domain-add-button|candidate-move|candidate-remove|updateCandidatePool|qualityExclusion/);
 });
 
 test("Routing Matrix domain groups start folded and use persisted native disclosures", () => {
@@ -722,15 +747,14 @@ test("Routing Matrix filtering only hides rows and preserves original ranks and 
   assert.match(filterBlock, /card\.hidden = activeCount > 0 && !cardVisible/);
   assert.doesNotMatch(
     filterBlock,
-    /updateCandidatePool|postMessage|priority-list|\.sort\(|\brender\(/,
+    /updateCandidatePool|postMessage|candidate-move|candidate-remove|qualityExclusion|\.sort\(|\brender\(/,
   );
   assert.match(source, /data-original-rank="\$\{isRanked \? eligibleRank : ""\}"/);
   assert.match(source, /matrixFilterDomains:/);
   assert.match(source, /capabilityFilterDomains:/);
   assert.doesNotMatch(source, /matrixFilterDomains: domains,\s+capabilityFilterDomains: domains/);
   assert.match(source, /group\.hidden = activeCount > 0 && !groupVisible/);
-  assert.match(source, /querySelectorAll\("\.domain-add-button"\)/);
-  assert.doesNotMatch(source, /candidate-remove|candidate-move|candidate-list|draggable=|data-pool-index/);
+  assert.doesNotMatch(source, /querySelectorAll\("\.domain-add-button"\)|candidate-remove|candidate-move|updateCandidatePool|qualityExclusion|draggable=|data-pool-index/);
 });
 
 test("Capability domain chips support cumulative selection and grouped reset", () => {
@@ -882,14 +906,13 @@ test("Latest compact UX removes legacy labels and provenance clutter", () => {
   );
 
   assert.doesNotMatch(source, /Read-only routing|Show Aro in Agent Catalog|toggleAroVisibility/);
-  assert.doesNotMatch(source, /Sort within each provider|Add to saved order|Choose an enabled model|Disabled in routing policy/);
+  assert.doesNotMatch(source, /Sort within each provider|Disabled in routing policy/);
   assert.doesNotMatch(source, /\.candidate-move|\.candidate-list|\.candidate-remove|gap:\s*18px/);
-  assert.match(source, /<summary class="matrix-domain-heading"[\s\S]*?<button type="button" class="domain-add-button"[\s\S]*?>\+<\/button>/);
   assert.match(source, /class="action reset-filter-button" id="reset-capability-filters"/);
   assert.match(source, /class="action reset-filter-button" id="reset-matrix-filters"/);
   assert.match(source, /\.capability-chip-group \{ display: grid; grid-template-columns: minmax\(0, 1fr\)/);
   assert.match(source, /<div class="page-head"><div><h1>Capabilities<\/h1><\/div>[\s\S]*id="refresh-models"/);
-  assert.match(source, /data-domain-add="\$\{escapeHtml\(domain\)\}"[\s\S]*>\+<\/button>/);
+  assert.doesNotMatch(source, /data-domain-add|domain-add-button|candidate-move|candidate-remove|updateCandidatePool|qualityExclusion/);
   assert.match(source, /id="refresh-routing-models"/);
   assert.match(source, /class="capability-runtime-status status-\$\{runtimeStatus\.tone\}"/);
   assert.doesNotMatch(source, /modelProvenanceIcons|enabledStatus|candidate-add|matrix-assignment/);
