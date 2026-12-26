@@ -452,16 +452,27 @@ test("Capability credit controls expose exclusive basis, validation, and default
   assert.match(source, /matchesCapabilityCreditBounds\(\s+inputCredit,\s+outputCredit,\s+creditBounds,\s+creditBasis,/);
 });
 
-test("Capability table has accessible stable sorting with text and numeric comparison", () => {
+test("Capability cards preserve accessible stable sorting and model controls", () => {
   const source = readFileSync(
     fileURLToPath(new URL("../src/extension.js", import.meta.url)),
     "utf8",
   );
 
-  assert.match(source, /data-capability-sort-column="model"/);
-  assert.match(source, /data-capability-sort="input"/);
-  assert.match(source, /aria-sort/);
+  assert.match(source, /<div class="capability-card-grid" role="list" aria-label="Models from \$\{escapeHtml\(providerDisplayName\)\}">\$\{models\}<\/div>/);
+  assert.match(source, /<article class="capability-model-card" role="listitem" data-provider-model/);
+  assert.doesNotMatch(source, /<div class="capability-model-list" id="\$\{modelListId\}"><table>/);
+  assert.match(source, /<h3 class="model-name">\$\{escapeHtml\(model\.name\)\}<\/h3>/);
+  assert.match(source, /data-enabled-model data-model-id="\$\{escapeHtml\(model\.id\)\}"/);
+  assert.match(source, /class="capability-card-metrics"/);
+  assert.match(source, /data-runtime-status="\$\{runtimeStatus\.code\}"/);
+  assert.match(source, /id="capability-sort" aria-label="Sort models within each provider"/);
+  assert.match(source, /id="capability-sort-direction" type="button" aria-label="Sort direction"/);
+  assert.match(source, /id="capability-sort-status" role="status" aria-live="polite"/);
+  assert.match(source, /\.capability-card-grid \{ display: grid; grid-template-columns: repeat\(auto-fit, minmax\(min\(100%, 320px\), 1fr\)\)/);
+  assert.match(source, /\.capability-model-card\[hidden\] \{ display: none; \}/);
   assert.match(source, /let capabilitySortState = \{ column: "", direction: "ascending" \}/);
+  assert.match(source, /capabilitySortSelect\?\.addEventListener\("change"/);
+  assert.match(source, /capabilitySortDirection\?\.addEventListener\("click"/);
   assert.match(source, /Number\(left\.dataset\.originalIndex\) - Number\(right\.dataset\.originalIndex\)/);
   assert.match(source, /leftValue\.localeCompare\(rightValue/);
   assert.match(source, /leftNumber - rightNumber/);

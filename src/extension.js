@@ -8185,12 +8185,21 @@ async function activate(context, {
             ));
             const declaredSort = declared.map(({ capability }) =>
               capability.domain).join(" ").toLowerCase();
-            return `<tr data-provider-model data-provider-id="${escapeHtml(providerIdForFilter)}" data-provider-name="${escapeHtml(providerDisplayName)}" data-model-name="${escapeHtml(model.name)}" data-model-id="${escapeHtml(model.id)}" data-capabilities="${capabilitiesPayload}" data-credit-input="${inputCredit === null ? "" : inputCredit}" data-credit-output="${outputCredit === null ? "" : outputCredit}" data-original-index="${originalIndex}" data-sort-model="${escapeHtml(model.name)}" data-sort-enabled="${enabled ? "1" : "0"}" data-sort-declared="${escapeHtml(declaredSort)}" data-sort-input="${costProfile.input === null ? "" : costProfile.input}" data-sort-output="${costProfile.output === null ? "" : costProfile.output}" data-sort-cache-read="${costProfile.cacheRead === null ? "" : costProfile.cacheRead}" data-sort-cache-write="${costProfile.cacheWrite === null ? "" : costProfile.cacheWrite}" data-sort-long-context="${costProfile.longContext === null ? "" : costProfile.longContext}" data-sort-runtime="${escapeHtml(runtimeStatus.label)}"${matchesFilter ? "" : " hidden"}>
-              <td><span class="model-name">${escapeHtml(model.name)}</span><br><span class="model-meta">${modelHasProvider
-                ? `${escapeHtml(model.vendor)} · ${escapeHtml(model.id)}${modelInventorySource === "configured" ? " · Configured/saved" : ""}`
-                : `Provider metadata unavailable · ${escapeHtml(model.id)}`}</span></td>
-              <td><label class="model-enabled"><input type="checkbox" data-enabled-model data-model-id="${escapeHtml(model.id)}" data-model-vendor="${escapeHtml(model.vendor ?? "")}" aria-label="Enable ${escapeHtml(model.name)} in Chat policy" ${enabled ? "checked" : ""} ${canEditEnabled ? "" : "disabled"} ${isWorkspace && inheritsGlobalEligibility ? 'title="Inherited from Global. Choose Restrict further to stage model changes." data-inherited-control="true"' : isWorkspace && !isModelEnabled(model, savedScopeDraft("global").disabledModels) ? 'title="Globally disabled and cannot be re-enabled in Workspace." data-globally-disabled-control="true"' : ""}>Enabled</label></td>
-              <td>${declarationSummary || `<span class="unknown-capability">Unknown · no capabilities declared.</span>`}<br><small class="model-enabled-status">${escapeHtml(enabledStatus)}</small>${renderModelSuitability(externalEvaluations, model, { escapeHtml })}<details class="capability-editor" data-capability-editor="${escapeHtml(`${model.vendor ?? ""}/${model.id}`)}"><summary>Edit declarations</summary><article class="capability-model">
+            return `<article class="capability-model-card" role="listitem" data-provider-model data-provider-id="${escapeHtml(providerIdForFilter)}" data-provider-name="${escapeHtml(providerDisplayName)}" data-model-name="${escapeHtml(model.name)}" data-model-id="${escapeHtml(model.id)}" data-capabilities="${capabilitiesPayload}" data-credit-input="${inputCredit === null ? "" : inputCredit}" data-credit-output="${outputCredit === null ? "" : outputCredit}" data-original-index="${originalIndex}" data-sort-model="${escapeHtml(model.name)}" data-sort-enabled="${enabled ? "1" : "0"}" data-sort-declared="${escapeHtml(declaredSort)}" data-sort-input="${costProfile.input === null ? "" : costProfile.input}" data-sort-output="${costProfile.output === null ? "" : costProfile.output}" data-sort-cache-read="${costProfile.cacheRead === null ? "" : costProfile.cacheRead}" data-sort-cache-write="${costProfile.cacheWrite === null ? "" : costProfile.cacheWrite}" data-sort-long-context="${costProfile.longContext === null ? "" : costProfile.longContext}" data-sort-runtime="${escapeHtml(runtimeStatus.label)}"${matchesFilter ? "" : " hidden"}>
+              <header class="capability-card-header">
+                <div class="capability-card-identity">
+                  <h3 class="model-name">${escapeHtml(model.name)}</h3>
+                  <p class="model-meta">${modelHasProvider
+                    ? `${escapeHtml(model.vendor)} · ${escapeHtml(model.id)}${modelInventorySource === "configured" ? " · Configured/saved" : ""}`
+                    : `Provider metadata unavailable · ${escapeHtml(model.id)}`}</p>
+                </div>
+                <label class="model-enabled"><input type="checkbox" data-enabled-model data-model-id="${escapeHtml(model.id)}" data-model-vendor="${escapeHtml(model.vendor ?? "")}" aria-label="Enable ${escapeHtml(model.name)} in Chat policy" ${enabled ? "checked" : ""} ${canEditEnabled ? "" : "disabled"} ${isWorkspace && inheritsGlobalEligibility ? 'title="Inherited from Global. Choose Restrict further to stage model changes." data-inherited-control="true"' : isWorkspace && !isModelEnabled(model, savedScopeDraft("global").disabledModels) ? 'title="Globally disabled and cannot be re-enabled in Workspace." data-globally-disabled-control="true"' : ""}>Enabled</label>
+              </header>
+              <small class="model-enabled-status">${escapeHtml(enabledStatus)}</small>
+              <div class="capability-card-declarations">
+                ${declarationSummary || `<span class="unknown-capability">Unknown · no capabilities declared.</span>`}
+                ${renderModelSuitability(externalEvaluations, model, { escapeHtml })}
+                <details class="capability-editor" data-capability-editor="${escapeHtml(`${model.vendor ?? ""}/${model.id}`)}"><summary>Edit declarations</summary><div class="capability-model">
                 ${declarations || `<p class="unknown-capability">No declarations to edit.</p>`}
                 <div class="capability-add-row">
                   <select data-add-domain="${escapeHtml(model.vendor ?? "")}/${escapeHtml(model.id)}" aria-label="New capability domain for ${escapeHtml(model.name)}">
@@ -8198,35 +8207,53 @@ async function activate(context, {
                   </select>
                   <button class="action capability-add" data-model-id="${escapeHtml(model.id)}" data-model-vendor="${escapeHtml(model.vendor ?? "")}" ${modelHasProvider ? "" : "disabled"}>Add capability</button>
                 </div>
-              </article></details></td>
-              <td><span class="cost-value cost-input">${formatModelCredit(inputCredit) ?? "—"}</span></td>
-              <td><span class="cost-value cost-output">${formatModelCredit(outputCredit) ?? "—"}</span></td>
+              </div></details>
+              </div>
+              <dl class="capability-card-metrics">
+                <div><dt>Input / 1M</dt><dd><span class="cost-value cost-input">${formatModelCredit(inputCredit) ?? "—"}</span></dd></div>
+                <div><dt>Output / 1M</dt><dd><span class="cost-value cost-output">${formatModelCredit(outputCredit) ?? "—"}</span></dd></div>
               ${showCacheColumns
-                ? `<td><span class="cost-value cost-cache-read">${costProfile.cacheRead === null ? "—" : costProfile.cacheRead.toLocaleString(undefined, { maximumFractionDigits: 6 })}</span><br><small>Read</small></td>
-                   <td><span class="cost-value cost-cache-write">${costProfile.cacheWrite === null ? "—" : costProfile.cacheWrite.toLocaleString(undefined, { maximumFractionDigits: 6 })}</span><br><small>Write</small></td>`
+                ? `<div><dt>Cache read / 1M</dt><dd><span class="cost-value cost-cache-read">${costProfile.cacheRead === null ? "—" : costProfile.cacheRead.toLocaleString(undefined, { maximumFractionDigits: 6 })}</span></dd></div>
+                   <div><dt>Cache write / 1M</dt><dd><span class="cost-value cost-cache-write">${costProfile.cacheWrite === null ? "—" : costProfile.cacheWrite.toLocaleString(undefined, { maximumFractionDigits: 6 })}</span></dd></div>`
                 : ""}
               ${showLongContextColumn
-                ? `<td><span class="cost-value cost-long-context">${costProfile.longContext === null ? "—" : costProfile.longContext.toLocaleString(undefined, { maximumFractionDigits: 6 })}</span></td>`
+                ? `<div><dt>Long context / 1M</dt><dd><span class="cost-value cost-long-context">${costProfile.longContext === null ? "—" : costProfile.longContext.toLocaleString(undefined, { maximumFractionDigits: 6 })}</span></dd></div>`
                 : ""}
-              <td><span class="runtime-status runtime-${runtimeStatus.tone}" data-runtime-status="${runtimeStatus.code}" role="img" aria-label="${escapeHtml(runtimeStatus.label)}" title="${escapeHtml(runtimeStatus.label)}"></span></td>
-            </tr>`;
+                <div><dt>Runtime</dt><dd><span class="runtime-status runtime-${runtimeStatus.tone}" data-runtime-status="${runtimeStatus.code}" role="img" aria-label="${escapeHtml(runtimeStatus.label)}" title="${escapeHtml(runtimeStatus.label)}"></span></dd></div>
+              </dl>
+            </article>`;
           }).join("");
           const isProviderHidden = (Boolean(selectedCapabilitySearchFilter)
             || Boolean(selectedCapabilityProviderFilter)
             || selectedCapabilityDomainFilter.length > 0
             || selectedCapabilityCreditBounds.active) && providerMatchingCount === 0;
           const modelListId = `capability-models-${groupIndex}`;
-          return `<section class="provider-group capability-provider"${isProviderHidden ? " hidden" : ""}><details data-provider-details="${escapeHtml(providerId || group.name)}"><summary class="provider-disclosure"><span class="provider-disclosure-icon" aria-hidden="true">▸</span><span>${escapeHtml(providerDisplayName)}</span><small>Vendor ID: ${escapeHtml(providerId || group.name)}</small></summary><div class="capability-model-list" id="${modelListId}"><table><thead><tr>
-            <th scope="col" data-capability-sort-column="model" aria-sort="none"><button type="button" class="sort-button" data-capability-sort="model" aria-label="Sort by Model">Model <span class="sort-indicator" aria-hidden="true">↕</span></button></th>
-            <th scope="col" data-capability-sort-column="enabled" aria-sort="none"><button type="button" class="sort-button" data-capability-sort="enabled" aria-label="Sort by Enabled">Enabled <span class="sort-indicator" aria-hidden="true">↕</span></button></th>
-            <th scope="col" data-capability-sort-column="declared" aria-sort="none"><button type="button" class="sort-button" data-capability-sort="declared" aria-label="Sort by Declared capabilities">Declared capabilities <span class="sort-indicator" aria-hidden="true">↕</span></button></th>
-            <th scope="col" data-capability-sort-column="input" aria-sort="none"><button type="button" class="sort-button" data-capability-sort="input" aria-label="Sort by Input credits"><span>Credits / 1M</span><br><small>Input</small> <span class="sort-indicator" aria-hidden="true">↕</span></button></th>
-            <th scope="col" data-capability-sort-column="output" aria-sort="none"><button type="button" class="sort-button" data-capability-sort="output" aria-label="Sort by Output credits"><span>Credits / 1M</span><br><small>Output</small> <span class="sort-indicator" aria-hidden="true">↕</span></button></th>
-            ${showCacheColumns ? `<th scope="col" data-capability-sort-column="cacheRead" aria-sort="none"><button type="button" class="sort-button" data-capability-sort="cacheRead" aria-label="Sort by Cache read credits"><span>Credits / 1M</span><br><small>Cache read</small> <span class="sort-indicator" aria-hidden="true">↕</span></button></th><th scope="col" data-capability-sort-column="cacheWrite" aria-sort="none"><button type="button" class="sort-button" data-capability-sort="cacheWrite" aria-label="Sort by Cache write credits"><span>Credits / 1M</span><br><small>Cache write</small> <span class="sort-indicator" aria-hidden="true">↕</span></button></th>` : ""}
-            ${showLongContextColumn ? `<th scope="col" data-capability-sort-column="longContext" aria-sort="none"><button type="button" class="sort-button" data-capability-sort="longContext" aria-label="Sort by Long context credits"><span>Credits / 1M</span><br><small>Long context</small> <span class="sort-indicator" aria-hidden="true">↕</span></button></th>` : ""}
-            <th scope="col" data-capability-sort-column="runtime" aria-sort="none"><button type="button" class="sort-button" data-capability-sort="runtime" aria-label="Sort by Runtime">Runtime <span class="sort-indicator" aria-hidden="true">↕</span></button></th>
-          </tr></thead><tbody>${models}</tbody></table></div></details><div class="provider-actions">${providerCount}${providerResearchButton}${providerToggle ? ` ${providerToggle}` : ""}${providerNameControls ? ` ${providerNameControls}` : ""}${transferControls ? ` ${transferControls}` : ""}</div></section>`;
+          return `<section class="provider-group capability-provider"${isProviderHidden ? " hidden" : ""}><details data-provider-details="${escapeHtml(providerId || group.name)}"><summary class="provider-disclosure"><span class="provider-disclosure-icon" aria-hidden="true">▸</span><span>${escapeHtml(providerDisplayName)}</span><small>Vendor ID: ${escapeHtml(providerId || group.name)}</small></summary><div class="capability-model-list" id="${modelListId}"><div class="capability-card-grid" role="list" aria-label="Models from ${escapeHtml(providerDisplayName)}">${models}</div></div></details><div class="provider-actions">${providerCount}${providerResearchButton}${providerToggle ? ` ${providerToggle}` : ""}${providerNameControls ? ` ${providerNameControls}` : ""}${transferControls ? ` ${transferControls}` : ""}</div></section>`;
         }).join("")
+        : "";
+      const capabilitySortOptions = [
+        ["model", "Model"],
+        ["enabled", "Enabled"],
+        ["declared", "Declared capabilities"],
+        ["input", "Input credits"],
+        ["output", "Output credits"],
+        ...(allModelOptions.some((model) => resolveModelCostProfile(model).cacheRead !== null)
+          ? [["cacheRead", "Cache read credits"]]
+          : []),
+        ...(allModelOptions.some((model) => resolveModelCostProfile(model).cacheWrite !== null)
+          ? [["cacheWrite", "Cache write credits"]]
+          : []),
+        ...(allModelOptions.some((model) => resolveModelCostProfile(model).longContext !== null)
+          ? [["longContext", "Long context credits"]]
+          : []),
+        ["runtime", "Runtime"],
+      ];
+      const capabilitySortControls = allModelOptions.length
+        ? `<div class="capability-sort-bar">
+            <label class="capability-sort-field"><span class="field-label">Sort within each provider</span><select id="capability-sort" aria-label="Sort models within each provider"><option value="">Default order</option>${capabilitySortOptions.map(([value, label]) => `<option value="${value}">${label}</option>`).join("")}</select></label>
+            <button class="action" id="capability-sort-direction" type="button" aria-label="Sort direction" disabled>Ascending ↑</button>
+            <span class="muted small" id="capability-sort-status" role="status" aria-live="polite">Default inventory order</span>
+          </div>`
         : "";
       const capabilityPage = `<section class="view-page">
         <div class="page-head"><div><h1>Capabilities</h1></div></div>
@@ -8264,6 +8291,7 @@ async function activate(context, {
             ${selectedCapabilityCreditBasisFilter === "output" ? `<button class="filter-chip" type="button" data-clear-filter="creditBasis" aria-label="Reset credit basis to input">Credit basis: Output <span aria-hidden="true">×</span></button>` : ""}
           </div>
         </div>
+        ${capabilitySortControls}
         ${fileLabel}
         ${workspaceEligibility}
         ${inventoryMessage}
@@ -8449,10 +8477,24 @@ async function activate(context, {
           .provider-disclosure-icon { display: inline-block; width: 10px; text-align: center; transform-origin: center; transition: transform 120ms ease; } details[open] > .provider-disclosure .provider-disclosure-icon { transform: rotate(90deg); }
           .provider-transfer { display: inline-flex; gap: 5px; margin-left: 6px; } .provider-transfer .action { min-height: 26px; padding: 4px 8px; font-size: 12px; }
           .provider-enabled, .model-enabled { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
-          .capability-model-list { margin-top: 10px; overflow-x: auto; }
-          .capability-model-list table { width: 100%; border-collapse: collapse; background: var(--surface); }
-          .capability-model-list th, .capability-model-list td { padding: 10px 12px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: middle; }
-          .capability-model-list th { color: var(--muted); font-size: 11px; font-weight: 600; white-space: nowrap; }
+          .capability-sort-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+          .capability-sort-field { display: flex; align-items: center; gap: 7px; }
+          .capability-sort-field select { min-width: 180px; }
+          .capability-model-list { margin-top: 10px; }
+          .capability-card-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); align-items: start; gap: 10px; }
+          .capability-model-card { min-width: 0; padding: 12px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); }
+          .capability-model-card[hidden] { display: none; }
+          .capability-card-header { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; }
+          .capability-card-identity { min-width: 0; flex: 1 1 180px; }
+          .capability-card-header .model-name { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
+          .capability-card-identity .model-meta { margin: 3px 0 0; overflow-wrap: anywhere; }
+          .capability-card-header .model-enabled { flex: 0 0 auto; }
+          .capability-model-card > .model-enabled-status { display: block; margin-top: 8px; overflow-wrap: anywhere; }
+          .capability-card-declarations { min-width: 0; margin-top: 9px; }
+          .capability-card-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: 10px 12px; margin: 12px 0 0; padding-top: 10px; border-top: 1px solid var(--border); }
+          .capability-card-metrics > div { min-width: 0; }
+          .capability-card-metrics dt { color: var(--muted); font-size: 10px; }
+          .capability-card-metrics dd { margin: 3px 0 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
           .model-name { font-weight: 600; } .model-meta, .model-enabled-status, .unknown-capability { color: var(--muted); font-size: 11px; }
           .badge { color: var(--vscode-editorWarning-foreground); font-size: 11px; white-space: nowrap; }
           .runtime-status { display: inline-block; width: 10px; height: 10px; border-radius: 50%; border: 1px solid transparent; vertical-align: middle; }
@@ -8480,6 +8522,7 @@ async function activate(context, {
           .file-path { overflow-wrap: anywhere; } .error { padding: 10px; color: var(--vscode-errorForeground); }
           @media (max-width: 760px) { .page { padding: 17px 14px; } .page-head { display: block; } .page-head.matrix-head { display: flex; } .status-line { margin-top: 10px; } .capability-search-row { grid-template-columns: repeat(2, minmax(0, 1fr)); } .capability-search { grid-column: 1 / -1; } .capability-provider-filter { grid-column: 1 / -1; } .capability-provider-filter select { min-width: 0; } .capability-credit-basis { grid-column: 1 / -1; } .capability-credit-filter input { width: 100%; } .capability-search-row .result-count { justify-self: end; } .capability-filter-details { width: 100%; } .capability-filter-details > summary { display: none; } .capability-filter-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; margin-top: 8px; } .capability-filter-fields label { min-width: 0; } .capability-filter-fields select, .capability-filter-fields input[type="number"] { width: 100%; max-width: none; } .capability-chip-filter { grid-column: 1 / -1; } .capability-credit-filter-error { grid-column: 1 / -1; } .capability-filter-summary { align-items: flex-start; } }
           @media (max-width: 440px) { .topbar { padding: 7px 10px; } .page { padding: 14px 10px; } .scope { gap: 5px; } .scope .field-label { display: none; } .candidate-add { grid-template-columns: 1fr; } .priority-item { grid-template-columns: 22px minmax(0, 1fr) auto; } .capability-row, .capability-add-row { grid-template-columns: 1fr; } .capability-search-row, .capability-filter-details[open] > .capability-filter-fields { grid-template-columns: 1fr; } .capability-search-row .result-count { grid-column: 1; } .capability-search, .capability-provider-filter, .capability-credit-basis { grid-column: 1; } .capability-filter-summary { flex-direction: column; } .result-count { align-self: flex-end; } .provider-actions { position: static; margin-top: 8px; flex-wrap: wrap; } }
+          @media (max-width: 440px) { .capability-sort-bar, .capability-sort-field { align-items: stretch; flex-direction: column; } .capability-sort-field select { width: 100%; max-width: none; } }
         </style></head>
         <body>
           <header class="topbar"><span class="crumb">Aro Management / ${activeSection === "capabilities" ? "Capabilities" : "Routing Matrix"}</span><label class="scope"><span class="field-label">Scope</span><select id="target-type" aria-label="Model policy scope">${scopeOptions}</select></label></header>
@@ -9126,12 +9169,34 @@ async function activate(context, {
             persistCapabilityFilters();
           }
           let capabilitySortState = { column: "", direction: "ascending" };
+          const capabilitySortSelect = document.getElementById("capability-sort");
+          const capabilitySortDirection = document.getElementById("capability-sort-direction");
+          const capabilitySortStatus = document.getElementById("capability-sort-status");
+          function updateCapabilitySortControls() {
+            const ascending = capabilitySortState.direction === "ascending";
+            if (capabilitySortDirection) {
+              capabilitySortDirection.textContent = ascending ? "Ascending ↑" : "Descending ↓";
+              capabilitySortDirection.setAttribute(
+                "aria-label",
+                "Switch to " + (ascending ? "descending" : "ascending") + " order",
+              );
+              capabilitySortDirection.disabled = !capabilitySortState.column;
+            }
+            if (capabilitySortStatus) {
+              const selectedLabel = capabilitySortSelect?.selectedOptions[0]?.textContent
+                ?? "Default order";
+              capabilitySortStatus.textContent = capabilitySortState.column
+                ? "Sorted within each provider by " + selectedLabel + " (" + (ascending ? "ascending" : "descending") + ")."
+                : "Default inventory order";
+            }
+          }
           function applyCapabilitySort() {
-            document.querySelectorAll(".capability-provider tbody").forEach((tbody) => {
-              if (!capabilitySortState.column) return;
+            document.querySelectorAll(".capability-provider .capability-card-grid").forEach((grid) => {
               const numeric = ["enabled", "input", "output", "cacheRead", "cacheWrite", "longContext"].includes(capabilitySortState.column);
-              const rows = [...tbody.querySelectorAll("[data-provider-model]")];
-              rows.sort((left, right) => {
+              const cards = [...grid.querySelectorAll("[data-provider-model]")];
+              cards.sort((left, right) => {
+                const originalOrder = Number(left.dataset.originalIndex) - Number(right.dataset.originalIndex);
+                if (!capabilitySortState.column) return originalOrder;
                 const property = "sort" + capabilitySortState.column[0].toUpperCase() + capabilitySortState.column.slice(1);
                 const leftValue = left.dataset[property] ?? "";
                 const rightValue = right.dataset[property] ?? "";
@@ -9146,33 +9211,29 @@ async function activate(context, {
                   comparison = leftValue.localeCompare(rightValue, undefined, { sensitivity: "base", numeric: true });
                 }
                 if (comparison === 0) {
-                  comparison = Number(left.dataset.originalIndex) - Number(right.dataset.originalIndex);
-                  return comparison;
+                  return originalOrder;
                 }
                 return comparison * (capabilitySortState.direction === "ascending" ? 1 : -1);
               });
-              rows.forEach((row) => tbody.append(row));
+              cards.forEach((card) => grid.append(card));
             });
-            document.querySelectorAll("[data-capability-sort-column]").forEach((header) => {
-              const active = header.dataset.capabilitySortColumn === capabilitySortState.column;
-              header.setAttribute("aria-sort", active ? capabilitySortState.direction : "none");
-              const indicator = header.querySelector(".sort-indicator");
-              if (indicator) indicator.textContent = active
-                ? (capabilitySortState.direction === "ascending" ? "↑" : "↓")
-                : "↕";
-            });
+            updateCapabilitySortControls();
           }
-          document.querySelectorAll("[data-capability-sort]").forEach((button) => {
-            button.addEventListener("click", () => {
-              const column = button.dataset.capabilitySort;
-              if (capabilitySortState.column === column) {
-                capabilitySortState.direction = capabilitySortState.direction === "ascending" ? "descending" : "ascending";
-              } else {
-                capabilitySortState = { column, direction: "ascending" };
-              }
-              applyCapabilitySort();
-            });
+          capabilitySortSelect?.addEventListener("change", () => {
+            capabilitySortState = {
+              column: capabilitySortSelect.value,
+              direction: "ascending",
+            };
+            applyCapabilitySort();
           });
+          capabilitySortDirection?.addEventListener("click", () => {
+            if (!capabilitySortState.column) return;
+            capabilitySortState.direction = capabilitySortState.direction === "ascending"
+              ? "descending" : "ascending";
+            applyCapabilitySort();
+          });
+          updateCapabilitySortControls();
+          applyCapabilitySort();
           document.querySelectorAll("[data-matrix-domain-chip]").forEach((button) => {
             button.addEventListener("click", () => {
               const select = document.getElementById("matrix-filter-domain");
