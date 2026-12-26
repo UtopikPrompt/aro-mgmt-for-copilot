@@ -1,3 +1,5 @@
+const { ARO_OPERATIONS_CSS } = require("./webviewTheme");
+
 const DOCUMENTATION_URL =
   "https://github.com/UtopikPrompt/aro-mgmt-for-copilot/blob/main/docs/testing/regression-runner.md";
 
@@ -24,6 +26,7 @@ function createRegressionStatusView({ vscode }) {
           >
           <meta name="viewport" content="width=device-width, initial-scale=1.0">
           <style>
+            ${ARO_OPERATIONS_CSS}
             :root { color-scheme: light dark; }
             * { box-sizing: border-box; }
             body {
@@ -57,17 +60,21 @@ function createRegressionStatusView({ vscode }) {
             }
             ol { padding-left: 22px; }
             code { overflow-wrap: anywhere; }
+            @media (max-width: 440px) { main { padding: 16px 12px; } .actions { align-items: stretch; flex-direction: column; } button { width: 100%; } }
           </style>
         </head>
         <body>
           <main>
-            <h1>Regression runner unavailable</h1>
-            <div class="notice">
-              Production installations intentionally include status and instructions
-              only. The executable development runner is not packaged or activated.
+            <h1>Regression setup needed</h1>
+            <div class="notice" role="status" aria-live="polite">
+              This installation can show setup guidance, but it is not ready to start paid or live regression runs.
+              <details>
+                <summary>Technical details</summary>
+                <p>Production installations include status and setup instructions only. The executable development runner is not packaged or activated.</p>
+              </details>
             </div>
-            <h2>Development setup</h2>
-            <p>Use an isolated development profile and inspect the worktree before testing:</p>
+            <h2>Next steps</h2>
+            <p>Use an isolated development profile, preserve unrelated work, and follow these steps:</p>
             <ol>
               <li>Clone the Aro Management repository and preserve the current worktree state.</li>
               <li>Run <code>npm run dev:prepare</code>.</li>

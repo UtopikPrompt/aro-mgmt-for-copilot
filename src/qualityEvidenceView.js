@@ -7,6 +7,7 @@ const {
   revokeConfirmation,
   setRating,
 } = require("./qualityEvidence");
+const { renderAroProvenanceIcon } = require("./webviewTheme");
 
 const VISIBLE_OBSERVATIONS = 20;
 const QUALITY_MESSAGE_TYPES = Object.freeze([
@@ -27,7 +28,7 @@ function renderQualityEvidenceSection({ store, liveModels = [], escapeHtml }) {
       const binding = `data-request="${escapeHtml(entry.requestId)}" data-hash="${escapeHtml(entry.workerResultHash)}" data-route="${escapeHtml(entry.routeFingerprint)}"`;
       const label = `${entry.domain} result recorded ${entry.createdAt}`;
       const confirmed = entry.confirmed
-        ? `<strong>${escapeHtml(`${entry.confirmed.vendor}/${entry.confirmed.id}`)}</strong><br><span class="muted">User-confirmed (your attestation, not host proof)</span>`
+        ? `<strong>${escapeHtml(`${entry.confirmed.vendor}/${entry.confirmed.id}`)}</strong> ${renderAroProvenanceIcon("user-confirmed", { escapeHtml, detail: "Your attestation, not host proof" })}`
         : `<span class="muted">Unverified · does not affect ranking</span>`;
       const options = liveModels.map((model) =>
         `<option value="${escapeHtml(JSON.stringify({ vendor: model.vendor, id: model.id }))}">${escapeHtml(`${model.vendor}/${model.id}`)}</option>`).join("");
@@ -45,7 +46,7 @@ function renderQualityEvidenceSection({ store, liveModels = [], escapeHtml }) {
         <td>
           <select id="quality-model-${index}" aria-label="${escapeHtml(`Observed model for ${label}`)}" aria-describedby="quality-confirm-warning"${readOnly}><option value="" selected disabled>${liveModels.length ? "Select observed model" : "Live inventory unavailable"}</option>${options}</select>
           <button class="action" type="button" data-quality-confirm="quality-model-${index}" ${binding} aria-label="${escapeHtml(`${entry.confirmed ? "Change" : "Confirm"} model for ${label}`)}"${readOnly}>${entry.confirmed ? "Change" : "Confirm"}</button>
-          ${entry.confirmed ? `<button class="action" type="button" data-quality-revoke ${binding} aria-label="${escapeHtml(`Revoke confirmation for ${label}`)}"${readOnly}>Revoke</button>` : ""}
+          ${entry.confirmed ? `<button class="action" type="button" data-quality-revoke ${binding} aria-label="${escapeHtml(`Remove confirmation for ${label}`)}"${readOnly}>Remove</button>` : ""}
         </td>
       </tr>`;
     }).join("");
@@ -111,7 +112,7 @@ async function handleQualityEvidenceMessage(message, {
     mutation = (store) => ({ store: { ...store, learningEnabled: message.enabled } });
   } else if (message.type === "qualityReset") {
     if (!await confirmReset()) return {};
-    mutation = (store) => ({ store: { ...store, observations: [], overrides: [] } });
+    mutation = (store) => ({ store: { ...store, observations: [], exclusions: [] } });
   } else {
     return {};
   }
@@ -122,8 +123,8 @@ async function handleQualityEvidenceMessage(message, {
 }
 
 const RANK_REASON_LABELS = Object.freeze({
-  "manual-pin": "Manual pin",
-  manual: "Your manual order",
+  "user-pin": "Pinned by user",
+  "user-order": "Your saved order",
   "learned-complexity": "Learned quality for similar complexity",
   "learned-domain": "Learned domain quality",
   evidence: "Benchmark evidence",

@@ -24,7 +24,7 @@ worker/model route and does not call completion before that invocation
 returns. Model precedence is live inventory, locally known identities, then
 active host; degraded routes remain explicitly unverified and remote/SSH host
 fallback is host-local. Every eligible model is a candidate in every domain.
-Pins and your manual order win; other models order by quality you have
+Pins and your saved order win; other models order by quality you have
 confirmed for similar tasks, then benchmark evidence, then lowest credits.
 Invocation returns are recorded from an explicit coordinator attestation plus
 result hash; that attestation is not host-observed proof.
@@ -51,14 +51,14 @@ focused request for the smallest needed decision.
 - **Regression status** — Production exposes an Operations status page with development setup instructions. The development-only runner opens real Copilot Chat in the contributed Aro mode and advances a selected batch only after Aro's validated completion callback. Reload never resumes it. See [the runner guide](docs/testing/regression-runner.md).
 - **Requests** — Review privacy-safe `NO_RIGHT_FIT` and missing-agent requests. GitHub actions are click-gated, and nothing is created, submitted, or commented on automatically. See [Missing-agent requests](docs/technical-overview.md#missing-agent-requests).
 - **Built-in diagnostics** — Check extension setup and quickly share diagnostic information.
-- **Marketplace** — Install Aro plugins directly from the Agents view from the canonical repository `UtopikPrompt/aro-marketplace`.
+- **Marketplace** — Install, reinstall, or update Aro Agents, Aro Skills, and Aro Agent Monitor directly from the Agents view through the canonical repository `UtopikPrompt/aro-marketplace`. The [Aro Agent Monitor repository](https://github.com/UtopikPrompt/aro-canvas-for-copilot) is available as an item link.
 
 ## Screenshots
 
 ### Routing matrix
 
 The matrix is on by default. Change its Global default or set a Workspace
-on/off override; **Inherit Global** removes the override. When off, workers
+on/off setting; **Inherit Global** removes the Workspace setting. When off, workers
 use the selected Chat model; changing this switch does not alter saved matrix
 assignments.
 

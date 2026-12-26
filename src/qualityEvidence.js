@@ -3,7 +3,7 @@
 // Every function is pure; the extension serializes writes to globalState.
 
 const QUALITY_EVIDENCE_KEY = "aro-mgmt.qualityEvidence.v1";
-const QUALITY_EVIDENCE_SCHEMA_VERSION = 1;
+const QUALITY_EVIDENCE_SCHEMA_VERSION = 2;
 const COMPLEXITY_FACTORS = Object.freeze([
   "scope", "dependencies", "uncertainty", "consequences", "verification",
 ]);
@@ -18,7 +18,7 @@ const EXCLUSION_CONFIDENCE = 0.8;
 const REINSTATE_RESULTS = 3;
 const REINSTATE_QUALITY = 70;
 const MAX_OBSERVATIONS = 500;
-const MAX_OVERRIDES = 200;
+const MAX_EXCLUSIONS = 200;
 const DAY_MS = 86_400_000;
 
 const isObject = (value) =>
@@ -111,10 +111,16 @@ function normalizeEvidenceStore(value) {
     writable: true,
     learningEnabled: true,
     observations: [],
-    overrides: [],
+    exclusions: [],
   };
   if (value === undefined || value === null) return empty;
-  if (!isObject(value) || value.schemaVersion !== QUALITY_EVIDENCE_SCHEMA_VERSION) {
+  if (!isObject(value)) {
+    return { ...empty, writable: false, learningEnabled: false };
+  }
+  let exclusions = value.exclusions;
+  if (value.schemaVersion === 1) {
+    exclusions = value.overrides;
+  } else if (value.schemaVersion !== QUALITY_EVIDENCE_SCHEMA_VERSION) {
     return { ...empty, writable: false, learningEnabled: false };
   }
   return {
@@ -122,16 +128,23 @@ function normalizeEvidenceStore(value) {
     learningEnabled: value.learningEnabled !== false,
     observations: (Array.isArray(value.observations) ? value.observations : [])
       .map(normalizeObservation).filter(Boolean).slice(-MAX_OBSERVATIONS),
-    overrides: (Array.isArray(value.overrides) ? value.overrides : [])
+    exclusions: (Array.isArray(exclusions) ? exclusions : [])
       .filter((entry) => text(entry?.domain) && identity(entry)
         && ["exclude", "restore"].includes(entry.action) && timestamp(entry.at))
-      .slice(-MAX_OVERRIDES),
+      .map((entry) => ({
+        domain: entry.domain,
+        ...identity(entry),
+        action: entry.action,
+        at: entry.at,
+        setLastBy: "user",
+      }))
+      .slice(-MAX_EXCLUSIONS),
   };
 }
 
 function serializeEvidenceStore(store) {
-  const { schemaVersion, learningEnabled, observations, overrides } = store;
-  return { schemaVersion, learningEnabled, observations, overrides };
+  const { schemaVersion, learningEnabled, observations, exclusions } = store;
+  return { schemaVersion, learningEnabled, observations, exclusions };
 }
 
 function sameBinding(observation, binding) {
@@ -201,17 +214,17 @@ function setRating(store, binding, rating) {
   return updateObservation(store, binding, (entry) => ({ ...entry, rating }));
 }
 
-function setOverride(store, { domain, vendor, id, action }, now = new Date()) {
+function setExclusion(store, { domain, vendor, id, action }, now = new Date()) {
   if (!store.writable) return { error: "evidence-read-only" };
   if (!text(domain) || !identity({ vendor, id })
-    || !["exclude", "restore"].includes(action)) return { error: "invalid-override" };
-  const others = store.overrides.filter((entry) =>
+    || !["exclude", "restore"].includes(action)) return { error: "invalid-exclusion" };
+  const others = store.exclusions.filter((entry) =>
     entry.domain !== domain || !sameModel(entry, { vendor, id }));
   return {
     store: {
       ...store,
-      overrides: [...others, { domain, vendor, id, action, at: now.toISOString() }]
-        .slice(-MAX_OVERRIDES),
+      exclusions: [...others, { domain, vendor, id, action, at: now.toISOString(), setLastBy: "user" }]
+        .slice(-MAX_EXCLUSIONS),
     },
   };
 }
@@ -266,14 +279,14 @@ function complexityDistance(left, right) {
 
 // Derived from fresh evidence, so exclusions lapse as evidence ages out.
 function exclusionState(store, model, domain, fresh) {
-  const override = store.overrides.find((entry) =>
+  const exclusion = store.exclusions.find((entry) =>
     entry.domain === domain && sameModel(entry, model));
-  if (override?.action === "exclude") return "manual";
+  if (exclusion?.action === "exclude") return "user";
   let excluded = false;
   let low = [];
   let later = [];
   for (const entry of fresh) {
-    if (override?.action === "restore" && entry.observation.createdAt <= override.at) continue;
+    if (exclusion?.action === "restore" && entry.observation.createdAt <= exclusion.at) continue;
     if (!excluded) {
       if (entry.quality >= LOW_QUALITY_THRESHOLD) continue;
       low.push(entry);
@@ -343,7 +356,7 @@ module.exports = {
   recordJudge,
   revokeConfirmation,
   serializeEvidenceStore,
-  setOverride,
+  setExclusion,
   setRating,
   summarizeModelQuality,
 };

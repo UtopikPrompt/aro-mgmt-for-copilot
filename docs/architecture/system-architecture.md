@@ -14,9 +14,9 @@ evidence stores, missing-agent review, marketplace entry points, diagnostics,
 and contributed Aro/Judge/research agents.
 
 **Current:** Copilot Chat provides the active model inventory and runtime agent
-surface. Aro Agents and Aro Skills are independently installed native Agent
-Plugins; this extension cannot reliably inventory their runtime exposure from
-disk.
+surface. Aro Agents, Aro Skills, and Aro Agent Monitor are independently
+installed native Agent Plugins; this extension cannot reliably inventory their
+runtime exposure from disk.
 
 **Current:** `src/agentManager.js` contains normalization, policy, discovery,
 classification, request, and dispatch-domain contracts. `src/extension.js`

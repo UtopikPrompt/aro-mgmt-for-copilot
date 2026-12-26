@@ -63,7 +63,7 @@ local [learned quality](model-routing.md#learned-quality) is separate.
 **Current:** evidence accumulates per benchmark, version, and metric (20 most
 recent per model and domain); resubmitting the same one replaces it. State is
 `aro-mgmt.modelDomainSuitability.v1` with `schemaVersion: 1`. An unrecognized
-schema reads as empty and is not overwritten. Clearing or deleting capability
+schema reads as empty and is not overwritten. Removing or deleting capability
 declarations removes the matching evidence. Provider JSON import/export does
 not include it.
 

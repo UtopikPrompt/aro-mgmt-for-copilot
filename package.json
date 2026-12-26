@@ -36,12 +36,15 @@
     "onCommand:aro-mgmt.copyDiagnostics",
     "onCommand:aro-mgmt.openModelSettings",
     "onCommand:aro-mgmt.openModelCapabilities",
-    "onCommand:aro-mgmt.researchModelCapabilities",
-    "onCommand:aro-mgmt.openModelCapabilityResearcherSettings",
     "onCommand:aro-mgmt.openAgentCatalog",
-    "onCommand:aro-mgmt.openAgentInventory",
     "onCommand:aro-mgmt.addMarketplace",
     "onCommand:aro-mgmt.openMarketplace",
+    "onCommand:aro-mgmt.managePlugins",
+    "onCommand:aro-mgmt.installAroAgents",
+    "onCommand:aro-mgmt.installAroSkills",
+    "onCommand:aro-mgmt.installAroAgentMonitor",
+    "onCommand:aro-mgmt.updateAroAgentMonitor",
+    "onCommand:aro-mgmt.refreshMarketplaceStatus",
     "onCommand:aro-mgmt.openRoutingHealth",
     "onCommand:aro-mgmt.openRoutingInsights",
     "onCommand:aro-mgmt.openRequests",
@@ -115,14 +118,34 @@
         "icon": "$(extensions)"
       },
       {
+        "command": "aro-mgmt.installAroAgentMonitor",
+        "title": "Aro Management: Install or Reinstall Aro Agent Monitor",
+        "icon": "$(extensions)"
+      },
+      {
+        "command": "aro-mgmt.updateAroAgentMonitor",
+        "title": "Aro Management: Update Aro Agent Monitor",
+        "icon": "$(cloud-download)"
+      },
+      {
         "command": "aro-mgmt.openMarketplace",
         "title": "Aro Management: Browse Marketplace",
         "icon": "$(globe)"
       },
       {
+        "command": "aro-mgmt.managePlugins",
+        "title": "Aro Management: Manage Plugins",
+        "icon": "$(extensions)"
+      },
+      {
         "command": "aro-mgmt.addMarketplace",
         "title": "Aro Management: Add Marketplace",
         "icon": "$(add)"
+      },
+      {
+        "command": "aro-mgmt.refreshMarketplaceStatus",
+        "title": "Aro Management: Refresh Marketplace Status",
+        "icon": "$(refresh)"
       },
       {
         "command": "aro-mgmt.openModelSettings",
@@ -135,34 +158,9 @@
         "icon": "$(symbol-property)"
       },
       {
-        "command": "aro-mgmt.researchModelCapabilities",
-        "title": "Aro Management: Research All Model Capabilities",
-        "icon": "$(search)"
-      },
-      {
-        "command": "aro-mgmt.resumeModelCapabilityResearch",
-        "title": "Aro Management: Resume Model Capability Research",
-        "icon": "$(debug-continue)"
-      },
-      {
-        "command": "aro-mgmt.stopModelCapabilityResearch",
-        "title": "Aro Management: Stop Model Capability Research",
-        "icon": "$(search)"
-      },
-      {
-        "command": "aro-mgmt.openModelCapabilityResearcherSettings",
-        "title": "Aro Management: Model Capability Researcher Settings",
-        "icon": "$(gear)"
-      },
-      {
         "command": "aro-mgmt.openAgentCatalog",
-        "title": "Aro Management: Open Agent Classification",
+        "title": "Aro Management: Open Agents",
         "icon": "$(organization)"
-      },
-      {
-        "command": "aro-mgmt.openAgentInventory",
-        "title": "Aro Management: Open Agent Inventory",
-        "icon": "$(list-tree)"
       },
       {
         "command": "aro-mgmt.openRoutingHealth",
@@ -212,7 +210,7 @@
         "toolReferenceName": "aroRecordUserFeedback",
         "canBeReferencedInPrompt": true,
         "userDescription": "Record optional user-reported feedback after the user opts in.",
-        "modelDescription": "Store user-reported context for review only, separate from routing outcomes. Invoke only after explicit user opt-in. Do not infer the category, runtime-resolved model, domain, or difficulty: ask the user to confirm/correct each attribution or mark it unknown. Never store prompt/output content or a free-text note. Reports do not change Auto selection or become rejected/needs_revision outcomes.",
+        "modelDescription": "Store user-reported context as separate optional feedback, not routing outcomes. Invoke only after explicit user opt-in. Do not infer the category, runtime-resolved model, domain, or difficulty: ask the user to confirm/correct each attribution or mark it unknown. Never store prompt/output content or a free-text note. Reports do not change Auto selection or become rejected/needs_revision outcomes.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -282,11 +280,11 @@
       },
       {
         "name": "aroRecordMissingAgentRequest",
-        "displayName": "Record NO_RIGHT_FIT request for review",
+        "displayName": "Record NO_RIGHT_FIT request",
         "toolReferenceName": "aroRecordMissingAgentRequest",
         "canBeReferencedInPrompt": true,
-        "userDescription": "Store a privacy-safe NO_RIGHT_FIT missing-agent request for user review.",
-        "modelDescription": "Record a bounded NO_RIGHT_FIT missing-agent request in the workspace after a post-work fallback. Store only sanitized requested_task, attempted/searched specialists, required_tools, scope_exclusions, acceptance_criteria, reason, suggested_role, evidence, dedup_key, privacy redactions, and target_repository. privacy.redactions must contain only SECRET, PERSON, PATH, CONTENT, or the corresponding bracketed marker values. Never infer the target repository or silently approve filing; do not create or comment on a GitHub issue. The only valid target_repository is UtopikPrompt/aro-agents-for-copilot. Deduplicate by dedup_key and show a review, edit, defer, suppress, or explicit issue-draft routing state. Read outcome, duplicate, panelOpened, focusRequested, and message from the result; say the panel opened and refreshed and focus was requested, never that focus was acknowledged. Explicitly report duplicates or actionable validation errors.",
+        "userDescription": "Store a privacy-safe NO_RIGHT_FIT missing-agent request for later follow-up.",
+        "modelDescription": "Record a bounded NO_RIGHT_FIT missing-agent request in the workspace after a post-work fallback. Store only sanitized requested_task, attempted/searched specialists, required_tools, scope_exclusions, acceptance_criteria, reason, suggested_role, evidence, dedup_key, privacy redactions, and target_repository. privacy.redactions must contain only SECRET, PERSON, PATH, CONTENT, or the corresponding bracketed marker values. Never infer the target repository or silently approve filing; do not create or comment on a GitHub issue. The only valid target_repository is UtopikPrompt/aro-agents-for-copilot. Deduplicate by dedup_key and show edit, defer, suppress, or explicit issue-draft routing state. Read outcome, duplicate, panelOpened, focusRequested, and message from the result; say the panel opened and refreshed and focus was requested, never that focus was acknowledged. Explicitly report duplicates or actionable validation errors.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -401,7 +399,7 @@
         "toolReferenceName": "aroPrepareDispatch",
         "canBeReferencedInPrompt": true,
         "userDescription": "Resolve the deterministic policy, exact catalog, and tool-coverage gates for a selected exposed agent.",
-        "modelDescription": "Prepare exactly one lifecycle envelope for an Aro-selected, currently runtime-exposed candidate without selecting, classifying, or inferring exposure. purpose distinguishes planning, preflight, execution, and final. planningMode distinguishes independent single and competitive planning. Preflight references an exact planId and SHA-256 planFingerprint. Execution requires the exact recorded approved preflight request, plan, worker identity, and approved model-route fingerprint; it cannot substitute worker or route. Final requires the recorded worker completion request and exact workerResultHash. The normalized tuple produces a stable requestId; exact repeats are idempotent and changed dispatchKey reuse conflicts. A ready preparation immediately invokes that exact route. A modelArgument must be passed exactly; omission uses only the supplied omission reason. Requested identity, live inventory verification, and resolved runtime identity are separate evidence. Explicit configured order is preserved. Model routing uses domain plus task complexity: complexity is task metadata (five factors, integers 0-20, total 0-100, separate confidence), never a model score. A manual pin changes rank only. Other models order by user-confirmed local quality for similar complexity, then domain quality (at least 5 fresh results no older than 180 days and 0.70 confidence), then comparable benchmark evidence, then input plus output credits with unknown last. Unconfirmed results, routing history, feedback, or identity-only degraded prices cannot affect learned rank. Catalog runtime exposure gaps are informational, not proof of absence. Tool, identity, policy, approval, and completion-link conflicts block. This coordinator records attestations supplied by Aro and never claims host-observed invocation proof.",
+        "modelDescription": "Prepare exactly one lifecycle envelope for an Aro-selected, currently runtime-exposed candidate without selecting, classifying, or inferring exposure. purpose distinguishes planning, preflight, execution, and final. planningMode distinguishes independent single and competitive planning. Preflight references an exact planId and SHA-256 planFingerprint. Execution requires the exact recorded approved preflight request, plan, worker identity, and approved model-route fingerprint; it cannot substitute worker or route. Final requires the recorded worker completion request and exact workerResultHash. The normalized tuple produces a stable requestId; exact repeats are idempotent and changed dispatchKey reuse conflicts. A ready preparation immediately invokes that exact route. A modelArgument must be passed exactly; omission uses only the supplied omission reason. Requested identity, live inventory verification, and resolved runtime identity are separate evidence. Explicit configured order is preserved. Model routing uses domain plus task complexity: complexity is task metadata (five factors, integers 0-20, total 0-100, separate confidence), never a model score. A user pin changes rank only. Other models order by user-confirmed local quality for similar complexity, then domain quality (at least 5 fresh results no older than 180 days and 0.70 confidence), then comparable benchmark evidence, then input plus output credits with unknown last. Unconfirmed results, routing history, feedback, or identity-only degraded prices cannot affect learned rank. Catalog runtime exposure gaps are informational, not proof of absence. Tool, identity, policy, approval, and completion-link conflicts block. This coordinator records attestations supplied by Aro and never claims host-observed invocation proof.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -512,7 +510,7 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 200,
-              "description": "Stable identity of the exact plan submitted for review or approved for execution."
+              "description": "Stable identity of the exact plan submitted or approved for execution."
             },
             "planFingerprint": {
               "type": "string",
@@ -529,12 +527,12 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 300,
-              "description": "Recorded routing completion whose returned result is submitted to final review."
+              "description": "Recorded routing completion whose returned result is submitted to a final Judge verdict."
             },
             "workerResultHash": {
               "type": "string",
               "pattern": "^[a-fA-F0-9]{64}$",
-              "description": "SHA-256 of the worker-return result linked from preparation into final review."
+              "description": "SHA-256 of the worker-return result linked from preparation into the final Judge verdict."
             }
           },
           "required": [
@@ -960,7 +958,7 @@
         "toolReferenceName": "aroGetModelPolicy",
         "canBeReferencedInPrompt": true,
         "userDescription": "Read the highest-ranked eligible model, its dynamic rank and domain quality score evidence for a canonical task domain, or an explicit disabled result.",
-        "modelDescription": "Read the highest-ranked eligible model for a canonical task domain, optionally with task complexity. Every globally eligible, non-disabled model is a candidate in every domain. A fresh inventory is authoritative and requires an exact live match. A manual pin changes rank only, never score; then explicit configured order is preserved and unlisted eligible models append after it. Explicit configured order is preserved. Remaining models order by user-confirmed local quality for similar complexity, then domain quality (at least 5 fresh results within 180 days and 0.70 confidence), then comparable benchmark evidence (complete same-suite, same-protocol results no older than 180 days for at least two models), then input plus output credits per 1M tokens with unknown last. Complexity is task metadata and is never compared with quality. Models with fresh low-quality evidence or a user exclusion are listed in excludedModels. Routing history, unconfirmed results and feedback cannot affect rank. Workspace domain lists replace Global order. A domain whose migrated lists conflict returns no route until a domain order is chosen and saved. If live inventory is unavailable or times out, an explicit order is configured-unverified/liveInventoryUnavailable with selectionMatrixApplied=true and selectionMode=configured-matrix, and an automatic order is configured-unverified/liveInventoryUnavailable-exactCapability with selectionMatrixApplied=false and selectionMode=capability-matrix, built from exact capability declarations. Both preserve the exact canonical modelArgument and set requested/resolved verification false. If no candidate qualifies, retain the selected-Chat omission. The lookup is required even when the matrix is disabled. A disabled result has disabled=true and no candidates. Supply the task's canonical domain; policy resolution does not use agent names or catalog aliases. A fresh result has inventoryStatus=cached-fresh plus inventoryAgeMs and inventoryCheckedAt. To retrieve the next candidate, repeat with excludeModels containing every previously attempted exact {vendor,id} pair. Aro may try the next candidate only after a typed host pre-start failure confirming no worker tools executed; ambiguity, tool action, or free-text errors stop. For customendpoint models, use the provider name shown in Capabilities as the middle segment of the modelArgument. Returned model arguments do not prove host resolution, and fallback never supplies a resolved identity.",
+        "modelDescription": "Read the highest-ranked eligible model for a canonical task domain, optionally with task complexity. Every globally eligible, non-disabled model is a candidate in every domain. A fresh inventory is authoritative and requires an exact live match. A user pin changes rank only, never score; then explicit configured order is preserved and unlisted eligible models append after it. Explicit configured order is preserved. Remaining models order by user-confirmed local quality for similar complexity, then domain quality (at least 5 fresh results within 180 days and 0.70 confidence), then comparable benchmark evidence (complete same-suite, same-protocol results no older than 180 days for at least two models), then input plus output credits per 1M tokens with unknown last. Complexity is task metadata and is never compared with quality. Models with fresh low-quality evidence or a user exclusion are listed in excludedModels. Routing history, unconfirmed results and feedback cannot affect rank. Workspace domain lists replace Global order. A domain whose migrated lists conflict returns no route until a domain order is chosen and saved. If live inventory is unavailable or times out, an explicit order is configured-unverified/liveInventoryUnavailable with selectionMatrixApplied=true and selectionMode=configured-matrix, and an automatic order is configured-unverified/liveInventoryUnavailable-exactCapability with selectionMatrixApplied=false and selectionMode=capability-matrix, built from exact capability declarations. Both preserve the exact canonical modelArgument and set requested/resolved verification false. If no candidate qualifies, retain the selected-Chat omission. The lookup is required even when the matrix is disabled. A disabled result has disabled=true and no candidates. Supply the task's canonical domain; policy resolution does not use agent names or catalog aliases. A fresh result has inventoryStatus=cached-fresh plus inventoryAgeMs and inventoryCheckedAt. To retrieve the next candidate, repeat with excludeModels containing every previously attempted exact {vendor,id} pair. Aro may try the next candidate only after a typed host pre-start failure confirming no worker tools executed; ambiguity, tool action, or free-text errors stop. For customendpoint models, use the provider name shown in Capabilities as the middle segment of the modelArgument. Returned model arguments do not prove host resolution, and fallback never supplies a resolved identity.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -1372,7 +1370,7 @@
       "aro-mgmt": [
         {
           "id": "aro-mgmt.agentManagement",
-          "name": "Management",
+          "name": "Agents",
           "type": "tree"
         }
       ]

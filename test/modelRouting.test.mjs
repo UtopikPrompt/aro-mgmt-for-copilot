@@ -80,7 +80,7 @@ test("explicit configured candidate order is preserved", () => {
   });
 
   assert.deepEqual(result.candidates.map(({ id }) => id), ["alpha", "beta"]);
-  assert.equal(result.rankBasis, "manual");
+  assert.equal(result.rankBasis, "user-order");
   assert.equal(result.recommended?.id, undefined);
   assert.equal(result.id, "alpha");
 });

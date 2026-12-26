@@ -1,3 +1,5 @@
+const { ARO_OPERATIONS_CSS } = require("./webviewTheme");
+
 function escapeHtml(value) {
   return String(value)
     .replaceAll("&", "&amp;")
@@ -19,6 +21,7 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
         <head>
           <meta name="viewport" content="width=device-width, initial-scale=1.0">
           <style>
+            ${ARO_OPERATIONS_CSS}
             body { margin: 0; color: var(--vscode-foreground); background: var(--vscode-editor-background); font: 13px/1.45 var(--vscode-font-family); }
             main { padding: 24px; max-width: 900px; margin: auto; }
             h1 { margin: 0 0 12px; font-size: 22px; }
@@ -29,7 +32,7 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
         <body>
           <main>
             <h1>Regression</h1>
-            <p role="status" aria-live="polite">Loading regression details…</p>
+            <p role="status" aria-live="polite">Loading regression runs… You can start a new run once setup is ready.</p>
           </main>
         </body>
       </html>`;
@@ -58,6 +61,37 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
   function outcomeClass(outcome) {
     return ["PASS", "FAIL", "UNKNOWN", "BLOCKED", "CANCELLED", "NOT_EXECUTABLE"]
       .includes(outcome) ? outcome.toLowerCase() : "pending";
+  }
+
+  function outcomeLabel(outcome) {
+    return {
+      PASS: "Passed",
+      FAIL: "Failed",
+      UNKNOWN: "Unknown",
+      BLOCKED: "Action needed",
+      CANCELLED: "Cancelled",
+      NOT_EXECUTABLE: "Could not run",
+      NOT_STARTED: "Not run",
+      COMPLETE: "Complete",
+      AWAITING_CALLBACK: "Waiting for result",
+      EXECUTION_FAILED: "Run failed",
+    }[outcome] ?? "Waiting";
+  }
+
+  function stateLabel(state) {
+    return {
+      PREFLIGHT: "Checking setup",
+      EXECUTING: "Running",
+      CANCELLING: "Cancelling",
+      CANCELLED: "Cancelled",
+      PASS: "Complete",
+      FAIL: "Complete",
+      UNKNOWN: "Unknown",
+      BLOCKED: "Action needed",
+      NOT_EXECUTABLE: "Could not run",
+      NOT_STARTED: "Not run",
+      COMPLETE: "Complete",
+    }[state] ?? (state ? "Waiting" : "Not run");
   }
 
   async function render(preferredSelection = null) {
@@ -123,12 +157,12 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
       ?? activeAttempts[0]
       ?? null;
     const activeProgressMessage = runningAttempt
-      ? `Awaiting callback from real Copilot Chat / Aro until ${runningAttempt.attempt.expiresAt ?? "the execution deadline"}.`
+      ? `Waiting for Aro to finish in Copilot Chat. Refresh or stop tracking by ${runningAttempt.attempt.expiresAt ?? "the execution deadline"}.`
       : visibleActiveAttempt?.attempt.state === "EXECUTING"
-        ? `Aro is executing ${visibleActiveAttempt.run.title ?? visibleActiveAttempt.run.catalogId} in real Copilot Chat; the completion callback is pending.`
+        ? `Aro is running ${visibleActiveAttempt.run.title ?? visibleActiveAttempt.run.catalogId} in Copilot Chat. Waiting for the result.`
         : visibleActiveAttempt
-          ? `Aro regression is ${visibleActiveAttempt.attempt.state.toLowerCase()}; use Refresh status to check progress.`
-          : "Aro regression is starting in real Copilot Chat.";
+          ? `Aro is ${stateLabel(visibleActiveAttempt.attempt.state).toLowerCase()}. Use Refresh status to check progress.`
+          : "Starting the regression in Copilot Chat.";
     const selectedOutcomes = selected?.progress.outcomes ?? [];
     const completed = selected?.progress.completed ?? 0;
     const total = catalog.entries.length;
@@ -232,20 +266,20 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
               ${reason ? `<small class="scenario-reason">${escapeHtml(reason)}</small>` : ""}
             </td>
             <td><span class="outcome ${outcomeClass(outcome)}">${escapeHtml(
-              outcome === "NOT_STARTED" ? "Not run" : outcome,
+              outcomeLabel(outcome),
             )}</span>${outcome === "FAIL" ? failureDetails(scenarioRun) : ""}</td>
-            <td>${escapeHtml(attempt?.state ?? "NOT_STARTED")}</td>
-            <td>${controllable ? `<span class="muted">Awaiting callback from real Copilot Chat / Aro until ${escapeHtml(attempt.expiresAt ?? "the execution deadline")}.</span>
+            <td>${escapeHtml(stateLabel(attempt?.state ?? "NOT_STARTED"))}</td>
+            <td>${controllable ? `<span class="muted">Waiting for Aro to finish. Refresh by ${escapeHtml(attempt.expiresAt ?? "the execution deadline")}.</span>
                 <br><button class="action secondary" data-control="cancel"
                   data-run="${escapeHtml(scenarioRun.id)}"
-                  data-correlation="${escapeHtml(attempt.correlationId)}">Cancel local handoff</button>
+                  data-correlation="${escapeHtml(attempt.correlationId)}">Stop tracking</button>
                 <button class="action secondary" data-control="unknown"
                   data-run="${escapeHtml(scenarioRun.id)}"
-                  data-correlation="${escapeHtml(attempt.correlationId)}">Mark UNKNOWN</button>`
-              : attempt ? "Terminal; further callbacks are rejected"
+                  data-correlation="${escapeHtml(attempt.correlationId)}">Mark result unknown</button>`
+              : attempt ? "Complete; no more updates are expected"
                 : `<button class="action secondary" data-control="not-executable-before-start"
                    data-catalog="${escapeHtml(item.catalogId)}"
-                   data-batch="${escapeHtml(batch.id)}">Mark scenario NOT_EXECUTABLE</button>`}</td>
+                   data-batch="${escapeHtml(batch.id)}">Mark as could not run</button>`}</td>
           </tr>`;
       }).join("");
       return `
@@ -298,7 +332,7 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
             : ""}
           data-batch="${escapeHtml(batch.id)}">
           <span><strong>${escapeHtml(batch.updatedAt ?? "Timestamp unavailable")}</strong>
-            <small>${escapeHtml(batch.state)}</small></span>
+            <small>${escapeHtml(stateLabel(batch.state))}</small></span>
           <span class="run-progress">${batch.progress.completed}/${batch.progress.total} complete</span>
           <span aria-hidden="true">${batch.id === expandedBatchId ? "−" : "+"}</span>
         </button>
@@ -311,6 +345,7 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
         <head>
           <meta name="viewport" content="width=device-width, initial-scale=1.0">
           <style>
+            ${ARO_OPERATIONS_CSS}
             :root { color-scheme: light dark; --border: var(--vscode-panel-border); --muted: var(--vscode-descriptionForeground); --raised: var(--vscode-editorWidget-background); }
             * { box-sizing: border-box; }
             body { margin: 0; color: var(--vscode-foreground); background: var(--vscode-editor-background); font: 13px/1.45 var(--vscode-font-family); }
@@ -385,12 +420,13 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
               <h1 id="overview-title">Regression</h1>
             </div>
             <div class="warning execution-status" id="execution-status" role="alert"
+              aria-live="assertive"
               ${statusMessage ? "" : "hidden"}>
-              <strong>${blockingReason ? "Blocked" : "Latest result"}</strong>
+              <strong>${blockingReason ? "Action needed" : "Latest result"}</strong>
               ${escapeHtml(statusMessage ?? "")}
               <div class="recovery">
-                <button class="action secondary" data-action="open-new-run">Review fix</button>
-                <button class="action secondary" data-action="reset">Reset state</button>
+                <button class="action secondary" data-action="open-new-run">Adjust setup and start again</button>
+                <button class="action secondary" data-action="reset">Reset local regression state</button>
               </div>
             </div>
             ${isRunning ? `
@@ -399,10 +435,10 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
                 <button class="action secondary" data-control="refresh">Refresh status</button>
                 ${runningAttempt ? `<button class="action secondary" data-control="cancel"
                   data-run="${escapeHtml(runningAttempt.run.id)}"
-                  data-correlation="${escapeHtml(runningAttempt.attempt.id)}">Cancel local handoff</button>
+                  data-correlation="${escapeHtml(runningAttempt.attempt.id)}">Stop tracking</button>
                   <button class="action secondary" data-control="unknown"
                   data-run="${escapeHtml(runningAttempt.run.id)}"
-                  data-correlation="${escapeHtml(runningAttempt.attempt.id)}">Mark UNKNOWN</button>` : ""}
+                  data-correlation="${escapeHtml(runningAttempt.attempt.id)}">Mark result unknown</button>` : ""}
               </div>
             ` : ""}
             <div class="tab-list" role="tablist" aria-label="Regression views">
@@ -416,17 +452,17 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
             <section class="tab-panel" id="new-run-panel" role="tabpanel"
               aria-labelledby="tab-new-run" data-tab-panel="new-run">
               <h2>New run</h2>
-              <p class="muted">Start a regression through real Copilot Chat in the contributed Aro mode. The runner waits for Aro's completion callback and does not capture Chat responses.</p>
+              <p class="muted">Choose scenarios, then run them in Copilot Chat with Aro. This page waits for Aro's result and does not copy Chat transcripts.</p>
               <details id="catalog-expectations">
                 <summary>Catalog expectations and scenario selection</summary>
                 <div class="muted">Fingerprint: <code>${escapeHtml(catalog.fingerprint ?? "unavailable")}</code></div>
                 <div class="toolbar">
                   <button class="action secondary" id="selectAll">Select all</button>
-                  <button class="action secondary" id="selectNone">Clear</button>
+                  <button class="action secondary" id="selectNone">Select none</button>
                 </div>
                 <div class="table-wrap"><table>
                   <thead><tr><th>Selected</th><th>ID / scenario</th><th>Expectation</th></tr></thead>
-                  <tbody>${catalogRows || '<tr><td colspan="3">Catalog unavailable.</td></tr>'}</tbody>
+                  <tbody>${catalogRows || '<tr><td colspan="3" role="status">No scenarios are available. Restore the regression catalog, then refresh this page.</td></tr>'}</tbody>
                 </table></div>
               </details>
               <div class="new-run-actions">
@@ -440,18 +476,18 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
             <section class="tab-panel" id="runs-panel" role="tabpanel"
               aria-labelledby="tab-runs" data-tab-panel="runs" hidden>
               <div class="stats" aria-label="Selected regression summary">
-                <div class="stat"><strong>${counts.pass}</strong><span>Pass</span></div>
-                <div class="stat"><strong>${counts.fail}</strong><span>Fail</span></div>
-                <div class="stat"><strong>${counts.notExecutable}</strong><span>Not executable</span></div>
+                <div class="stat"><strong>${counts.pass}</strong><span>Passed</span></div>
+                <div class="stat"><strong>${counts.fail}</strong><span>Failed</span></div>
+                <div class="stat"><strong>${counts.notExecutable}</strong><span>Could not run</span></div>
               </div>
               <div class="progress-row">
                 <span class="muted">${completed}/${total} complete</span>
                 <progress value="${completed}" max="${Math.max(total, 1)}"></progress>
               </div>
               <h2 id="runs-title">Runs</h2>
-              <div class="batch-list">${batchRows || '<span class="muted">No regression runs yet.</span>'}</div>
+              <div class="batch-list">${batchRows || '<span class="muted" role="status">No regression runs yet. Choose scenarios in New run, then start a run.</span>'}</div>
               <div class="toolbar">
-                <button class="action secondary" data-action="reset">Reset state</button>
+                <button class="action secondary" data-action="reset">Reset local regression state</button>
               </div>
             </section>
             </section>
@@ -593,6 +629,32 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
                 catalogExpectations.scrollIntoView({ behavior: "smooth", block: "start" });
               }
             }));
+            function renderRecoveryStatus(status, heading, message) {
+              if (typeof status.replaceChildren === "function") {
+                status.replaceChildren();
+                const headingNode = document.createElement("strong");
+                headingNode.textContent = heading;
+                const messageNode = document.createElement("span");
+                messageNode.textContent = message;
+                const recovery = document.createElement("div");
+                recovery.className = "recovery";
+                const openRun = document.createElement("button");
+                openRun.className = "action secondary";
+                openRun.dataset.action = "open-new-run";
+                openRun.textContent = "Adjust setup and start again";
+                openRun.addEventListener("click", () => activateTab("new-run"));
+                const reset = document.createElement("button");
+                reset.className = "action secondary";
+                reset.dataset.action = "reset";
+                reset.textContent = "Reset local regression state";
+                reset.addEventListener("click", () => vscode.postMessage({ type: "resetState" }));
+                recovery.append(openRun, reset);
+                status.append(headingNode, messageNode, recovery);
+                return;
+              }
+              status.textContent = heading + ": " + message;
+              status.innerHTML = "";
+            }
             window.addEventListener("message", ({ data }) => {
               if (data?.type === "selectionState") {
                 updateState({
@@ -618,8 +680,7 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
                 }
                 if (status) {
                   status.hidden = false;
-                  status.innerHTML = "<strong>Awaiting callback</strong>";
-                  status.append(document.createTextNode(data.message));
+                  renderRecoveryStatus(status, "Waiting for the result", data.message);
                 }
                 return;
               }
@@ -627,9 +688,21 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
               const status = document.getElementById("execution-status");
               if (!status) return;
               status.hidden = false;
-              status.textContent = (data.outcome || (data.type === "resetResult"
-                ? "RESET_RESULT" : "EXECUTION_FAILED"))
-                + ": " + data.message;
+                const outcomeLabels = {
+                  PASS: "Passed",
+                  FAIL: "Failed",
+                  UNKNOWN: "Unknown",
+                  BLOCKED: "Action needed",
+                  CANCELLED: "Cancelled",
+                  NOT_EXECUTABLE: "Could not run",
+                  AWAITING_CALLBACK: "Waiting for result",
+                  RESET_RESULT: "State reset",
+                  RESET_FAILED: "Could not reset state",
+                  EXECUTION_FAILED: "Run failed",
+                };
+                const heading = data.type === "resetResult" ? "Regression state" : "Latest result";
+                const message = (outcomeLabels[data.outcome] || "Update") + ": " + data.message;
+                renderRecoveryStatus(status, heading, message);
             });
           </script>
         </body>
@@ -645,7 +718,7 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
     const selected = batchId ? await runner.getBatch(batchId) : null;
     const scenarioCount = selected?.progress.total ?? catalogIds?.length ?? 0;
     const confirmation = await vscode.window.showWarningMessage(
-      `Open real Copilot Chat in the contributed Aro mode for ${scenarioCount} regression scenario${scenarioCount === 1 ? "" : "s"}? Complete any manual setup before starting; the batch will not pause for permission prompts. Confirm this is an isolated development profile and unrelated worktree state will be preserved. A NOT_EXECUTABLE result stops the batch.`,
+      `Open Copilot Chat in Aro mode for ${scenarioCount} regression scenario${scenarioCount === 1 ? "" : "s"}? Complete any setup first. Use an isolated development profile so unrelated work is preserved. A scenario that could not run stops the batch.`,
       { modal: true },
       "Start automated regression",
     );
@@ -654,7 +727,7 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
       await panel?.webview.postMessage({
         type: "executionProgress",
         label: "Opening Aro Chat…",
-        message: "Opening real Copilot Chat in the contributed Aro mode; awaiting its completion callback.",
+        message: "Opening Copilot Chat in Aro mode and waiting for the result.",
       });
       let batch = selected;
       if (!batch) {
@@ -669,7 +742,7 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
       const executionProgress = {
         type: "executionProgress",
         label: "Opening Aro Chat…",
-        message: "Opening real Copilot Chat in the contributed Aro mode; awaiting its completion callback.",
+        message: "Opening Copilot Chat in Aro mode and waiting for the result.",
         activeTab: "runs",
         selectedBatchId: batch.id,
         expandedBatchId: batch.id,
@@ -744,7 +817,7 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
   function showHydrationError(error) {
     if (!panel) return;
     panel.webview.html = `<!doctype html>
-      <html><body><main>
+      <html><head><style>${ARO_OPERATIONS_CSS}</style></head><body><main>
         <h1>Regression</h1>
         <p role="alert">Regression details could not be loaded: ${escapeHtml(error?.message || "Unknown error.")}</p>
       </main></body></html>`;
@@ -803,7 +876,7 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
       }
       if (message.type === "resetState") {
         const confirmation = await vscode.window.showWarningMessage(
-          "Reset regression state? This replaces only Aro Management regression v3 workspace state and initializes a fresh writable store. Unrelated workspace state is preserved. An open Copilot Chat may continue, but its later callback will be rejected.",
+          "Reset local regression state? This starts a fresh regression record while preserving unrelated workspace state. An open Copilot Chat request may continue, but later updates will be ignored.",
           { modal: true },
           "Reset regression state",
         );
@@ -838,15 +911,15 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
       }
       if (message.type === "control") {
         const labels = {
-          cancel: "Cancel local handoff",
-          unknown: "Mark UNKNOWN",
-          "not-executable-before-start": "Mark scenario NOT_EXECUTABLE",
+          cancel: "Stop tracking",
+          unknown: "Mark result unknown",
+          "not-executable-before-start": "Mark as could not run",
         };
         const confirmation = await vscode.window.showWarningMessage(
           message.action === "cancel"
-            ? "Cancel local regression tracking? This does not close or cancel the Copilot Chat request; any later callback will be rejected."
+            ? "Stop tracking this regression locally? This does not stop Copilot Chat. Any later result will be ignored."
             : message.action === "unknown"
-              ? "Mark this attempt UNKNOWN because no completion callback has been received? The Copilot Chat request may continue, but its later callback will be rejected."
+              ? "Mark this result as unknown because no completion was received? Copilot Chat may continue, but later updates will be ignored."
             : `${labels[message.action]}?`,
           { modal: true },
           labels[message.action],

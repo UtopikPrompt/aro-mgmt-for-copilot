@@ -1,30 +1,18 @@
-const { checkMarketplaceRegistered } = require("./marketplaceDetection");
-const { getAgents } = require("./agentManager");
-
-// Canonical Aro agent IDs that should suppress marketplace notifications
-const CANONICAL_ARO_AGENT_IDS = new Set([
-  "GeneralCodingSpecialist",
-  "ArchitectureRecordsSpecialist",
-  "AzureDevOpsSpecialist",
-  "OfficeDocumentGenerator",
-]);
+const {
+  checkMarketplaceRegistered,
+  ensureMarketplaceRegistered,
+} = require("./marketplaceDetection");
+const {
+  getCopilotPluginInstallationStates,
+} = require("./agentManager");
 
 /**
- * Check if any Aro agents are present in the agents list
- * @param {Array} agents - Array of agent objects with id property
- * @returns {boolean} - True if any Aro agent is present
+ * Use the repository-native plugin-layout detector as the canonical
+ * installed-state source for the Aro Agents plugin.
  */
-function hasAroAgentsPresentSync(agents) {
-  if (!Array.isArray(agents)) {
-    return false;
-  }
-
-  return agents.some(agent => {
-    if (!agent || typeof agent !== 'object') {
-      return false;
-    }
-    return CANONICAL_ARO_AGENT_IDS.has(agent.id);
-  });
+function isAroAgentsPluginInstalled() {
+  const states = getCopilotPluginInstallationStates(["aro-agents"]);
+  return states["aro-agents"] === "Installed";
 }
 
 /**
@@ -32,7 +20,7 @@ function hasAroAgentsPresentSync(agents) {
  * Suppresses notification when:
  * - Marketplace is already registered
  * - User has dismissed the notification
- * - Any Aro agent is present
+ * - The Aro Agents plugin is installed
  * 
  * @param {vscode} vscode - VS Code API
  * @param {vscode.ExtensionContext} context - Extension context
@@ -41,6 +29,10 @@ async function showMarketplaceNotification(vscode, context) {
   const MARKETPLACE_DISMISSED_KEY = "marketplaceNotificationDismissed";
 
   try {
+    if (isAroAgentsPluginInstalled()) {
+      return;
+    }
+
     // Check if marketplace is already registered
     const marketplaceRegistered = await checkMarketplaceRegistered(vscode);
     if (marketplaceRegistered) {
@@ -53,12 +45,6 @@ async function showMarketplaceNotification(vscode, context) {
       return;
     }
 
-    // Check if any Aro agents are present
-    const agents = await getAgents();
-    if (hasAroAgentsPresentSync(agents)) {
-      return;
-    }
-
     // Show the notification
     const response = await vscode.window.showInformationMessage(
       "Install the Aro agents from the marketplace to enable advanced capabilities.",
@@ -67,7 +53,8 @@ async function showMarketplaceNotification(vscode, context) {
     );
 
     if (response === "Install Aro Agents") {
-      await vscode.commands.executeCommand("workbench.extensions.search", "@id:UtopikPrompt aro");
+      await ensureMarketplaceRegistered(vscode);
+      await vscode.commands.executeCommand("aro-mgmt.openMarketplace");
     } else if (response === "Dismiss") {
       await context.globalState.update(MARKETPLACE_DISMISSED_KEY, true);
     }
@@ -78,16 +65,13 @@ async function showMarketplaceNotification(vscode, context) {
 }
 
 /**
- * Get installed agents (placeholder - actual implementation in agentManager)
- * @returns {Promise<Array>} - Array of agent objects
- */
-/**
  * Install Aro agents from the marketplace
  * Targets UtopikPrompt/aro-marketplace with aro-agents and harness=copilot
  * @param {vscode} vscode - VS Code API
  */
 async function installAroAgents(vscode) {
   try {
+    await ensureMarketplaceRegistered(vscode);
     const uri = vscode.Uri.parse("vscode://chat-plugin/install?source=UtopikPrompt%2Faro-marketplace&plugin=aro-agents&harness=copilot");
     await vscode.env.openExternal(uri);
   } catch (error) {
@@ -103,10 +87,27 @@ async function installAroAgents(vscode) {
  */
 async function installAroSkills(vscode) {
   try {
+    await ensureMarketplaceRegistered(vscode);
     const uri = vscode.Uri.parse("vscode://chat-plugin/install?source=UtopikPrompt%2Faro-marketplace&plugin=aro-skills&harness=copilot");
     await vscode.env.openExternal(uri);
   } catch (error) {
     console.error("Failed to install Aro skills:", error);
+    throw error;
+  }
+}
+
+/**
+ * Install or reinstall Aro Agent Monitor from the marketplace.
+ * Targets UtopikPrompt/aro-marketplace with aro-agent-monitor and harness=copilot.
+ * @param {vscode} vscode - VS Code API
+ */
+async function installAroAgentMonitor(vscode) {
+  try {
+    await ensureMarketplaceRegistered(vscode);
+    const uri = vscode.Uri.parse("vscode://chat-plugin/install?source=UtopikPrompt%2Faro-marketplace&plugin=aro-agent-monitor&harness=copilot");
+    await vscode.env.openExternal(uri);
+  } catch (error) {
+    console.error("Failed to install Aro Agent Monitor:", error);
     throw error;
   }
 }
@@ -118,9 +119,9 @@ async function installAroSkills(vscode) {
  * @returns {Promise<boolean>} Whether a new global entry was added
  */
 module.exports = {
-  hasAroAgentsPresentSync,
-  CANONICAL_ARO_AGENT_IDS,
+  isAroAgentsPluginInstalled,
   showMarketplaceNotification,
   installAroAgents,
   installAroSkills,
+  installAroAgentMonitor,
 };

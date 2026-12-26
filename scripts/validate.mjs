@@ -40,8 +40,6 @@ const requiredCommands = [
   "aro-mgmt.showAgentContent",
   "aro-mgmt.openModelSettings",
   "aro-mgmt.openModelCapabilities",
-  "aro-mgmt.researchModelCapabilities",
-  "aro-mgmt.openModelCapabilityResearcherSettings",
   "aro-mgmt.openAgentCatalog",
   "aro-mgmt.openRoutingHealth",
   "aro-mgmt.openRoutingInsights",
@@ -421,8 +419,6 @@ for (const activationEvent of [
   "onLanguageModelTool:aroHashPayload",
   "onLanguageModelTool:aroPrepareDispatch",
   "onLanguageModelTool:aroCompleteDispatch",
-  "onCommand:aro-mgmt.researchModelCapabilities",
-  "onCommand:aro-mgmt.openModelCapabilityResearcherSettings",
   "onLanguageModelTool:aroRecordUserFeedback",
   "onLanguageModelTool:aroGetModelCapabilityResearchContext",
   "onLanguageModelTool:aroApplyModelCapabilityResearch",
@@ -567,7 +563,7 @@ if (
 }
 const statusViewSource = fs.readFileSync("src/regressionStatusView.js", "utf8");
 if (
-  !statusViewSource.includes("<h1>Regression runner unavailable</h1>")
+  !statusViewSource.includes("<h1>Regression setup needed</h1>")
   || /(?:require|from)\s*\(?\s*["'][^"']*regression(?:Runner|Schema|View)/.test(statusViewSource)
   || /\bvscode\.lm\b|\bregisterTool\b|\brunRegression\b/.test(statusViewSource)
 ) {

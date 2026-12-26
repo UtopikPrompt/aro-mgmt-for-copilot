@@ -403,7 +403,7 @@ function rankDomainCandidates({
     : null;
   if (pinned) ordered = [pinned, ...ordered.filter((entry) => entry !== pinned)];
   return {
-    basis: pinned ? "manual-pin" : evidenceOrdered ? "evidence" : "configured",
+    basis: pinned ? "user-pin" : evidenceOrdered ? "evidence" : "configured",
     comparableCount: current.length,
     candidates: ordered.map((entry, position) => ({
       ...entry.candidate,
@@ -411,7 +411,7 @@ function rankDomainCandidates({
       confidence: evidenceConfidence(entry.evidence, current.length),
       rank: position + 1,
       rankOf: ordered.length,
-      manualOverride: entry === pinned,
+      pinnedByUser: entry === pinned,
     })),
   };
 }

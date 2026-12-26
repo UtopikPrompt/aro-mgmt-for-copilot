@@ -9,7 +9,7 @@
 ## Diagnostic commands
 
 **Current:** Open Diagnostics, Run Health Check, and Copy Diagnostics are
-Command Palette actions. They clear or reuse the extension output channel and
+Command Palette actions. They reset or reuse the extension output channel and
 produce the same collected text.
 
 The report contains:
@@ -20,7 +20,7 @@ The report contains:
 - presence, activity, version, and contributed agent/skill counts for
   `GitHub.copilot-chat`;
 - workspace folder count, names, and filesystem paths;
-- native Aro Agents/Aro Skills plugin setup as Unknown because native plugins
+- native Aro Agents/Aro Skills/Aro Agent Monitor plugin setup as Unknown because native plugins
   are not discoverable as VS Code extensions.
 
 ## Health decision

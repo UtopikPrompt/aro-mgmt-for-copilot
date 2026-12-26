@@ -3,6 +3,7 @@ const path = require("node:path");
 const os = require("node:os");
 const crypto = require("node:crypto");
 const { rankDomainCandidates } = require("./domainScore");
+const { getAroMarketplacePluginNames } = require("./marketplaceCatalog");
 const {
   normalizeComplexity,
   normalizeSignal,
@@ -46,11 +47,10 @@ const AGENT_CATALOG_KEY = "aro-mgmt.agentCatalog.v1";
 const AGENT_CATALOG_CLASSIFIER_MODEL_KEY = "aro-mgmt.agentCatalogClassifierModel";
 const AGENT_CATALOG_CLASSIFIER_PROMPT_KEY = "aro-mgmt.agentCatalogClassifierPrompt";
 const AGENT_CATALOG_SHOW_ARO_KEY = "aro-mgmt.agentCatalog.showAro";
-const AGENT_CLASSIFICATION_SCHEMA_VERSION = 1;
+const AGENT_CLASSIFICATION_SCHEMA_VERSION = 2;
 const AGENT_CLASSIFICATION_STATUSES = Object.freeze([
   "unknown",
   "ambiguous",
-  "needs-review",
   "declared-verified",
   "human-verified",
   "auto-verified",
@@ -260,7 +260,14 @@ function normalizeAgentClassificationRecord(value) {
       : null;
   const evidence = text(value.evidence);
   const reason = text(value.reason);
-  const source = text(value.source, 300);
+  const normalizedSource = text(value.source, 300);
+  const source = status === "human-verified"
+    ? "user"
+    : status === "declared-verified"
+      ? "frontmatter"
+      : status === "auto-verified"
+        ? "automatic"
+        : normalizedSource;
   const sourceFingerprint = text(value.sourceFingerprint, 128);
   const classifierFingerprint = text(value.classifierFingerprint, 128);
   const notificationFingerprint = text(value.notificationFingerprint, 300);
@@ -269,9 +276,17 @@ function normalizeAgentClassificationRecord(value) {
     : new Date(value.updatedAt).toISOString();
   const verified = AGENT_CLASSIFICATION_VERIFIED_STATUSES.includes(status);
   if (verified && (!domain || !method)) return null;
+  const setLastBy = status === "human-verified"
+    ? "user"
+    : status === "declared-verified"
+      ? "inherited"
+      : status === "auto-verified"
+        ? "aro"
+        : null;
   return {
     schemaVersion: AGENT_CLASSIFICATION_SCHEMA_VERSION,
     status,
+    ...(setLastBy ? { setLastBy } : {}),
     ...(domain ? { domain } : {}),
     ...(method ? { method } : {}),
     ...(source ? { source } : {}),
@@ -326,7 +341,7 @@ function resolveAgentClassification({
     return automatic;
   }
   return normalizeAgentClassificationRecord(
-    automatic?.status === "needs-review" || automatic?.status === "ambiguous"
+    automatic?.status === "ambiguous"
       ? automatic
       : { status: "unknown" },
   );
@@ -944,20 +959,6 @@ function validateModelCapability(capability, {
   return { valid: true, capability: normalized };
 }
 
-function isCapabilityReferencedByMatrix(policy, capability) {
-  const normalized = normalizeModelPolicy(policy);
-  const sources = [
-    normalized.domains,
-    normalized.workspacePolicy?.domains,
-  ];
-  return sources.some((domains) => {
-    const models = normalizeModelCandidateList(domains?.[capability?.domain] ?? []);
-    return models.some((model) =>
-      model.id === capability.id && model.vendor === capability.vendor,
-    );
-  });
-}
-
 function normalizeModelPolicyMode(value) {
   return MODEL_POLICY_MODES.includes(value) ? value : null;
 }
@@ -1086,7 +1087,7 @@ function parseCapabilityCreditBounds(minRaw, maxRaw, options = {}) {
       return {
         active: Boolean(text) || Boolean(badInput),
         value: null,
-        error: `Enter a valid non-negative ${label} credits value.`,
+        error: `Enter a valid non-negative ${label} credits value, or reset the credit filters.`,
       };
     }
     return {
@@ -1098,7 +1099,7 @@ function parseCapabilityCreditBounds(minRaw, maxRaw, options = {}) {
   const min = parse(minText, Boolean(options.minBadInput), "Min");
   const max = parse(maxText, Boolean(options.maxBadInput), "Max");
   const error = min.active && max.active && min.value > max.value
-    ? "Min credits must be less than or equal to Max credits."
+    ? "Min credits must be less than or equal to Max credits. Correct either value or reset the credit filters."
     : "";
   if (min.error || max.error) {
     return {
@@ -1181,11 +1182,11 @@ function orderRoutingCandidates({
     const learnedQuality = summarizeModelQuality(store, entry, domain, complexity, now);
     const manualOrder = key === pinKey || listedKeys.includes(key);
     const candidate = { ...entry, credits: modelCredits(entry), learnedQuality };
-    if (learnedQuality.exclusion === "manual"
+    if (learnedQuality.exclusion === "user"
       || (learnedQuality.exclusion === "auto" && !manualOrder)) {
       excluded.push({
         ...candidate,
-        reason: learnedQuality.exclusion === "manual"
+        reason: learnedQuality.exclusion === "user"
           ? "excluded-by-user"
           : "excluded-low-quality",
       });
@@ -1200,12 +1201,12 @@ function orderRoutingCandidates({
     available.delete(key);
     ordered.push({ ...candidate, rankReason });
   };
-  if (pinKey) take(pinKey, "manual-pin");
+  if (pinKey) take(pinKey, "user-pin");
   for (const entry of listed) {
     const key = keyOf(entry);
     const candidate = available.get(key);
     if (candidate) available.set(key, { ...candidate, name: entry.name ?? candidate.name });
-    take(key, "manual");
+    take(key, "user-order");
   }
   [...available.values()]
     .filter((candidate) => candidate.learnedQuality.support)
@@ -1230,7 +1231,7 @@ function orderRoutingCandidates({
     ...candidate,
     rank: index + 1,
     rankOf: ordered.length,
-    manualOverride: candidate.rankReason === "manual-pin",
+    pinnedByUser: candidate.rankReason === "user-pin",
   }));
   return {
     basis: candidates[0]?.rankReason ?? "none",
@@ -3311,7 +3312,6 @@ function discoverInstalledCopilotPlugins(
   copilotHome = path.join(os.homedir(), ".copilot"),
 ) {
   const installedPluginsDirectory = path.join(copilotHome, "installed-plugins");
-  fs.readdirSync(installedPluginsDirectory, { withFileTypes: true });
   return discoverCopilotPluginPackages(installedPluginsDirectory, 2);
 }
 
@@ -3410,8 +3410,9 @@ function discoverSyncedCopilotPluginPackages(directory) {
 }
 
 function getCopilotPluginInstallationStates(
-  pluginNames = ["aro-agents", "aro-skills"],
+  pluginNames = getAroMarketplacePluginNames(),
   copilotHome = path.join(os.homedir(), ".copilot"),
+  options = {},
 ) {
   let discovery;
   try {
@@ -3420,10 +3421,30 @@ function getCopilotPluginInstallationStates(
     return Object.fromEntries(pluginNames.map((name) => [name, "Unknown"]));
   }
 
+  let syncedPlugins = [];
+  const syncedRoots = Array.isArray(options?.syncedPluginRoots)
+    ? options.syncedPluginRoots
+    : [];
+  for (const root of syncedRoots) {
+    const directory = typeof root === "string" ? root : root?.directory;
+    if (typeof directory === "string") {
+      syncedPlugins.push(...discoverSyncedCopilotPluginPackages(directory));
+    }
+  }
+
   return Object.fromEntries(pluginNames.map((name) => {
-    const installed = discovery.plugins.some((plugin) => (
-      plugin.manifestReadable && plugin.name === name
-    ));
+    const normalizedName = name.trim().toLowerCase();
+    const matchesName = (plugin) => {
+      if (!plugin || typeof plugin !== "object") return false;
+      if (plugin.manifestReadable && typeof plugin.name === "string"
+        && plugin.name.trim().toLowerCase() === normalizedName) return true;
+      const manifest = plugin.manifest;
+      if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) return false;
+      return ["name", "id", "slug"].some((field) =>
+        typeof manifest[field] === "string"
+        && manifest[field].trim().toLowerCase() === normalizedName);
+    };
+    const installed = [...discovery.plugins, ...syncedPlugins].some(matchesName);
     return [
       name,
       installed ? "Installed"
@@ -3877,7 +3898,6 @@ module.exports = {
   normalizeModelCapabilities,
   normalizeModelCapabilityResearchProgress,
   validateModelCapability,
-  isCapabilityReferencedByMatrix,
   normalizeWorkspaceModelPolicy,
   updateModelCandidatePool,
   normalizeModelPolicy,

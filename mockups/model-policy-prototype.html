@@ -256,13 +256,12 @@
           <div class="page-head">
             <div>
               <h1>Capabilities</h1>
-              <p class="subtle">Enable providers or individual models, then declare where each model is suitable. Declarations do not prove runtime availability.</p>
+              <p class="subtle">Enable providers or individual models, then view where each model is assigned. Domain assignments do not prove runtime availability.</p>
             </div>
           </div>
           <div class="toolbar">
             <button class="primary" id="research" aria-label="Research capabilities"><span class="research-icon" aria-hidden="true"></span>Capabilities</button>
             <button class="quiet" id="refresh-models">Refresh</button>
-            <button class="quiet" id="clear-all-capabilities">Clear all</button>
             <label class="field-label" for="capability-filter-domain">Domain</label>
             <select id="capability-filter-domain" aria-label="Filter models by domain">
               <option value="">All domains</option>
@@ -479,7 +478,7 @@
       const workspace = event.target.value === "Workspace";
       document.getElementById("scope-note").innerHTML = workspace
         ? "<strong>Workspace scope.</strong> This pool replaces the matching Global pool. Unset cells inherit Global."
-        : "<strong>Global scope.</strong> These candidates are shared defaults for workspaces without an override.";
+        : "<strong>Global scope.</strong> These candidates are shared defaults for workspaces without a Workspace setting.";
       announce(`${event.target.value} scope selected.`);
     });
     const domainSelect = document.getElementById("domain");
@@ -649,16 +648,9 @@
     }
     document.getElementById("capability-filter-domain")?.addEventListener("change", filterCapabilitiesModels);
 
-    document.getElementById("research").addEventListener("click", () => announce("Researcher would check for missing capability declarations."));
+    document.getElementById("research").addEventListener("click", () => announce("Researcher would check for missing domain assignments."));
     document.getElementById("research-settings").addEventListener("click", () => announce("Research settings would open here."));
     document.getElementById("refresh-models").addEventListener("click", () => announce("Model inventory refresh requested."));
-    document.getElementById("clear-all-capabilities").addEventListener("click", () => {
-      if (!window.confirm("Clear all model capability declarations? This cannot be undone.")) return;
-      document.querySelectorAll("#page-capabilities [data-provider-model] .pill.capability").forEach((pill) => pill.remove());
-      const button = document.getElementById("clear-all-capabilities");
-      button.disabled = true;
-      announce("All model capability declarations cleared.");
-    });
     document.querySelectorAll(".provider-group[data-provider]").forEach((group) => {
       const providerToggle = group.querySelector("[data-provider-toggle]");
       const modelToggles = [...group.querySelectorAll("[data-model-toggle]")];

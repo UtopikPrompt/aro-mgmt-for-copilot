@@ -84,7 +84,7 @@ function createCapabilityDocument({
       }
       const key = capabilityKey(capability);
       if (seenCapabilities.has(key)) {
-        throw new Error(`Cannot export ${model.name}: duplicate capability declarations exist.`);
+        throw new Error(`Cannot export ${model.name}: duplicate domain capability assignments exist.`);
       }
       seenCapabilities.add(key);
       domains.push(capability.domain);
@@ -190,7 +190,7 @@ function validateCapabilityDocument(document, {
     const seenDomains = new Set();
     for (const domain of entry.domains) {
       if (seenDomains.has(domain)) {
-        return invalid(`Duplicate domain declaration for model ${entry.id}.`);
+        return invalid(`Duplicate domain assignment for model ${entry.id}.`);
       }
       seenDomains.add(domain);
       if (!importedDomains.has(domain) || !currentDomains.has(domain)) {
@@ -209,7 +209,7 @@ function validateCapabilityDocument(document, {
   for (const capability of importedCapabilities) {
     const key = capabilityKey(capability);
     if (seenImportedCapabilities.has(key)) {
-      return invalid(`Duplicate capability declaration: ${capability.id} · ${capability.domain}`);
+      return invalid(`Duplicate domain capability assignment: ${capability.id} · ${capability.domain}`);
     }
     seenImportedCapabilities.add(key);
     (existing.has(key) ? alreadyPresent : additions).push(capability);

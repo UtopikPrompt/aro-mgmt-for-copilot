@@ -339,7 +339,7 @@ test("runner readiness is based on the local catalog, not a private model reques
   });
 
   assert.match(harness.webview.html, />\s*Start run\s*</);
-  assert.match(harness.webview.html, /real Copilot Chat/i);
+  assert.match(harness.webview.html, /Copilot Chat/i);
   assert.doesNotMatch(harness.webview.html, /selectChatModels|model-unavailable/);
 });
 
@@ -382,7 +382,7 @@ test("show creates and paints the webview before slow runner readiness resolves"
   view.show();
   assert.equal(panelCreated, true);
   assert.match(webview.html, /<h1>Regression<\/h1>/);
-  assert.match(webview.html, /role="status"[^>]*>Loading regression details/);
+  assert.match(webview.html, /role="status"[^>]*>Loading regression runs/);
   assert.equal(catalogReads, 0);
   resolveReady();
   await waitFor(() => webview.html.includes('id="runs-title"'));
@@ -416,7 +416,7 @@ test("confirmed start immediately publishes observable execution progress", asyn
   assert.equal(commandOptions.action, "startBatchAutomation");
   assert.ok(harness.postedMessages.some((message) =>
     message.type === "executionProgress"
-    && /real Copilot Chat.*Aro/i.test(message.message)));
+    && /Copilot Chat.*Aro/i.test(message.message)));
 
   release({ accepted: true, outcome: "AWAITING_CALLBACK" });
   await start;
@@ -497,7 +497,7 @@ test("rendered Start run click confirms, starts execution, and shows exact failu
 
   await rendered.clickStart();
   await waitFor(() => commandOptions !== undefined);
-  await waitFor(() => rendered.status.textContent.includes("Opening real Copilot Chat"));
+  await waitFor(() => rendered.status.textContent.includes("Opening Copilot Chat"));
   await waitFor(() => harness.webview.html.includes(failure));
 
   assert.equal(confirmations, 1);
@@ -506,7 +506,7 @@ test("rendered Start run click confirms, starts execution, and shows exact failu
   assert.match(commandOptions.batchId, /^batch-created-/);
   assert.equal(harness.webviewState.selectedBatchId, commandOptions.batchId);
   assert.equal(harness.webviewState.expandedBatchId, commandOptions.batchId);
-  assert.ok(harness.webview.html.includes("<strong>Blocked</strong>"));
+  assert.ok(harness.webview.html.includes("<strong>Action needed</strong>"));
   assert.ok(harness.webview.html.includes(failure));
   assert.ok(harness.postedMessages.some((message) =>
     message.type === "executionProgress"));
@@ -526,15 +526,15 @@ test("default regression view lists concise runs and keeps scenario tables colla
 
   assert.match(html, /<h1 id="overview-title">Regression<\/h1>/);
   assert.match(start, />\s*Start run\s*</);
-  assert.match(visible, /<strong>1<\/strong><span>Pass<\/span>/);
-  assert.match(visible, /<strong>1<\/strong><span>Fail<\/span>/);
-  assert.match(visible, /<strong>1<\/strong><span>Not executable<\/span>/);
+  assert.match(visible, /<strong>1<\/strong><span>Passed<\/span>/);
+  assert.match(visible, /<strong>1<\/strong><span>Failed<\/span>/);
+  assert.match(visible, /<strong>1<\/strong><span>Could not run<\/span>/);
   assert.match(visible, /3\/20 complete/);
   assert.match(visible, /Runs/);
   assert.match(visible, /batch-newest/);
   assert.match(visible, /batch-older/);
   assert.match(visible, /2026-01-01T00:00:00\.000Z/);
-  assert.match(visible, /COMPLETE/);
+  assert.match(visible, /Complete/);
   assert.equal((visible.match(/class="batch-card/g) ?? []).length, 2);
   assert.doesNotMatch(visible, /id="run-results-/);
   assert.doesNotMatch(visible, /RP-01|fingerprint-private|route.*single/i);
@@ -645,13 +645,13 @@ test("expanded NOT_EXECUTABLE row shows its stored concise reason without failur
   });
   const visible = harness.webview.html;
 
-  assert.match(visible, /Not executable/);
+  assert.match(visible, /Could not run/);
   assert.match(visible, /Scenario 3/);
   assert.match(visible, new RegExp(reason.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
   assert.doesNotMatch(visible, /<details class="failure-details">/);
 });
 
-test("running view shows callback wait with expiry and local cancel/UNKNOWN actions", async () => {
+test("running view shows waiting status with expiry and plain recovery actions", async () => {
   const currentBatch = batch({ completed: 1 });
   currentBatch.progress.executionEligibility.activeCorrelationIds = ["correlation-private"];
   const html = await renderView({
@@ -681,10 +681,10 @@ test("running view shows callback wait with expiry and local cancel/UNKNOWN acti
     visible,
     /id="startRegression"[\s\S]*?disabled>\s*Running\s*</,
   );
-  assert.match(visible, /Awaiting callback from real Copilot Chat \/ Aro/i);
+  assert.match(visible, /Waiting for Aro to finish/i);
   assert.match(visible, /2026-01-01T00:30:00\.000Z/);
-  assert.match(visible, />Cancel local handoff<\/button>/);
-  assert.match(visible, />Mark UNKNOWN<\/button>/);
+  assert.match(visible, />Stop tracking<\/button>/);
+  assert.match(visible, />Mark result unknown<\/button>/);
   assert.doesNotMatch(
     visible.replace(/<[^>]+>/g, " "),
     /correlation-private|attempt-private/,
@@ -718,9 +718,9 @@ test("active EXECUTING status remains visible and offers a refresh action withou
   });
   const visible = defaultView(html);
 
-  assert.match(visible, /Aro is executing Scenario 2 in real Copilot Chat/);
+  assert.match(visible, /Aro is running Scenario 2 in Copilot Chat/);
   assert.match(visible, /data-control="refresh">Refresh status<\/button>/);
-  assert.doesNotMatch(visible, />Cancel local handoff<\/button>/);
+  assert.doesNotMatch(visible, />Stop tracking<\/button>/);
 });
 
 test("reloaded stale active state is not presented as a stoppable request", async () => {
@@ -745,8 +745,8 @@ test("reloaded stale active state is not presented as a stoppable request", asyn
   });
   const visible = defaultView(html);
 
-  assert.doesNotMatch(visible, />Cancel local handoff<\/button>/);
-  assert.match(visible, /<strong>Blocked<\/strong>/);
+  assert.doesNotMatch(visible, />Stop tracking<\/button>/);
+  assert.match(visible, /<strong>Action needed<\/strong>/);
   assert.match(visible, /active regression correlation is awaiting settlement/i);
 });
 
@@ -757,10 +757,10 @@ test("blocked view exposes the reason and only essential recovery actions", asyn
   });
   const visible = defaultView(html);
 
-  assert.match(visible, /<strong>Blocked<\/strong>/);
+  assert.match(visible, /<strong>Action needed<\/strong>/);
   assert.match(visible, /Regression state is unreadable and was preserved\./);
-  assert.match(visible, />Review fix<\/button>/);
-  assert.match(visible, />Reset state<\/button>/);
+  assert.match(visible, />Adjust setup and start again<\/button>/);
+  assert.match(visible, />Reset local regression state<\/button>/);
   assert.doesNotMatch(visible, /Export evidence|Batch JSON/);
 });
 
@@ -806,8 +806,8 @@ test("expanding a prior run reveals its scenario table and selection survives re
     harness.webview.html,
     /<th>Scenario<\/th><th>Outcome<\/th><th>State<\/th><th>Controls<\/th>/,
   );
-  assert.match(harness.webview.html, /Terminal; further callbacks are rejected/);
-  assert.match(harness.webview.html, /NOT_EXECUTABLE/);
+  assert.match(harness.webview.html, /Complete; no more updates are expected/);
+  assert.match(harness.webview.html, /Could not run/);
   assert.doesNotMatch(harness.webview.html, /Progress data/i);
   assert.match(harness.webview.html, /aria-expanded="true"/);
   assert.match(

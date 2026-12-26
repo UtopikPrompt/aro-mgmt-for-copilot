@@ -46,8 +46,7 @@ function validateMarketplaceList(value, label = "chat.plugins.marketplaces") {
 
 async function ensureMarketplaceRegistered(vscode) {
   if (ensureMarketplaceRegistrationPromise) {
-    await ensureMarketplaceRegistrationPromise;
-    return false;
+    return ensureMarketplaceRegistrationPromise;
   }
 
   ensureMarketplaceRegistrationPromise = (async () => {
@@ -101,12 +100,13 @@ async function checkMarketplaceRegistered(vscode) {
   try {
     const configuration = vscode.workspace.getConfiguration("chat");
     const inspection = configuration.inspect("plugins.marketplaces");
-    if (!inspection) return false;
-    const configuredValues = [
-      inspection.globalValue,
-      inspection.workspaceValue,
-      inspection.workspaceFolderValue,
-    ];
+    const configuredValues = inspection
+      ? [
+        inspection.globalValue,
+        inspection.workspaceValue,
+        inspection.workspaceFolderValue,
+      ]
+      : [configuration.get("plugins.marketplaces")];
     for (const value of configuredValues) {
       if (value !== undefined) validateMarketplaceList(value);
     }

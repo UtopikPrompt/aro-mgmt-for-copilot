@@ -35,10 +35,15 @@ exposure; current disk-only discovery gaps are informational only.
 `Content`, `AI`, and `Orchestrator`. A human-readable display domain is
 separate.
 
-**Current:** classification records use schema 1 and statuses `unknown`,
-`ambiguous`, `needs-review`, `declared-verified`, `human-verified`, and
-`auto-verified`. Declared frontmatter is accepted as declared evidence; a
-human override has highest precedence until cleared.
+**Current:** classification records use schema 2 and statuses `unknown`,
+`ambiguous`, `declared-verified`, `human-verified`, and `auto-verified`.
+Declared frontmatter is accepted as declared evidence; a user assignment has
+highest precedence until removed.
+
+**UI contract:** Agent Classification lists Agent, Domain, Set last by,
+Evidence, and Actions. Change assigns or changes the domain. Remove restores
+Aro automatic classification. Refresh re-runs classification for the agent
+using current evidence.
 
 **Current:** automatic classification requires strict JSON, exactly one
 canonical domain, confidence at least `0.85`, and margin at least `0.15`.

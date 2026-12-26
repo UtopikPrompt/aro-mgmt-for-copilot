@@ -15,7 +15,7 @@
 | Fresh live inventory has an eligible exact candidate | **Current**: rank and select from allowed pool | Exact `modelArgument`, live match |
 | Inventory unavailable but effective domain list is explicit and nonempty | **Current**: resolve from locally known identities | `configured-unverified`; `selectionMatrixApplied:true` |
 | Inventory unavailable, no domain list, and exact capability identities are known | **Current**: resolve from those identities | `configured-unverified/liveInventoryUnavailable-exactCapability` |
-| Explicit domain list is `[]` | **Current**: no manual order; every eligible model stays a candidate | Automatic order applies |
+| Explicit domain list is `[]` | **Current**: no saved order; every eligible model stays a candidate | Automatic order applies |
 | No candidate qualifies | **Current**: omit `model` | `inventory-unavailable-selected-chat` |
 | Candidate is enabled and eligible but exact tool coverage is unknown | **Current**: block preparation | Do not infer tool coverage |
 | Candidate exactness, identity, or catalog selector is ambiguous | **Current**: block preparation | Return precise conflict/ambiguity |
@@ -26,7 +26,7 @@
 ## Policy inputs
 
 **Current:** each lookup uses the canonical task `domain`, model enablement,
-the domain's manual order and pin, per-domain exclusions, optional task
+the domain's saved order and pin, per-domain exclusions, optional task
 complexity, and local quality evidence. Every globally eligible model that is
 not disabled by policy is a candidate in every domain, including models
 discovered later. A manual list orders its entries and never removes unlisted
@@ -53,8 +53,8 @@ difficulty-based routing cells.
 
 **Current:**
 
-1. A manual pin.
-2. The explicit manual order, in the configured sequence.
+1. A user pin.
+2. The explicit saved order, in the configured sequence.
 3. Auto-managed models with supported learned quality, highest first.
 4. Auto-managed models with comparable benchmark evidence.
 5. All others by input plus output credits per 1M tokens, lowest first. Unknown
@@ -126,7 +126,7 @@ score is unavailable until records are supplied through
 
 Ordering rules:
 
-1. Benchmark evidence never outranks a pin, a manual order, or supported
+1. Benchmark evidence never outranks a pin, a saved order, or supported
    learned quality, and never changes because of them.
 2. When at least two eligible auto-managed models have complete results for the
    same suite and protocol, no older than 180 days, those models order by score.

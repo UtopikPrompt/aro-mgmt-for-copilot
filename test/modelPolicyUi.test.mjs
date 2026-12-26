@@ -15,7 +15,164 @@ const {
   describeDomainEvidence,
   summarizeModelEvidence,
 } = require("../src/domainScore.js");
+const {
+  ARO_PROVENANCE,
+  getAroProvenanceIcon,
+  renderAroProvenanceIcon,
+} = require("../src/webviewTheme.js");
+const { collectDiagnostics } = require("../src/diagnostics.js");
 
+test("Shared provenance icons are compact, labeled, and icon-only by default", () => {
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(ARO_PROVENANCE).map(([key, value]) => [key, value.icon])),
+    {
+      "aro-set-last": "codicon-sparkle",
+      "user-set-last": "codicon-account",
+      inherited: "codicon-arrow-down",
+      "live-detected": "codicon-radio-tower",
+      "user-confirmed": "codicon-pass",
+    },
+  );
+  const icon = renderAroProvenanceIcon("aro-set-last", {
+    escapeHtml: (value) => String(value),
+  });
+  assert.match(icon, /role="img"/);
+  assert.match(icon, /aria-label="Aro set it last"/);
+  assert.match(icon, /title="Aro set it last"/);
+  assert.match(icon, /codicon-sparkle/);
+  assert.doesNotMatch(icon, /aria-hidden="true">/);
+  assert.equal(getAroProvenanceIcon("user-set-last"), "$(account)");
+});
+
+test("Diagnostics uses the shared live/detected provenance icon", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/diagnostics.js", import.meta.url)),
+    "utf8",
+  );
+  assert.doesNotMatch(source, /◉/);
+  assert.match(source, /getAroProvenanceIcon\("live-detected"\)/);
+
+  const vscode = {
+    version: "1.111.0",
+    env: { appName: "Visual Studio Code", remoteName: null },
+    extensions: {
+      getExtension: () => ({
+        isActive: true,
+        packageJSON: {
+          version: "0.1.14",
+          contributes: { chatAgents: [{ path: "agents/Aro.agent.md" }], chatSkills: [{ path: "skills/Aro.skill.md" }] },
+        },
+      }),
+    },
+    workspace: { workspaceFolders: [] },
+  };
+  const text = collectDiagnostics(vscode);
+  const liveDetectedIcon = getAroProvenanceIcon("live-detected");
+  assert.match(text, /GitHub\.copilot-chat: detected/);
+  assert.match(text, /Aro Agents native plugin: Unknown/);
+});
+
+test("Agent view and webview use the Agents label", () => {
+  const packageJson = JSON.parse(readFileSync(
+    fileURLToPath(new URL("../package.json", import.meta.url)),
+    "utf8",
+  ));
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+  const view = packageJson.contributes.views["aro-mgmt"]
+    .find((entry) => entry.id === "aro-mgmt.agentManagement");
+  assert.equal(view.name, "Agents");
+  assert.match(source, /"aro-mgmt.agentCatalog",\s*"Agents"/);
+  assert.doesNotMatch(source, /"aro-mgmt.agentCatalog",\s*"Agent"/);
+});
+
+test("Agent page merges domain classification and routing preference controls", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+  const start = source.indexOf("async function openAgentCatalog");
+  const end = source.indexOf("async function openModelCapabilityResearcherSettings", start);
+  assert.ok(start >= 0 && end > start);
+  const agent = source.slice(start, end);
+
+  assert.match(agent, /"Agents"/);
+  assert.match(agent, /<h1>Agents<\/h1>/);
+  assert.match(agent, /canonicalId !== "aro"|runtimeId !== "aro"|!\/\\\/Aro\\\.agent\\\.md\$\/i\.test/);
+  assert.match(agent, /<th>Agent<\/th>/);
+  assert.match(agent, /<th>Domain<\/th>/);
+  assert.match(agent, /<th>Save<\/th>/);
+  assert.match(agent, /<th>Clear<\/th>/);
+  assert.match(agent, /data-domain-change/);
+  assert.match(agent, /data-save/);
+  assert.match(agent, /data-clear/);
+  assert.match(agent, /renderAroProvenanceIcon\(provenanceKind/);
+  assert.match(agent, /data-agent-preference/);
+  assert.match(agent, /Aro-set|User-set|Inherited/);
+  assert.match(agent, /agent-provenance-group/);
+  assert.doesNotMatch(agent, /Read-only routing|Show Aro in Agent Catalog|toggleAroVisibility/);
+  assert.doesNotMatch(agent, /<th>Set last by<\/th>|<th>Evidence<\/th>|<th>Actions<\/th>/);
+  assert.doesNotMatch(source, /const inventoryNode|"Classification"/);
+});
+
+test("Routing Matrix stages routing enablement and scopes reset drafts explicitly", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+
+  assert.match(source, /draftForScope\(targetType\)/);
+  assert.match(source, /enabled: policy\.enabled !== false/);
+  assert.match(source, /enabled: workspaceFileState\.document\.enabled/);
+  assert.match(source, /scopeDrafts\.delete\(currentScopeKey\(\)\)/);
+  assert.match(source, /<button class="action" id="reset">Reset<\/button>/);
+  assert.match(source, /<button class="action primary" id="save"/);
+  const routingEnabledStart = source.indexOf('if (message?.type === "setRoutingEnabled")');
+  const routingEnabledEnd = source.indexOf('if (timingEnabled && message?.type === "renderReady")', routingEnabledStart);
+  assert.ok(routingEnabledStart >= 0 && routingEnabledEnd > routingEnabledStart);
+  const routingEnabledHandler = source.slice(routingEnabledStart, routingEnabledEnd);
+  assert.doesNotMatch(routingEnabledHandler, /globalState\.update|fs\.writeFileSync/);
+});
+
+test("Agent Classification uses the merged Agents page provenance groups", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+  const start = source.indexOf("async function openAgentCatalog");
+  const end = source.indexOf("async function openModelCapabilityResearcherSettings", start);
+  assert.ok(start >= 0 && end > start);
+  const classification = source.slice(start, end);
+
+  assert.match(classification, /<h1>Agents<\/h1>/);
+  assert.match(classification, /<th>Agent<\/th>/);
+  assert.match(classification, /<th>Domain<\/th>/);
+  assert.match(classification, /<th>Save<\/th>/);
+  assert.match(classification, /<th>Clear<\/th>/);
+  assert.match(classification, /<td><strong>\$\{escapeHtml\(agent\.name\)\}<\/strong>/);
+  const agentHeader = classification.indexOf("<th>Agent</th>");
+  const domainHeader = classification.indexOf("<th>Domain</th>");
+  const saveHeader = classification.indexOf("<th>Save</th>");
+  const clearHeader = classification.indexOf("<th>Clear</th>");
+  assert.ok(agentHeader >= 0 && agentHeader < domainHeader);
+  assert.ok(domainHeader < saveHeader);
+  assert.ok(saveHeader < clearHeader);
+  assert.doesNotMatch(classification, /Set last by|Evidence|Actions|Classifier settings|override|needs review|for review/);
+  assert.match(classification, /<select data-domain-change/);
+  assert.match(classification, /title="Save domain assignment"/);
+  assert.match(classification, /title="Clear domain assignment"/);
+  assert.match(classification, /renderAroProvenanceIcon\(provenanceKind, \{ escapeHtml \}\)/);
+  assert.match(classification, /@media \(max-width: 760px\)/);
+  assert.match(classification, /\.classification-table \{ display: block; \}/);
+  assert.doesNotMatch(classification, /<th>Status \/ confidence<\/th>/);
+  assert.match(classification, /Aro-set/);
+  assert.match(classification, /User-set/);
+  assert.match(classification, /Inherited/);
+  assert.match(classification, /agent-provenance-group/);
+  assert.doesNotMatch(classification, /Read-only routing|Show Aro in Agent Catalog|toggleAroVisibility/);
+});
 test("Routing Matrix navigation refreshes absent or stale inventory once and preserves cached inventory", () => {
   const source = readFileSync(
     fileURLToPath(new URL("../src/extension.js", import.meta.url)),
@@ -37,22 +194,159 @@ test("Routing Matrix navigation refreshes absent or stale inventory once and pre
   );
 });
 
-test("Health view renders provider inventory warning as a compact responsive notice", () => {
+test("Health view renders provider inventory as compact status cards", () => {
   const source = readFileSync(
     fileURLToPath(new URL("../src/extension.js", import.meta.url)),
     "utf8",
   );
+  const start = source.indexOf("async function openRoutingHealth()");
+  const end = source.indexOf("async function openJudgeMetrics()", start);
+  const health = source.slice(start, end);
+  assert.doesNotMatch(health, /inventory-notice|Models could not be checked|Checking available models/);
+  assert.match(health, /<div class="section-head"><h2 id="provider-inventory-heading">Available models and routing impact<\/h2><button/);
+  assert.match(health, /id="refresh-inventory"/);
+  assert.match(health, /\$\{providerRefreshing \? "Refreshing…" : "Refresh"\}/);
+  assert.match(health, /<div class="health-grid" aria-label="Provider inventory assessment">/);
+});
 
-  assert.match(source, /\.inventory-notice \{ display: flex;/);
-  assert.match(source, /\.inventory-notice \{[^}]*width: fit-content;/);
-  assert.match(source, /@media \(max-width: 640px\) \{ \.inventory-notice \{ width: 100%;/);
-  assert.match(source, /class="notice inventory-notice" role="status"/);
-  assert.match(source, /class="notice inventory-notice error" role="alert"/);
-  assert.match(source, /<strong>WARNING<\/strong> · Live provider inventory is still resolving/);
-  assert.match(source, /<strong>REJECTED<\/strong> · Live provider inventory unavailable/);
-  assert.match(source, /id="refresh-inventory"/);
-  assert.match(source, /\$\{providerRefreshing \? "Refreshing…" : "Refresh inventory"\}/);
-  assert.match(source, /<div class="health-grid" aria-label="Provider inventory assessment">/);
+test("Health view uses plain-language provider and routing copy with technical details", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+  const start = source.indexOf("async function openRoutingHealth()");
+  const end = source.indexOf("async function openJudgeMetrics()", start);
+  const health = source.slice(start, end);
+
+  assert.match(health, /<h2 id="provider-inventory-heading">Available models and routing impact<\/h2>/);
+  assert.match(health, /Available models<\/span>/);
+  assert.match(health, /Routing impact<\/span>/);
+  assert.match(health, /Limited routing · saved choices/);
+  assert.match(health, /Degraded · selected Chat model/);
+  assert.match(health, /Live-attested eligibility is unavailable/);
+  assert.match(health, /The live provider check could not finish or failed/);
+  assert.match(health, /title="\$\{escapeHtml\(\`\$\{detail\} \$\{technicalDetail\}\`\)\}"/);
+  assert.match(health, /<h1>Health<\/h1>.*<p>See which models are available/);
+  assert.match(health, /Available models<\/span>/);
+  assert.match(health, /Routing impact<\/span>/);
+  assert.match(health, /<span>Aro connection<\/span>/);
+  assert.doesNotMatch(health, /Historical execution proof does not establish/);
+});
+
+test("Health view adds restrained semantic status colors and dots", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+  const start = source.indexOf("async function openRoutingHealth()");
+  const end = source.indexOf("async function refreshInventory()", start);
+  assert.ok(start >= 0 && end > start);
+  const health = source.slice(start, end);
+
+  assert.match(health, /\.status-ready \{ border-left:/);
+  assert.match(health, /\.status-attention \{ border-left:/);
+  assert.match(health, /\.status-error \{ border-left:/);
+  assert.match(health, /\.status-info \{ border-left:/);
+  assert.match(health, /\.status-dot \{/);
+  assert.match(health, /vscode-testing-iconPassed/);
+  assert.match(health, /vscode-testing-iconQueued/);
+  assert.match(health, /vscode-testing-iconFailed/);
+  assert.match(health, /vscode-progressBar-background/);
+  assert.doesNotMatch(health, /gradient\s*\(/);
+  assert.match(health, /<span class="status-dot" aria-hidden="true"><\/span>/);
+  assert.match(health, /@media \(max-width: 640px\)/);
+});
+
+test("Health view gives rookie service, tool, outcome, and empty-state copy", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+  const start = source.indexOf("const copilotChatExtension = vscode.extensions.getExtension");
+  const end = source.indexOf("async function refreshInventory()", start);
+  assert.ok(start >= 0 && end > start);
+  const health = source.slice(start, end);
+
+  assert.match(health, /<h2 id="services-heading">Extensions and connections<\/h2>/);
+  assert.match(health, /"Aro Management"/);
+  assert.match(health, /"Copilot Chat"/);
+  assert.match(health, /Setup needed|Needs activation|Ready/);
+  assert.match(health, /<h2 id="language-model-tools-heading">Aro features in Copilot Chat<\/h2>/);
+  assert.match(health, /Status unavailable|Needs attention|Ready/);
+  assert.match(health, /Task size:/);
+  assert.match(health, /Approved|Needs revision|Needs input|Rejected/);
+  assert.match(health, /<summary>Technical outcome details<\/summary>/);
+  assert.match(health, /No routing activity yet\. Run an Aro task in Copilot Chat to create a record\./);
+  assert.doesNotMatch(health, /Judge verdict/);
+  assert.doesNotMatch(health, /Execution-proven model/);
+  assert.doesNotMatch(health, /Resolved during execution/);
+  assert.doesNotMatch(health, /No execution-proven dispatch events/);
+});
+
+test("Operations views use canonical Judge labels and plain next steps", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+  const routingStart = source.indexOf("async function openRoutingInsights()");
+  const healthStart = source.indexOf("async function openRoutingHealth()");
+  const judgeStart = source.indexOf("async function openJudgeMetrics()");
+  assert.ok(routingStart >= 0 && healthStart > routingStart && judgeStart > healthStart);
+  const routing = source.slice(routingStart, healthStart);
+  const health = source.slice(healthStart, judgeStart);
+  const judge = source.slice(judgeStart);
+
+  assert.match(routing, /Local agent draft ready/);
+  assert.doesNotMatch(routing, /Local draft ready/);
+  assert.match(routing, /Task priority is separate from model quality ranking/);
+  assert.match(routing, /Domain quality rank/);
+  assert.match(routing, /<th>Approved<\/th>\s*<th>Needs revision<\/th>\s*<th>Needs input<\/th>\s*<th>Rejected<\/th>/);
+  assert.match(routing, /No model results yet/);
+  assert.match(routing, /No routing results yet/);
+
+  assert.match(health, /Needs revision/);
+  assert.match(health, /Needs input/);
+  assert.doesNotMatch(health, /Changes needed|More information needed/);
+
+  assert.match(judge, /Revisions and convergence/);
+  assert.doesNotMatch(judge, /Needs Revision|Needs Input/);
+  assert.match(judge, /Convergence means work reached a final answer/);
+  assert.match(judge, /Consistency shows how closely Judge decisions agree/);
+  assert.match(judge, /@media \(max-width: 760px\)/);
+  assert.match(judge, /@media \(max-width: 440px\)/);
+  assert.match(judge, /role="status" aria-live="polite"/);
+  assert.match(judge, /Task complexity/);
+  assert.match(judge, /Data confidence/);
+  assert.match(judge, /Issue types/);
+  assert.match(judge, /Scope misses/);
+  assert.match(judge, /Model resolution details/);
+  assert.match(judge, /Evidence Completeness/);
+  assert.match(judge, /Defect Categories/);
+  assert.match(judge, /Scope Violations/);
+  assert.match(judge, /Verified Model Metrics/);
+  assert.match(judge, /<header class="metrics-header">[\s\S]*<h1>Judge Metrics<\/h1>[\s\S]*Task complexity[\s\S]*<button type="button" id="refresh-metrics">Refresh<\/button>/);
+  assert.doesNotMatch(judge, /onclick="refresh"\(\)|<div class="actions">\s*<button type="button">Refresh/);
+  assert.doesNotMatch(judge, /<h2>Evidence Completeness<\/h2>/);
+  assert.doesNotMatch(judge, /<h2>Defect Categories<\/h2>/);
+  assert.doesNotMatch(judge, /<h2>Scope Violations<\/h2>/);
+  assert.doesNotMatch(judge, /<h2>Verified Model Metrics<\/h2>/);
+});
+
+test("Requests use clear status and next-step empty-state copy", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+  const start = source.indexOf("async function openMissingAgentRequests");
+  const end = source.indexOf("async function openRoutingInsights()", start);
+  assert.ok(start >= 0 && end > start);
+  const requests = source.slice(start, end);
+
+  assert.match(requests, /routed: "Local agent draft ready"/);
+  assert.doesNotMatch(requests, /Local draft ready/);
+  assert.match(requests, /role="status" aria-live="polite"/);
+  assert.match(requests, /No requests yet/);
+  assert.match(requests, /Run an Aro task that needs a specialist/);
 });
 
 test("Model Policy UI does not render the Routing Matrix assignment conflict alert", () => {
@@ -64,6 +358,69 @@ test("Model Policy UI does not render the Routing Matrix assignment conflict ale
   assert.doesNotMatch(source, /conflictNotice/);
   assert.doesNotMatch(source, /live-policy conflict/);
   assert.doesNotMatch(source, /Open Routing Matrix<\/button>/);
+});
+
+test("Routing Matrix uses one Save and Reset action model", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+  const start = source.indexOf("const matrixPage =");
+  const end = source.indexOf("panel.webview.html =", start);
+  const matrix = source.slice(start, end);
+
+  assert.doesNotMatch(matrix, /Saved immediately|saves immediately|saved immediately/i);
+  assert.match(matrix, /<button class="action primary" id="save"/);
+  assert.match(matrix, /<button class="action" id="reset">Reset<\/button>/);
+  assert.doesNotMatch(matrix, /id="discard"|Routing changes stay in the active|Unsaved changes|No unsaved changes/);
+});
+
+test("Routing Matrix has no visible conflict or draft explanation block", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+  const start = source.indexOf("const matrixPage =");
+  const end = source.indexOf("panel.webview.html =", start);
+  const matrix = source.slice(start, end);
+  assert.doesNotMatch(matrix, /Routing changes stay in the active|Status guide:|policy-status-line|No known conflicts|need attention|conflict/);
+  assert.match(source, /scopeDrafts\.delete\(currentScopeKey\(\)\)/);
+  assert.doesNotMatch(source, /orderChoiceRequired|pendingOrderConflict|chooseOrder/);
+});
+
+test("Capability provider actions use normal-flow wrapping at every width", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+
+  assert.match(source, /\.provider-group\.capability-provider \{ display: flex; flex-direction: column; \}/);
+  assert.match(source, /\.provider-group\.capability-provider > details \{ width: 100%; min-width: 0; \}/);
+  assert.match(source, /\.provider-heading \{ position: relative;/);
+  assert.match(source, /\.provider-title-controls \{ position: absolute;/);
+  assert.match(source, /<\/details><div class="provider-title-controls">/);
+  assert.doesNotMatch(source, /\.provider-actions\s*\{[^}]*position:\s*(?:absolute|fixed)/);
+  assert.doesNotMatch(source, /left:\s*255px|right:\s*10px/);
+});
+
+test("Capability cards expose a concise visible icon legend", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+
+  assert.doesNotMatch(source, /capability-chip-legend|Chip legend/);
+  assert.match(source, /provider-title-controls/);
+});
+
+test("Routing Matrix explains technical eligibility statuses in plain language", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+
+  assert.doesNotMatch(source, /Status guide:|Live-attested eligibility<\/b> means|Fallback<\/b> means/);
+  assert.doesNotMatch(source, /Routing changes stay in the active|need attention|No known conflicts/);
 });
 
 test("Model Policy UI and routing metadata have no legacy order-choice flow", () => {
@@ -101,30 +458,32 @@ test("Capability Runtime column uses accessible colored status dots and subtle l
 
   assert.match(source, /data-runtime-status="\$\{runtimeStatus\.code\}"/);
   assert.match(source, /role="img" aria-label="\$\{escapeHtml\(runtimeStatus\.label\)\}"/);
-  assert.match(source, /runtime-live/);
-  assert.match(source, /runtime-disabled/);
-  assert.match(source, /runtime-pending/);
+  assert.match(source, /capability-runtime-status status-\$\{runtimeStatus\.tone\}/);
+  assert.match(source, /status-live/);
+  assert.match(source, /status-error/);
+  assert.match(source, /status-pending/);
   assert.match(source, /runtime-degraded/);
   assert.match(source, /runtime-error/);
-  assert.match(source, /loading-spinner/);
+  assert.match(source, /compact-status compact-status-info/);
   assert.match(source, /prefers-reduced-motion:\s*reduce/);
-  assert.match(source, /Checking model availability…/);
+  assert.match(source, /Checking model availability/);
   assert.doesNotMatch(source, /PENDING · The all-provider Chat model inventory is still resolving/);
 });
 
-test("Capability rows collapse unranked detail into a warning tooltip and keep ranked text", () => {
+test("Domain assignment rows collapse unranked detail into a warning tooltip and keep ranked text", () => {
   const source = readFileSync(
     fileURLToPath(new URL("../src/extension.js", import.meta.url)),
     "utf8",
   );
-  const start = source.indexOf("const declarationSummary = declared.map(");
+  const start = source.indexOf("const assignmentSummary = assigned.map(");
   const end = source.indexOf("const executionProven", start);
   assert.ok(start >= 0 && end > start);
   const render = new Function(
-    "declared", "domainRankings", "model", "summarizeModelEvidence",
+    "assigned", "domainRankings", "model", "summarizeModelEvidence",
     "domainScoreRecords", "describeDomainEvidence", "escapeHtml",
     "resolveModelCostProfile", "modelInventoryStatus", "modelInventorySource",
-    `${source.slice(start, end)}return declarationSummary;`,
+    "renderAroProvenanceIcon",
+    `${source.slice(start, end)}return assignmentSummary;`,
   );
   const escapeHtml = (value) => String(value)
     .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
@@ -132,18 +491,24 @@ test("Capability rows collapse unranked detail into a warning tooltip and keep r
   const renderRow = (rankings) => render(
     [{ capability: { domain: "Code" } }], rankings, model, summarizeModelEvidence,
     [], describeDomainEvidence, escapeHtml,
-    resolveModelCostProfile, "idle", "configured",
+    resolveModelCostProfile, "idle", "configured", renderAroProvenanceIcon,
   );
 
   const unranked = renderRow(new Map());
   const detail = `Rank Not ranked · ${describeDomainEvidence(summarizeModelEvidence(model, "Code", []))}`;
   assert.match(detail, /Score unavailable \(evidence .+\) · confidence none · cost unavailable · latency unavailable/);
   assert.ok(unranked.includes(`class="fact-chip capability-rank-chip tone-none" title="${detail}"`));
-  assert.ok(unranked.includes(`class="fact-chip capability-score-chip capability-rank-warning tone-none"`));
+  assert.ok(unranked.includes(`class="fact-chip-icon fact-chip-icon-rank" aria-hidden="true">—</span>Not ranked`));
+  assert.ok(unranked.includes(`class="fact-chip capability-score-chip capability-rank-warning tone-medium"`));
+  assert.ok(unranked.includes(`class="fact-chip-icon fact-chip-icon-warning" aria-hidden="true">⚠</span>`));
   assert.ok(unranked.includes(`class="fact-chip capability-confidence-chip tone-none"`));
+  assert.ok(unranked.includes(`class="fact-chip-icon fact-chip-icon-confidence" aria-hidden="true">◉</span>`));
   assert.ok(unranked.includes(`class="fact-chip capability-cost-chip tone-none"`));
+  assert.ok(unranked.includes(`class="fact-chip-icon fact-chip-icon-dollar" aria-hidden="true">$</span>`));
   assert.doesNotMatch(unranked, /capability-latency-chip/);
-  assert.equal(unranked.replace(/<[^>]*>/g, ""), `CodeNot ranked⚠◉$${detail}`);
+  assert.doesNotMatch(unranked, /fact-chip-dot/);
+  assert.doesNotMatch(unranked, /Aro set it last|Aro-ranked domain assignment|✦/);
+  assert.equal(unranked.replace(/<[^>]*>/g, ""), `Code—Not ranked⚠◉$${detail}`);
   assert.doesNotMatch(unranked, /<button/);
   assert.match(source, /\.capability-rank-warning:focus-visible \{ outline: 1px solid var\(--accent\);/);
   assert.match(source, /\.capability-rank-tooltip \{ display: none;[^}]*color: var\(--vscode-foreground\); background: var\(--raised\); \}/);
@@ -152,8 +517,30 @@ test("Capability rows collapse unranked detail into a warning tooltip and keep r
   const entry = { ...model, rank: 1, rankOf: 2, qualityScore: null, evidenceState: '<"stale">' };
   const ranked = renderRow(new Map([["Code", [entry]]]));
   assert.ok(ranked.includes(`class="fact-chip capability-rank-chip tone-good" title="Rank #1 of 2"`));
-  assert.ok(ranked.includes(`class="fact-chip capability-score-chip tone-none"`));
+  assert.ok(ranked.includes(`class="fact-chip-icon fact-chip-icon-rank" aria-hidden="true">#</span>#1 of 2`));
+  assert.ok(ranked.includes(`class="fact-chip capability-score-chip tone-medium"`));
+  assert.ok(ranked.includes(`class="fact-chip-icon fact-chip-icon-warning" aria-hidden="true">⚠</span>`));
   assert.doesNotMatch(ranked, /capability-rank-warning|<"stale">/);
+
+  const scoredEntry = {
+    ...model,
+    rank: 1,
+    rankOf: 2,
+    qualityScore: 90,
+    confidence: 0.9,
+    evidenceState: "fresh",
+    evaluatedAt: "2026-12-20",
+    ageDays: 1,
+    costUsd: null,
+    latencyMs: null,
+    provenance: { source: "test" },
+    pinnedByUser: true,
+  };
+  const scored = renderRow(new Map([["Code", [scoredEntry]]]));
+  assert.ok(scored.includes(`class="fact-chip capability-score-chip tone-good"`));
+  assert.ok(scored.includes(`class="fact-chip-icon fact-chip-icon-check" aria-hidden="true">✓</span>`));
+  assert.ok(scored.includes(`class="fact-chip capability-confidence-chip tone-good"`));
+  assert.doesNotMatch(scored, /aria-label="User set it last|aria-label="Pinned by user|<span aria-hidden="true">✎/);
 });
 
 test("Capability page renders visible domain chips below Search on initial load", () => {
@@ -179,14 +566,14 @@ test("Capability page renders visible domain chips below Search on initial load"
   assert.match(source, /document\.querySelectorAll\("\[data-domain-chip\]"\)/);
   assert.match(source, /<select hidden multiple id="capability-filter-domain"/);
   assert.match(source, /option\.selected = !option\.selected/);
-  assert.match(source, /id="clear-capability-filters"/);
+  assert.match(source, /id="reset-capability-filters"/);
   assert.match(source, /id="active-filter-chips"/);
   assert.match(source, /id="capability-result-count"/);
   assert.match(source, /id="active-filter-count"/);
   assert.match(source, /<details class="capability-filter-details"/);
   assert.match(source, /@media \(max-width: 760px\)/);
-  assert.match(source, /data-clear-filter="search"/);
-  assert.match(source, /clearCapabilityFilter/);
+  assert.match(source, /data-remove-filter="search"/);
+  assert.match(source, /removeCapabilityFilter/);
   assert.match(source, /matchesDomain && matchesProvider\s+&& matchesSearch && matchesCredits/);
 });
 
@@ -216,7 +603,7 @@ test("Routing Matrix renders an accessible visible filter bar and incremental co
   assert.match(source, /id="matrix-filter-provider"/);
   assert.match(source, /data-matrix-domain-chip=""/);
   assert.doesNotMatch(source, /data-matrix-difficulty-chip/);
-  assert.match(source, /id="clear-matrix-filters"/);
+  assert.match(source, /id="reset-matrix-filters"/);
   assert.match(source, /id="matrix-active-filter-count"/);
   assert.match(source, /id="matrix-result-count" role="status" aria-live="polite"/);
   assert.match(source, /id="matrix-active-filter-chips"/);
@@ -238,7 +625,7 @@ test("Routing Matrix keeps cumulative domain chips without the duplicate domain 
   assert.doesNotMatch(source, /selectedDomainId/);
   assert.doesNotMatch(source, /type: "selectDomain"/);
   assert.match(source, /id="target-type" aria-label="Model policy scope"/);
-  assert.match(source, /class="matrix-domain-heading"><span class="matrix-domain-disclosure-icon"[\s\S]*?<h2>\$\{escapeHtml\(domain\)\}<\/h2><\/summary>/);
+  assert.match(source, /class="matrix-domain-heading"><span class="matrix-domain-disclosure-icon"[\s\S]*?<h2>\$\{escapeHtml\(domain\)\}<\/h2><button type="button" class="domain-add-button"/);
 });
 
 test("Routing Matrix renders one responsive candidate pool under each domain", () => {
@@ -256,7 +643,8 @@ test("Routing Matrix renders one responsive candidate pool under each domain", (
   assert.match(source, /<summary class="matrix-domain-heading">/);
   assert.match(source, /\.domain-pool \{ min-width: 0;/);
   assert.doesNotMatch(source, /difficulty-card|difficulty-stack|\["easy", "standard", "complex"\]\.map/);
-  assert.match(source, /@media \(max-width: 440px\)[\s\S]*?\.candidate-add \{ grid-template-columns: 1fr; \}/);
+  assert.match(source, /data-domain-add="\$\{escapeHtml\(domain\)\}"[\s\S]*?>\+<\/button>/);
+  assert.doesNotMatch(source, /Add to saved order|Choose an enabled model/);
 });
 
 test("Routing Matrix domain groups start folded and use persisted native disclosures", () => {
@@ -341,10 +729,8 @@ test("Routing Matrix filtering only hides rows and preserves original ranks and 
   assert.match(source, /capabilityFilterDomains:/);
   assert.doesNotMatch(source, /matrixFilterDomains: domains,\s+capabilityFilterDomains: domains/);
   assert.match(source, /group\.hidden = activeCount > 0 && !groupVisible/);
-  assert.match(source, /querySelectorAll\("\.matrix-assignment"\)/);
-  assert.match(source, /querySelectorAll\("\.candidate-remove"\)/);
-  assert.match(source, /querySelectorAll\("\.candidate-move"\)/);
-  assert.match(source, /draggable="\$\{manualPool \? "true" : "false"\}"/);
+  assert.match(source, /querySelectorAll\("\.domain-add-button"\)/);
+  assert.doesNotMatch(source, /candidate-remove|candidate-move|candidate-list|draggable=|data-pool-index/);
 });
 
 test("Capability domain chips support cumulative selection and grouped reset", () => {
@@ -356,7 +742,7 @@ test("Capability domain chips support cumulative selection and grouped reset", (
   assert.match(source, /Task domain: \$\{escapeHtml\(selectedCapabilityDomainFilter\.join\(", "\)\)\}/);
   assert.match(source, /"Task domain: " \+ selectedDomains\.join\(", "\)/);
   assert.match(source, /setMultiSelectValues\(document\.getElementById\("capability-filter-domain"\), \[\]\)/);
-  assert.match(source, /document\.getElementById\("clear-capability-filters"\).*clear-capability-filters/s);
+  assert.match(source, /document\.getElementById\("reset-capability-filters"\).*reset-capability-filters/s);
   assert.match(source, /selectedDomains\.length,\s+hasMinCreditFilter,\s+hasMaxCreditFilter/);
   assert.doesNotMatch(source, /selectedCapabilityDifficultyFilter|selectedDifficulties/);
 });
@@ -428,7 +814,7 @@ test("Capability credit input parsing clears whitespace and independent bad inpu
   });
   assert.equal(parseCapabilityCreditBounds("", " ").active, false);
   assert.equal(parseCapabilityCreditBounds("", "", { maxBadInput: true }).error,
-    "Enter a valid non-negative Max credits value.");
+    "Enter a valid non-negative Max credits value, or reset the credit filters.");
 });
 
 test("Capability credit filters report invalid ranges without coercing them", () => {
@@ -436,15 +822,15 @@ test("Capability credit filters report invalid ranges without coercing them", ()
     active: true,
     min: 5,
     max: 2,
-    error: "Min credits must be less than or equal to Max credits.",
+    error: "Min credits must be less than or equal to Max credits. Correct either value or reset the credit filters.",
   });
   assert.equal(
     parseCapabilityCreditBounds("2x", "").error,
-    "Enter a valid non-negative Min credits value.",
+    "Enter a valid non-negative Min credits value, or reset the credit filters.",
   );
   assert.equal(
     parseCapabilityCreditBounds("", "", { minBadInput: true }).error,
-    "Enter a valid non-negative Min credits value.",
+    "Enter a valid non-negative Min credits value, or reset the credit filters.",
   );
   assert.equal(parseCapabilityCreditBounds("-1", "").active, true);
   assert.match(
@@ -489,6 +875,34 @@ test("Capability credit controls expose exclusive basis, validation, and default
   assert.match(source, /matchesCapabilityCreditBounds\(\s+inputCredit,\s+outputCredit,\s+creditBounds,\s+creditBasis,/);
 });
 
+test("Latest compact UX removes legacy labels and provenance clutter", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+
+  assert.doesNotMatch(source, /Read-only routing|Show Aro in Agent Catalog|toggleAroVisibility/);
+  assert.doesNotMatch(source, /Sort within each provider|Add to saved order|Choose an enabled model|Disabled in routing policy/);
+  assert.doesNotMatch(source, /\.candidate-move|\.candidate-list|\.candidate-remove|gap:\s*18px/);
+  assert.match(source, /<summary class="matrix-domain-heading"[\s\S]*?<button type="button" class="domain-add-button"[\s\S]*?>\+<\/button>/);
+  assert.match(source, /class="action reset-filter-button" id="reset-capability-filters"/);
+  assert.match(source, /class="action reset-filter-button" id="reset-matrix-filters"/);
+  assert.match(source, /\.capability-chip-group \{ display: grid; grid-template-columns: minmax\(0, 1fr\)/);
+  assert.match(source, /<div class="page-head"><div><h1>Capabilities<\/h1><\/div>[\s\S]*id="refresh-models"/);
+  assert.match(source, /data-domain-add="\$\{escapeHtml\(domain\)\}"[\s\S]*>\+<\/button>/);
+  assert.match(source, /id="refresh-routing-models"/);
+  assert.match(source, /class="capability-runtime-status status-\$\{runtimeStatus\.tone\}"/);
+  assert.doesNotMatch(source, /modelProvenanceIcons|enabledStatus|candidate-add|matrix-assignment/);
+
+  const judgeStart = source.indexOf("async function openJudgeMetrics()");
+  const healthStart = source.indexOf("async function openRoutingHealth()");
+  assert.ok(judgeStart >= 0 && healthStart >= 0);
+  const judge = source.slice(judgeStart, source.indexOf("async function openRoutingHealth()", judgeStart));
+  assert.match(judge, /<header class="metrics-header">[\s\S]*complexity-heading-description[\s\S]*id="refresh-metrics"/);
+  const health = source.slice(healthStart, source.indexOf("async function openJudgeMetrics()", healthStart));
+  assert.doesNotMatch(health, /renderAroProvenanceIcon|aro-provenance-icon/);
+});
+
 test("Capability cards preserve accessible stable sorting and model controls", () => {
   const source = readFileSync(
     fileURLToPath(new URL("../src/extension.js", import.meta.url)),
@@ -502,23 +916,37 @@ test("Capability cards preserve accessible stable sorting and model controls", (
   assert.match(source, /data-enabled-model data-model-id="\$\{escapeHtml\(model\.id\)\}"/);
   assert.match(source, /class="capability-card-metrics"/);
   assert.match(source, /data-runtime-status="\$\{runtimeStatus\.code\}"/);
-  assert.match(source, /class="runtime-status-label">\$\{escapeHtml\(runtimeStatus\.label\)\}/);
-  assert.match(source, /const declarationChips = declared\.length[\s\S]*?<div class="capability-card-chips">\$\{declarationSummary\}/);
+  assert.match(source, /class="capability-runtime-status status-\$\{runtimeStatus\.tone\}"/);
+  assert.match(source, /const assignmentChips = assigned\.length[\s\S]*?<div class="capability-card-chips">\$\{assignmentSummary\}/);
   assert.match(source, /\.capability-card-chips \{ display: flex; flex-flow: row wrap;/);
   assert.match(source, /\.fact-chip \{ display: inline-grid;/);
+  assert.match(source, /\.fact-chip-icon \{ display: inline-grid;/);
+  assert.match(source, /height: 26px/);
   assert.match(source, /capability-rank-chip/);
+  assert.match(source, /fact-chip-icon-rank/);
+  assert.match(source, /fact-chip-icon-warning/);
+  assert.match(source, /fact-chip-icon-check/);
   assert.match(source, /capability-confidence-chip/);
+  assert.match(source, /fact-chip-icon-confidence/);
   assert.match(source, /capability-cost-chip/);
+  assert.match(source, /fact-chip-icon-dollar/);
   assert.match(source, /capability-latency-chip/);
-  assert.match(source, /\.fact-chip\.tone-good \.fact-chip-dot \{ background: var\(--vscode-charts-green\); \}/);
-  assert.match(source, /\.fact-chip\.tone-medium \.fact-chip-dot/);
-  assert.match(source, /\.fact-chip\.tone-low \.fact-chip-dot/);
+  assert.match(source, /fact-chip-icon-clock/);
+  assert.match(source, /fact-chip-icon-star/);
+  assert.match(source, /\.fact-chip\.tone-good \{[^}]*background: color-mix[^}]*vscode-charts-green/);
+  assert.match(source, /\.fact-chip\.tone-medium \{[^}]*background: color-mix[^}]*vscode-charts-yellow/);
+  assert.match(source, /\.fact-chip\.tone-low \{[^}]*background: color-mix[^}]*vscode-errorForeground/);
+  assert.match(source, /\.fact-chip\.tone-none \{[^}]*background: var\(--vscode-editorWidget-background\)/);
+  assert.doesNotMatch(source, /fact-chip-icon[^}]*border-radius:\s*50%|fact-chip-icon[^}]*background:/);
+  assert.doesNotMatch(source, /fact-chip\.tone-(?:good|medium|low|none)[^}]*\.fact-chip-icon/);
+  assert.match(source, /@media \(max-width: 440px\).*capability-card-chips \.domain-score/);
+  assert.doesNotMatch(source, /fact-chip-dot/);
   assert.match(source, /refreshedCostLabel/);
-  assert.match(source, /<span aria-hidden="true">✎<\/span> Edit declarations/);
-  assert.match(source, /providerCount = .*enabledCount.*group\.members\.length/);
-  assert.match(source, /<span aria-hidden="true">⇧<\/span> Export/);
-  assert.match(source, /<span aria-hidden="true">⇩<\/span> Import/);
-  assert.match(source, /id="capability-sort" aria-label="Sort models within each provider"/);
+  assert.doesNotMatch(source, /Edit declarations|Remove declarations|remove-all-capabilities|"addCapability"|"updateCapability"|"deleteCapability"|No declarations|No capabilities declared/);
+  assert.match(source, /Domain assignments|No model domain assignments/);
+  assert.doesNotMatch(source, /capability-chip-legend|Research all|provider-research|data-research-provider/);
+  assert.match(source, /providerCount = .*enabledCount.*group\.members\.length.*status-dot/);
+  assert.match(source, /id="capability-sort" aria-label="Sort models"/);
   assert.match(source, /id="capability-sort-direction" type="button" aria-label="Sort direction"/);
   assert.match(source, /id="capability-sort-status" role="status" aria-live="polite"/);
   assert.match(source, /\.capability-card-grid \{ display: grid; grid-template-columns: repeat\(auto-fit, minmax\(min\(100%, 320px\), 1fr\)\)/);
@@ -530,4 +958,20 @@ test("Capability cards preserve accessible stable sorting and model controls", (
   assert.match(source, /leftValue\.localeCompare\(rightValue/);
   assert.match(source, /leftNumber - rightNumber/);
   assert.match(source, /leftNumber === null && rightNumber !== null/);
+});
+
+test("Capabilities prototype and transfer preview use assignment terminology without clear controls", () => {
+  const prototype = readFileSync(
+    fileURLToPath(new URL("../mockups/model-policy-prototype.html", import.meta.url)),
+    "utf8",
+  );
+  const transfer = readFileSync(
+    fileURLToPath(new URL("../src/capabilityTransfer.js", import.meta.url)),
+    "utf8",
+  );
+
+  assert.doesNotMatch(prototype, /Remove all|remove-all-capabilities|capability declarations/);
+  assert.match(prototype, /Domain assignments|domain assignments/);
+  assert.doesNotMatch(transfer, /duplicate (?:capability|domain) declaration|declaration for model/i);
+  assert.match(transfer, /domain capability assignment|domain assignment/i);
 });

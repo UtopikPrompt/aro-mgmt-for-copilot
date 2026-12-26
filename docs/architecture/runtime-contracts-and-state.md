@@ -75,7 +75,7 @@ pending after 10 seconds, while late success remains generation-guarded.
 
 ## Configuration precedence
 
-**Current:** Routing Matrix scope is Workspace override, then Global. A
+**Current:** Routing Matrix scope is Workspace setting, then Global. A
 Workspace candidate list replaces rather than merges Global. A list orders its
 entries; it does not remove other eligible models, and `[]` means no manual
 order.

@@ -14,7 +14,7 @@ const {
   recordJudge,
   revokeConfirmation,
   serializeEvidenceStore,
-  setOverride,
+  setExclusion,
   setRating,
   summarizeModelQuality,
 } = require("../src/qualityEvidence.js");
@@ -156,12 +156,12 @@ test("low quality excludes reversibly and three good later results reinstate", (
   assert.equal(summarize(observeMany(2, { quality: 80 }, excluded)).exclusion, "auto");
   assert.equal(summarize(observeMany(3, { quality: 70 }, excluded)).exclusion, "none");
 
-  const restored = setOverride(excluded,
+  const restored = setExclusion(excluded,
     { domain: "Code", ...alpha, action: "restore" }, now).store;
   assert.equal(summarize(restored).exclusion, "none");
-  const manual = setOverride(restored,
+  const userSet = setExclusion(restored,
     { domain: "Code", ...alpha, action: "exclude" }, now).store;
-  assert.equal(summarize(manual).exclusion, "manual");
+  assert.equal(summarize(userSet).exclusion, "user");
 });
 
 test("ordering keeps every model and honors pins, explicit order and exclusions", () => {
@@ -194,14 +194,17 @@ test("the store is bounded, holds no free text and leaves newer schemas read-onl
     schemaVersion: 1,
     observations: Array.from({ length: MAX_OBSERVATIONS + 5 },
       () => store.observations[0]),
+    overrides: [],
   });
   assert.equal(full.observations.length, MAX_OBSERVATIONS);
+  assert.equal(full.schemaVersion, 2);
+  assert.deepEqual(full.exclusions, []);
 
   const newer = normalizeEvidenceStore({ schemaVersion: 9 });
   assert.equal(newer.writable, false);
   assert.equal(recordExecution(newer, { ...binding, domain: "Code" }, now), null);
   assert.equal(confirmModel(newer, binding, alpha, live).error, "evidence-read-only");
-  assert.equal(setOverride(newer,
+  assert.equal(setExclusion(newer,
     { domain: "Code", ...alpha, action: "exclude" }).error, "evidence-read-only");
 });
 

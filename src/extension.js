@@ -5,8 +5,14 @@ const path = require("node:path");
 const extensionManifest = require("../package.json");
 const { isDeepStrictEqual } = require("node:util");
 const { collectDiagnostics } = require("./diagnostics");
+const {
+  ARO_OPERATIONS_CSS,
+  getAroProvenanceIcon,
+  renderAroProvenanceIcon,
+} = require("./webviewTheme");
+const { getAroMarketplacePluginNames } = require("./marketplaceCatalog");
 const { ensureMarketplaceRegistered, checkMarketplaceRegistered: checkMarketplaceRegisteredImpl } = require("./marketplaceDetection");
-const { showMarketplaceNotification, installAroAgents, installAroSkills } = require("./marketplaceNotification");
+const { showMarketplaceNotification, installAroAgents, installAroSkills, installAroAgentMonitor } = require("./marketplaceNotification");
 const { runPhase2Stage3Cleanup } = require("./phase2Cleanup");
 const {
   createCapabilityTransferHandlers,
@@ -63,7 +69,6 @@ const {
   AGENT_CATALOG_KEY,
   AGENT_CATALOG_CLASSIFIER_MODEL_KEY,
   AGENT_CATALOG_CLASSIFIER_PROMPT_KEY,
-  AGENT_CATALOG_SHOW_ARO_KEY,
   AGENT_CLASSIFICATION_SCHEMA_VERSION,
   AGENT_CLASSIFICATION_VERIFIED_STATUSES,
   normalizeAgentClassificationRecord,
@@ -137,7 +142,6 @@ const {
   normalizeModelCapabilities,
   normalizeModelCapabilityResearchProgress,
   validateModelCapability,
-  isCapabilityReferencedByMatrix,
   updateModelCandidatePool,
   resolveModelPolicy,
   resolveModelCandidatePool,
@@ -186,7 +190,7 @@ const {
   recordExecution,
   recordJudge,
   serializeEvidenceStore,
-  setOverride,
+  setExclusion,
   summarizeModelQuality,
 } = require("./qualityEvidence");
 const {
@@ -206,7 +210,7 @@ const MODEL_CAPABILITY_RESEARCH_ADVANCE_DELAY_MS = 1000;
 const MODEL_POLICY_INVENTORY_TIMEOUT_MS = 10_000;
 const DEFAULT_MODEL_CAPABILITY_RESEARCH_PROMPT = [
   "Use reputable model and benchmark registries as discovery sources, then verify exact model versions and task relevance against fetched official and independent public sources.",
-  "Add only positive domain capability declarations supported by fetched official and independent public sources for the exact model; never remove existing declarations.",
+  "Add only positive domain capability assignments supported by fetched official and independent public sources for the exact model; never remove existing assignments.",
   "Do not run candidate models or benchmarks. Submit domain quality evaluation records only when a user supplies actual completed results with provenance; never invent, estimate, or convert external scores.",
   "Process only the exact tuple batch provided by the research controller, persist every examined tuple, and do not claim completion until progress.complete is true.",
   "Mark blocked tuples resumable, never call an unsearched tuple unsupported, and report completed/blocked/unexamined counts.",
@@ -660,7 +664,6 @@ async function activate(context, {
   logTiming("Activation start");
   const treeChanges = new vscode.EventEmitter();
   let modelSettingsState = null;
-  let agentInventoryState = null;
   let agentCatalogState = null;
   let modelCapabilityResearcherSettingsState = null;
   let routingHealthState = null;
@@ -1010,6 +1013,13 @@ async function activate(context, {
       && context.globalState.get(LEGACY_MODEL_CAPABILITIES_KEY) !== undefined) {
       await context.globalState.update(MODEL_CAPABILITIES_KEY, getStoredCapabilities());
     }
+    const storedQualityEvidence = context.globalState.get(QUALITY_EVIDENCE_KEY);
+    if (storedQualityEvidence?.schemaVersion === 1) {
+      await context.globalState.update(
+        QUALITY_EVIDENCE_KEY,
+        serializeEvidenceStore(normalizeEvidenceStore(storedQualityEvidence)),
+      );
+    }
   }
 
   function getModelPolicy() {
@@ -1111,7 +1121,7 @@ async function activate(context, {
       `Run ID: ${run.id}`,
       `Batch ID: ${batch.id}`,
       `Attempt: ${batch.attempt} of ${MODEL_CAPABILITY_RESEARCH_MAX_BATCH_ATTEMPTS}`,
-      `Read aroGetModelCapabilityResearchContext with ${contextInput} for the scoped inventory, declarations, benchmark suites, and coverageProgress ledger.`,
+      `Read aroGetModelCapabilityResearchContext with ${contextInput} for the scoped inventory, domain assignments, benchmark suites, and coverageProgress ledger.`,
       "For every listed model and domain, save a supported/unsupported coverage assessment based on fetched official and independent public sources; if evidence cannot be completed, mark it blocked with a concrete reason. Never run candidate models or benchmarks, and never estimate a quality score.",
       "Use the researchBatchId field in aroApplyModelCapabilityResearch and persist all completed assessments before finishing. Do not start additional batches yourself; the extension controller starts the next fresh chat after it verifies this batch.",
       "Never claim the whole inventory is complete unless the context tool reports progress.complete=true.",
@@ -1567,7 +1577,7 @@ async function activate(context, {
     const catalog = getAgentCatalog();
     const defaultInstructions = [
       "Classify these VS Code agents into concise human-readable domains.",
-      "Do not assign, infer, or alter modelPolicyDomain. Canonical model policy comes only from an exact discovered frontmatter seed or an explicit persisted catalog override.",
+      "Do not assign, infer, or alter modelPolicyDomain. Canonical model policy comes only from an exact discovered frontmatter seed or an explicit persisted catalog assignment.",
       "Return a JSON object with exactly this shape:",
       '{"entries":[{"id":"agent-id","domain":"Display domain","description":"Short evidence summary","source":"Aro"}]}',
       "Do not include markdown, comments, or agents not in the inventory.",
@@ -1870,12 +1880,12 @@ async function activate(context, {
   let automaticAgentClassificationQueue = Promise.resolve();
   const automaticAgentClassificationJobs = new Map();
 
-  async function setAgentClassificationOverride(agentId, domain) {
+  async function setAgentClassification(agentId, domain) {
     const agent = discoverHostAgents().find((candidate) => candidate.id === agentId);
     if (!agent) throw new Error("The agent is no longer discovered.");
     const canonical = resolveModelPolicyDomain(domain);
     if (domain !== null && !canonical) {
-      throw new Error("The override domain must be canonical.");
+      throw new Error("The domain assignment must be canonical.");
     }
     return withAgentCatalogMutation(async () => {
       const catalog = { ...getAgentCatalog() };
@@ -1891,9 +1901,9 @@ async function activate(context, {
           status: "human-verified",
           method: "human",
           domain: canonical,
-          source: "manual-override",
+          source: "user",
           sourceFingerprint: agentSourceFingerprint(agent),
-          reason: "Explicit human override.",
+          reason: "Domain assigned by user.",
           updatedAt: new Date().toISOString(),
         });
         existing.classification = classification;
@@ -1903,7 +1913,6 @@ async function activate(context, {
       await context.globalState.update(AGENT_CATALOG_KEY, catalog);
       treeChanges.fire();
       agentCatalogState?.refresh?.();
-      agentInventoryState?.refresh?.();
       return existing.classification ?? null;
     });
   }
@@ -1914,35 +1923,35 @@ async function activate(context, {
     shouldNotify = true,
   ) {
     if (!shouldNotify || !classification) return;
-    if (classification.status === "needs-review" || classification.status === "ambiguous") {
+    if (classification.status === "ambiguous") {
       const inventoryUnavailable =
         classification.reason?.startsWith("classifier-inventory-error:");
       const actions = inventoryUnavailable
-        ? ["Refresh inventory", "Override"]
-        : ["Override"];
+        ? ["Refresh inventory", "Assign domain"]
+        : ["Assign domain"];
       const action = inventoryUnavailable
         ? await vscode.window.showErrorMessage(
-          `${agent.name} was not automatically classified because the live Chat model inventory is unavailable. Refresh inventory to retry automatically.`,
+          `${agent.name} was not automatically assigned a domain because the live Chat model inventory is unavailable. Refresh inventory to run classification again.`,
           ...actions,
         )
         : await vscode.window.showWarningMessage(
-          `${agent.name} could not be automatically classified safely: ${classification.reason}. You can optionally override it.`,
+          `${agent.name} could not be automatically assigned a domain safely: ${classification.reason}. You can explicitly assign this agent to a domain.`,
           ...actions,
         );
       if (action === "Refresh inventory") {
         await openModelSettings({ section: "matrix", refreshInventory: true });
-      } else if (action === "Override") {
-        await openAgentCatalog({ filter: agent.id, override: agent.id });
+      } else if (action === "Assign domain") {
+        await openAgentCatalog({ filter: agent.id, focus: agent.id });
       }
       return;
     }
     if (!isVerifiedAgentClassification(classification)) return;
     const action = await vscode.window.showInformationMessage(
-      `${agent.name} was automatically classified and the ${classification.domain} domain was applied (${Math.round(classification.confidence * 100)}%).`,
-      "Override",
+      `${agent.name} was automatically assigned to the ${classification.domain} domain (${Math.round(classification.confidence * 100)}%).`,
+      "Assign domain",
     );
-    if (action === "Override") {
-      await openAgentCatalog({ filter: agent.id, override: agent.id });
+    if (action === "Assign domain") {
+      await openAgentCatalog({ filter: agent.id, focus: agent.id });
     }
   }
 
@@ -1970,8 +1979,7 @@ async function activate(context, {
         !== expected.catalogRevision) {
         return null;
       }
-      const failureClassification = classification.status === "needs-review"
-        || classification.status === "ambiguous";
+      const failureClassification = classification.status === "ambiguous";
       const notificationFingerprint = failureClassification
         ? `${classification.sourceFingerprint}:${classification.classifierFingerprint}`
         : null;
@@ -1994,7 +2002,6 @@ async function activate(context, {
       await context.globalState.update(AGENT_CATALOG_KEY, catalog);
       treeChanges.fire();
       agentCatalogState?.refresh?.();
-      agentInventoryState?.refresh?.();
       return {
         classification: persisted,
         shouldNotify: !notificationFingerprint
@@ -2055,7 +2062,7 @@ async function activate(context, {
           configuredPrompt,
         );
         const failed = await commitAutomaticAgentClassification(agent, {
-          status: "needs-review",
+          status: "ambiguous",
           source: "automatic",
           reason: `classifier-inventory-error: ${error?.message ?? error}`,
           sourceFingerprint,
@@ -2074,7 +2081,7 @@ async function activate(context, {
     const model = models.find((candidate) => candidate.id === configuredModelId);
     if (!model) {
       const failed = await commitAutomaticAgentClassification(agent, {
-        status: "needs-review",
+        status: "ambiguous",
         source: "automatic",
         reason: "No classifier model is available.",
         sourceFingerprint,
@@ -2145,7 +2152,7 @@ async function activate(context, {
         }
         : {
           schemaVersion: AGENT_CLASSIFICATION_SCHEMA_VERSION,
-          status: parsed.valid ? "ambiguous" : "needs-review",
+          status: parsed.valid ? "ambiguous" : "ambiguous",
           source: "automatic",
           ...(parsed.valid ? {
             confidence: parsed.result.confidence,
@@ -2160,7 +2167,7 @@ async function activate(context, {
     } catch (error) {
       classification = {
         schemaVersion: AGENT_CLASSIFICATION_SCHEMA_VERSION,
-        status: "needs-review",
+        status: "ambiguous",
         source: "automatic",
         reason: `classifier-error: ${error?.message ?? error}`,
         sourceFingerprint,
@@ -2226,7 +2233,7 @@ async function activate(context, {
         sourceFingerprint: agentSourceFingerprint(agent),
         classifierFingerprint: currentAgentClassifierFingerprint(),
       });
-      return ["unknown", "needs-review", "ambiguous"].includes(classification.status);
+      return ["unknown", "ambiguous"].includes(classification.status);
     });
     if (targets.length === 0) return;
     await scheduleAutomaticAgentClassification({
@@ -2273,8 +2280,8 @@ async function activate(context, {
                     status: "human-verified",
                     method: "human",
                     domain: modelPolicyDomain,
-                    source: "catalog-tool-override",
-                    reason: "Explicit catalog override.",
+                    source: "aro-catalog",
+                    reason: "Domain assignment set by Aro.",
                     updatedAt: new Date().toISOString(),
                   }),
                 } : {}),
@@ -2283,7 +2290,6 @@ async function activate(context, {
             await context.globalState.update(AGENT_CATALOG_KEY, next);
             treeChanges.fire();
             agentCatalogState?.refresh?.();
-            agentInventoryState?.refresh?.();
             return Object.keys(next).length;
           });
           void scheduleAutomaticAgentClassification();
@@ -3304,7 +3310,7 @@ async function activate(context, {
       confidence: candidate.confidence ?? "none",
       evidenceState: candidate.evidenceState ?? "unavailable",
       evaluatedAt: candidate.evaluatedAt ?? null,
-      manualOverride: candidate.manualOverride === true,
+      pinnedByUser: candidate.pinnedByUser === true,
       ...(candidate.learnedQuality?.support
         ? {
           learnedQuality: candidate.learnedQuality.quality,
@@ -3823,7 +3829,7 @@ async function activate(context, {
           }
           if (assessment.status === "supported" && !next.some((capability) =>
             researchTupleKey(capability) === key)) {
-            invalid.push("A supported coverage assessment requires an existing or proposed declaration for the same tuple.");
+            invalid.push("A supported coverage assessment requires an existing or proposed domain assignment for the same tuple.");
             continue;
           }
           const progress = {
@@ -3930,317 +3936,11 @@ async function activate(context, {
       : null;
   }
 
-  async function openAgentInventory() {
-    if (agentInventoryState?.panel) {
-      agentInventoryState.panel.reveal(vscode.ViewColumn.Active);
-      agentInventoryState.refresh();
-      return;
-    }
-    const panel = vscode.window.createWebviewPanel(
-      "aro-mgmt.agentInventory",
-      "Inventory",
-      vscode.ViewColumn.Active,
-      { enableScripts: true, retainContextWhenHidden: true },
-    );
-
-    function render() {
-      let agents = [];
-      let inventoryError = null;
-      try {
-        agents = applyAgentCatalog(
-          discoverHostAgents(),
-        ).filter((agent) => agent.id !== "Aro"
-          || context.globalState.get(AGENT_CATALOG_SHOW_ARO_KEY, false) === true);
-      } catch (error) {
-        inventoryError = error?.message ?? String(error);
-      }
-
-      const renderAgentRow = (agent, group, groupIndex, agentIndex) => {
-        const enabled = isAgentEnabled(agent);
-        const locked = agent.manageable === false
-          || isAlwaysEnabled(agent.id)
-          || isAgentGroupDisabled(agent);
-        const provider = group?.name ?? agent.provider ?? agent.provenance ?? "Unknown";
-        const source = group?.sourceType ?? (agent.manageable === false ? "Discovered" : "Extension");
-        return `<tr id="inventory-agent-row-${groupIndex}-${agentIndex}" data-agent-row data-original-index="${agentIndex}" data-sort-agent="${escapeHtml(agent.name)}" data-sort-domain="${escapeHtml(agent.domain || "Unclassified")}" data-sort-source="${escapeHtml(`${provider} ${source}`)}" data-search="${escapeHtml(`${agent.name} ${agent.id} ${agent.domain ?? ""} ${provider} ${source}`.toLowerCase())}">
-          <td><strong>${escapeHtml(agent.name)}</strong><br><span class="muted">${escapeHtml(agent.id)}</span></td>
-          <td>${escapeHtml(agent.domain || "Unclassified")}</td>
-          <td>${escapeHtml(provider)}<br><span class="muted">${source}</span></td>
-          <td><label class="toggle"><input type="checkbox" data-agent-toggle data-id="${escapeHtml(agent.id)}" ${enabled ? "checked" : ""} ${locked ? "disabled" : ""}>${enabled ? "Enabled" : "Disabled"}</label></td>
-        </tr>`;
-      };
-      const disabledGroups = context.globalState.get(DISABLED_AGENT_GROUPS_KEY, []);
-      const groupedRows = groupAgentsByProvider(agents).map((group, groupIndex) => {
-        const canToggleGroup = group.members.some(
-          (agent) => agent.manageable !== false && !isAlwaysEnabled(agent.id),
-        );
-        const groupDisabled = disabledGroups.includes(group.name);
-        const groupKey = `${group.sourceType}:${group.name}`;
-        const groupLabel = `${group.sourceType} ${group.name}`;
-        const controlledRows = group.members.map(
-          (_agent, agentIndex) => `inventory-agent-row-${groupIndex}-${agentIndex}`,
-        ).join(" ");
-        return `<tbody data-inventory-group data-search="${escapeHtml(`${groupLabel} ${group.members.map((agent) => `${agent.name} ${agent.id} ${agent.domain ?? ""} ${agent.provider ?? ""}`).join(" ")}`.toLowerCase())}" data-group-key="${escapeHtml(groupKey)}" data-group-label="${escapeHtml(groupLabel)}">
-          <tr class="group-row">
-            <th colspan="3"><button type="button" class="group-fold" data-agent-group-fold aria-expanded="true" aria-controls="${controlledRows}" aria-label="Collapse ${escapeHtml(groupLabel)}"><span class="fold-indicator" aria-hidden="true">▾</span><span>${escapeHtml(group.sourceType)} <span aria-hidden="true">·</span> ${escapeHtml(group.name)}</span></button> <span class="muted">(${group.members.length})</span></th>
-            <th>${canToggleGroup ? `<label class="toggle"><input type="checkbox" data-agent-group-toggle data-provider="${escapeHtml(group.name)}" ${groupDisabled ? "" : "checked"}>${groupDisabled ? "Disabled" : "Enabled"}</label>` : `<span class="muted">Read-only</span>`}</th>
-          </tr>
-          ${group.members.map((agent, agentIndex) => renderAgentRow(agent, group, groupIndex, agentIndex)).join("")}
-        </tbody>`;
-      }).join("");
-      const errorNotice = inventoryError
-        ? `<p class="notice error" role="alert">Could not load the agent inventory: ${escapeHtml(inventoryError)}</p>`
-        : "";
-      const emptyMessage = agents.length === 0 && !inventoryError
-        ? "No agents discovered."
-        : "";
-
-      panel.webview.html = `<!doctype html>
-        <html><head><meta name="viewport" content="width=device-width, initial-scale=1.0"><style>
-          :root { color-scheme: light dark; --border: var(--vscode-panel-border); --muted: var(--vscode-descriptionForeground); --raised: var(--vscode-editorWidget-background); }
-          * { box-sizing: border-box; }
-          body { margin: 0; color: var(--vscode-foreground); background: var(--vscode-editor-background); font: 13px/1.45 var(--vscode-font-family); }
-          .topbar { min-height: 48px; padding: 14px 20px; border-bottom: 1px solid var(--border); color: var(--muted); }
-          main { width: min(1120px, 100%); margin: 0 auto; padding: 24px; }
-          h1 { margin: 0 0 4px; font-size: 21px; } p { margin: 5px 0; }
-          .page-head, .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-          .subtle, .muted { color: var(--muted); } .subtle { max-width: 760px; }
-          .toolbar { justify-content: flex-start; margin: 16px 0; }
-          input[type="search"] { min-height: 30px; width: min(360px, 100%); padding: 5px 8px; border: 1px solid var(--border); border-radius: 3px; color: inherit; background: var(--raised); }
-          button { min-height: 30px; padding: 5px 10px; border: 1px solid var(--border); border-radius: 3px; color: inherit; background: var(--raised); cursor: pointer; }
-          button:hover { border-color: var(--vscode-focusBorder); }
-          button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
-          .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 4px; }
-          table { width: 100%; border-collapse: collapse; } th, td { padding: 10px 12px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: middle; }
-          th { color: var(--muted); font-size: 11px; font-weight: 600; white-space: nowrap; }
-          tr:last-child td { border-bottom: 0; } .group-row th { color: var(--vscode-foreground); background: var(--raised); border-top: 1px solid var(--border); }
-          thead + tbody .group-row th { border-top: 0; } .toggle { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
-          .sort-button, .group-fold { min-height: 0; padding: 0; border: 0; border-radius: 0; color: inherit; background: transparent; font: inherit; text-align: left; }
-          .sort-button { display: inline-flex; align-items: center; gap: 6px; }
-          .group-fold { display: inline-flex; align-items: center; gap: 7px; font-weight: 600; }
-          .sort-button:hover, .group-fold:hover { border: 0; color: var(--vscode-textLink-foreground); }
-          .sort-indicator { min-width: 1em; color: var(--muted); } .fold-indicator { width: 1em; text-align: center; }
-          .toggle input { accent-color: var(--vscode-focusBorder); } .notice { margin: 12px 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 4px; background: var(--raised); }
-          .error { color: var(--vscode-errorForeground); }
-          @media (max-width: 760px) { main { padding: 17px 14px; } .page-head { align-items: flex-start; } }
-          @media (max-width: 520px) { main { padding: 14px 10px; } .page-head { display: block; } .toolbar { align-items: stretch; flex-direction: column; } input[type="search"] { width: 100%; } }
-        </style></head>
-        <body>
-          <header class="topbar">Aro Management / Inventory</header>
-          <main>
-            <header class="page-head"><div><h1>Inventory</h1><p class="subtle">Browse agents discovered from installed extensions, workspace folders, and your user agent directory.</p></div><button id="refresh">Refresh</button></header>
-            ${errorNotice}
-            <div class="toolbar"><input id="filter" type="search" placeholder="Filter agents" aria-label="Filter agents"><span class="muted">${agents.length} agent${agents.length === 1 ? "" : "s"}</span></div>
-            <div class="table-wrap"><table>
-              <thead><tr>
-                <th scope="col" data-sort-column="agent" aria-sort="none"><button type="button" class="sort-button" data-sort="agent" aria-label="Sort by Agent">Agent <span class="sort-indicator" aria-hidden="true">↕</span></button></th>
-                <th scope="col" data-sort-column="domain" aria-sort="none"><button type="button" class="sort-button" data-sort="domain" aria-label="Sort by Domain">Domain <span class="sort-indicator" aria-hidden="true">↕</span></button></th>
-                <th scope="col" data-sort-column="source" aria-sort="none"><button type="button" class="sort-button" data-sort="source" aria-label="Sort by Source">Source <span class="sort-indicator" aria-hidden="true">↕</span></button></th>
-                <th scope="col">Enabled</th>
-              </tr></thead>
-              ${groupedRows || `<tbody><tr><td colspan="4">${emptyMessage || "Inventory unavailable."}</td></tr></tbody>`}
-              ${agents.length ? '<tbody><tr data-no-results hidden><td colspan="4">No matching agents.</td></tr></tbody>' : ""}
-            </table></div>
-            <p class="muted">External agents and always-enabled agents are read-only. Use a group heading to enable or disable its manageable agents.</p>
-          </main>
-          <script>
-            const vscode = acquireVsCodeApi();
-            const filter = document.getElementById("filter");
-            const groups = [...document.querySelectorAll("[data-inventory-group]")];
-            const savedState = vscode.getState() || {};
-            const collapsedGroups = new Set(savedState.collapsedGroups || []);
-            const sortState = {
-              column: ["agent", "domain", "source"].includes(savedState.sort?.column)
-                ? savedState.sort.column
-                : null,
-              direction: savedState.sort?.direction === "descending"
-                ? "descending"
-                : "ascending"
-            };
-            function persistViewState() {
-              vscode.setState({
-                filter: filter.value,
-                collapsedGroups: [...collapsedGroups],
-                sort: sortState
-              });
-            }
-            function applyFilterAndFold() {
-              const query = filter.value.trim().toLowerCase();
-              let matchingCount = 0;
-              groups.forEach((group) => {
-                const collapsed = collapsedGroups.has(group.dataset.groupKey);
-                const foldButton = group.querySelector("[data-agent-group-fold]");
-                const rows = [...group.querySelectorAll("[data-agent-row]")];
-                let groupMatches = 0;
-                rows.forEach((row) => {
-                  const matches = row.dataset.search.includes(query);
-                  row.hidden = !matches || collapsed;
-                  if (matches) groupMatches++;
-                });
-                matchingCount += groupMatches;
-                group.hidden = groupMatches === 0;
-                group.dataset.collapsed = String(collapsed);
-                if (foldButton) {
-                  foldButton.setAttribute("aria-expanded", String(!collapsed));
-                  foldButton.setAttribute(
-                    "aria-label",
-                    (collapsed ? "Expand " : "Collapse ") + group.dataset.groupLabel,
-                  );
-                  foldButton.querySelector(".fold-indicator").textContent = collapsed ? "▸" : "▾";
-                }
-              });
-              const empty = document.querySelector("[data-no-results]");
-              if (empty) empty.hidden = matchingCount > 0;
-            }
-            function applySort() {
-              groups.forEach((group) => {
-                if (!sortState.column) return;
-                const rows = [...group.querySelectorAll("[data-agent-row]")];
-                rows.sort((left, right) => {
-                  const direction = sortState.direction === "ascending" ? 1 : -1;
-                  const property = "sort"
-                    + sortState.column[0].toUpperCase()
-                    + sortState.column.slice(1);
-                  const comparison = left.dataset[property]
-                    .localeCompare(
-                      right.dataset[property],
-                      undefined,
-                      { sensitivity: "base", numeric: true },
-                    );
-                  return comparison === 0
-                    ? Number(left.dataset.originalIndex) - Number(right.dataset.originalIndex)
-                    : comparison * direction;
-                });
-                rows.forEach((row) => group.append(row));
-              });
-              document.querySelectorAll("[data-sort-column]").forEach((header) => {
-                const active = header.dataset.sortColumn === sortState.column;
-                header.setAttribute("aria-sort", active ? sortState.direction : "none");
-                header.querySelector(".sort-indicator").textContent = active
-                  ? (sortState.direction === "ascending" ? "↑" : "↓")
-                  : "↕";
-              });
-            }
-            document.getElementById("refresh").addEventListener("click", () => vscode.postMessage({ type: "refresh" }));
-            filter.addEventListener("input", () => {
-              applyFilterAndFold();
-              persistViewState();
-            });
-            document.querySelectorAll("[data-agent-group-fold]").forEach((button) => {
-              button.addEventListener("click", () => {
-                const group = button.closest("[data-inventory-group]");
-                if (collapsedGroups.has(group.dataset.groupKey)) {
-                  collapsedGroups.delete(group.dataset.groupKey);
-                } else {
-                  collapsedGroups.add(group.dataset.groupKey);
-                }
-                applyFilterAndFold();
-                persistViewState();
-              });
-            });
-            document.querySelectorAll("[data-sort]").forEach((button) => {
-              button.addEventListener("click", () => {
-                const column = button.dataset.sort;
-                sortState.direction = sortState.column === column
-                  && sortState.direction === "ascending"
-                  ? "descending"
-                  : "ascending";
-                sortState.column = column;
-                applySort();
-                persistViewState();
-              });
-            });
-            document.querySelectorAll("[data-agent-toggle]").forEach((toggle) => {
-              toggle.addEventListener("change", () => vscode.postMessage({
-                type: "setAgentEnabled",
-                id: toggle.dataset.id,
-                enabled: toggle.checked
-              }));
-            });
-            document.querySelectorAll("[data-agent-group-toggle]").forEach((toggle) => {
-              toggle.addEventListener("change", () => vscode.postMessage({
-                type: "setAgentGroupEnabled",
-                provider: toggle.dataset.provider,
-                enabled: toggle.checked
-              }));
-            });
-            filter.value = typeof savedState.filter === "string" ? savedState.filter : "";
-            applySort();
-            applyFilterAndFold();
-          </script>
-        </body></html>`;
-    }
-
-    panel.webview.onDidReceiveMessage(async (message) => {
-      if (message?.type === "refresh") {
-        render();
-        return;
-      }
-      if (message?.type === "setAgentGroupEnabled"
-        && typeof message.provider === "string"
-        && typeof message.enabled === "boolean") {
-        const group = groupAgentsByProvider(
-          discoverHostAgents(),
-        ).find((candidate) => candidate.name === message.provider);
-        if (!group) {
-          void vscode.window.showErrorMessage("This agent group is no longer available.");
-          render();
-          return;
-        }
-        try {
-          await setAgentGroupEnabled(group, message.enabled);
-        } catch (error) {
-          void vscode.window.showErrorMessage(
-            `Could not update ${group.name}: ${error.message}`,
-          );
-        }
-        render();
-        return;
-      }
-      if (message?.type !== "setAgentEnabled"
-        || typeof message.id !== "string"
-        || typeof message.enabled !== "boolean") return;
-      let agent;
-      try {
-        agent = discoverHostAgents()
-          .find((candidate) => candidate.id === message.id);
-      } catch (error) {
-        void vscode.window.showErrorMessage(
-          `Could not update agent availability: ${error.message}`,
-        );
-        render();
-        return;
-      }
-      if (!agent || agent.manageable === false || isAlwaysEnabled(agent.id)
-        || isAgentGroupDisabled(agent)) {
-        void vscode.window.showErrorMessage(
-          "This agent's availability cannot be changed here.",
-        );
-        render();
-        return;
-      }
-      try {
-        await setAgentEnabled(agent.id, message.enabled);
-      } catch (error) {
-        void vscode.window.showErrorMessage(
-          `Could not update ${agent.name}: ${error.message}`,
-        );
-      }
-      render();
-    });
-
-    agentInventoryState = { panel, refresh: render };
-    panel.onDidDispose(() => {
-      if (agentInventoryState?.panel === panel) agentInventoryState = null;
-    });
-    render();
-  }
-
   async function openAgentCatalog(options = {}) {
     if (agentCatalogState?.panel) {
       agentCatalogState.filter = typeof options?.filter === "string" ? options.filter : "";
-      agentCatalogState.overrideAgentId = typeof options?.override === "string"
-        ? options.override
+      agentCatalogState.focusAgentId = typeof options?.focus === "string"
+        ? options.focus
         : null;
       agentCatalogState.panel.reveal(vscode.ViewColumn.Active);
       agentCatalogState.refresh?.();
@@ -4248,7 +3948,7 @@ async function activate(context, {
     }
     const panel = vscode.window.createWebviewPanel(
       "aro-mgmt.agentCatalog",
-      "Classification",
+      "Agents",
       vscode.ViewColumn.Active,
       { enableScripts: true, retainContextWhenHidden: true },
     );
@@ -4275,39 +3975,109 @@ async function activate(context, {
         .join("");
       const filter = agentCatalogState?.filter
         ?? (typeof options?.filter === "string" ? options.filter : "");
-      const overrideAgentId = agentCatalogState?.overrideAgentId
-        ?? (typeof options?.override === "string" ? options.override : null);
+      const focusAgentId = agentCatalogState?.focusAgentId
+        ?? (typeof options?.focus === "string" ? options.focus : null);
       let classifiedAgents = [];
       try {
-        classifiedAgents = applyAgentCatalog(discoverHostAgents());
+        classifiedAgents = applyAgentCatalog(discoverHostAgents())
+          .filter((agent) => {
+            const id = String(agent.id ?? "").trim().toLowerCase();
+            const canonicalId = String(agent.canonicalId ?? "").trim().toLowerCase();
+            const runtimeId = String(agent.runtimeId ?? "").trim().toLowerCase();
+            const name = String(agent.name ?? "").trim().toLowerCase();
+            const filePath = String(agent.filePath ?? "").replace(/\\/g, "/");
+            return id !== "aro"
+              && canonicalId !== "aro"
+              && runtimeId !== "aro"
+              && name !== "aro"
+              && !/\/Aro\.agent\.md$/i.test(filePath);
+          });
       } catch {
         classifiedAgents = [];
       }
-      const classificationRows = classifiedAgents
-        .filter((agent) => !filter
-          || `${agent.id} ${agent.name}`.toLowerCase().includes(filter.toLowerCase()))
-        .map((agent) => {
+      const visibleAgents = classifiedAgents.filter((agent) => !filter
+        || `${agent.id} ${agent.name}`.toLowerCase().includes(filter.toLowerCase()));
+      const provenanceGroups = [
+        { key: "aro-set", label: "Aro-set", agents: [] },
+        { key: "user-set", label: "User-set", agents: [] },
+        { key: "inherited", label: "Inherited", agents: [] },
+      ];
+      for (const agent of visibleAgents) {
+        const classification = normalizeAgentClassificationRecord(agent.classification)
+          ?? { status: "unknown" };
+        const group = classification.setLastBy === "user"
+          || classification.method === "human"
+          || classification.status === "human-verified"
+          ? provenanceGroups[1]
+          : classification.setLastBy === "inherited"
+            || classification.status === "declared-verified"
+            ? provenanceGroups[2]
+            : provenanceGroups[0];
+        group.agents.push(agent);
+      }
+      const classificationGroups = provenanceGroups
+        .filter((group) => group.agents.length > 0)
+        .map((group) => {
+          const rows = group.agents.map((agent) => {
           const classification = normalizeAgentClassificationRecord(agent.classification)
             ?? { status: "unknown" };
           const domain = classification.domain ?? "";
-          const optionsHtml = `<option value="">Needs review</option>${MODEL_POLICY_DOMAINS
+          const provenanceKind = classification.setLastBy === "user"
+            ? "user-set-last"
+            : classification.setLastBy === "inherited"
+              ? "inherited"
+              : classification.setLastBy === "aro"
+                ? "aro-set-last"
+                : classification.status === "unknown" || !classification.domain
+                ? null
+                : "aro-set-last";
+          const provenanceIcon = provenanceKind
+            ? renderAroProvenanceIcon(provenanceKind, { escapeHtml })
+            : "";
+          const classificationStatusText = classification.status === "unknown"
+            ? "Unknown"
+            : classification.status === "ambiguous"
+              ? "Could not determine"
+              : classification.status === "human-verified"
+                ? "User assignment"
+                : classification.status === "declared-verified"
+                  ? "Inherited from frontmatter"
+                  : classification.status === "auto-verified"
+                    ? "Aro automatic"
+                    : "Not verified";
+          const optionsHtml = `<option value="">Assign domain…</option>${MODEL_POLICY_DOMAINS
             .map((candidate) =>
               `<option value="${escapeHtml(candidate)}" ${candidate === domain ? "selected" : ""}>${escapeHtml(candidate)}</option>`)
             .join("")}`;
+          const hasUserAssignment = classification.method === "human"
+            || classification.status === "human-verified";
+          const preferred = isAgentEnabled(agent);
+          const locked = agent.manageable === false
+            || isAlwaysEnabled(agent.id)
+            || isAgentGroupDisabled(agent);
           return `<tr data-classification-row data-agent="${escapeHtml(agent.id)}">
-            <td><strong>${escapeHtml(agent.name)}</strong><br><span class="muted">${escapeHtml(agent.id)}</span></td>
-            <td><span class="badge">${escapeHtml(classification.status)}</span><br>${classification.confidence === undefined ? "" : `${Math.round(classification.confidence * 100)}%`}</td>
-            <td>${escapeHtml(domain || "Unverified")}<br><span class="muted">${escapeHtml(classification.method || "—")}</span></td>
-            <td>${escapeHtml(classification.reason || "—")}<br><span class="muted">${escapeHtml(classification.evidence || "No evidence")}</span></td>
-            <td><span class="fingerprint">Source ${escapeHtml(classification.sourceFingerprint || "—")}</span><br><span class="fingerprint">Classifier ${escapeHtml(classification.classifierFingerprint || "—")}</span><br><span class="muted">${escapeHtml(classification.updatedAt || "Not classified")}</span></td>
-            <td><select data-domain-override>${optionsHtml}</select><div class="row-actions"><button class="action" data-override>Override</button><button class="action" data-clear>Clear</button><button class="action" data-retry>Retry</button></div></td>
+            <td><strong>${escapeHtml(agent.name)}</strong><br><span class="muted">${escapeHtml(agent.id)}</span><label class="routing-preference"><input type="checkbox" data-agent-preference ${preferred ? "checked" : ""} ${locked ? "disabled" : ""}> ${locked ? "Managed externally" : "Preferred"}</label></td>
+            <td><div class="domain-control"><select data-domain-change aria-label="Domain for ${escapeHtml(agent.name)}">${optionsHtml}</select>${provenanceIcon}</div></td>
+            <td><button class="icon-action" type="button" data-save title="Save domain assignment" aria-label="Save domain assignment for ${escapeHtml(agent.name)}">✓</button></td>
+            <td><button class="icon-action" type="button" data-clear ${domain ? "" : "disabled"} title="Clear domain assignment" aria-label="Clear domain assignment for ${escapeHtml(agent.name)}">×</button></td>
           </tr>`;
+          }).join("");
+          return `<details class="agent-provenance-group" open>
+            <summary><span>${escapeHtml(group.label)}</span><span class="muted">(${group.agents.length})</span></summary>
+            <div class="table-wrap">
+              <table class="classification-table">
+                <thead><tr><th>Agent</th><th>Domain</th><th>Save</th><th>Clear</th></tr></thead>
+                <tbody>${rows}</tbody>
+              </table>
+            </div>
+          </details>`;
         }).join("");
 
       panel.webview.html = `<!doctype html>
         <html>
           <head>
             <style>
+              ${ARO_OPERATIONS_CSS}
               :root { color-scheme: light dark; }
               body {
                 margin: 0;
@@ -4321,6 +4091,9 @@ async function activate(context, {
               .page-header { margin-bottom: 16px; }
               .page-header h1 { margin: 0 0 4px; }
               .page-header p { margin: 0; color: var(--vscode-descriptionForeground); }
+              .classification-help { margin-bottom: 12px; color: var(--vscode-descriptionForeground); }
+              .classification-help summary { cursor: pointer; color: var(--vscode-foreground); }
+              .classification-help p { margin: 7px 0 0; }
               .settings {
                 display: grid;
                 grid-template-columns: 1fr;
@@ -4358,10 +4131,29 @@ async function activate(context, {
               .classification-table { width: 100%; border-collapse: collapse; margin-top: 18px; }
               .classification-table th, .classification-table td { padding: 9px; border-bottom: 1px solid var(--vscode-widget-border); text-align: left; vertical-align: top; }
               .classification-table th { color: var(--vscode-descriptionForeground); }
+              .classification-table th, .classification-table td { overflow-wrap: anywhere; }
+              .classification-table th:nth-child(1) { width: 20%; }
+              .classification-table th:nth-child(2) { width: 56%; }
+              .classification-table th:nth-child(3), .classification-table th:nth-child(4) { width: 12%; text-align: center; }
+              .classification-table td:nth-child(3), .classification-table td:nth-child(4) { text-align: center; }
+              .domain-control { display: flex; align-items: center; gap: 6px; }
+              .routing-preference { display: flex; align-items: center; gap: 5px; margin-top: 7px; color: var(--vscode-descriptionForeground); font-size: 11px; }
+              .routing-preference input { margin: 0; }
+              .icon-action { display: inline-grid; place-items: center; width: 30px; min-height: 30px; padding: 0; border: 1px solid var(--vscode-widget-border); border-radius: 4px; background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); }
+              .provenance-cell { display: inline-flex; align-items: center; gap: 4px; min-width: 24px; }
+              .classification-actions { margin-top: 6px; max-width: 360px; }
+              .classification-actions summary { cursor: pointer; color: var(--vscode-textLink-foreground); }
+              .classification-actions[open] { padding: 8px; border: 1px solid var(--vscode-widget-border); border-radius: 5px; }
+              .classification-details { min-width: 0; }
+              .classification-details { margin-top: 6px; }
+              .classification-details summary { cursor: pointer; color: var(--vscode-descriptionForeground); }
+              .classification-detail-list { display: grid; gap: 7px; margin-top: 8px; }
               .muted, .fingerprint { color: var(--vscode-descriptionForeground); font-size: 11px; word-break: break-word; }
               .badge { display: inline-block; padding: 2px 6px; border-radius: 8px; background: var(--vscode-badge-background); color: var(--vscode-badge-foreground); }
-              .row-actions { display: flex; gap: 5px; margin-top: 6px; }
-              .row-actions .action { min-height: 25px; padding: 3px 7px; }
+              .row-actions { display: grid; gap: 7px; margin-top: 7px; }
+              .row-actions label { font-size: 12px; }
+              .row-action-buttons { display: flex; gap: 5px; flex-wrap: wrap; }
+              .row-action-buttons .action { min-height: 25px; padding: 3px 7px; }
               .visibility-setting {
                 display: flex;
                 align-items: center;
@@ -4369,86 +4161,63 @@ async function activate(context, {
                 margin: 0 0 16px;
               }
               .visibility-setting input { margin: 0; }
+              .agent-provenance-group {
+                margin-top: 10px;
+                border: 1px solid var(--vscode-widget-border);
+                border-radius: 6px;
+              }
+              .agent-provenance-group > summary {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                min-height: 38px;
+                padding: 8px 10px;
+                font-weight: 600;
+              }
+              .agent-provenance-group > .table-wrap { border-top: 1px solid var(--vscode-widget-border); }
+              .agent-provenance-group .classification-table { margin-top: 0; }
               @media (max-width: 760px) {
                 .settings { grid-template-columns: 1fr; }
+                .catalog-actions, .row-actions { flex-wrap: wrap; }
+                .classification-table { display: block; }
+                .classification-table thead { display: none; }
+                .classification-table tbody { display: block; }
+                .classification-table tr { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--vscode-widget-border); }
+                .classification-table td { display: block; width: 100%; min-width: 0; padding: 4px 9px; border: 0; }
+                .classification-table td:first-child { font-size: 14px; }
+                .classification-table select { max-width: 100%; }
               }
             </style>
           </head>
           <body>
             <main class="page">
               <header class="page-header">
-                <h1>Classification</h1>
-                <p>Configure how agents are classified into display and model-policy domains.</p>
+                <h1>Agents</h1>
+                <p>Assign domains and manage routing preferences.</p>
               </header>
-              <label class="visibility-setting">
-                <input id="show-aro" type="checkbox" ${context.globalState.get(AGENT_CATALOG_SHOW_ARO_KEY, false) === true
-          ? "checked"
-          : ""
-        }>
-                Show Aro in Agent Catalog
-              </label>
-              <section class="settings">
-                <label>
-                  Classifier model
-                  <select id="classifier-model">
-                    ${modelOptions || '<option value="">No chat models available</option>'}
-                  </select>
-                </label>
-                <label>
-                  Classification prompt
-                  <textarea id="classifier-prompt">${escapeHtml(classifierPrompt)}</textarea>
-                </label>
-              </section>
-              <div class="catalog-actions">
-                <button class="action primary" id="save-settings">Save settings</button>
-                <button class="action" id="reset-prompt">Reset prompt</button>
-                <button class="action" id="classify" ${availableModels.length ? "" : "disabled"}>Classify catalog</button>
-              </div>
-              <table class="classification-table">
-                <thead><tr><th>Agent</th><th>Status / confidence</th><th>Domain / method</th><th>Reason / evidence</th><th>Fingerprints / updated</th><th>Actions</th></tr></thead>
-                <tbody>${classificationRows || '<tr><td colspan="6">No matching agents.</td></tr>'}</tbody>
-              </table>
+              ${classificationGroups || '<p class="muted" role="status">No matching agents.</p>'}
             </main>
             <script>
               const vscode = acquireVsCodeApi();
-              const saveSettings = () => vscode.postMessage({
-                type: "saveSettings",
-                modelId: document.getElementById("classifier-model").value,
-                prompt: document.getElementById("classifier-prompt").value,
-              });
-              document.getElementById("save-settings").addEventListener("click", saveSettings);
-              document.getElementById("show-aro").addEventListener("change", (event) => {
-                vscode.postMessage({
-                  type: "toggleAroVisibility",
-                  show: event.target.checked,
-                });
-              });
-              document.getElementById("classify").addEventListener("click", () => {
-                vscode.postMessage({
-                  type: "classify",
-                  modelId: document.getElementById("classifier-model").value,
-                  prompt: document.getElementById("classifier-prompt").value,
-                });
-              });
-              document.getElementById("reset-prompt").addEventListener("click", () => {
-                vscode.postMessage({ type: "resetPrompt" });
-              });
               document.querySelectorAll("[data-classification-row]").forEach((row) => {
-                row.querySelector("[data-override]").addEventListener("click", () => vscode.postMessage({
-                  type: "override",
+                row.querySelector("[data-save]").addEventListener("click", () => vscode.postMessage({
+                  type: "changeClassification",
                   id: row.dataset.agent,
-                  domain: row.querySelector("[data-domain-override]").value || null,
+                  domain: row.querySelector("[data-domain-change]").value || null,
                 }));
                 row.querySelector("[data-clear]").addEventListener("click", () => vscode.postMessage({
-                  type: "clearOverride",
+                  type: "changeClassification",
                   id: row.dataset.agent,
+                  domain: null,
                 }));
-                row.querySelector("[data-retry]").addEventListener("click", () => vscode.postMessage({
-                  type: "retryClassification",
-                  id: row.dataset.agent,
-                }));
-                if (${JSON.stringify(overrideAgentId)} === row.dataset.agent) {
-                  row.querySelector("[data-domain-override]").focus();
+                row.querySelector("[data-agent-preference]").addEventListener("change", (event) =>
+                  vscode.postMessage({
+                    type: "setAgentEnabled",
+                    id: row.dataset.agent,
+                    enabled: event.target.checked,
+                  }));
+                if (${JSON.stringify(focusAgentId)} === row.dataset.agent) {
+                  row.querySelector("[data-domain-change]").focus();
                 }
               });
             </script>
@@ -4457,90 +4226,39 @@ async function activate(context, {
     }
 
     panel.webview.onDidReceiveMessage(async (message) => {
-      if (message.type === "toggleAroVisibility") {
-        await context.globalState.update(
-          AGENT_CATALOG_SHOW_ARO_KEY,
-          message.show === true,
-        );
-        treeChanges.fire();
-        render();
-        return;
-      }
-      if (message.type === "saveSettings") {
-        classifierModelId = typeof message.modelId === "string" ? message.modelId : "";
-        classifierPrompt = typeof message.prompt === "string" ? message.prompt : "";
-        await context.globalState.update(AGENT_CATALOG_CLASSIFIER_MODEL_KEY, classifierModelId);
-        await context.globalState.update(AGENT_CATALOG_CLASSIFIER_PROMPT_KEY, classifierPrompt);
-        void scheduleAutomaticAgentClassification();
-        render();
-        void vscode.window.showInformationMessage("Saved Agent Catalog settings.");
-        return;
-      }
-      if (message.type === "resetPrompt") {
-        classifierPrompt = DEFAULT_AGENT_CLASSIFICATION_PROMPT;
-        await context.globalState.update(AGENT_CATALOG_CLASSIFIER_PROMPT_KEY, classifierPrompt);
-        void scheduleAutomaticAgentClassification();
-        render();
-        return;
-      }
-      if (message.type === "override") {
-        try {
-          await setAgentClassificationOverride(message.id, message.domain);
-        } catch (error) {
-          void vscode.window.showErrorMessage(`Could not override classification: ${error.message}`);
-        }
-        render();
-        return;
-      }
-      if (message.type === "clearOverride") {
-        try {
-          await setAgentClassificationOverride(message.id, null);
-          void scheduleAutomaticAgentClassification({
-            agent: discoverHostAgents().find((candidate) => candidate.id === message.id),
-            explicit: true,
-          });
-        } catch (error) {
-          void vscode.window.showErrorMessage(`Could not clear classification: ${error.message}`);
-        }
-        render();
-        return;
-      }
-      if (message.type === "retryClassification") {
-        const agent = discoverHostAgents().find((candidate) => candidate.id === message.id);
-        if (agent) void scheduleAutomaticAgentClassification({ agent, explicit: true });
-        return;
-      }
-      if (message.type === "classify") {
-        let targets;
-        try {
-          targets = applyAgentCatalog(
-            discoverHostAgents(),
-          );
-        } catch {
-          targets = [];
-        }
-        if (targets.length === 0) {
-          void vscode.window.showWarningMessage("No agents are available for classification.");
+      if (message.type === "changeClassification") {
+        if (message.domain !== null && !MODEL_POLICY_DOMAINS.includes(message.domain)) {
+          void vscode.window.showWarningMessage("Select a domain before changing this agent.");
           return;
         }
         try {
-          await context.globalState.update(AGENT_CATALOG_CLASSIFIER_MODEL_KEY, message.modelId);
-          await context.globalState.update(
-            AGENT_CATALOG_CLASSIFIER_PROMPT_KEY,
-            typeof message.prompt === "string" ? message.prompt : classifierPrompt,
-          );
-          await vscode.window.withProgress(
-            { location: vscode.ProgressLocation.Notification, title: "Classifying agent domains", cancellable: false },
-            () => scheduleAutomaticAgentClassification({ agents: targets, explicit: true }),
-          );
-          classifierModelId = message.modelId;
-          classifierPrompt = typeof message.prompt === "string" ? message.prompt : classifierPrompt;
-          treeChanges.fire();
-          render();
-          void vscode.window.showInformationMessage(`Classified ${targets.length} agent${targets.length === 1 ? "" : "s"}.`);
+          await setAgentClassification(message.id, message.domain);
         } catch (error) {
-          void vscode.window.showErrorMessage(`Could not classify the agent catalog: ${error.message}`);
+          void vscode.window.showErrorMessage(`Could not change classification: ${error.message}`);
         }
+        render();
+        return;
+      }
+      if (message.type === "setAgentEnabled"
+        && typeof message.id === "string"
+        && typeof message.enabled === "boolean") {
+        const agent = discoverHostAgents().find((candidate) => candidate.id === message.id);
+        if (!agent || agent.manageable === false || isAlwaysEnabled(agent.id)
+          || isAgentGroupDisabled(agent)) {
+          void vscode.window.showErrorMessage(
+            "This agent's routing preference cannot be changed here.",
+          );
+          render();
+          return;
+        }
+        try {
+          await setAgentEnabled(message.id, message.enabled);
+        } catch (error) {
+          void vscode.window.showErrorMessage(
+            `Could not update ${agent.name}: ${error.message}`,
+          );
+        }
+        render();
         return;
       }
     });
@@ -4557,7 +4275,7 @@ async function activate(context, {
       }
       render();
     })();
-    agentCatalogState = { panel, filter: "", overrideAgentId: null, refresh: render };
+    agentCatalogState = { panel, filter: "", focusAgentId: null, refresh: render };
     panel.onDidDispose(() => {
       if (agentCatalogState?.panel === panel) agentCatalogState = null;
     });
@@ -4584,6 +4302,7 @@ async function activate(context, {
         <html>
           <head>
             <style>
+              ${ARO_OPERATIONS_CSS}
               :root { color-scheme: light dark; }
               body {
                 margin: 0;
@@ -4645,8 +4364,8 @@ async function activate(context, {
           <body>
             <main class="page">
               <header class="page-header">
-                <h1>Model Capability Researcher Settings</h1>
-                <p>Configure research guidance. Use Research all for every provider, or a provider group's Research button for that provider only.</p>
+                <h1>Model Capability Research Status</h1>
+                <p>Read-only saved research information.</p>
               </header>
               <section class="settings">
                 <label>
@@ -4657,12 +4376,11 @@ async function activate(context, {
                   Additional research instructions (applies to any run)
                   <textarea id="research-prompt" maxlength="${MAX_MODEL_CAPABILITY_RESEARCH_PROMPT_LENGTH}">${escapeHtml(researchPrompt)}</textarea>
                 </label>
-                <p class="setting-note">These instructions set the research focus; they do not replace the agent's source, evidence, or capability-validation requirements. Existing declarations are rechecked but never removed or overwritten.</p>
+                <p class="setting-note">These instructions set the research focus; they do not replace the agent's source, evidence, or capability-validation requirements. Existing domain assignments are rechecked but never removed or overwritten.</p>
               </section>
               <div class="settings-actions">
                 <button class="action primary" id="save-settings">Save settings</button>
                 <button class="action" id="reset-prompt">Reset prompt</button>
-                <button class="action" id="research">Research all capabilities</button>
               </div>
             </main>
             <script>
@@ -4817,7 +4535,7 @@ async function activate(context, {
         return {
           draft: validated,
           source: "ai",
-          message: "Schema-validated. Review before saving.",
+          message: "Schema-validated. Check before saving.",
         };
       } catch (error) {
         return {
@@ -4925,14 +4643,24 @@ async function activate(context, {
         : undefined;
       const records = requestStore.records;
       const statusLabel = {
-        review: "Local · For review",
+        review: "Local · Recorded",
         edited: "Local · Edited",
         reviewed: "Local · Reviewed",
         deferred: "Local · Deferred",
         suppressed: "Local · Suppressed",
-        routed: "Local draft ready",
+        routed: "Local agent draft ready",
         duplicate: "Local · Existing issue linked",
         dismissed: "Local · No action",
+      };
+      const statusTone = {
+        review: "attention",
+        edited: "attention",
+        reviewed: "ready",
+        deferred: "info",
+        suppressed: "info",
+        routed: "ready",
+        duplicate: "ready",
+        dismissed: "info",
       };
       const rows = [...records].reverse().map((record) => {
         const isFocus = focusId === record.id;
@@ -4950,7 +4678,7 @@ async function activate(context, {
           record.existingIssue,
         );
         const actionLabels = {
-          review: "Review",
+          review: "Edit",
           file: "Open GitHub draft",
           "create-local-agent": "Create local agent",
           "check-github": "Check GitHub",
@@ -5020,7 +4748,7 @@ async function activate(context, {
           <section class="request ${isFocus ? "focus" : ""}" data-request-id="${escapeHtml(record.id)}" tabindex="-1">
             <header class="request-summary">
               <strong>${escapeHtml(record.suggestedRole)} · ${escapeHtml(record.requestedTask)}</strong>
-              <span class="status">${escapeHtml(statusLabel[record.status] ?? record.status)}</span>
+              <span class="status status-${statusTone[record.status] ?? "info"}" role="status" aria-live="polite"><span class="status-dot" aria-hidden="true"></span>${escapeHtml(statusLabel[record.status] ?? record.status)}</span>
             </header>
             <div class="request-content">
               <div class="edit-form">
@@ -5146,6 +4874,7 @@ async function activate(context, {
             <meta charset="utf-8">
             <meta name="viewport" content="width=device-width, initial-scale=1.0">
             <style>
+              ${ARO_OPERATIONS_CSS}
               :root { color-scheme: light dark; --border: var(--vscode-panel-border); --muted: var(--vscode-descriptionForeground); --raised: var(--vscode-editorWidget-background); }
               * { box-sizing: border-box; }
               body { margin: 0; color: var(--vscode-foreground); background: var(--vscode-editor-background); font: 13px/1.45 var(--vscode-font-family); }
@@ -5160,6 +4889,9 @@ async function activate(context, {
               .request-summary > strong { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
               .request-content { padding: 0 12px 12px; border-top: 1px solid var(--border); }
               .status { align-self: start; padding: 3px 7px; border: 1px solid var(--border); border-radius: 999px; color: var(--muted); white-space: nowrap; }
+              .status.status-ready { color: var(--vscode-testing-iconPassed, var(--vscode-charts-green)); }
+              .status.status-attention { color: var(--vscode-testing-iconQueued, var(--vscode-editorWarning-foreground)); }
+              .status.status-info { color: var(--vscode-progressBar-background, var(--vscode-charts-blue)); }
               .preview { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 12px 0 0; }
               .preview .detail-card { min-width: 0; padding: 9px 10px; border: 1px solid var(--border); border-radius: 4px; background: var(--vscode-editor-background); }
               .detail-card pre { max-height: 220px; overflow: auto; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -5224,7 +4956,7 @@ async function activate(context, {
             <header class="topbar">Aro Management</header>
             <main class="page">
               ${requestStore.validation === "malformed"
-                ? `<section class="repair-state" tabindex="-1">
+                ? `<section class="repair-state" tabindex="-1" role="alert" aria-live="assertive">
                     <h1>Requests need repair</h1>
                     <p>The saved Requests data is not in a supported format; repair will preserve it separately before creating an empty request list.</p>
                     <div class="repair-actions">
@@ -5233,11 +4965,11 @@ async function activate(context, {
                     </div>
                   </section>`
                 : `<h1>Requests</h1>
-                  ${repairedNotice ? '<p class="notice">Repaired. Retry the request.</p>' : ""}
+                  ${repairedNotice ? '<p class="notice">Repaired. Refresh the request.</p>' : ""}
                   ${requestStore.readOnly
                     ? `<p class="notice">${escapeHtml(requestStore.reason)} ${escapeHtml(requestStore.action)}</p>`
                     : ""}
-                  ${rows || '<p class="notice">No agent requests saved locally.</p>'}`}
+                  ${rows || '<p class="notice" role="status">No requests yet. Run an Aro task that needs a specialist; if no specialist fits, this page will collect the next step for you.</p>'}`}
             </main>
             <script>
               const vscode = acquireVsCodeApi();
@@ -5549,7 +5281,7 @@ async function activate(context, {
         } catch {
           render();
           void vscode.window.showWarningMessage(
-            "Requests could not be repaired. The live request store was left in place; refresh and review it before retrying.",
+            "Requests could not be repaired. The live request store was left in place; refresh and check it again.",
           );
           return;
         }
@@ -5557,14 +5289,14 @@ async function activate(context, {
           render();
           void vscode.window.showWarningMessage(
             mutation.stale
-              ? "Requests changed while repair was pending. The live request store was not reset; review the refreshed panel before retrying."
-              : "Requests could not be repaired. The live request store was left in place; refresh and review it before retrying.",
+              ? "Requests changed while repair was pending. The live request store was not reset; check the refreshed panel again."
+              : "Requests could not be repaired. The live request store was left in place; refresh and check it again.",
           );
           return;
         }
         repairedNotice = true;
         render();
-        void vscode.window.showInformationMessage("Repaired. Retry the request.");
+        void vscode.window.showInformationMessage("Repaired. Refresh the request.");
         return;
       }
       const requestMessageTypes = new Set([
@@ -5600,14 +5332,14 @@ async function activate(context, {
       const found = current.find((record) => record.id === message.id);
       if (!found) {
         void vscode.window.showWarningMessage(
-          "That request is no longer available. Refresh Requests and retry the action on the current item.",
+          "That request is no longer available. Refresh Requests and run the action again on the current item.",
         );
         return;
       }
       const now = new Date().toISOString();
       if (getRequestStore().readOnly) {
         void vscode.window.showWarningMessage(
-          "This Requests data version is read-only. Close the panel, update Aro Management, and reopen Requests before retrying.",
+          "This Requests data version is read-only. Close the panel, update Aro Management, and reopen Requests before running the action again.",
         );
         return;
       }
@@ -6088,7 +5820,7 @@ async function activate(context, {
         }, { warnReadOnly: true });
         await vscode.env.openExternal(vscode.Uri.parse(draftUrl));
         void vscode.window.showInformationMessage(
-          "Opened a browser draft. Review and submit it on GitHub; this extension did not create an issue.",
+          "Opened a browser draft. Check and submit it on GitHub; this extension did not create an issue.",
         );
         return;
       }
@@ -6138,7 +5870,7 @@ async function activate(context, {
       ? `Score ${candidate.qualityScore}/100 · ${candidate.confidence} confidence`
       : "Score unavailable";
     const rank = candidate.rank ? `#${candidate.rank} of ${candidate.rankOf}` : "Unranked";
-    return `${rank}${candidate.manualOverride ? " · pinned" : ""} · ${score}`;
+    return `${rank}${candidate.pinnedByUser ? " · pinned by user" : ""} · ${score}`;
   }
 
   async function openRoutingInsights() {
@@ -6168,11 +5900,21 @@ async function activate(context, {
         context.workspaceState.get(MISSING_AGENT_REQUESTS_KEY, undefined),
       ).records;
       const missingAgentSummary = summarizeMissingAgentRequests(missingAgentRequests);
+      const missingAgentStatusLabels = {
+        review: "Recorded",
+        edited: "Edited",
+        reviewed: "Reviewed",
+        deferred: "Deferred",
+        suppressed: "Not needed",
+        routed: "Local agent draft ready",
+        duplicate: "Existing issue linked",
+        dismissed: "Dismissed",
+      };
       const missingAgentRows = [...missingAgentRequests].reverse().slice(0, 20).map((record) => `
           <tr>
             <td><strong>${escapeHtml(record.suggestedRole)}</strong><br><span class="muted">${escapeHtml(record.requestedTask)}</span></td>
             <td><code>${escapeHtml(record.dedupKey)}</code></td>
-            <td>${escapeHtml(record.status)}</td>
+            <td><span role="status">${escapeHtml(missingAgentStatusLabels[record.status] ?? record.status)}</span></td>
             <td>${escapeHtml(record.targetRepository)}</td>
           </tr>`).join("");
       const modelGroups = new Map();
@@ -6212,9 +5954,9 @@ async function activate(context, {
             <td>${escapeHtml(row.domain)}</td>
             <td>${row.total}</td>
             <td>${row.approved}</td>
-            <td>${row.rejected}</td>
             <td>${row.revision}</td>
             <td>${row.needsInput}</td>
+            <td>${row.rejected}</td>
             <td>${row.inputCost === null ? "Unknown" : `$${row.inputCost.toFixed(row.inputCost < 1 ? 2 : 2)} / 1M input`}</td>
           </tr>`)
         .join("");
@@ -6227,20 +5969,24 @@ async function activate(context, {
           not_sure: "Not sure",
         }[record.category];
         const attribution = (value, state) =>
-          `${value} (${state === "confirmed" ? "user-confirmed" : state})`;
+          `${escapeHtml(value)}${state === "confirmed"
+            ? ` ${renderAroProvenanceIcon("user-confirmed", { escapeHtml, detail: "Attribution confirmed" })}`
+            : state === "corrected"
+              ? ` ${renderAroProvenanceIcon("user-set-last", { escapeHtml, detail: "Attribution changed by user" })}`
+              : ""}`;
         return `
           <tr class="${record.ignoredAt ? "ignored" : ""}">
             <td>${escapeHtml(record.timestamp)}</td>
             <td>${escapeHtml(category)}</td>
-            <td>${escapeHtml(attribution(record.modelId, record.modelAttribution))}</td>
-            <td>${escapeHtml(attribution(record.domain, record.domainAttribution))}</td>
-            <td>${escapeHtml(attribution(record.difficulty, record.difficultyAttribution))}</td>
-            <td>${record.ignoredAt ? "Ignored / misattributed" : "For review"}</td>
+            <td>${attribution(record.modelId, record.modelAttribution)}</td>
+            <td>${attribution(record.domain, record.domainAttribution)}</td>
+            <td>${attribution(record.difficulty, record.difficultyAttribution)}</td>
+            <td>${record.ignoredAt ? "Ignored / misattributed" : "Recorded"}</td>
             <td>
               ${record.ignoredAt
             ? `<button class="action" data-action="restore" data-id="${escapeHtml(record.id)}">Restore</button>`
             : `<button class="action" data-action="ignore" data-id="${escapeHtml(record.id)}">Mark ignored</button>`}
-              <button class="action" data-action="delete" data-id="${escapeHtml(record.id)}">Clear</button>
+              <button class="action" data-action="delete" data-id="${escapeHtml(record.id)}">Remove</button>
             </td>
           </tr>`;
       }).join("");
@@ -6331,6 +6077,7 @@ async function activate(context, {
           <head>
             <meta name="viewport" content="width=device-width, initial-scale=1.0">
             <style>
+              ${ARO_OPERATIONS_CSS}
               :root { color-scheme: light dark; --border: var(--vscode-panel-border); --muted: var(--vscode-descriptionForeground); --raised: var(--vscode-editorWidget-background); }
               * { box-sizing: border-box; }
               body { margin: 0; color: var(--vscode-foreground); background: var(--vscode-editor-background); font: 13px/1.45 var(--vscode-font-family); }
@@ -6358,38 +6105,41 @@ async function activate(context, {
             <header class="topbar">Aro Management / Routing Insights</header>
             <main class="page">
               <header class="page-head">
-                <div><h1>Routing Insights</h1><p class="subtle">Review verified outcome evidence. Manage task priority in Routing Matrix.</p></div>
+                <div><h1>Routing Insights</h1><p class="subtle">See how Aro routes work and which models have performed well.</p></div>
                 <div>
                   <button class="action" id="open-requests">Requests (${missingAgentSummary.total})</button>
                 </div>
               </header>
               ${modelInventoryStatus === "pending"
-                ? `<p class="notice" role="status"><strong>PENDING · Live model inventory is still resolving.</strong> Current live eligibility is separate from policy eligibility: an eligible configured or capability-derived fallback remains routable while the late provider result is pending. Its identity is not live-verified.</p>`
+                ? `<p class="notice" role="status" aria-live="polite"><strong>Checking available models.</strong> Routing can still use a saved choice while this finishes. <details><summary>Technical details</summary><p>PENDING · Live eligibility is being resolved separately from policy eligibility. An eligible configured or capability-derived fallback remains routable, but its identity is not live-verified.</p></details></p>`
                 : modelInventoryStatus === "error"
-                ? `<p class="error" role="alert"><strong>REJECTED · Live model inventory unavailable.</strong> ${escapeHtml(modelInventoryError ?? "Unknown inventory error")}. An eligible configured or capability-derived fallback remains routable. If no modeled candidate qualifies, selected Chat remains distinct from a modeled route. <button class="action" id="refresh-inventory">Refresh inventory</button></p>`
+                ? `<p class="notice status-error" role="alert" aria-live="assertive"><strong>Available models could not be checked.</strong> Saved routing choices may still be used. <button class="action" id="refresh-inventory">Check models again</button><details><summary>Technical details</summary><p>REJECTED · Live inventory unavailable: ${escapeHtml(modelInventoryError ?? "Unknown inventory error")}. Eligible fallback routes remain available. If none qualifies, the model selected in Chat is used instead.</p></details></p>`
                 : ""}
-              ${eligibilityError ? `<p class="error" role="alert">Could not resolve current model eligibility: ${escapeHtml(eligibilityError)}</p>` : ""}
-              <div class="notice info"><strong>How ranking works.</strong> Every eligible, non-disabled model is a candidate in every domain. A manual pin and your explicit order come first. Other models are ordered by user-confirmed local quality (similar task complexity first, then the whole domain; at least 5 fresh results within 180 days and 0.70 confidence), then comparable benchmark records, then input plus output credits per 1M tokens with unknown last. Sparse or stale evidence never disqualifies a model. A manual pin changes rank, never score. Unconfirmed outcomes do not change rank. Task priority is managed in Routing Matrix.</div>
+              ${eligibilityError ? `<p class="notice status-error" role="alert" aria-live="assertive"><strong>Could not check model eligibility.</strong> Refresh the view to try again. <details><summary>Technical details</summary><p>${escapeHtml(eligibilityError)}</p></details></p>` : ""}
+              <div class="notice info"><strong>Task priority is separate from model quality ranking.</strong> Task priority sets which work type is handled first. The quality rank compares models for each task domain. Change task priority in Routing Matrix; do not change model policy semantics here.
+                <details><summary>How model quality ranking works</summary><p>Every eligible, non-disabled model is a candidate in each domain. Pinned and explicitly ordered models come first. Other models use local quality evidence, benchmark records, and cost. Sparse or stale evidence does not remove a model. A pin changes rank, never quality score.</p></details>
+              </div>
               <div class="table-wrap section"><table>
-                <thead><tr><th>Model</th><th>Domain</th><th>Evidence</th><th>Rank and score</th></tr></thead>
-                <tbody>${rankingRows || '<tr><td colspan="4">No verified model-specific outcomes recorded.</td></tr>'}</tbody>
+                <thead><tr><th>Model</th><th>Task domain</th><th>Evidence</th><th>Domain quality rank</th></tr></thead>
+                <tbody>${rankingRows || '<tr><td colspan="4"><span role="status">No model results yet. Run Aro tasks in Copilot Chat to build routing evidence.</span></td></tr>'}</tbody>
               </table></div>
               <section class="section">
-                <div class="section-head"><h2>Execution-proven outcomes</h2></div>
+                <div class="section-head"><h2>Recent routing results</h2></div>
+                <p class="muted">These results come from tasks that finished in Copilot Chat.</p>
                 <div class="table-wrap"><table>
                   <thead>
                     <tr>
-                      <th>Execution-proven model</th>
-                      <th>Domain</th>
+                      <th>Model used</th>
+                      <th>Task domain</th>
                       <th>Total</th>
                       <th>Approved</th>
-                      <th>Rejected</th>
-                      <th>Revision</th>
+                      <th>Needs revision</th>
                       <th>Needs input</th>
+                      <th>Rejected</th>
                       <th>Input cost</th>
                     </tr>
                   </thead>
-                  <tbody>${rows || '<tr><td colspan="8">No verified routing outcomes recorded.</td></tr>'}</tbody>
+                  <tbody>${rows || '<tr><td colspan="8"><span role="status">No routing results yet. Complete a task in Copilot Chat to see it here.</span></td></tr>'}</tbody>
                 </table></div>
               </section>
               ${renderQualityEvidenceSection({
@@ -6399,20 +6149,20 @@ async function activate(context, {
               })}
               <section class="section">
                 <div class="section-head"><h2>Missing-agent requests</h2></div>
-                <p class="notice">NO_RIGHT_FIT records remain available here until an explicit review decision. Suppress and defer are local-only states; Requests can prepare and copy a local draft, but this panel never creates an issue.</p>
+                <p class="notice">Requests remain here until you edit or dismiss them. This page can prepare a request, but it never creates an issue automatically.</p>
                 <div class="table-wrap"><table>
                   <thead><tr><th>Suggested role / task</th><th>Dedup key</th><th>Status</th><th>Target</th></tr></thead>
-                  <tbody>${missingAgentRows || '<tr><td colspan="4">No missing-agent requests.</td></tr>'}</tbody>
+                  <tbody>${missingAgentRows || '<tr><td colspan="4"><span role="status">No missing-agent requests yet. When Aro needs a specialist that is not available, the request will appear here.</span></td></tr>'}</tbody>
                 </table></div>
               </section>
               <section class="section">
                 <div class="section-head"><h2>User-reported feedback</h2></div>
-                <p class="notice">Review-only context, not a model-quality verdict or runtime-verified result. Feedback does not change ranking or eligibility; no prompt or response content is collected.</p>
+                <p class="notice">Optional attribution context, not a model-quality verdict or runtime-verified result. Feedback does not change ranking or eligibility; no prompt or response content is collected.</p>
                 <div class="table-wrap"><table>
                   <thead>
-                    <tr><th>Timestamp</th><th>Category</th><th>Model attribution</th><th>Domain attribution</th><th>Difficulty attribution</th><th>Status</th><th>Review</th></tr>
+                    <tr><th>Timestamp</th><th>Category</th><th>Model attribution</th><th>Domain attribution</th><th>Difficulty attribution</th><th>Status</th><th>Actions</th></tr>
                   </thead>
-                  <tbody>${feedbackRows || '<tr><td colspan="7">No user-reported feedback.</td></tr>'}</tbody>
+                  <tbody>${feedbackRows || '<tr><td colspan="7"><span role="status">No feedback yet. You can choose to report an issue after a task.</span></td></tr>'}</tbody>
                 </table></div>
               </section>
             </main>
@@ -6485,11 +6235,11 @@ async function activate(context, {
       if (!found) return;
       if (message.action === "delete") {
         const confirmation = await vscode.window.showWarningMessage(
-          "Permanently clear this user-reported feedback record?",
+          "Permanently remove this user-reported feedback record?",
           { modal: true },
-          "Clear",
+          "Remove",
         );
-        if (confirmation !== "Clear") return;
+        if (confirmation !== "Remove") return;
       }
       const now = new Date().toISOString();
       const next = message.action === "delete"
@@ -6573,7 +6323,7 @@ async function activate(context, {
           await retryAutomaticAgentClassificationAfterInventoryRefresh(modelInventory);
         } catch (error) {
           void vscode.window.showErrorMessage(
-            `Inventory refreshed, but automatic agent classification could not be completed: ${error?.message ?? error}. Retry after the inventory is available.`,
+            `Inventory refreshed, but automatic agent classification could not be completed: ${error?.message ?? error}. Refresh again after the inventory is available.`,
           );
         }
       } catch (error) {
@@ -6675,38 +6425,64 @@ async function activate(context, {
         return `${days} day${days === 1 ? "" : "s"}`;
       };
       const providerInventoryStatus = providerInventoryPending
-        ? "WARNING"
+        ? "Checking"
         : !providerInventoryUnavailable
-          ? providerModels.length >= 1 ? "OPERATIONAL" : "WARNING"
-          : "REJECTED";
+          ? providerModels.length >= 1 ? "Available" : "No models found"
+          : "Check unavailable";
+      const providerInventoryTone = providerInventoryPending
+        ? "info"
+        : providerInventoryUnavailable
+          ? "error"
+          : providerModels.length >= 1
+            ? "ready"
+            : "attention";
       const providerInventoryDetail = providerInventoryPending
-        ? "VS Code is still resolving the all-provider Chat model inventory. Live-attested eligibility is unavailable; fallback eligibility is independently evaluated."
+        ? "VS Code is still checking the models offered by your providers. Aro is using saved routing choices until the live check finishes."
         : !providerInventoryUnavailable
-        ? `${providerModels.length} model${providerModels.length === 1 ? "" : "s"}, ${providerCount} provider${providerCount === 1 ? "" : "s"}; age ${formatInventoryAge(providerInventory.inventoryAgeMs) || "unknown"}${providerInventory.inventoryCheckedAt ? `; checked ${providerInventory.inventoryCheckedAt}` : ""}`
-        : `${providerRefreshError || providerInventory.reason || "Provider inventory is unavailable."}${Number.isFinite(providerInventory.inventoryAgeMs) ? ` Age ${formatInventoryAge(providerInventory.inventoryAgeMs) || "unknown"}.` : ""} Live-attested eligibility is unavailable; fallback eligibility is independently evaluated.`;
+        ? `${providerModels.length} model${providerModels.length === 1 ? "" : "s"} from ${providerCount} provider${providerCount === 1 ? "" : "s"} found.`
+        : "VS Code could not confirm live models. Use Refresh inventory to retry or check provider sign-in and model availability.";
+      const providerInventoryTechnicalDetail = providerInventoryPending
+        ? "Technical status: PENDING. Live-attested eligibility is unavailable; fallback eligibility is evaluated independently."
+        : !providerInventoryUnavailable
+          ? `Technical status: OPERATIONAL. Live inventory has ${providerModels.length} model${providerModels.length === 1 ? "" : "s"} across ${providerCount} provider${providerCount === 1 ? "" : "s"}.${providerInventory.inventoryCheckedAt ? ` Checked ${providerInventory.inventoryCheckedAt}.` : ""}${formatInventoryAge(providerInventory.inventoryAgeMs) ? ` Inventory age: ${formatInventoryAge(providerInventory.inventoryAgeMs)}.` : ""}`
+          : `Technical status: REJECTED. ${providerRefreshError || providerInventory.reason || "Provider inventory unavailable."} Live-attested eligibility is unavailable; fallback eligibility is evaluated independently.`;
       const routingMatrixStatus = providerInventoryFresh
         ? liveRoutingEligible
-          ? "OPERATIONAL · LIVE"
-          : "NO CANDIDATE / SELECTED CHAT"
+          ? "Routing normally"
+          : "Using selected Chat model"
         : fallbackRoutingEligible
-          ? "OPERATIONAL · DEGRADED / FALLBACK ROUTABLE"
-          : "NO CANDIDATE / SELECTED CHAT";
+          ? "Limited routing · saved choices"
+          : "Degraded · selected Chat model";
+      const routingMatrixTone = providerInventoryFresh
+        ? liveRoutingEligible
+          ? "ready"
+          : "attention"
+        : fallbackRoutingEligible
+          ? "attention"
+          : "attention";
       const routingMatrixDetail = providerInventoryFresh
         ? liveRoutingEligible
-          ? "Fresh provider inventory contains an eligible exact Routing Matrix candidate with a usable model argument."
-          : "No live-eligible exact Routing Matrix candidate is available. Dispatch uses the selected Chat model."
+          ? "Your Routing Matrix has an available model match, so Aro can use it as expected."
+          : "No Routing Matrix model is currently available. Review the Routing Matrix or use the model selected in Chat."
         : fallbackRoutingEligible
-          ? "Live-attested eligibility is unavailable. Fallback eligibility was independently evaluated, and an eligible exact configured or capability-derived candidate has a usable model argument."
-          : "Live-attested eligibility is unavailable. Fallback eligibility was independently evaluated, but no exact candidate is eligible; dispatch uses the selected Chat model.";
+          ? "The live provider check could not finish or failed. Use Refresh inventory to retry; an eligible saved or capability-based choice remains available."
+          : "The live provider check could not finish or failed. Use Refresh inventory to retry or review the Routing Matrix.";
+      const routingMatrixTechnicalDetail = providerInventoryFresh
+        ? liveRoutingEligible
+          ? "Technical status: OPERATIONAL · LIVE. An exact live-eligible Routing Matrix candidate has a usable model argument."
+          : "Technical status: NO CANDIDATE / SELECTED CHAT. No live-eligible exact Routing Matrix candidate is available."
+        : fallbackRoutingEligible
+          ? "Technical status: DEGRADED / FALLBACK ROUTABLE. Live-attested eligibility is unavailable; an eligible exact configured or capability-derived candidate has a usable model argument."
+          : "Technical status: DEGRADED / NO CANDIDATE / SELECTED CHAT. Live-attested eligibility is unavailable and no exact fallback is eligible.";
       const verifiedEvents = verifiedRoutingHistory(history);
       const health = summarizeRoutingHistory(verifiedEvents);
       const metrics = [
-        ["Verified outcomes", health.total],
-        ["Approved", health.approved],
+        ["Verified routing attempts", health.total],
+        ["Approved results", health.approved],
         ["Needs revision", health.needs_revision],
-        ["Rejected", health.rejected],
         ["Needs input", health.needs_input],
-        ["Execution-proven model resolution", health.resolvedModelVerified],
+        ["Rejected", health.rejected],
+        ["Model uses confirmed by execution", health.resolvedModelVerified],
       ].map(([label, count]) => `
         <div class="metric">
           <span>${escapeHtml(label)}</span>
@@ -6718,20 +6494,51 @@ async function activate(context, {
         ? (copilotChatExtension.isActive === false ? "Inactive" : "Active")
         : "Missing";
       const services = [
-        ["Aro Management", "Active", null],
-        ["Copilot Chat", copilotChatState,
+        ["Aro Management", "Ready", "This management window is active.", "Aro Management extension: Active", "ready"],
+        ["Copilot Chat", copilotChatState === "Active" ? "Ready"
+          : copilotChatState === "Inactive" ? "Needs activation"
+            : "Setup needed",
           copilotChatState === "Missing"
-            ? "VS Code extension not found"
+            ? "Install Copilot Chat to use Aro features."
             : copilotChatState === "Inactive"
-              ? "VS Code extension is inactive"
-              : null],
-        ["Aro Agents", pluginStates["aro-agents"], getCopilotPluginStateReason(pluginStates["aro-agents"])],
-        ["Aro Skills", pluginStates["aro-skills"], getCopilotPluginStateReason(pluginStates["aro-skills"])],
-      ].map(([label, state, detail]) => `
-        <div class="health-item">
+              ? "Enable Copilot Chat, then reload VS Code."
+              : "Copilot Chat is ready to receive Aro features.",
+          `Technical state: Copilot Chat is ${copilotChatState}.`,
+          copilotChatState === "Active" ? "ready" : copilotChatState === "Inactive" ? "attention" : "error"],
+        ["Aro Agents", pluginStates["aro-agents"] === "Installed" ? "Ready"
+          : pluginStates["aro-agents"] === "Unknown" ? "Status unavailable"
+            : "Setup needed",
+          pluginStates["aro-agents"] === "Missing"
+            ? "Install the Aro Agents plugin to add specialized agents."
+            : pluginStates["aro-agents"] === "Unknown"
+              ? "Reload VS Code and check the plugin installation."
+              : "The Aro Agents plugin is available.",
+          `Technical state: ${pluginStates["aro-agents"]}. ${getCopilotPluginStateReason(pluginStates["aro-agents"]) || "No plugin issue reported."}`,
+          pluginStates["aro-agents"] === "Installed" ? "ready" : pluginStates["aro-agents"] === "Unknown" ? "info" : "error"],
+        ["Aro Skills", pluginStates["aro-skills"] === "Installed" ? "Ready"
+          : pluginStates["aro-skills"] === "Unknown" ? "Status unavailable"
+            : "Setup needed",
+          pluginStates["aro-skills"] === "Missing"
+            ? "Install the Aro Skills plugin to add workflow guidance."
+            : pluginStates["aro-skills"] === "Unknown"
+              ? "Reload VS Code and check the plugin installation."
+              : "The Aro Skills plugin is available.",
+          `Technical state: ${pluginStates["aro-skills"]}. ${getCopilotPluginStateReason(pluginStates["aro-skills"]) || "No plugin issue reported."}`,
+          pluginStates["aro-skills"] === "Installed" ? "ready" : pluginStates["aro-skills"] === "Unknown" ? "info" : "error"],
+        ["Aro Agent Monitor", pluginStates["aro-agent-monitor"] === "Installed" ? "Ready"
+          : pluginStates["aro-agent-monitor"] === "Unknown" ? "Status unavailable"
+            : "Setup needed",
+          pluginStates["aro-agent-monitor"] === "Missing"
+            ? "Install the Aro Agent Monitor canvas to monitor session agent activity."
+            : pluginStates["aro-agent-monitor"] === "Unknown"
+              ? "Reload VS Code and check the plugin installation."
+              : "The Aro Agent Monitor canvas is available.",
+          `Technical state: ${pluginStates["aro-agent-monitor"]}. ${getCopilotPluginStateReason(pluginStates["aro-agent-monitor"]) || "No plugin issue reported."}`,
+          pluginStates["aro-agent-monitor"] === "Installed" ? "ready" : pluginStates["aro-agent-monitor"] === "Unknown" ? "info" : "error"],
+      ].map(([label, state, detail, technicalDetail, tone]) => `
+        <div class="health-item status-${tone}" title="${escapeHtml(`${detail} ${technicalDetail}`)}">
           <span>${escapeHtml(label)}</span>
-          <strong>${escapeHtml(state)}</strong>
-          ${detail ? `<span class="health-item-detail">${escapeHtml(detail)}</span>` : ""}
+          <strong><span class="status-dot" aria-hidden="true"></span>${escapeHtml(state)}</strong>
         </div>`).join("");
       const configuredAroTools = extensionManifest.contributes.languageModelTools
         .filter((tool) => typeof tool?.name === "string" && tool.name)
@@ -6761,49 +6568,95 @@ async function activate(context, {
         : connectedAroToolCount === aroToolHealth.length
           ? "Connected"
           : "Unavailable";
+      const aroToolStatusCopy = runtimeToolNames === null
+        ? "Status unavailable"
+        : connectedAroToolCount === aroToolHealth.length
+          ? "Ready"
+          : "Needs attention";
+      const aroToolTone = aroToolStatus === "Connected"
+        ? "ready"
+        : aroToolStatus === "Unknown"
+          ? "info"
+          : "attention";
       const aroToolReason = aroToolStatus === "Connected"
+        ? `Aro features are available to Copilot Chat.`
+        : aroToolStatus === "Unknown"
+          ? "VS Code could not confirm the available features. Reload the window after Copilot Chat and Aro Management are active."
+          : `Some Aro features are unavailable. Reload VS Code and check both extensions.`;
+      const aroToolTechnicalReason = aroToolStatus === "Connected"
         ? `${connectedAroToolCount} of ${aroToolHealth.length} configured Aro tools are exposed to Copilot Chat.`
         : aroToolStatus === "Unknown"
-          ? "VS Code did not expose a tool inventory. Reload the window after Copilot Chat and Aro Management are active."
-          : `${connectedAroToolCount} of ${aroToolHealth.length} configured Aro tools are exposed. Reload VS Code and check both extensions.`;
+          ? "VS Code did not expose a runtime tool inventory."
+          : `${connectedAroToolCount} of ${aroToolHealth.length} configured Aro tools are exposed.`;
       const aroAgentsToolsFailures = [
         copilotChatState === "Missing" || copilotChatState === "Inactive"
           ? `Copilot Chat is ${copilotChatState.toLowerCase()}` : null,
         pluginStates["aro-agents"] === "Missing" ? "Aro Agents plugin is missing" : null,
         pluginStates["aro-skills"] === "Missing" ? "Aro Skills plugin is missing" : null,
+        pluginStates["aro-agent-monitor"] === "Missing" ? "Aro Agent Monitor plugin is missing" : null,
         aroToolStatus === "Unavailable" ? "One or more Aro tools are unavailable" : null,
       ].filter(Boolean);
       const aroAgentsToolsStatus = aroAgentsToolsFailures.length
         ? "FAILURE DETECTED"
         : "UNCHANGED";
+      const aroAgentsToolsStatusCopy = aroAgentsToolsFailures.length
+        ? "Needs attention"
+        : "No changes detected";
+      const aroAgentsToolsTone = aroAgentsToolsFailures.length ? "attention" : "ready";
       const aroAgentsToolsDetail = aroAgentsToolsFailures.length
-        ? `${aroAgentsToolsFailures.join("; ")}.`
-        : "Aro agents and tools are unchanged by live provider inventory availability.";
+        ? "A provider issue may affect routing, but Copilot and Aro do not need to be reinstalled. Check the technical details below."
+        : "Aro is available and provider inventory status does not require changes.";
       const aroTools = aroToolHealth.map((tool) => `
-        <li>
-          <span>${escapeHtml(tool.label)}</span>
-          <strong>${escapeHtml(tool.status)}</strong>
+        <li class="status-${tool.status === "Connected" ? "ready" : tool.status === "Unavailable" ? "error" : "info"}">
+          <div title="${escapeHtml(`Tool name: ${tool.name}${tool.aliases.length > 1 ? `; reference name: ${tool.aliases[1]}` : ""}; technical status: ${tool.status}.`)}">
+            <strong>${escapeHtml(tool.label)}</strong>
+            <span><span class="status-dot" aria-hidden="true"></span>${escapeHtml(tool.status === "Connected" ? "Ready" : tool.status === "Unavailable" ? "Unavailable" : "Status unavailable")}</span>
+          </div>
         </li>`).join("");
       const recentOutcomes = verifiedEvents.slice(-8).reverse().map((record) => {
         const worker = record.workerName || record.agentId || "Unknown worker";
+        const outcomeStatus = record.outcome === "approved"
+          ? "Approved"
+          : record.outcome === "needs_revision"
+            ? "Needs revision"
+            : record.outcome === "rejected"
+              ? "Rejected"
+              : record.outcome === "needs_input"
+                ? "Needs input"
+                : record.outcome || "Result unavailable";
         const details = [
-          ["Judge verdict", record.judgeVerdict],
+          ["Judge result", record.judgeVerdict],
           ["Requested model", record.requestedModelId],
-          ["Execution-proven model", record.requestedModelVerifiedId || record.requestedModelId],
-          ["Resolved during execution", record.resolvedModelVerified ? "Yes" : "No"],
+          ["Model used", record.requestedModelVerifiedId || record.requestedModelId],
+          ["Confirmed during run", record.resolvedModelVerified ? "Yes" : "No"],
           ["Time", record.timestamp],
         ].map(([label, value]) => `
           <div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value || "Not recorded")}</dd></div>`)
           .join("");
+        const complexityValue = record.complexity ? complexityTotal(record.complexity) : null;
+        const taskSize = complexityValue === null
+          ? "not recorded"
+          : complexityValue < 34
+            ? "small"
+            : complexityValue < 67
+              ? "medium"
+              : "large";
+        const outcomeTone = record.outcome === "approved"
+          ? "ready"
+          : record.outcome === "needs_revision"
+            ? "attention"
+            : record.outcome === "rejected"
+              ? "error"
+              : "info";
         return `
-          <li class="outcome">
+          <li class="outcome status-${outcomeTone}">
             <div class="outcome-heading">
               <strong>${escapeHtml(worker)}</strong>
-              <span class="outcome-status">${escapeHtml(record.outcome)}</span>
+              <span class="outcome-status"><span class="status-dot" aria-hidden="true"></span>${escapeHtml(outcomeStatus)}</span>
             </div>
-            <p>Complexity ${record.complexity ? `${complexityTotal(record.complexity)}/100` : "unavailable"} · ${escapeHtml(record.domain)}</p>
+            <p>Task size: ${taskSize}${record.domain ? ` · Task type: ${escapeHtml(record.domain)}` : ""}</p>
             <details>
-              <summary>Outcome details</summary>
+              <summary>Technical outcome details</summary>
               <dl>${details}</dl>
             </details>
           </li>`;
@@ -6813,6 +6666,7 @@ async function activate(context, {
         <html>
           <head>
             <style>
+              ${ARO_OPERATIONS_CSS}
               :root { color-scheme: light dark; }
               body {
                 margin: 0;
@@ -6865,8 +6719,40 @@ async function activate(context, {
               }
               .outcome-heading { display: flex; justify-content: space-between; gap: 12px; }
               .outcome-status { text-transform: capitalize; }
+              .status-dot {
+                display: inline-block;
+                width: 7px;
+                height: 7px;
+                margin-right: 7px;
+                border-radius: 50%;
+                vertical-align: 1px;
+                background: var(--vscode-descriptionForeground);
+              }
+              .status-ready { border-left: 3px solid var(--vscode-testing-iconPassed, var(--vscode-charts-green)); }
+              .status-ready .status-dot { background: var(--vscode-testing-iconPassed, var(--vscode-charts-green)); }
+              .status-ready.health-item,
+              .status-ready.outcome,
+              .status-ready.tool-list li { background: var(--vscode-editorWidget-background); }
+              .status-attention { border-left: 3px solid var(--vscode-testing-iconQueued, var(--vscode-editorWarning-foreground)); }
+              .status-attention .status-dot { background: var(--vscode-testing-iconQueued, var(--vscode-editorWarning-foreground)); }
+              .status-attention.health-item,
+              .status-attention.outcome,
+              .status-attention.tool-list li { background: var(--vscode-editorWidget-background); }
+              .status-error { border-left: 3px solid var(--vscode-testing-iconFailed, var(--vscode-errorForeground)); }
+              .status-error .status-dot { background: var(--vscode-testing-iconFailed, var(--vscode-errorForeground)); }
+              .status-error.health-item,
+              .status-error.outcome,
+              .status-error.tool-list li { background: var(--vscode-editorWidget-background); }
+              .status-info { border-left: 3px solid var(--vscode-progressBar-background, var(--vscode-charts-blue)); }
+              .status-info .status-dot { background: var(--vscode-progressBar-background, var(--vscode-charts-blue)); }
+              .status-info.health-item,
+              .status-info.outcome,
+              .status-info.tool-list li { background: var(--vscode-editorWidget-background); }
               .outcome p { margin: 6px 0 10px; }
               details summary { cursor: pointer; }
+              .health-item details { margin-top: 8px; }
+              .health-item details summary { color: var(--vscode-descriptionForeground); }
+              .health-item details p { margin: 6px 0 0; color: var(--vscode-descriptionForeground); }
               dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
               dl div { min-width: 0; }
               dt { margin-bottom: 3px; }
@@ -6876,9 +6762,6 @@ async function activate(context, {
               .topbar { margin: -20px -20px 20px; padding: 8px 20px; border-bottom: 1px solid var(--vscode-panel-border); color: var(--vscode-descriptionForeground); }
               .page-header p, .health-item span { color: var(--vscode-descriptionForeground); }
               .notice { margin-bottom: 16px; padding: 10px 12px; border: 1px solid var(--vscode-panel-border); border-left: 3px solid var(--vscode-editorWarning-foreground); border-radius: 4px; color: var(--vscode-descriptionForeground); background: var(--vscode-editorWidget-background); }
-              .inventory-notice { display: flex; align-items: center; gap: 10px; width: fit-content; max-width: 100%; }
-              .inventory-notice-copy { min-width: 0; }
-              .inventory-notice .action { flex: 0 0 auto; }
               .error { color: var(--vscode-errorForeground); }
               .health-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 16px 0 24px; }
               .health-item { min-width: 0; padding: 13px; border: 1px solid var(--vscode-panel-border); border-radius: 4px; background: var(--vscode-editorWidget-background); }
@@ -6890,10 +6773,14 @@ async function activate(context, {
               .tool-summary { align-items: stretch; margin-bottom: 10px; grid-template-columns: repeat(1, minmax(0, 1fr)); }
               .tool-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 10px 0 0; padding: 0; list-style: none; }
               .tool-list li { display: flex; justify-content: space-between; gap: 12px; padding: 8px 10px; border: 1px solid var(--vscode-panel-border); border-radius: 4px; background: var(--vscode-editor-background); }
+              .tool-list li > div { min-width: 0; width: 100%; }
+              .tool-list li > div > strong, .tool-list li > div > span { display: block; }
+              .tool-list li > div > span { margin-top: 3px; color: var(--vscode-descriptionForeground); }
+              .tool-list li details { margin-top: 6px; color: var(--vscode-descriptionForeground); }
+              .tool-list li details p { margin: 6px 0 0; overflow-wrap: anywhere; }
               .tool-list span { min-width: 0; }
               .tool-list strong { flex: 0 0 auto; }
               @media (max-width: 640px) { .health-grid { grid-template-columns: 1fr; } }
-              @media (max-width: 640px) { .inventory-notice { width: 100%; align-items: flex-start; flex-wrap: wrap; } }
               @media (max-width: 760px) { .tool-list { grid-template-columns: 1fr; } }
             </style>
           </head>
@@ -6901,57 +6788,68 @@ async function activate(context, {
             <main class="page">
               <div class="topbar">Aro Management / Health</div>
               <header class="header page-header">
-                <div><h1>Health</h1><p>Inventory, policy eligibility, execution evidence, and current runtime state are separate. Historical execution proof does not establish a model's current live inventory status.</p></div>
-                <button class="action" id="routing-insights">Routing Insights</button>
+                <div><h1>Health</h1><p>See which models are available, whether Aro can route requests, and what happened in recent activity.</p></div>
+                <button class="action" id="routing-insights">View routing details</button>
               </header>
               <section class="panel services" aria-labelledby="services-heading">
-                <h2 id="services-heading">Aro services state</h2>
-                <p>Native plugin states are read from the Copilot installed-plugin store.</p>
+                <h2 id="services-heading">Extensions and connections</h2>
+                <p>Shows whether the Aro and Copilot parts needed for routing are installed and active.</p>
                 <div class="health-grid" aria-label="Aro services state">${services}</div>
               </section>
               <section class="panel services" aria-labelledby="provider-inventory-heading">
-                <h2 id="provider-inventory-heading">Provider inventory and routing impact</h2>
-                ${providerInventoryPending
-                  ? `<div class="notice inventory-notice" role="status"><span class="inventory-notice-copy"><strong>WARNING</strong> · Live provider inventory is still resolving. Fallback eligibility: ${escapeHtml(routingMatrixStatus)}.</span><button class="action" id="refresh-inventory" disabled>Waiting for provider inventory…</button></div>`
-                  : !providerInventoryUnavailable
-                    ? ""
-                    : `<div class="notice inventory-notice error" role="alert"><span class="inventory-notice-copy"><strong>REJECTED</strong> · Live provider inventory unavailable. ${escapeHtml(providerRefreshError || providerInventory.reason || "Unknown inventory error")}. Fallback eligibility: ${escapeHtml(routingMatrixStatus)}.</span><button class="action" id="refresh-inventory" ${providerRefreshing ? "disabled" : ""}>${providerRefreshing ? "Refreshing…" : "Refresh inventory"}</button></div>`}
+                <div class="section-head"><h2 id="provider-inventory-heading">Available models and routing impact</h2><button class="action" id="refresh-inventory" ${providerInventoryPending || providerRefreshing ? "disabled" : ""}>${providerRefreshing ? "Refreshing…" : "Refresh"}</button></div>
                 <div class="health-grid" aria-label="Provider inventory assessment">
-                  <div class="health-item">
-                    <span>Provider inventory</span>
-                    <strong>${escapeHtml(providerInventoryStatus)}</strong>
+                  <div class="health-item status-${providerInventoryTone}">
+                    <span>Available models</span>
+                    <strong><span class="status-dot" aria-hidden="true"></span>${escapeHtml(providerInventoryStatus)}</strong>
                     <span class="health-item-detail">${escapeHtml(providerInventoryDetail)}</span>
+                    <details>
+                      <summary>Technical details</summary>
+                      <p>${escapeHtml(providerInventoryTechnicalDetail)}</p>
+                    </details>
                   </div>
-                  <div class="health-item">
-                    <span>Routing Matrix impact</span>
-                    <strong>${escapeHtml(routingMatrixStatus)}</strong>
+                  <div class="health-item status-${routingMatrixTone}">
+                    <span>Routing impact</span>
+                    <strong><span class="status-dot" aria-hidden="true"></span>${escapeHtml(routingMatrixStatus)}</strong>
                     <span class="health-item-detail">${escapeHtml(routingMatrixDetail)}</span>
+                    <details>
+                      <summary>Technical details</summary>
+                      <p>${escapeHtml(routingMatrixTechnicalDetail)}</p>
+                    </details>
                   </div>
-                  <div class="health-item">
-                    <span>Aro agents/tools assessment</span>
-                    <strong>${escapeHtml(aroAgentsToolsStatus)}</strong>
+                  <div class="health-item status-${aroAgentsToolsTone}">
+                    <span>Aro connection</span>
+                    <strong><span class="status-dot" aria-hidden="true"></span>${escapeHtml(aroAgentsToolsStatusCopy)}</strong>
                     <span class="health-item-detail">${escapeHtml(aroAgentsToolsDetail)}</span>
+                    <details>
+                      <summary>Technical details</summary>
+                      <p>${escapeHtml(aroAgentsToolsStatus)}. ${escapeHtml(aroAgentsToolsFailures.length ? aroAgentsToolsFailures.join("; ") + "." : "Aro agents and tools are unchanged by live provider inventory availability.")}</p>
+                    </details>
                   </div>
                 </div>
               </section>
               <section class="panel services" aria-labelledby="language-model-tools-heading">
-                <h2 id="language-model-tools-heading">Aro Language Model Tools</h2>
+                <h2 id="language-model-tools-heading">Aro features in Copilot Chat</h2>
                 <div class="health-grid tool-summary" aria-label="Aro Language Model Tools summary">
-                  <div class="health-item">
-                    <span>Aro tool inventory</span>
-                    <strong>${escapeHtml(aroToolStatus)}</strong>
+                  <div class="health-item status-${aroToolTone}">
+                    <span>Feature connection</span>
+                    <strong><span class="status-dot" aria-hidden="true"></span>${escapeHtml(aroToolStatusCopy)}</strong>
                     <span class="health-item-detail">${escapeHtml(aroToolReason)}</span>
+                    <details>
+                      <summary>Technical details</summary>
+                      <p>${escapeHtml(aroToolTechnicalReason)}</p>
+                    </details>
                   </div>
                 </div>
-                <p>${aroToolHealth.length} configured Aro tools present in this extension:</p>
+                <p>${aroToolHealth.length} Aro features provided by this extension:</p>
                 <ul class="tool-list" aria-label="Configured Aro tool health">${aroTools}</ul>
               </section>
-              <section class="metrics" aria-label="Execution-proven routing outcome counts">${metrics}</section>
+              <section class="metrics" aria-label="Routing outcome counts">${metrics}</section>
               <section class="section panel" aria-labelledby="recent-heading">
-                <div class="section-head"><div><h2 id="recent-heading">Recent execution-proven events</h2><p class="muted small">Only events with execution-time model resolution are shown; this is historical evidence, not current live verification.</p></div></div>
+                <div class="section-head"><div><h2 id="recent-heading">Recent routing activity</h2><p class="muted small">Shows requests where Aro confirmed which model handled the work. This is a history, not the current model check.</p></div></div>
                 ${recentOutcomes
           ? `<ol class="outcomes">${recentOutcomes}</ol>`
-          : '<p class="empty">No execution-proven dispatch events to show.</p>'}
+          : '<p class="empty">No routing activity yet. Run an Aro task in Copilot Chat to create a record.</p>'}
               </section>
             </main>
             <script>
@@ -6983,7 +6881,7 @@ async function activate(context, {
             await retryAutomaticAgentClassificationAfterInventoryRefresh(models);
           } catch (error) {
             void vscode.window.showErrorMessage(
-              `Inventory refreshed, but automatic agent classification could not be completed: ${error?.message ?? error}. Retry after the inventory is available.`,
+              `Inventory refreshed, but automatic agent classification could not be completed: ${error?.message ?? error}. Refresh again after the inventory is available.`,
             );
           }
         }
@@ -7053,11 +6951,22 @@ async function activate(context, {
           .replace(/'/g, "&#039;");
       }
 
+      function getVerdictLabel(verdict) {
+        return {
+          approved: "Approved",
+          needs_revision: "Needs revision",
+          needs_input: "Needs input",
+          rejected: "Rejected",
+        }[verdict] ?? "Result unavailable";
+      }
+
       function getModelDisplay(record) {
         if (record.requestedModelVerifiedId) {
-          return escapeHtml(record.requestedModelVerifiedId);
+          return `${renderAroProvenanceIcon("user-confirmed", { escapeHtml, detail: "Model confirmed by execution" })}${escapeHtml(record.requestedModelVerifiedId)}`;
         } else if (record.resolvedModelId) {
-          return escapeHtml(record.resolvedModelId) + (record.resolvedModelVerified ? "" : " (Unverified)");
+          return record.resolvedModelVerified
+            ? `${renderAroProvenanceIcon("user-confirmed", { escapeHtml, detail: "Model confirmed by execution" })}${escapeHtml(record.resolvedModelId)}`
+            : escapeHtml(record.resolvedModelId);
         } else if (record.requestedModelId) {
           return escapeHtml(record.requestedModelId) + " (Unknown)";
         }
@@ -7089,7 +6998,7 @@ async function activate(context, {
       }
 
       const verdictRows = allVerdicts.length === 0
-        ? `<tr><td colspan="11" class="muted">No Judge verdicts recorded yet. Run a worker review through Judge to populate this view.</td></tr>`
+        ? `<tr><td colspan="11" class="muted" role="status">No Judge results yet. Start an Aro task and have its work reviewed to see results here.</td></tr>`
         : allVerdicts.map((record) => {
           const judge = getJudgeDisplay(record);
           const agentJudged = getAgentJudgedDisplay(record);
@@ -7099,7 +7008,7 @@ async function activate(context, {
             ? `${complexityTotal(record.complexity)}/100`
             : "Unavailable";
           const request = escapeHtml(record.requestId || "—");
-          const verdict = escapeHtml(record.verdict);
+          const verdict = escapeHtml(getVerdictLabel(record.verdict));
           const timestamp = record.timestamp ? new Date(record.timestamp).toLocaleString() : "—";
           const causeClasses = record.causeClasses?.length
             ? escapeHtml(record.causeClasses.join(", "))
@@ -7122,9 +7031,9 @@ async function activate(context, {
         }).join("");
       const verdictLabels = [
         ["approved", "Approved"],
-        ["needs_revision", "Needs Revision"],
+        ["needs_revision", "Needs revision"],
         ["rejected", "Rejected"],
-        ["needs_input", "Needs Input"],
+        ["needs_input", "Needs input"],
       ];
       const topModelSampleTotal = metrics.topModels.reduce((sum, model) => sum + model.sampleCount, 0);
       const topModelRows = metrics.topModels.length > 0
@@ -7151,15 +7060,20 @@ async function activate(context, {
               `<span class="${verdict}">${escapeHtml(label)} <strong>${model.byVerdict[verdict]}</strong> · ${verdictPercent(model.byVerdict[verdict])}%</span>`).join("")}</div>
           </div>`;
         }).join("")
-        : '<p class="muted">No model attribution is available for the recorded verdicts.</p>';
+        : '<p class="muted" role="status">No model comparisons yet. Complete more tasks and record outcomes to compare models.</p>';
 
       panel.webview.html = `<!doctype html>
         <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
         <style>
+          ${ARO_OPERATIONS_CSS}
           * { box-sizing: border-box; }
           body { margin: 0; color: var(--vscode-foreground); background: var(--vscode-editor-background); font: 13px/1.55 var(--vscode-font-family); }
           .page { width: min(1120px, 100%); margin: 0 auto; padding: 24px; }
           h1 { margin: 0 0 14px; font-size: 18px; }
+          .metrics-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
+          .metrics-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px 12px; }
+          .metrics-heading h1 { margin: 0; }
+          .complexity-heading-description { max-width: 620px; }
           h2 { margin: 18px 0 8px; font-size: 14px; border-bottom: 1px solid var(--vscode-panel-border); padding-bottom: 4px; }
           .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
           .metric { border: 1px solid var(--vscode-panel-border); border-radius: 6px; padding: 10px; background: var(--vscode-editorWidget-background); }
@@ -7197,13 +7111,32 @@ async function activate(context, {
           .actions { display: flex; gap: 8px; margin-top: 16px; }
           button { border: 0; border-radius: 4px; padding: 8px 14px; cursor: pointer; background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
           button:hover { background: var(--vscode-button-hoverBackground); }
-          @media (max-width: 760px) { .page { padding: 17px 14px; } }
-          @media (max-width: 440px) { .page { padding: 14px 10px; } }
+          @media (max-width: 760px) {
+            .page { padding: 17px 14px; }
+            .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+            .metric { min-width: 0; }
+            .model-chart-label { align-items: flex-start; flex-direction: column; gap: 2px; }
+            .verdict-counts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+            .recent-verdicts table { min-width: 760px; }
+            .actions { width: 100%; }
+            .actions button { width: 100%; }
+          }
+          @media (max-width: 440px) {
+            .page { padding: 14px 10px; }
+            .grid { grid-template-columns: 1fr; }
+            .verdict-counts { grid-template-columns: 1fr; }
+          }
         </style></head><body>
           <main class="page">
-          <h1>Judge Metrics</h1>
-          <div class="notice">${allVerdicts.length} verdict record${allVerdicts.length === 1 ? "" : "s"} stored.</div>
-          <h2>Verdict Distribution</h2>
+          <header class="metrics-header">
+            <div class="metrics-heading">
+              <h1>Judge Metrics</h1>
+              <p class="muted complexity-heading-description">Task complexity shows how demanding the work was, from easier to harder.</p>
+            </div>
+            <button type="button" id="refresh-metrics">Refresh</button>
+          </header>
+          <div class="notice" role="status" aria-live="polite">${allVerdicts.length} Judge result${allVerdicts.length === 1 ? "" : "s"} recorded.</div>
+          <h2>Verdict distribution</h2>
           <div class="grid">
             <div class="metric"><span>Total</span><strong>${allVerdicts.length}</strong></div>
             <div class="metric"><span>Approved</span><strong>${summary.approved}</strong></div>
@@ -7211,64 +7144,80 @@ async function activate(context, {
             <div class="metric"><span>Rejected</span><strong>${summary.rejected}</strong></div>
             <div class="metric"><span>Needs input</span><strong>${summary.needs_input}</strong></div>
           </div>
-          <h2>Revision Convergence</h2>
+          <h2>Revisions and convergence</h2>
+          <p class="chart-note">Revision count means how many times work was sent back for changes. Convergence means work reached a final answer after those changes.</p>
+          <details><summary>Technical revision and convergence details</summary><p>Revision metrics include revisionCount and isConverged/convergenceIterations when recorded. Counts are shown only when the matching evidence is available.</p></details>
           <div class="grid">
-            <div class="metric"><span>Total Tasks</span><strong>${allVerdicts.length}</strong></div>
-            <div class="metric"><span>Tasks with Revisions</span><strong>${metrics.revisionMetrics.tasksWithRevisions == null ? "—" : `${metrics.revisionMetrics.tasksWithRevisions}`}</strong></div>
-            <div class="metric"><span>Converged Tasks</span><strong>${metrics.revisionMetrics.convergedTasks == null ? "—" : `${metrics.revisionMetrics.convergedTasks}`}</strong></div>
+            <div class="metric"><span>Total tasks</span><strong>${allVerdicts.length}</strong></div>
+            <div class="metric"><span>Tasks with revisions</span><strong>${metrics.revisionMetrics.tasksWithRevisions == null ? "—" : `${metrics.revisionMetrics.tasksWithRevisions}`}</strong></div>
+            <div class="metric"><span>Converged tasks</span><strong>${metrics.revisionMetrics.convergedTasks == null ? "—" : `${metrics.revisionMetrics.convergedTasks}`}</strong></div>
           </div>
-          <h2>Latency Percentiles</h2>
+          <h2>Response time</h2>
+          <p class="chart-note">How long reviews usually take and how long slow reviews take.</p>
+          <details><summary>Technical timing details</summary><p>P50, P90, and P99 describe typical, long, and very slow recorded review times.</p></details>
           <div class="grid">
-            <div class="metric"><span>P50 Latency</span><strong>${metrics.latencyMetrics.p50 == null ? "—" : `${(metrics.latencyMetrics.p50 / 1000).toFixed(1)}s`}</strong></div>
-            <div class="metric"><span>P90 Latency</span><strong>${metrics.latencyMetrics.p90 == null ? "—" : `${Math.round(metrics.latencyMetrics.p90 / 1000)}s`}</strong></div>
-            <div class="metric"><span>P99 Latency</span><strong>${metrics.latencyMetrics.p99 == null ? "—" : `${Math.round(metrics.latencyMetrics.p99 / 1000)}s`}</strong></div>
+            <div class="metric"><span>Typical time</span><strong>${metrics.latencyMetrics.p50 == null ? "—" : `${(metrics.latencyMetrics.p50 / 1000).toFixed(1)}s`}</strong></div>
+            <div class="metric"><span>Long time</span><strong>${metrics.latencyMetrics.p90 == null ? "—" : `${Math.round(metrics.latencyMetrics.p90 / 1000)}s`}</strong></div>
+            <div class="metric"><span>Very slow time</span><strong>${metrics.latencyMetrics.p99 == null ? "—" : `${Math.round(metrics.latencyMetrics.p99 / 1000)}s`}</strong></div>
           </div>
-          <h2>Evidence Completeness</h2>
+          <h2>Data confidence</h2>
+          <p class="chart-note">How complete the recorded evidence is for each Judge result.</p>
+          <details><summary>Technical evidence details</summary><p>Evidence Completeness is the recorded coverage percentage for Judge results.</p></details>
           <div class="grid">
-            <div class="metric"><span>Avg Completeness</span><strong>${metrics.evidenceMetrics.average == null ? "—" : `${metrics.evidenceMetrics.average.toFixed(2)}%`}</strong></div>
+            <div class="metric"><span>Average data confidence</span><strong>${metrics.evidenceMetrics.average == null ? "—" : `${metrics.evidenceMetrics.average.toFixed(2)}%`}</strong></div>
           </div>
-          <h2>Defect Categories</h2>
+          <h2>Issue types</h2>
+          <p class="chart-note">The kinds of problems found in the reviewed work.</p>
+          <details><summary>Technical defect category details</summary><p>Defect Categories are grouped from the technical defect category counts recorded for each result.</p></details>
           <div class="grid">
-            <div class="metric"><span>Total Defects</span><strong>${metrics.defectMetrics.totalDefects == null ? "—" : `${metrics.defectMetrics.totalDefects}`}</strong></div>
+            <div class="metric"><span>Total issues</span><strong>${metrics.defectMetrics.totalDefects == null ? "—" : `${metrics.defectMetrics.totalDefects}`}</strong></div>
           </div>
           ${metrics.defectMetrics.categories && metrics.defectMetrics.categories.length > 0
-          ? `<table><thead><tr><th>Category</th><th>Count</th></tr></thead><tbody>${metrics.defectMetrics.categories.map(([category, count]) => `<tr><td>${escapeHtml(category)}</td><td>${count}</td></tr>`).join("")}</tbody></table>`
+          ? `<table><thead><tr><th>Issue type</th><th>Count</th></tr></thead><tbody>${metrics.defectMetrics.categories.map(([category, count]) => `<tr><td>${escapeHtml(category)}</td><td>${count}</td></tr>`).join("")}</tbody></table>`
           : ""}
-          <h2>Scope Violations</h2>
+          <h2>Scope misses</h2>
+          <p class="chart-note">Where reviewed work went outside or missed its assigned scope.</p>
+          <details><summary>Technical scope violation details</summary><p>Scope Violations are grouped from the technical scope violation types recorded for each result.</p></details>
           <div class="grid">
-            <div class="metric"><span>Total Violations</span><strong>${metrics.scopeMetrics.totalViolations == null ? "—" : `${metrics.scopeMetrics.totalViolations}`}</strong></div>
+            <div class="metric"><span>Total scope misses</span><strong>${metrics.scopeMetrics.totalViolations == null ? "—" : `${metrics.scopeMetrics.totalViolations}`}</strong></div>
           </div>
           ${metrics.scopeMetrics.violationTypes && metrics.scopeMetrics.violationTypes.length > 0
-          ? `<table><thead><tr><th>Violation Type</th><th>Count</th></tr></thead><tbody>${metrics.scopeMetrics.violationTypes.map(([violation, count]) => `<tr><td>${escapeHtml(violation)}</td><td>${count}</td></tr>`).join("")}</tbody></table>`
+          ? `<table><thead><tr><th>Miss type</th><th>Count</th></tr></thead><tbody>${metrics.scopeMetrics.violationTypes.map(([violation, count]) => `<tr><td>${escapeHtml(violation)}</td><td>${count}</td></tr>`).join("")}</tbody></table>`
           : ""}
-          <h2>Consistency</h2>
+          <h2>Agreement across judges</h2>
+          <p class="chart-note">Consistency shows how closely Judge decisions agree across comparable reviews. Higher is more consistent.</p>
+          <details><summary>Technical consistency details</summary><p>Consistency score is the recorded 0–100 evidence score from each Judge review.</p></details>
           <div class="grid">
             <div class="metric"><span>Avg Consistency Score</span><strong>${metrics.consistencyMetrics.average == null ? "—" : `${metrics.consistencyMetrics.average.toFixed(2)}%`}</strong></div>
           </div>
-          <h2>Verified Model Metrics</h2>
+          <h2>Model resolution details</h2>
+          <p class="chart-note">Judge results that could be resolved to a specific model.</p>
+          <details><summary>Technical verified model details</summary><p>Verified Model Metrics count records with verified model attribution.</p></details>
           <div class="grid">
-            <div class="metric"><span>Total Verified</span><strong>${metrics.verifiedModelMetrics?.total || 0}</strong></div>
-            <div class="metric"><span>Verified Approved</span><strong>${metrics.verifiedModelMetrics?.byVerdict?.approved || 0}</strong></div>
-            <div class="metric"><span>Verified Needs Revision</span><strong>${metrics.verifiedModelMetrics?.byVerdict?.needs_revision || 0}</strong></div>
-            <div class="metric"><span>Verified Rejected</span><strong>${metrics.verifiedModelMetrics?.byVerdict?.rejected || 0}</strong></div>
-            <div class="metric"><span>Verified Needs Input</span><strong>${metrics.verifiedModelMetrics?.byVerdict?.needs_input || 0}</strong></div>
+            <div class="metric"><span>Models resolved</span><strong>${metrics.verifiedModelMetrics?.total || 0}</strong></div>
+            <div class="metric"><span>Approved</span><strong>${metrics.verifiedModelMetrics?.byVerdict?.approved || 0}</strong></div>
+            <div class="metric"><span>Needs revision</span><strong>${metrics.verifiedModelMetrics?.byVerdict?.needs_revision || 0}</strong></div>
+            <div class="metric"><span>Rejected</span><strong>${metrics.verifiedModelMetrics?.byVerdict?.rejected || 0}</strong></div>
+            <div class="metric"><span>Needs input</span><strong>${metrics.verifiedModelMetrics?.byVerdict?.needs_input || 0}</strong></div>
           </div>
           <h2>Verdict Results by Top Models</h2>
           <p class="chart-note">Models are ranked by verdict sample count. Up to five models with available model attribution are shown.</p>
           <div class="model-chart" aria-label="Verdict results by top models">${topModelRows}</div>
           <details class="recent-verdicts">
-            <summary><h2>Recent Verdicts</h2></summary>
+            <summary><h2>Recent results</h2></summary>
             <div class="table-wrap"><table>
-              <thead><tr><th>Timestamp</th><th>Verdict</th><th>Judge</th><th>Agent judged</th><th>Model</th><th>Domain</th><th>Complexity</th><th>Request</th><th>Cause classes</th><th>Capability evidence</th><th>Final linkage</th></tr></thead>
+              <thead><tr><th>Timestamp</th><th>Verdict</th><th>Judge</th><th>Agent judged</th><th>Model</th><th>Task domain</th><th>Task complexity</th><th>Request</th><th>Cause classes</th><th>Capability evidence</th><th>Final linkage</th></tr></thead>
               <tbody>${verdictRows}</tbody>
             </table></div>
           </details>
-          <div class="actions">
-            <button type="button" onclick="refresh()">Refresh</button>
-          </div>
+          <p id="metrics-status" role="status" aria-live="polite" class="chart-note"></p>
           <script>
             const vscode = acquireVsCodeApi();
-            function refresh() { vscode.postMessage({ command: "refresh" }); }
+            function refresh() {
+              document.getElementById("metrics-status").textContent = "Refreshing Judge results…";
+              vscode.postMessage({ command: "refresh" });
+            }
+            document.getElementById("refresh-metrics")?.addEventListener("click", refresh);
           </script>
           </main>
         </body></html>`;
@@ -7472,13 +7421,13 @@ async function activate(context, {
         `${capability.id}|${capability.domain}`,
       ));
       const modelRows = preview.document.models.map((model) => {
-        const declarations = model.domains.length === 0
-          ? `<p class="empty">No capabilities declared.</p>`
-          : `<ul class="declaration">${model.domains.map((domain) =>
+        const domainAssignments = model.domains.length === 0
+          ? `<p class="empty">No domain assignments.</p>`
+          : `<ul class="domain-assignment">${model.domains.map((domain) =>
             `<li>${escapeHtml(domain)}${additions.has(`${model.id}|${domain}`)
               ? " · will be added"
-              : " · already declared"}</li>`).join("")}</ul>`;
-        return `<article class="model"><h3>${escapeHtml(model.name)}</h3><p>${escapeHtml(model.id)}</p>${declarations}</article>`;
+              : " · already assigned"}</li>`).join("")}</ul>`;
+        return `<article class="model"><h3>${escapeHtml(model.name)}</h3><p>${escapeHtml(model.id)}</p>${domainAssignments}</article>`;
       }).join("");
       const panel = vscode.window.createWebviewPanel(
         "aro-mgmt.capabilityImportPreview",
@@ -7491,13 +7440,13 @@ async function activate(context, {
         h1 { font-size: 20px; } .note { color: var(--vscode-descriptionForeground); }
         .model { border: 1px solid var(--vscode-widget-border); border-radius: 6px; padding: 10px; margin: 10px 0; }
         .model h3, .model p { margin: 3px 0; overflow-wrap: anywhere; } .model p, .empty { color: var(--vscode-descriptionForeground); }
-        .declaration { margin-top: 8px; } ul { margin-top: 3px; }
+        .domain-assignment { margin-top: 8px; } ul { margin-top: 3px; }
         .actions { display: flex; gap: 8px; margin-top: 16px; }
         button { border: 0; border-radius: 4px; padding: 7px 12px; cursor: pointer; background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); }
         button.primary { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
       </style></head><body><main>
         <h1>Import capabilities · ${providerName}</h1>
-        <p class="note">Read-only preview. Applying merges declarations only. Existing declarations, model enablement, Routing Matrix assignments, and Workspace policy will not be changed. ${preview.additions.length} declaration(s) will be added; ${preview.alreadyPresent.length} are already present.</p>
+        <p class="note">Read-only preview. Applying merges domain assignments only. Existing domain assignments, model enablement, Routing Matrix assignments, and Workspace policy will not be changed. ${preview.additions.length} domain assignment(s) will be added; ${preview.alreadyPresent.length} are already present.</p>
         ${modelRows}
         <div class="actions"><button class="primary" id="apply">Apply import</button><button id="cancel">Cancel</button></div>
       </main><script>
@@ -7603,6 +7552,7 @@ async function activate(context, {
           pins: { ...policy.pins },
           mode: policy.mode ?? "auto",
           disabledModels: policy.disabledModels,
+          enabled: policy.enabled !== false,
         };
       }
       const workspace = normalizeWorkspaceModelPolicy(workspaceFileState.document);
@@ -7611,6 +7561,7 @@ async function activate(context, {
         pins: workspace.pins,
         mode: workspace.mode,
         disabledModels: workspace.disabledModels,
+        enabled: workspaceFileState.document.enabled,
       };
     }
 
@@ -7664,7 +7615,8 @@ async function activate(context, {
       return JSON.stringify(draft.domains) !== JSON.stringify(saved.domains)
         || JSON.stringify(draft.pins) !== JSON.stringify(saved.pins)
         || draft.mode !== saved.mode
-        || JSON.stringify(draft.disabledModels) !== JSON.stringify(saved.disabledModels);
+        || JSON.stringify(draft.disabledModels) !== JSON.stringify(saved.disabledModels)
+        || draft.enabled !== saved.enabled;
     }
 
     function renderWithTiming(stage) {
@@ -7786,12 +7738,12 @@ async function activate(context, {
           const eligibleCandidates = universe.filter((candidate) =>
             routableIdentities.has(keyOf(candidate))
             && isModelEnabled(candidate, effectiveDisabled));
-          const manualPool = pool.configured === true;
+          const savedOrder = pool.configured === true;
           const workspacePin = isWorkspace ? activeDraft.pins[domain] : null;
           const pin = workspacePin ?? globalDraft.pins[domain] ?? null;
           const ranking = orderRoutingCandidates({
             models: eligibleCandidates,
-            listed: manualPool ? poolCandidates : [],
+            listed: savedOrder ? poolCandidates : [],
             pin,
             domain,
             evaluationRecords: domainScoreRecords,
@@ -7799,13 +7751,6 @@ async function activate(context, {
           });
           domainRankings.set(domain, ranking.candidates);
           const selectedIdentities = new Set(poolCandidates.map(keyOf));
-          const options = modelOptions
-            .filter((model) =>
-              !selectedIdentities.has(`${model.vendor}\u0000${model.id}`),
-            )
-            .map((model) =>
-              `<option value="${escapeHtml(JSON.stringify([model.vendor, model.id]))}">${escapeHtml(model.name)} (${escapeHtml(model.vendor)})</option>`,
-            ).join("");
           const rankedCandidates = ranking.candidates;
           const learningLabel = rankedCandidates.length
             ? rankReasonLabel(rankedCandidates[0].rankReason)
@@ -7821,7 +7766,7 @@ async function activate(context, {
             ...candidate,
             learnedQuality: summarizeModelQuality(qualityEvidence, candidate, domain),
           })).filter((candidate) => !displayedIdentities.has(keyOf(candidate))
-            && (candidate.learnedQuality.exclusion === "manual"
+            && (candidate.learnedQuality.exclusion === "user"
               || (candidate.learnedQuality.exclusion === "auto"
                 && !selectedIdentities.has(keyOf(candidate)))));
           const excludedKeys = new Set(excludedCandidates.map(keyOf));
@@ -7840,7 +7785,7 @@ async function activate(context, {
               const identityKey = `${candidate.vendor}\u0000${candidate.id}`;
               const stats = candidateStats.get(identityKey);
               const isRanked = displayedIdentities.has(identityKey);
-              const isListed = manualPool && selectedIdentities.has(identityKey);
+              const isListed = savedOrder && selectedIdentities.has(identityKey);
               const eligibleRank = stats?.rank ?? "";
               const status = !isModelEnabled(candidate, effectiveDisabled)
                 ? "Disabled by policy"
@@ -7868,15 +7813,21 @@ async function activate(context, {
               const inheritedPin = isPinned && isWorkspace && !workspacePin;
               const identity = escapeHtml(JSON.stringify([candidate.vendor, candidate.id]));
               const displayName = escapeHtml(candidate.name ?? candidate.id);
-              const poolIndex = isListed
-                ? poolCandidates.findIndex((item) =>
-                  item.vendor === candidate.vendor && item.id === candidate.id)
-                : -1;
               const liveCandidate = modelInventoryStatus === "loaded"
                 && modelInventorySource === "live"
                 ? allModelOptions.find((model) =>
                   model.id === candidate.id && model.vendor === candidate.vendor)
                 : null;
+              const candidateProvenanceIcons = [
+                inheritedPin
+                  ? renderAroProvenanceIcon("inherited", { escapeHtml, detail: "Pin inherited from Global" })
+                  : isPinned
+                    ? renderAroProvenanceIcon("user-set-last", { escapeHtml, detail: "Pinned by user" })
+                    : "",
+                liveCandidate
+                  ? renderAroProvenanceIcon("live-detected", { escapeHtml, detail: "Live model inventory" })
+                  : "",
+              ].join("");
               const candidateCostProfile = liveCandidate
                 ? resolveModelCostProfile(liveCandidate)
                 : null;
@@ -7893,17 +7844,17 @@ async function activate(context, {
               const matrixInputLabel = formatModelCredit(matrixInputCredit === "" ? null : matrixInputCredit);
               const matrixOutputLabel = formatModelCredit(matrixOutputCredit === "" ? null : matrixOutputCredit);
               const matrixPricing = `<span class="candidate-pricing" aria-label="Model credits per 1 million tokens"><span title="${matrixInputLabel === null ? "Input credit value unavailable" : "Input credits per 1M tokens"}"><b>Input</b> ${matrixInputLabel === null ? `<span class="cost-unavailable" role="img" aria-label="Input credits unavailable">—</span>` : `${escapeHtml(matrixInputLabel)} / 1M`}</span><span title="${matrixOutputLabel === null ? "Output credit value unavailable" : "Output credits per 1M tokens"}"><b>Output</b> ${matrixOutputLabel === null ? `<span class="cost-unavailable" role="img" aria-label="Output credits unavailable">—</span>` : `${escapeHtml(matrixOutputLabel)} / 1M`}</span></span>`;
-              const listControls = isListed
-                ? `<button class="candidate-move" data-direction="-1" data-domain="${escapeHtml(domain)}" data-model="${identity}" data-pool-index="${poolIndex}" ${poolIndex <= 0 ? "disabled" : ""} aria-label="Move ${displayName} up" title="Move up">↑</button><button class="candidate-move" data-direction="1" data-domain="${escapeHtml(domain)}" data-model="${identity}" data-pool-index="${poolIndex}" ${poolIndex >= poolCandidates.length - 1 ? "disabled" : ""} aria-label="Move ${displayName} down" title="Move down">↓</button><button class="exclude-button candidate-remove" data-domain="${escapeHtml(domain)}" data-model="${identity}" aria-label="Remove ${displayName} from the manual order" title="Remove from manual order"><span class="exclude-icon" aria-hidden="true"></span></button>`
-                : `<button class="action candidate-list" data-domain="${escapeHtml(domain)}" data-model="${identity}" aria-label="Add ${displayName} to the manual order">Add to order</button>`;
-              const excludeControl = `<button class="action quality-override" data-action="exclude" data-domain="${escapeHtml(domain)}" data-model="${identity}" aria-label="Exclude ${displayName} from ${escapeHtml(domain)} routing">Exclude</button>`;
-              return `<li class="priority-item ${isRanked ? "" : "ineligible"}" draggable="${manualPool ? "true" : "false"}" data-matrix-candidate data-task-domain="${escapeHtml(domain)}" data-provider-id="${escapeHtml(candidate.vendor)}" data-provider-name="${escapeHtml(getProviderDisplayName(candidate.vendor, context.globalState.get(PROVIDER_DISPLAY_NAMES_KEY, {})))}" data-model-name="${displayName}" data-model-id="${escapeHtml(candidate.id)}" data-credit-input="${matrixInputCredit}" data-credit-output="${matrixOutputCredit}" data-original-rank="${isRanked ? eligibleRank : ""}" data-domain="${escapeHtml(domain)}" data-model="${identity}" data-pool-index="${poolIndex}"><span class="priority-number">${isRanked ? eligibleRank : "—"}</span><span class="candidate-info"><strong>${displayName}</strong>${matrixPricing}<span>${escapeHtml(candidate.vendor)} · ${escapeHtml(status)}</span><span class="domain-score">Rank ${escapeHtml(rankLabel)} · ${escapeHtml(evidence)}${isPinned ? ` · <strong>Manual override</strong>` : ""}</span><span class="domain-score">Rank reason: ${escapeHtml(reasonText)} · ${escapeHtml(learnedText)}</span></span><span class="priority-actions">${inheritedPin ? `<span class="muted small">Pinned in Global</span>` : `<button class="action candidate-pin" data-domain="${escapeHtml(domain)}" data-model="${isPinned ? "" : identity}" aria-pressed="${isPinned}" aria-label="${isPinned ? "Unpin" : "Pin"} ${displayName}">${isPinned ? "Unpin" : "Pin"}</button>`}${listControls}${excludeControl}</span></li>`;
+              const excludeControl = `<button class="action quality-exclusion" data-action="exclude" data-domain="${escapeHtml(domain)}" data-model="${identity}" aria-label="Remove ${displayName} from ${escapeHtml(domain)} routing">Remove</button>`;
+              return `<li class="priority-item ${isRanked ? "" : "ineligible"}" data-matrix-candidate data-task-domain="${escapeHtml(domain)}" data-provider-id="${escapeHtml(candidate.vendor)}" data-provider-name="${escapeHtml(getProviderDisplayName(candidate.vendor, context.globalState.get(PROVIDER_DISPLAY_NAMES_KEY, {})))}" data-model-name="${displayName}" data-model-id="${escapeHtml(candidate.id)}" data-credit-input="${matrixInputCredit}" data-credit-output="${matrixOutputCredit}" data-original-rank="${isRanked ? eligibleRank : ""}" data-domain="${escapeHtml(domain)}" data-model="${identity}"><span class="priority-number">${isRanked ? eligibleRank : "—"}</span><span class="candidate-info"><strong>${displayName}</strong>${matrixPricing}<span>${escapeHtml(candidate.vendor)} · ${candidateProvenanceIcons}${escapeHtml(status)}</span><span class="domain-score">Rank ${escapeHtml(rankLabel)} · ${escapeHtml(evidence)}${isPinned ? ` · ${renderAroProvenanceIcon(inheritedPin ? "inherited" : "user-set-last", { escapeHtml, detail: inheritedPin ? "Pinned in Global" : "Pinned by user" })}` : ""}</span><span class="domain-score">Rank reason: ${escapeHtml(reasonText)} · ${escapeHtml(learnedText)}</span></span><span class="priority-actions">${inheritedPin ? `<span class="muted small">${renderAroProvenanceIcon("inherited", { escapeHtml, detail: "Pinned in Global" })}Inherited from Global</span>` : `<button class="action candidate-pin" data-domain="${escapeHtml(domain)}" data-model="${isPinned ? "" : identity}" aria-pressed="${isPinned}" aria-label="${isPinned ? "Remove pin" : "Pin"} ${displayName}">${isPinned ? "Remove pin" : "Pin"}</button>`}${excludeControl}</span></li>`;
             }).join("");
           const excludedRows = excludedCandidates.map((candidate) => {
             const identity = escapeHtml(JSON.stringify([candidate.vendor, candidate.id]));
             const displayName = escapeHtml(candidate.name ?? candidate.id);
-            const manual = candidate.learnedQuality.exclusion === "manual";
-            return `<li><strong>${displayName}</strong> <span class="muted">${escapeHtml(candidate.vendor)} · ${manual ? "Excluded by you" : "Auto-excluded: fresh low quality"} · ${escapeHtml(describeLearnedQuality(candidate.learnedQuality))}</span> <button class="action quality-override" data-action="restore" data-domain="${escapeHtml(domain)}" data-model="${identity}" aria-label="${manual ? "Restore" : "Reinstate"} ${displayName} for ${escapeHtml(domain)} routing">${manual ? "Restore" : "Reinstate"}</button></li>`;
+            const manual = candidate.learnedQuality.exclusion === "user";
+            const provenance = manual
+              ? renderAroProvenanceIcon("user-set-last", { escapeHtml, detail: "Removed by user" })
+              : renderAroProvenanceIcon("aro-set-last", { escapeHtml, detail: "Removed automatically" });
+            return `<li><strong>${displayName}</strong> <span class="muted">${escapeHtml(candidate.vendor)} · ${provenance}${manual ? "Removed by user" : "Aro removed: fresh low quality"} · ${escapeHtml(describeLearnedQuality(candidate.learnedQuality))}</span> <button class="action quality-exclusion" data-action="restore" data-domain="${escapeHtml(domain)}" data-model="${identity}" aria-label="${manual ? "Reset" : "Refresh"} ${displayName} for ${escapeHtml(domain)} routing">${manual ? "Reset" : "Refresh"}</button></li>`;
           }).join("");
           const emptyPoolMessage = rowCandidates.length === 0
             ? `<p class="empty-pool">No candidate models are available for this task. Selected Chat remains available as the non-matrix host route.</p>`
@@ -7917,28 +7868,27 @@ async function activate(context, {
                     ? `<p class="empty-pool">No eligible candidates. Disabled, excluded, and absent candidates retain separate reasons; selected Chat remains the non-matrix host route.</p>`
                   : "";
           const poolSource = pool.source === "workspace"
-              ? "Workspace manual order"
+              ? "Workspace saved order"
               : pool.source === "domain"
-                ? isWorkspace ? "Inherited Global order" : "Global manual order"
+                ? isWorkspace ? "Inherited Global order" : "Global saved order"
                 : "Automatic order";
+          const poolProvenanceKind = pool.source === "domain"
+            ? (isWorkspace ? "inherited" : "user-set-last")
+            : pool.source === "workspace"
+              ? "user-set-last"
+              : "aro-set-last";
+          const poolProvenanceIcon = renderAroProvenanceIcon(poolProvenanceKind, { escapeHtml, detail: poolSource });
             return `<section class="domain-pool" data-domain="${escapeHtml(domain)}">
               <div class="section">
-                <div class="section-head"><h3>Candidate ranking</h3><span class="muted small">${escapeHtml(poolSource)} · ${escapeHtml(learningLabel)}</span></div>
+                <div class="section-head"><h3>Candidate ranking</h3><span class="muted small">${poolProvenanceIcon}${escapeHtml(poolSource)} · ${escapeHtml(learningLabel)}</span></div>
                 ${emptyPoolMessage}
-                <ol class="priority-list">${candidateRows || `<li class="empty-list">No candidate models.</li>`}</ol>
+                ${candidateRows ? `<ol class="priority-list">${candidateRows}</ol>` : ""}
                 ${excludedRows ? `<h4>Excluded from this domain</h4><ul class="excluded-list">${excludedRows}</ul>` : ""}
-              </div>
-              <div class="section candidate-add">
-                <span class="field-label">Add to manual order</span>
-                <select class="matrix-assignment" data-domain="${escapeHtml(domain)}" aria-label="${escapeHtml(`${domain} candidate to add`)}">
-                  <option value="">Choose an enabled model…</option>
-                  ${options}
-                </select>
               </div>
             </section>`;
           })();
           return `<details class="matrix-domain-group" data-domain-group="${escapeHtml(domain)}">
-            <summary class="matrix-domain-heading"><span class="matrix-domain-disclosure-icon" aria-hidden="true">▸</span><h2>${escapeHtml(domain)}</h2></summary>
+            <summary class="matrix-domain-heading"><span class="matrix-domain-disclosure-icon" aria-hidden="true">▸</span><h2>${escapeHtml(domain)}</h2><button type="button" class="domain-add-button" data-domain-add="${escapeHtml(domain)}" aria-label="Add an enabled model to ${escapeHtml(domain)}" title="Select model for domain">+</button></summary>
             ${domainCard}
             ${renderDomainSuitability(
               summarizeDomainSuitability(externalEvaluations, domain, { models: allModelOptions }),
@@ -7953,27 +7903,23 @@ async function activate(context, {
         }).join("")
         : `<p class="notice">No model-policy domains are available.</p>`;
       const fileError = workspaceFileState.error
-        ? `<p class="error" role="alert">${escapeHtml(workspaceFileState.error)}</p>`
+        ? `<p class="error" role="alert">${escapeHtml(workspaceFileState.error)} Resolve the workspace policy file issue, then retry Save or Refresh.</p>`
         : "";
       const fileLabel = isWorkspace
         ? `<p class="file-path">Workspace file: ${escapeHtml(workspaceFileState.filePath ?? "Unavailable")}</p>`
         : "";
       const inventoryMessage = modelInventoryStatus === "loading"
         ? hasInventory
-          ? `<p class="inventory-state inventory-loading" role="status"><span class="loading-spinner" aria-hidden="true"></span><span>Refreshing detected Copilot chat models. The saved model inventory remains editable.</span></p>`
-          : `<p class="inventory-state inventory-loading" role="status"><span class="loading-spinner" aria-hidden="true"></span><span>Loading detected Copilot chat models…</span></p>`
+          ? `<span class="compact-status compact-status-info" role="status" aria-label="Refreshing model inventory" title="Refreshing model inventory. Wait for completion or refresh again."><span class="status-dot" aria-hidden="true"></span>Checking</span>`
+          : `<span class="compact-status compact-status-info" role="status" aria-label="Loading model inventory" title="Loading model inventory. Wait for completion or use Refresh inventory."><span class="status-dot" aria-hidden="true"></span>Checking</span>`
         : modelInventoryStatus === "pending"
-          ? `<p class="inventory-state inventory-loading" role="status"><span class="loading-spinner" aria-hidden="true"></span><span>Checking model availability…</span></p>`
+          ? `<span class="compact-status compact-status-info" role="status" aria-label="Checking model availability" title="Checking model availability. Wait for completion or use Refresh inventory."><span class="status-dot" aria-hidden="true"></span>Checking</span>`
         : modelInventoryStatus === "error"
-          ? hasInventory
-            ? modelInventorySource === "configured"
-              ? `<p class="inventory-state error" role="alert">REJECTED · Live provider inventory unavailable: ${escapeHtml((modelInventoryError ?? "Unknown error").replace(/\.+$/, ""))}. Eligible configured or capability-derived fallback candidates remain routable with explicitly unverified identities; otherwise dispatch uses selected Chat. Use Refresh inventory to retry.</p>`
-              : `<p class="inventory-state error" role="alert">REJECTED · Live provider inventory could not be refreshed: ${escapeHtml((modelInventoryError ?? "Unknown error").replace(/\.+$/, ""))}. Saved identities are not live, but eligible configured or capability-derived fallback candidates remain routable with explicitly unverified identities. Use Refresh inventory to retry.</p>`
-            : `<p class="inventory-state error" role="alert">REJECTED · Detected models could not be loaded: ${escapeHtml((modelInventoryError ?? "Unknown error").replace(/\.+$/, ""))}. Eligible configured or capability-derived fallback candidates remain routable with explicitly unverified identities; otherwise dispatch uses selected Chat. Use Refresh to retry.</p>`
+          ? `<span class="compact-status compact-status-error" role="alert" aria-label="Model inventory unavailable" title="${escapeHtml(`${modelInventoryError ?? "Model inventory unavailable"}. Use Refresh inventory to retry.`)}"><span class="status-dot" aria-hidden="true"></span>Error</span>`
           : modelInventorySource === "stale" && hasInventory
-            ? `<p class="inventory-state" role="status">Showing the last saved model inventory. Refresh to check for provider changes.</p>`
+            ? `<span class="compact-status compact-status-info" role="status" aria-label="Showing saved model inventory" title="Showing saved model inventory. Use Refresh inventory to check live availability."><span class="status-dot" aria-hidden="true"></span>Saved</span>`
           : allModelOptions.length === 0
-            ? `<p class="inventory-state" role="status">No detected chat models. An empty inventory does not imply access or permission; there are currently no models to offer for routing.</p>`
+            ? `<span class="compact-status compact-status-info" role="status" aria-label="No detected chat models" title="No chat models were detected. Enable a provider model or use Refresh inventory."><span class="status-dot" aria-hidden="true"></span>No models</span>`
             : "";
       const capabilityDomainOptions = [...capabilityDomainNames]
         .sort((left, right) => left.localeCompare(right))
@@ -8048,16 +7994,7 @@ async function activate(context, {
             providerId,
             context.globalState.get(PROVIDER_DISPLAY_NAMES_KEY, {}),
           );
-          const providerCount = `<span class="provider-count"><span aria-hidden="true">◉</span> ${enabledCount} of ${group.members.length} enabled</span>`;
-          const providerNameControls = canTransferProvider && providerId === "customendpoint"
-            ? `<button class="action" data-provider-display-name-edit="${escapeHtml(providerId)}"><span aria-hidden="true">✎</span> Edit name</button>`
-            : "";
-          const transferControls = canTransferProvider
-            ? `<span class="provider-transfer"><button class="action" data-capability-export="${escapeHtml(providerId)}"><span aria-hidden="true">⇧</span> Export</button><button class="action" data-capability-import="${escapeHtml(providerId)}"><span aria-hidden="true">⇩</span> Import</button></span>`
-            : "";
-          const providerResearchButton = canTransferProvider
-            ? `<button class="action provider-research" type="button" data-research-provider="${escapeHtml(providerId)}" aria-label="Research capabilities for ${escapeHtml(providerDisplayName)}"><span aria-hidden="true">⌕</span> Research</button>`
-            : "";
+          const providerCount = `<span class="provider-count" title="${enabledCount} of ${group.members.length} enabled"><span class="status-dot" aria-hidden="true"></span>${enabledCount}/${group.members.length}</span>`;
           const showCacheColumns = group.members.some((model) => {
             const profile = resolveModelCostProfile(model);
             return profile.cacheRead !== null || profile.cacheWrite !== null;
@@ -8071,33 +8008,22 @@ async function activate(context, {
             const canEditEnabled = (!isWorkspace || !inheritsGlobalEligibility)
               && (!isWorkspace || isModelEnabled(model, savedScopeDraft("global").disabledModels))
               && Boolean(modelHasProvider);
-            const declared = modelCapabilities
+            const assigned = modelCapabilities
               .map((capability, index) => ({ capability, index }))
               .filter(({ capability }) =>
                 capability.id === model.id && capability.vendor === model.vendor,
               );
-            const declarations = declared.map(({ capability, index }) => `
-              <div class="capability-row" data-capability-row="${index}">
-                <span>Good at</span>
-                <select data-cap-domain="${index}" aria-label="Capability domain for ${escapeHtml(model.name)}">
-                  ${[...capabilityDomainNames].sort((a, b) => a.localeCompare(b)).map((domain) =>
-              `<option value="${escapeHtml(domain)}" ${domain === capability.domain ? "selected" : ""}>${escapeHtml(domain)}</option>`,
-            ).join("")}
-                </select>
-                <button class="action capability-update" data-index="${index}">Update</button>
-                <button class="action capability-delete" data-index="${index}">Delete</button>
-              </div>`).join("");
-            const declarationSummary = declared.map(({ capability }) => {
+            const assignmentSummary = assigned.map(({ capability }) => {
               const ranked = domainRankings.get(capability.domain)?.find((entry) =>
                 entry.id === model.id && entry.vendor === model.vendor);
               const summary = ranked
                 ?? summarizeModelEvidence(model, capability.domain, domainScoreRecords);
               const rankLabel = ranked ? `#${ranked.rank} of ${ranked.rankOf}` : "Not ranked";
-              const detail = `Rank ${rankLabel} · ${describeDomainEvidence(summary)}${ranked?.manualOverride ? " · Manual override" : ""}`;
+              const detail = `Rank ${rankLabel} · ${describeDomainEvidence(summary)}${ranked?.pinnedByUser ? " · Pinned by user" : ""}`;
                 const scoreUnavailable = summary.qualityScore === null
                   || summary.qualityScore === undefined;
                 const scoreLabel = scoreUnavailable
-                  ? `Score unavailable (evidence ${summary.evidenceState ?? "unavailable"})`
+                  ? `Score unavailable (evidence ${summary.evidenceState ?? "unavailable"}). Refresh inventory or add quality evidence.`
                   : `Score ${summary.qualityScore}/100`;
                 const confidenceLabel = summary.confidence === null
                   || summary.confidence === undefined
@@ -8155,25 +8081,22 @@ async function activate(context, {
                       ? "medium"
                       : "low";
                 const rankChip = ranked
-                    ? `<span class="fact-chip capability-rank-chip tone-${rankTone}" title="${escapeHtml(`Rank ${rankLabel}`)}" aria-label="${escapeHtml(`Rank ${rankLabel}`)}"><span class="fact-chip-dot" aria-hidden="true"></span>${escapeHtml(rankLabel)}</span>`
-                    : `<span class="fact-chip capability-rank-chip tone-none" title="${escapeHtml(detail)}" aria-label="${escapeHtml(detail)}"><span class="fact-chip-dot" aria-hidden="true"></span>Not ranked</span>`;
+                    ? `<span class="fact-chip capability-rank-chip tone-${rankTone}" title="${escapeHtml(`Rank ${rankLabel}`)}" aria-label="${escapeHtml(`Rank ${rankLabel}`)}"><span class="fact-chip-icon fact-chip-icon-rank" aria-hidden="true">#</span>${escapeHtml(rankLabel)}</span>`
+                    : `<span class="fact-chip capability-rank-chip tone-none" title="${escapeHtml(detail)}" aria-label="${escapeHtml(detail)}"><span class="fact-chip-icon fact-chip-icon-rank" aria-hidden="true">—</span>Not ranked</span>`;
                 const status = ranked || !scoreUnavailable
-                    ? `<span class="fact-chip capability-score-chip tone-${scoreTone}" title="${escapeHtml(scoreLabel)}" aria-label="${escapeHtml(scoreLabel)}"><span class="fact-chip-dot" aria-hidden="true"></span><span aria-hidden="true">${scoreUnavailable ? "⚠" : "✓"}</span></span>`
-                    : `<span class="fact-chip capability-score-chip capability-rank-warning tone-none" tabindex="0" role="img" aria-label="${escapeHtml(scoreLabel)}" title="${escapeHtml(scoreLabel)}"><span class="fact-chip-dot" aria-hidden="true"></span><span aria-hidden="true">⚠</span></span>`;
-                  const confidenceChip = `<span class="fact-chip capability-confidence-chip tone-${confidenceTone}" title="${escapeHtml(confidenceLabel)}" aria-label="${escapeHtml(confidenceLabel)}"><span class="fact-chip-dot" aria-hidden="true"></span><span aria-hidden="true">◉</span></span>`;
-                  const costChip = `<span class="fact-chip capability-cost-chip tone-${inputCredits !== null || outputCredits !== null ? "good" : "none"}" title="${escapeHtml(refreshedCostLabel)}" aria-label="${escapeHtml(refreshedCostLabel)}"><span class="fact-chip-dot" aria-hidden="true"></span><span aria-hidden="true">$</span></span>`;
+                    ? `<span class="fact-chip capability-score-chip tone-${scoreUnavailable ? "medium" : scoreTone}" title="${escapeHtml(scoreLabel)}" aria-label="${escapeHtml(scoreLabel)}"><span class="fact-chip-icon ${scoreUnavailable ? "fact-chip-icon-warning" : "fact-chip-icon-check"}" aria-hidden="true">${scoreUnavailable ? "⚠" : "✓"}</span></span>`
+                    : `<span class="fact-chip capability-score-chip capability-rank-warning tone-medium" tabindex="0" role="img" aria-label="${escapeHtml(scoreLabel)}" title="${escapeHtml(scoreLabel)}"><span class="fact-chip-icon fact-chip-icon-warning" aria-hidden="true">⚠</span></span>`;
+                  const confidenceChip = `<span class="fact-chip capability-confidence-chip tone-${confidenceTone}" title="${escapeHtml(confidenceLabel)}" aria-label="${escapeHtml(confidenceLabel)}"><span class="fact-chip-icon fact-chip-icon-confidence" aria-hidden="true">◉</span></span>`;
+                  const costChip = `<span class="fact-chip capability-cost-chip tone-${inputCredits !== null || outputCredits !== null ? "good" : "none"}" title="${escapeHtml(refreshedCostLabel)}" aria-label="${escapeHtml(refreshedCostLabel)}"><span class="fact-chip-icon fact-chip-icon-dollar" aria-hidden="true">$</span></span>`;
                   const latencyChip = summary.latencyMs === null
                     || summary.latencyMs === undefined
                     ? ""
-                    : `<span class="fact-chip capability-latency-chip tone-medium" title="${escapeHtml(latencyLabel)}" aria-label="${escapeHtml(latencyLabel)}"><span class="fact-chip-dot" aria-hidden="true"></span><span aria-hidden="true">◷</span></span>`;
-                const overrideChip = ranked?.manualOverride
-                  ? `<span class="fact-chip capability-override-chip" title="Manual override" aria-label="Manual override"><span aria-hidden="true">★</span></span>`
-                  : "";
-                return `<div class="domain-score"><span class="pill capability">${escapeHtml(capability.domain)}</span>${rankChip}${status}${confidenceChip}${costChip}${latencyChip}${overrideChip}<span class="capability-rank-tooltip" aria-hidden="true">${escapeHtml(detail)}</span></div>`;
+                    : `<span class="fact-chip capability-latency-chip tone-medium" title="${escapeHtml(latencyLabel)}" aria-label="${escapeHtml(latencyLabel)}"><span class="fact-chip-icon fact-chip-icon-clock" aria-hidden="true">◷</span></span>`;
+                return `<div class="domain-score"><span class="pill capability">${escapeHtml(capability.domain)}</span>${rankChip}${status}${confidenceChip}${costChip}${latencyChip}<span class="capability-rank-tooltip" aria-hidden="true">${escapeHtml(detail)}</span></div>`;
             }).join("");
-            const declarationChips = declared.length
-              ? `<div class="capability-card-chips">${declarationSummary}</div>`
-              : `<span class="unknown-capability">Unknown · no capabilities declared.</span>`;
+            const assignmentChips = assigned.length
+              ? `<div class="capability-card-chips">${assignmentSummary}</div>`
+              : `<span class="unknown-capability">Unknown · no domain assignments.</span>`;
             const executionProven = executionProvenModelIdentities.has(
               `${model.vendor}\u0000${model.id}`,
             );
@@ -8189,13 +8112,24 @@ async function activate(context, {
               executionProven,
             });
             const runtimeStatus = runtimeStatusPresentation(runtimePresentation);
-            const enabledStatus = modelInventorySource === "configured"
-              ? enabled
-                ? "Enabled in routing policy · configured identity remains eligible for fallback evaluation"
-                : "Disabled in routing policy · excluded independently of inventory"
-              : enabled
-              ? "Enabled in routing policy · availability and execution evidence are shown separately"
-              : "Disabled in routing policy · excluded independently of inventory";
+            const runtimeStatusLabel = runtimeStatus.code === "live"
+              ? "Live"
+              : runtimeStatus.code === "degraded"
+                ? "Degraded"
+                : runtimeStatus.code === "pending"
+                  ? "Checking"
+                  : runtimeStatus.code === "error"
+                    ? "Error"
+                    : runtimeStatus.code === "disabled"
+                      ? "Disabled"
+                      : "Unknown";
+            const runtimeStatusDetail = runtimeStatus.code === "error"
+              ? "Live inventory was rejected. Use Refresh inventory to retry."
+              : runtimeStatus.code === "pending"
+                ? "Inventory is still checking. Wait for the refresh or use Refresh inventory."
+                : runtimeStatus.code === "disabled"
+                  ? "This model is disabled in the routing policy. Enable it or choose another model."
+                  : escapeHtml(runtimeStatus.label);
             const costProfile = resolveModelCostProfile(model);
             model.costProfile = costProfile;
             const inputCreditEntry = costProfile.comparisonEntries.input;
@@ -8220,7 +8154,7 @@ async function activate(context, {
             const matchesProvider = !selectedCapabilityProviderFilter
               || providerIdForFilter === selectedCapabilityProviderFilter;
             const matchesDomain = matchesCapabilityFacets(
-              declared.map(({ capability }) => capability),
+              assigned.map(({ capability }) => capability),
               selectedCapabilityDomainFilter,
             );
             const matchesCredits = matchesCapabilityCreditBounds(
@@ -8236,11 +8170,11 @@ async function activate(context, {
               totalMatchingModels++;
             }
             const capabilitiesPayload = escapeHtml(JSON.stringify(
-              declared.map(({ capability }) => ({ domain: capability.domain }))
+              assigned.map(({ capability }) => ({ domain: capability.domain }))
             ));
-            const declaredSort = declared.map(({ capability }) =>
+            const assignedSort = assigned.map(({ capability }) =>
               capability.domain).join(" ").toLowerCase();
-            return `<article class="capability-model-card" role="listitem" data-provider-model data-provider-id="${escapeHtml(providerIdForFilter)}" data-provider-name="${escapeHtml(providerDisplayName)}" data-model-name="${escapeHtml(model.name)}" data-model-id="${escapeHtml(model.id)}" data-capabilities="${capabilitiesPayload}" data-credit-input="${inputCredit === null ? "" : inputCredit}" data-credit-output="${outputCredit === null ? "" : outputCredit}" data-original-index="${originalIndex}" data-sort-model="${escapeHtml(model.name)}" data-sort-enabled="${enabled ? "1" : "0"}" data-sort-declared="${escapeHtml(declaredSort)}" data-sort-input="${costProfile.input === null ? "" : costProfile.input}" data-sort-output="${costProfile.output === null ? "" : costProfile.output}" data-sort-cache-read="${costProfile.cacheRead === null ? "" : costProfile.cacheRead}" data-sort-cache-write="${costProfile.cacheWrite === null ? "" : costProfile.cacheWrite}" data-sort-long-context="${costProfile.longContext === null ? "" : costProfile.longContext}" data-sort-runtime="${escapeHtml(runtimeStatus.label)}"${matchesFilter ? "" : " hidden"}>
+            return `<article class="capability-model-card" role="listitem" data-provider-model data-provider-id="${escapeHtml(providerIdForFilter)}" data-provider-name="${escapeHtml(providerDisplayName)}" data-model-name="${escapeHtml(model.name)}" data-model-id="${escapeHtml(model.id)}" data-capabilities="${capabilitiesPayload}" data-credit-input="${inputCredit === null ? "" : inputCredit}" data-credit-output="${outputCredit === null ? "" : outputCredit}" data-original-index="${originalIndex}" data-sort-model="${escapeHtml(model.name)}" data-sort-enabled="${enabled ? "1" : "0"}" data-sort-assigned="${escapeHtml(assignedSort)}" data-sort-input="${costProfile.input === null ? "" : costProfile.input}" data-sort-output="${costProfile.output === null ? "" : costProfile.output}" data-sort-cache-read="${costProfile.cacheRead === null ? "" : costProfile.cacheRead}" data-sort-cache-write="${costProfile.cacheWrite === null ? "" : costProfile.cacheWrite}" data-sort-long-context="${costProfile.longContext === null ? "" : costProfile.longContext}" data-sort-runtime="${escapeHtml(runtimeStatus.label)}"${matchesFilter ? "" : " hidden"}>
               <header class="capability-card-header">
                 <div class="capability-card-identity">
                   <h3 class="model-name">${escapeHtml(model.name)}</h3>
@@ -8249,20 +8183,11 @@ async function activate(context, {
                     : `Provider metadata unavailable · ${escapeHtml(model.id)}`}</p>
                 </div>
                 <label class="model-enabled"><input type="checkbox" data-enabled-model data-model-id="${escapeHtml(model.id)}" data-model-vendor="${escapeHtml(model.vendor ?? "")}" aria-label="Enable ${escapeHtml(model.name)} in Chat policy" ${enabled ? "checked" : ""} ${canEditEnabled ? "" : "disabled"} ${isWorkspace && inheritsGlobalEligibility ? 'title="Inherited from Global. Choose Restrict further to stage model changes." data-inherited-control="true"' : isWorkspace && !isModelEnabled(model, savedScopeDraft("global").disabledModels) ? 'title="Globally disabled and cannot be re-enabled in Workspace." data-globally-disabled-control="true"' : ""}>Enabled</label>
+                <span class="capability-runtime-status status-${runtimeStatus.tone}" data-runtime-status="${runtimeStatus.code}" role="img" aria-label="${escapeHtml(runtimeStatus.label)}" title="${escapeHtml(runtimeStatusDetail)}"><span class="status-dot" aria-hidden="true"></span><span>${escapeHtml(runtimeStatusLabel)}</span></span>
               </header>
-              <small class="model-enabled-status">${escapeHtml(enabledStatus)}</small>
-              <div class="capability-card-declarations">
-                ${declarationChips}
+              <div class="capability-card-assignment">
+                ${assignmentChips}
                 ${renderModelSuitability(externalEvaluations, model, { escapeHtml })}
-                <details class="capability-editor" data-capability-editor="${escapeHtml(`${model.vendor ?? ""}/${model.id}`)}"><summary><span aria-hidden="true">✎</span> Edit declarations</summary><div class="capability-model">
-                ${declarations || `<p class="unknown-capability">No declarations to edit.</p>`}
-                <div class="capability-add-row">
-                  <select data-add-domain="${escapeHtml(model.vendor ?? "")}/${escapeHtml(model.id)}" aria-label="New capability domain for ${escapeHtml(model.name)}">
-                    <option value="">Choose domain…</option>${capabilityDomainOptions}
-                  </select>
-                  <button class="action capability-add" data-model-id="${escapeHtml(model.id)}" data-model-vendor="${escapeHtml(model.vendor ?? "")}" ${modelHasProvider ? "" : "disabled"}>Add capability</button>
-                </div>
-              </div></details>
               </div>
               <dl class="capability-card-metrics">
                 <div><dt>Input / 1M</dt><dd><span class="cost-value cost-input">${formatModelCredit(inputCredit) ?? "—"}</span></dd></div>
@@ -8274,7 +8199,6 @@ async function activate(context, {
               ${showLongContextColumn
                 ? `<div><dt>Long context / 1M</dt><dd><span class="cost-value cost-long-context">${costProfile.longContext === null ? "—" : costProfile.longContext.toLocaleString(undefined, { maximumFractionDigits: 6 })}</span></dd></div>`
                 : ""}
-                <div><dt>Runtime</dt><dd><span class="runtime-status runtime-${runtimeStatus.tone}" data-runtime-status="${runtimeStatus.code}" role="img" aria-label="${escapeHtml(runtimeStatus.label)}" title="${escapeHtml(runtimeStatus.label)}"></span> <span class="runtime-status-label">${escapeHtml(runtimeStatus.label)}</span></dd></div>
               </dl>
             </article>`;
           }).join("");
@@ -8283,13 +8207,13 @@ async function activate(context, {
             || selectedCapabilityDomainFilter.length > 0
             || selectedCapabilityCreditBounds.active) && providerMatchingCount === 0;
           const modelListId = `capability-models-${groupIndex}`;
-          return `<section class="provider-group capability-provider"${isProviderHidden ? " hidden" : ""}><details data-provider-details="${escapeHtml(providerId || group.name)}"><summary class="provider-disclosure"><span class="provider-disclosure-icon" aria-hidden="true">▸</span><span>${escapeHtml(providerDisplayName)}</span><small>Vendor ID: ${escapeHtml(providerId || group.name)}</small></summary><div class="capability-model-list" id="${modelListId}"><div class="capability-card-grid" role="list" aria-label="Models from ${escapeHtml(providerDisplayName)}">${models}</div></div></details><div class="provider-actions">${providerCount}${providerResearchButton}${providerToggle ? ` ${providerToggle}` : ""}${providerNameControls ? ` ${providerNameControls}` : ""}${transferControls ? ` ${transferControls}` : ""}</div></section>`;
+          return `<section class="provider-group capability-provider"${isProviderHidden ? " hidden" : ""}><div class="provider-heading"><details data-provider-details="${escapeHtml(providerId || group.name)}"><summary class="provider-disclosure"><span class="provider-disclosure-icon" aria-hidden="true">▸</span><span>${escapeHtml(providerDisplayName)}</span><small>Vendor ID: ${escapeHtml(providerId || group.name)}</small></summary><div class="capability-model-list" id="${modelListId}"><div class="capability-card-grid" role="list" aria-label="Models from ${escapeHtml(providerDisplayName)}">${models}</div></div></details><div class="provider-title-controls">${providerCount}${providerToggle ? ` ${providerToggle}` : ""}</div></div></section>`;
         }).join("")
         : "";
       const capabilitySortOptions = [
         ["model", "Model"],
         ["enabled", "Enabled"],
-        ["declared", "Declared capabilities"],
+        ["assigned", "Domain assignments"],
         ["input", "Input credits"],
         ["output", "Output credits"],
         ...(allModelOptions.some((model) => resolveModelCostProfile(model).cacheRead !== null)
@@ -8305,18 +8229,17 @@ async function activate(context, {
       ];
       const capabilitySortControls = allModelOptions.length
         ? `<div class="capability-sort-bar">
-            <label class="capability-sort-field"><span class="field-label">Sort within each provider</span><select id="capability-sort" aria-label="Sort models within each provider"><option value="">Default order</option>${capabilitySortOptions.map(([value, label]) => `<option value="${value}">${label}</option>`).join("")}</select></label>
+            <label class="capability-sort-field"><select id="capability-sort" aria-label="Sort models"><option value="">Default order</option>${capabilitySortOptions.map(([value, label]) => `<option value="${value}">${label}</option>`).join("")}</select></label>
             <button class="action" id="capability-sort-direction" type="button" aria-label="Sort direction" disabled>Ascending ↑</button>
             <span class="muted small" id="capability-sort-status" role="status" aria-live="polite">Default inventory order</span>
           </div>`
         : "";
       const capabilityPage = `<section class="view-page">
-        <div class="page-head"><div><h1>Capabilities</h1></div></div>
-        <div class="capability-research">
-          <button class="action primary" id="research-model-capabilities" aria-label="Research all capabilities"><span class="research-icon" aria-hidden="true"></span>Research all</button>
+        <div class="page-head"><div><h1>Capabilities</h1></div>
+          <div class="capability-research">
+          ${inventoryMessage}
           <button class="action" id="refresh-models" ${modelInventoryStatus === "loading" ? "disabled" : ""}>Refresh inventory</button>
-          <button class="action" id="clear-all-capabilities" ${modelCapabilities.length === 0 ? "disabled" : ""}>Clear declarations</button>
-          <button class="action toolbar-end" id="researcher-settings">Research settings</button>
+          </div>
         </div>
         <div class="capability-filter-toolbar" role="search" aria-label="Filter capabilities">
           <div class="capability-search-row">
@@ -8331,27 +8254,26 @@ async function activate(context, {
             <summary>Filters <span class="active-filter-count" id="active-filter-count">${([selectedCapabilitySearchFilter, selectedCapabilityProviderFilter, selectedCapabilityDomainFilter.length, selectedCapabilityMinCreditsFilter, selectedCapabilityMaxCreditsFilter, selectedCapabilityCreditBasisFilter === "output"].filter(Boolean).length)}</span></summary>
             <div class="capability-filter-fields">
               <fieldset class="capability-chip-filter"><legend>Task domain</legend><div class="capability-chip-group" aria-label="Task domain choices">${capabilityDomainChipOptions}</div><select hidden multiple id="capability-filter-domain" aria-label="Filter models by task domain" ${modelInventoryStatus === "loading" ? "disabled" : ""}>${capabilityFilterDomainOptions}</select></fieldset>
-              <button class="action" id="clear-capability-filters" type="button" ${!selectedCapabilitySearchFilter && !selectedCapabilityProviderFilter && selectedCapabilityDomainFilter.length === 0 && !selectedCapabilityMinCreditsFilter && !selectedCapabilityMaxCreditsFilter && selectedCapabilityCreditBasisFilter === "input" ? "disabled" : ""}>Clear all</button>
+              <button class="action reset-filter-button" id="reset-capability-filters" type="button">Reset filters</button>
               <p class="capability-credit-filter-error" id="capability-credit-filter-error" role="alert"${selectedCapabilityCreditBounds.error ? "" : " hidden"}>${escapeHtml(selectedCapabilityCreditBounds.error)}</p>
             </div>
           </details>
         </div>
         <div class="capability-filter-summary">
           <div class="active-filter-chips" id="active-filter-chips" aria-label="Active filters">
-            ${selectedCapabilitySearchFilter ? `<button class="filter-chip" type="button" data-clear-filter="search" aria-label="Remove search filter ${escapeHtml(selectedCapabilitySearchFilter)}">Search: ${escapeHtml(selectedCapabilitySearchFilter)} <span aria-hidden="true">×</span></button>` : ""}
-            ${selectedCapabilityProviderFilter ? `<button class="filter-chip" type="button" data-clear-filter="provider" aria-label="Remove provider filter">${escapeHtml(getProviderDisplayName(selectedCapabilityProviderFilter, context.globalState.get(PROVIDER_DISPLAY_NAMES_KEY, {})))} <span aria-hidden="true">×</span></button>` : ""}
-            ${selectedCapabilityDomainFilter.length ? `<button class="filter-chip" type="button" data-clear-filter="domain" aria-label="Remove task domain filters">Task domain: ${escapeHtml(selectedCapabilityDomainFilter.join(", "))} <span aria-hidden="true">×</span></button>` : ""}
-            ${selectedCapabilityMinCreditsFilter ? `<button class="filter-chip" type="button" data-clear-filter="minCredits" aria-label="Remove minimum credits filter">Min credits: ${escapeHtml(selectedCapabilityMinCreditsFilter)} <span aria-hidden="true">×</span></button>` : ""}
-            ${selectedCapabilityMaxCreditsFilter ? `<button class="filter-chip" type="button" data-clear-filter="maxCredits" aria-label="Remove maximum credits filter">Max credits: ${escapeHtml(selectedCapabilityMaxCreditsFilter)} <span aria-hidden="true">×</span></button>` : ""}
-            ${selectedCapabilityCreditBasisFilter === "output" ? `<button class="filter-chip" type="button" data-clear-filter="creditBasis" aria-label="Reset credit basis to input">Credit basis: Output <span aria-hidden="true">×</span></button>` : ""}
+            ${selectedCapabilitySearchFilter ? `<button class="filter-chip" type="button" data-remove-filter="search" aria-label="Remove search filter ${escapeHtml(selectedCapabilitySearchFilter)}">Search: ${escapeHtml(selectedCapabilitySearchFilter)} <span aria-hidden="true">×</span></button>` : ""}
+            ${selectedCapabilityProviderFilter ? `<button class="filter-chip" type="button" data-remove-filter="provider" aria-label="Remove provider filter">${escapeHtml(getProviderDisplayName(selectedCapabilityProviderFilter, context.globalState.get(PROVIDER_DISPLAY_NAMES_KEY, {})))} <span aria-hidden="true">×</span></button>` : ""}
+            ${selectedCapabilityDomainFilter.length ? `<button class="filter-chip" type="button" data-remove-filter="domain" aria-label="Remove task domain filters">Task domain: ${escapeHtml(selectedCapabilityDomainFilter.join(", "))} <span aria-hidden="true">×</span></button>` : ""}
+            ${selectedCapabilityMinCreditsFilter ? `<button class="filter-chip" type="button" data-remove-filter="minCredits" aria-label="Remove minimum credits filter">Min credits: ${escapeHtml(selectedCapabilityMinCreditsFilter)} <span aria-hidden="true">×</span></button>` : ""}
+            ${selectedCapabilityMaxCreditsFilter ? `<button class="filter-chip" type="button" data-remove-filter="maxCredits" aria-label="Remove maximum credits filter">Max credits: ${escapeHtml(selectedCapabilityMaxCreditsFilter)} <span aria-hidden="true">×</span></button>` : ""}
+            ${selectedCapabilityCreditBasisFilter === "output" ? `<button class="filter-chip" type="button" data-remove-filter="creditBasis" aria-label="Reset credit basis to input">Credit basis: Output <span aria-hidden="true">×</span></button>` : ""}
           </div>
         </div>
         ${capabilitySortControls}
         ${fileLabel}
         ${workspaceEligibility}
-        ${inventoryMessage}
         ${modelInventoryStatus === "loaded" && allModelOptions.length > 0 && modelCapabilities.length === 0
-          ? `<p class="unknown-capability">No model capabilities declared. All model/domain suitability is currently unknown.</p>`
+          ? `<p class="unknown-capability">No model domain assignments. All model/domain suitability is currently unknown.</p>`
           : ""}
         <p class="notice" id="capability-filter-empty"${totalMatchingModels === 0 && (selectedCapabilitySearchFilter || selectedCapabilityProviderFilter || selectedCapabilityDomainFilter.length || selectedCapabilityCreditBounds.active) ? "" : " hidden"}>No models match the selected filters.</p>
         ${capabilityGroups}
@@ -8363,20 +8285,16 @@ async function activate(context, {
       </section>`;
       const matrixPage = `<section class="view-page">
         <div class="page-head matrix-head"><h1>Routing Matrix</h1>
-          <div class="routing-controls"><label for="routing-enabled">Routing Matrix ${isWorkspace ? "Workspace override" : "Global default"}</label>
+          <div class="routing-controls"><label for="routing-enabled">Routing Matrix ${isWorkspace ? "Workspace setting" : "Global default"}</label>
             <select id="routing-enabled" ${isWorkspace && (!hasWorkspaceFile || workspaceFileState.error) ? "disabled" : ""}>
-              ${isWorkspace ? `<option value="inherit" ${workspaceFileState.document.enabled === undefined ? "selected" : ""}>Inherit Global</option>` : ""}
-              <option value="on" ${(isWorkspace ? workspaceFileState.document.enabled === true : policy.enabled !== false) ? "selected" : ""}>On</option>
-              <option value="off" ${(isWorkspace ? workspaceFileState.document.enabled === false : policy.enabled === false) ? "selected" : ""}>Off</option>
+              ${isWorkspace ? `<option value="inherit" ${activeDraft.enabled === undefined ? "selected" : ""}>Inherit Global</option>` : ""}
+              <option value="on" ${(isWorkspace ? activeDraft.enabled === true : activeDraft.enabled !== false) ? "selected" : ""}>On</option>
+              <option value="off" ${(isWorkspace ? activeDraft.enabled === false : activeDraft.enabled === false) ? "selected" : ""}>Off</option>
             </select>
+            ${inventoryMessage}
+            <button class="action" id="refresh-routing-models" ${modelInventoryStatus === "loading" ? "disabled" : ""}>Refresh inventory</button>
           </div>
         </div>
-        <div class="routing-status">${isWorkspace
-          ? "Workspace override: " + (workspaceFileState.document.enabled === undefined ? "Inherit Global" : workspaceFileState.document.enabled ? "On" : "Off")
-          : "Global default: " + (policy.enabled === false ? "Off" : "On")}
-          ${isWorkspace ? " · Workspace effective: " + (workspaceFileState.document.enabled === undefined
-          ? (policy.enabled === false ? "Off" : "On")
-          : workspaceFileState.document.enabled ? "On" : "Off") : ""} · Saved immediately.</div>
         <div class="capability-filter-toolbar matrix-filter-toolbar" role="search" aria-label="Filter routing matrix candidates">
           <div class="capability-search-row">
             <label class="capability-search"><span class="field-label">Search</span><input type="search" id="matrix-filter-search" placeholder="Search models or providers" aria-label="Search routing matrix models"></label>
@@ -8390,7 +8308,7 @@ async function activate(context, {
             <summary>Filters <span class="active-filter-count" id="matrix-active-filter-count">0</span></summary>
             <div class="capability-filter-fields">
               <fieldset class="capability-chip-filter"><legend>Task domain</legend><div class="capability-chip-group" aria-label="Routing matrix task domain choices"><button type="button" class="capability-chip selected" data-matrix-domain-chip="" aria-pressed="true">All</button>${[...capabilityDomainNames].sort((left, right) => left.localeCompare(right)).map((domain) => `<button type="button" class="capability-chip" data-matrix-domain-chip="${escapeHtml(domain)}" aria-pressed="false">${escapeHtml(domain)}</button>`).join("")}</div><select hidden multiple id="matrix-filter-domain" aria-label="Filter routing matrix candidates by task domain">${capabilityDomainOptions}</select></fieldset>
-              <button class="action" id="clear-matrix-filters" type="button" disabled>Clear all</button>
+              <button class="action reset-filter-button" id="reset-matrix-filters" type="button">Reset filters</button>
               <p class="capability-credit-filter-error" id="matrix-credit-filter-error" role="alert" hidden></p>
             </div>
           </details>
@@ -8399,17 +8317,11 @@ async function activate(context, {
           <div class="active-filter-chips" id="matrix-active-filter-chips" aria-label="Active routing matrix filters"></div>
         </div>
         <p class="notice" id="matrix-filter-empty" hidden>No candidates match the selected filters.</p>
-        <div class="toolbar">
-          <button class="action toolbar-end" id="refresh-routing-models" ${modelInventoryStatus === "loading" ? "disabled" : ""}>Refresh inventory</button>
-        </div>
         ${fileLabel}
-        ${inventoryMessage}
         <div class="matrix-domain-stack">${domainGroups}</div>
         <div class="actions">
           <button class="action primary" id="save" ${isDirty && !(isWorkspace && (!hasWorkspaceFile || workspaceFileState.error)) ? "" : "disabled"}>Save</button>
-          <button class="action" id="discard" ${isDirty ? "" : "disabled"}>Discard</button>
           <button class="action" id="reset">Reset</button>
-          <span class="muted small">${isDirty ? "Unsaved changes" : "No unsaved changes"}</span>
         </div>
       </section>`;
       panel.webview.html = `<!doctype html>
@@ -8451,7 +8363,8 @@ async function activate(context, {
           .capability-filter-fields select { max-width: 180px; }
           .capability-chip-filter { min-width: 0; margin: 0; padding: 0; border: 0; }
           .capability-chip-filter legend { margin-bottom: 4px; font-size: 12px; }
-          .capability-chip-group { display: flex; flex-wrap: wrap; gap: 5px; }
+          .capability-chip-group { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; width: min(260px, 100%); }
+          .reset-filter-button { border: 1px solid var(--border) !important; background: var(--raised) !important; color: var(--vscode-foreground) !important; }
           .capability-chip { min-height: 28px; padding: 4px 9px; border: 1px solid var(--border); border-radius: 14px; color: var(--vscode-foreground); background: var(--raised); cursor: pointer; }
           .capability-chip:hover { border-color: var(--accent); }
           .capability-chip.selected, .capability-chip[aria-pressed="true"] { border-color: var(--button); color: var(--button-text); background: var(--button); }
@@ -8468,17 +8381,23 @@ async function activate(context, {
           .matrix-head { align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
           .routing-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-left: auto; max-width: 100%; }
           .routing-status { display: flex; flex-wrap: wrap; gap: 8px; }
+          .policy-status-line { display: flex; flex-wrap: wrap; gap: 6px 10px; margin-top: 8px; padding: 8px 10px; border: 1px solid var(--border); border-left: 3px solid var(--vscode-charts-green); border-radius: 4px; background: var(--raised); color: var(--muted); font-size: 12px; }
+          .policy-status-line strong { color: var(--vscode-foreground); }
+          .policy-status-attention { border-left-color: var(--vscode-editorWarning-foreground); }
+          .status-terms-help { max-width: 920px; margin: 8px 0 12px; color: var(--muted); font-size: 12px; }
+          .status-terms-help strong, .status-terms-help b { color: var(--vscode-foreground); }
           .toolbar-end { margin-left: auto; } .field-label { font-size: 12px; }
           .notice { padding: 10px 12px; color: var(--muted); border: 1px solid var(--border); border-radius: 4px; background: var(--raised); }
           .notice strong { color: var(--vscode-foreground); } .notice.info { border-left: 3px solid var(--accent); }
           .notice.warning, .error { border-left: 3px solid var(--vscode-errorForeground); }
           .action { min-height: 30px; padding: 6px 12px; border: 0; border-radius: 4px; color: var(--secondary-text); background: var(--secondary); }
           .action.primary { color: var(--button-text); background: var(--button); }
-          .matrix-domain-stack { display: grid; gap: 18px; margin-top: 16px; }
+          .matrix-domain-stack { display: grid; gap: 8px; margin-top: 16px; }
           .matrix-domain-group { min-width: 0; }
           .matrix-domain-heading { display: flex; align-items: center; gap: 7px; min-height: 34px; padding: 4px 6px; border: 1px solid var(--border); border-radius: 4px; background: var(--raised); cursor: pointer; list-style: none; }
           .matrix-domain-heading::-webkit-details-marker { display: none; }
           .matrix-domain-heading h2 { font-size: 16px; }
+          .domain-add-button { min-width: 30px; min-height: 30px; margin-left: auto; padding: 2px 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--raised); color: var(--vscode-foreground); font-size: 18px; line-height: 1; }
           .matrix-domain-heading:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
           .matrix-domain-disclosure-icon { width: 10px; color: var(--muted); text-align: center; transform-origin: center; transition: transform 120ms ease; }
           .matrix-domain-group[open] > .matrix-domain-heading { margin-bottom: 8px; }
@@ -8498,9 +8417,7 @@ async function activate(context, {
           .section { margin-top: 16px; } .section-head { margin-bottom: 8px; }
           .priority-list { margin: 0; padding: 0; list-style: none; }
           .priority-item { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--border); }
-          .priority-item[draggable="true"] { cursor: grab; } .priority-item[draggable="true"]:active { cursor: grabbing; }
           .priority-actions { display: flex; align-items: center; gap: 4px; }
-          .candidate-move { min-width: 30px; min-height: 30px; padding: 4px 7px; }
           .priority-item:last-child { border-bottom: 0; } .priority-item.ineligible { opacity: .78; }
           .priority-number { color: var(--muted); text-align: center; font-weight: 600; }
           .candidate-info { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
@@ -8515,16 +8432,22 @@ async function activate(context, {
           .exclude-icon::before, .exclude-icon::after { position: absolute; top: 50%; left: 50%; width: 12px; height: 1.5px; background: currentColor; content: ""; }
           .exclude-icon::before { transform: translate(-50%, -50%) rotate(45deg); } .exclude-icon::after { transform: translate(-50%, -50%) rotate(-45deg); }
           .empty-pool, .empty-list { padding: 9px 0; color: var(--muted); font-size: 12px; }
-          .candidate-add { display: grid; grid-template-columns: auto minmax(200px, 1fr); align-items: center; gap: 8px; max-width: 560px; }
-          .candidate-add select { width: 100%; }
           .research-icon { position: relative; display: inline-block; width: 11px; height: 11px; margin-right: 7px; border: 1.5px solid currentColor; border-radius: 50%; vertical-align: -1px; }
           .research-icon::after { position: absolute; right: -4px; bottom: -2px; width: 5px; height: 1.5px; background: currentColor; content: ""; transform: rotate(45deg); }
           .pill { display: inline-block; margin: 2px 3px 2px 0; padding: 2px 7px; border: 1px solid var(--border); border-radius: 10px; color: var(--muted); font-size: 11px; }
           .pill.capability { display: inline-flex; align-items: center; gap: 5px; color: var(--vscode-foreground); }
           .pill.capability::before { width: 6px; height: 6px; flex: 0 0 6px; border-radius: 50%; background: var(--accent); content: ""; }
           .provider-group, .eligibility-mode { min-width: 0; margin: 12px 0; padding: 10px; border: 1px solid var(--border); border-radius: 4px; }
-          .provider-group { position: relative; }
-          .provider-actions { position: absolute; top: 9px; left: 255px; right: 10px; display: flex; align-items: center; gap: 6px; }
+          .provider-group.capability-provider { display: flex; flex-direction: column; }
+          .provider-group.capability-provider > details { width: 100%; min-width: 0; }
+          .provider-heading { position: relative; min-width: 0; }
+          .provider-heading > details { width: 100%; }
+          .provider-heading .provider-disclosure { min-height: 34px; padding-right: 220px; }
+          .provider-title-controls { position: absolute; top: 2px; right: 4px; display: inline-flex; align-items: center; gap: 8px; }
+          .compact-status { display: inline-flex; align-items: center; gap: 5px; min-height: 22px; color: var(--muted); background: transparent; font-size: 12px; line-height: 1; }
+          .compact-status-info { color: var(--vscode-charts-blue); }
+          .compact-status-error { color: var(--vscode-errorForeground); }
+          .provider-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; width: 100%; margin-top: 8px; padding: 0; }
           .eligibility-mode legend { padding: 0 5px; font-weight: 600; }
           .provider-disclosure { display: inline-flex; align-items: center; gap: 5px; padding: 4px; color: inherit; font: inherit; cursor: pointer; list-style: none; }
           .provider-disclosure::-webkit-details-marker { display: none; }
@@ -8544,26 +8467,36 @@ async function activate(context, {
           .capability-card-header .model-name { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
           .capability-card-identity .model-meta { margin: 3px 0 0; overflow-wrap: anywhere; }
           .capability-card-header .model-enabled { flex: 0 0 auto; }
+          .capability-runtime-status { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; color: var(--muted); font-size: 11px; white-space: nowrap; }
+          .capability-runtime-status.status-live { color: var(--vscode-testing-iconPassed, var(--vscode-charts-green)); }
+          .capability-runtime-status.status-degraded { color: var(--vscode-testing-iconQueued, var(--vscode-editorWarning-foreground)); }
+          .capability-runtime-status.status-error { color: var(--vscode-testing-iconFailed, var(--vscode-errorForeground)); }
+          .capability-runtime-status.status-pending, .capability-runtime-status.status-unknown { color: var(--vscode-progressBar-background, var(--muted)); }
+          .capability-runtime-status.status-live .status-dot { background: var(--vscode-testing-iconPassed, var(--vscode-charts-green)); }
+          .capability-runtime-status.status-degraded .status-dot { background: var(--vscode-testing-iconQueued, var(--vscode-editorWarning-foreground)); }
+          .capability-runtime-status.status-error .status-dot { background: var(--vscode-testing-iconFailed, var(--vscode-errorForeground)); }
           .capability-model-card > .model-enabled-status { display: block; margin-top: 8px; overflow-wrap: anywhere; }
-          .capability-card-declarations { min-width: 0; margin-top: 9px; }
+          .capability-card-assignment { min-width: 0; margin-top: 9px; }
           .capability-card-chips { display: flex; flex-flow: row wrap; align-items: center; gap: 6px; }
           .capability-card-chips .domain-score { display: inline-flex; flex: 0 1 auto; align-items: center; gap: 5px; min-width: 0; }
           .capability-card-chips .pill { margin: 0; }
-          .fact-chip { display: inline-grid; place-items: center; min-width: 26px; height: 26px; padding: 0 7px; border: 1px solid var(--border); border-radius: 13px; color: var(--muted); background: var(--raised); font-size: 11px; line-height: 1; white-space: nowrap; }
+          .fact-chip { display: inline-grid; grid-auto-flow: column; place-items: center; gap: 4px; min-width: 26px; height: 26px; box-sizing: border-box; padding: 0 7px 0 4px; border: 1px solid var(--border); border-radius: 13px; color: var(--muted); background: var(--raised); font-size: 11px; line-height: 1; white-space: nowrap; }
           .fact-chip[aria-label], .fact-chip[title] { cursor: help; }
-          .fact-chip-dot { width: 6px; height: 6px; flex: 0 0 6px; border-radius: 50%; background: var(--muted); }
-          .fact-chip.tone-good .fact-chip-dot { background: var(--vscode-charts-green); }
-          .fact-chip.tone-medium .fact-chip-dot { background: var(--vscode-charts-yellow, var(--vscode-editorWarning-foreground)); }
-          .fact-chip.tone-low .fact-chip-dot { background: var(--vscode-errorForeground); }
-          .fact-chip.tone-none .fact-chip-dot { background: var(--vscode-descriptionForeground); opacity: .75; }
+          .fact-chip-icon { display: inline-grid; place-items: center; flex: 0 0 auto; font-size: 11px; font-weight: 700; line-height: 1; }
+          .fact-chip-icon-rank { font-size: 10px; }
+          .fact-chip-icon-warning, .fact-chip-icon-check, .fact-chip-icon-confidence, .fact-chip-icon-dollar, .fact-chip-icon-clock, .fact-chip-icon-star { font-size: 11px; }
           .capability-rank-chip, .capability-score-chip, .capability-confidence-chip, .capability-cost-chip, .capability-latency-chip { grid-auto-flow: column; gap: 4px; }
           .capability-rank-chip { color: var(--vscode-foreground); font-weight: 600; }
-          .capability-score-chip, .capability-confidence-chip, .capability-cost-chip, .capability-latency-chip, .capability-override-chip { width: 26px; min-width: 26px; padding: 0; }
+          .capability-score-chip, .capability-confidence-chip, .capability-cost-chip, .capability-latency-chip, .capability-user-pin-chip { width: 26px; min-width: 26px; padding: 0; }
           .capability-score-chip { color: var(--vscode-editorWarning-foreground); }
           .capability-confidence-chip { color: var(--vscode-charts-blue); }
           .capability-cost-chip { color: var(--vscode-charts-green); }
           .capability-latency-chip { color: var(--vscode-charts-purple); }
-          .capability-override-chip { color: var(--vscode-charts-yellow); }
+          .capability-user-pin-chip { color: var(--vscode-charts-yellow); }
+          .fact-chip.tone-good { background: color-mix(in srgb, var(--vscode-charts-green) 18%, var(--vscode-editor-background)); color: var(--vscode-testing-iconPassed, var(--vscode-charts-green)); border-color: var(--vscode-charts-green); }
+          .fact-chip.tone-medium { background: color-mix(in srgb, var(--vscode-charts-yellow, var(--vscode-editorWarning-foreground)) 18%, var(--vscode-editor-background)); color: var(--vscode-testing-iconQueued, var(--vscode-editorWarning-foreground)); border-color: var(--vscode-charts-yellow, var(--vscode-editorWarning-foreground)); }
+          .fact-chip.tone-low { background: color-mix(in srgb, var(--vscode-errorForeground) 18%, var(--vscode-editor-background)); color: var(--vscode-testing-iconFailed, var(--vscode-errorForeground)); border-color: var(--vscode-errorForeground); }
+          .fact-chip.tone-none { background: var(--vscode-editorWidget-background); color: var(--vscode-descriptionForeground); border-color: var(--border); }
           .capability-rank-known { display: inline-flex; align-items: center; gap: 3px; }
           .capability-card-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: 10px 12px; margin: 12px 0 0; padding-top: 10px; border-top: 1px solid var(--border); }
           .capability-card-metrics > div { min-width: 0; }
@@ -8583,21 +8516,16 @@ async function activate(context, {
           .loading-spinner { width: 12px; height: 12px; flex: 0 0 12px; border: 2px solid color-mix(in srgb, var(--vscode-charts-blue) 28%, transparent); border-top-color: var(--vscode-charts-blue); border-radius: 50%; animation: aro-loading-spin 900ms linear infinite; }
           @keyframes aro-loading-spin { to { transform: rotate(360deg); } }
           @media (prefers-reduced-motion: reduce) { .loading-spinner { animation: none; border-style: dotted; } .provider-disclosure-icon { transition: none; } }
-          .capability-editor { margin-top: 6px; color: var(--muted); font-size: 11px; }
-          .capability-editor summary { cursor: pointer; } .capability-editor .capability-model { margin-top: 6px; color: var(--vscode-foreground); font-size: 13px; }
           .capability-model { padding: 10px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); }
           .capability-model-header { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; }
           .capability-model-identity { min-width: 0; flex: 1 1 180px; overflow-wrap: anywhere; }
           .capability-model h3, .capability-model p { margin: 4px 0; } .model-id, .model-enabled-status, .unknown-capability { color: var(--muted); }
           .model-enabled-control { min-width: 0; max-width: 100%; margin-left: auto; text-align: right; } .model-enabled-status { display: block; overflow-wrap: anywhere; }
-          .capability-row, .capability-add-row { display: grid; grid-template-columns: auto minmax(120px, 1fr) auto auto; align-items: center; gap: 6px; margin-top: 8px; }
-          .capability-add-row { grid-template-columns: minmax(120px, 1fr) auto; }
           .eligibility-mode label { display: inline-flex; gap: 6px; margin: 4px 16px 4px 0; } .eligibility-mode p { color: var(--muted); }
           select { min-height: 30px; background: var(--vscode-dropdown-background); color: var(--vscode-dropdown-foreground); border: 1px solid var(--vscode-dropdown-border); border-radius: 3px; }
           .file-path { overflow-wrap: anywhere; } .error { padding: 10px; color: var(--vscode-errorForeground); }
           @media (max-width: 760px) { .page { padding: 17px 14px; } .page-head { display: block; } .page-head.matrix-head { display: flex; } .status-line { margin-top: 10px; } .capability-search-row { grid-template-columns: repeat(2, minmax(0, 1fr)); } .capability-search { grid-column: 1 / -1; } .capability-provider-filter { grid-column: 1 / -1; } .capability-provider-filter select { min-width: 0; } .capability-credit-basis { grid-column: 1 / -1; } .capability-credit-filter input { width: 100%; } .capability-search-row .result-count { justify-self: end; } .capability-filter-details { width: 100%; } .capability-filter-details > summary { display: none; } .capability-filter-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; margin-top: 8px; } .capability-filter-fields label { min-width: 0; } .capability-filter-fields select, .capability-filter-fields input[type="number"] { width: 100%; max-width: none; } .capability-chip-filter { grid-column: 1 / -1; } .capability-credit-filter-error { grid-column: 1 / -1; } .capability-filter-summary { align-items: flex-start; } }
-          @media (max-width: 440px) { .topbar { padding: 7px 10px; } .page { padding: 14px 10px; } .scope { gap: 5px; } .scope .field-label { display: none; } .candidate-add { grid-template-columns: 1fr; } .priority-item { grid-template-columns: 22px minmax(0, 1fr) auto; } .capability-row, .capability-add-row { grid-template-columns: 1fr; } .capability-search-row, .capability-filter-details[open] > .capability-filter-fields { grid-template-columns: 1fr; } .capability-search-row .result-count { grid-column: 1; } .capability-search, .capability-provider-filter, .capability-credit-basis { grid-column: 1; } .capability-filter-summary { flex-direction: column; } .result-count { align-self: flex-end; } .provider-actions { position: static; margin-top: 8px; flex-wrap: wrap; } }
-          @media (max-width: 440px) { .capability-sort-bar, .capability-sort-field { align-items: stretch; flex-direction: column; } .capability-sort-field select { width: 100%; max-width: none; } }
+          @media (max-width: 440px) { .capability-sort-bar, .capability-sort-field { align-items: stretch; flex-direction: column; } .capability-sort-field select { width: 100%; max-width: none; } .capability-card-chips .domain-score { width: 100%; } }
         </style></head>
         <body>
           <header class="topbar"><span class="crumb">Aro Management / ${activeSection === "capabilities" ? "Capabilities" : "Routing Matrix"}</span><label class="scope"><span class="field-label">Scope</span><select id="target-type" aria-label="Model policy scope">${scopeOptions}</select></label></header>
@@ -8622,23 +8550,6 @@ async function activate(context, {
                 vscode.setState({
                   ...(vscode.getState() ?? {}),
                   expandedCapabilityProviders: [...expandedProviders],
-                });
-              });
-            });
-            const expandedEditors = new Set(
-              Array.isArray(state.expandedCapabilityEditors)
-                ? state.expandedCapabilityEditors
-                : [],
-            );
-            document.querySelectorAll("[data-capability-editor]").forEach((details) => {
-              const editor = details.dataset.capabilityEditor;
-              details.open = expandedEditors.has(editor);
-              details.addEventListener("toggle", () => {
-                if (details.open) expandedEditors.add(editor);
-                else expandedEditors.delete(editor);
-                vscode.setState({
-                  ...(vscode.getState() ?? {}),
-                  expandedCapabilityEditors: [...expandedEditors],
                 });
               });
             });
@@ -8674,13 +8585,10 @@ async function activate(context, {
           });
           document.querySelectorAll(".section-link").forEach((button) => button.addEventListener("click", () =>
             vscode.postMessage({ type: "selectSection", section: button.dataset.section })));
-          document.querySelectorAll(".matrix-assignment").forEach((select) => select.addEventListener("change", () => {
-            if (!select.value) return;
-            let identity;
-            try { identity = JSON.parse(select.value); } catch { return; }
-            if (!Array.isArray(identity) || identity.length !== 2) return;
-            vscode.postMessage({ type: "updateCandidatePool", action: "add", domain: select.dataset.domain,
-              model: { vendor: identity[0], id: identity[1] } });
+          document.querySelectorAll(".domain-add-button").forEach((button) => button.addEventListener("click", (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            vscode.postMessage({ type: "openDomainCandidatePicker", domain: button.dataset.domainAdd });
           }));
           document.querySelectorAll(".candidate-pin").forEach((button) => button.addEventListener("click", () => {
             let model = null;
@@ -8692,78 +8600,13 @@ async function activate(context, {
             }
             vscode.postMessage({ type: "setPin", domain: button.dataset.domain, model });
           }));
-          document.querySelectorAll(".candidate-list").forEach((button) => button.addEventListener("click", () => {
+          document.querySelectorAll(".quality-exclusion").forEach((button) => button.addEventListener("click", () => {
             let identity;
             try { identity = JSON.parse(button.dataset.model); } catch { return; }
             if (!Array.isArray(identity) || identity.length !== 2) return;
-            vscode.postMessage({ type: "updateCandidatePool", action: "add", domain: button.dataset.domain,
+            vscode.postMessage({ type: "qualityExclusion", action: button.dataset.action, domain: button.dataset.domain,
               model: { vendor: identity[0], id: identity[1] } });
           }));
-          document.querySelectorAll(".quality-override").forEach((button) => button.addEventListener("click", () => {
-            let identity;
-            try { identity = JSON.parse(button.dataset.model); } catch { return; }
-            if (!Array.isArray(identity) || identity.length !== 2) return;
-            vscode.postMessage({ type: "qualityOverride", action: button.dataset.action, domain: button.dataset.domain,
-              model: { vendor: identity[0], id: identity[1] } });
-          }));
-          document.querySelectorAll(".candidate-remove").forEach((button) => button.addEventListener("click", () => {
-            let identity;
-            try { identity = JSON.parse(button.dataset.model); } catch { return; }
-            if (!Array.isArray(identity) || identity.length !== 2) return;
-            vscode.postMessage({ type: "updateCandidatePool", action: "remove", domain: button.dataset.domain,
-              model: { vendor: identity[0], id: identity[1] } });
-          }));
-          document.querySelectorAll(".candidate-move").forEach((button) => button.addEventListener("click", () => {
-            let identity;
-            try { identity = JSON.parse(button.dataset.model); } catch { return; }
-            if (!Array.isArray(identity) || identity.length !== 2) return;
-            const fromIndex = Number(button.dataset.poolIndex);
-            const direction = Number(button.dataset.direction);
-            if (!Number.isInteger(fromIndex) || ![-1, 1].includes(direction)) return;
-            vscode.postMessage({
-              type: "updateCandidatePool",
-              action: "move",
-              scope: document.getElementById("target-type")?.value,
-              sourceDomain: button.dataset.domain,
-              domain: button.dataset.domain,
-              model: { vendor: identity[0], id: identity[1] },
-              fromIndex,
-              toIndex: fromIndex + direction,
-            });
-          }));
-          document.querySelectorAll('[draggable="true"].priority-item').forEach((row) => {
-            row.addEventListener("dragstart", (event) => {
-              event.dataTransfer?.setData("text/plain", row.dataset.poolIndex);
-              event.dataTransfer.effectAllowed = "move";
-            });
-            row.addEventListener("dragover", (event) => event.preventDefault());
-            row.addEventListener("drop", (event) => {
-              event.preventDefault();
-              const fromIndex = Number(event.dataTransfer?.getData("text/plain"));
-              const toIndex = Number(row.dataset.poolIndex);
-              let identity;
-              try { identity = JSON.parse(row.dataset.model); } catch { return; }
-              if (!Number.isInteger(fromIndex) || !Number.isInteger(toIndex)
-                || !Array.isArray(identity) || identity.length !== 2) return;
-              if (fromIndex === toIndex) return;
-              const sourceRow = document.querySelector(
-                '.priority-item[data-domain="' + row.dataset.domain + '"][data-pool-index="' + fromIndex + '"]',
-              );
-              if (!sourceRow) return;
-              let sourceIdentity;
-              try { sourceIdentity = JSON.parse(sourceRow.dataset.model); } catch { return; }
-              vscode.postMessage({
-                type: "updateCandidatePool",
-                action: "move",
-                scope: document.getElementById("target-type")?.value,
-                sourceDomain: row.dataset.domain,
-                domain: row.dataset.domain,
-                model: { vendor: sourceIdentity[0], id: sourceIdentity[1] },
-                fromIndex,
-                toIndex,
-              });
-            });
-          });
           document.querySelectorAll("[data-enabled-model]").forEach((checkbox) => checkbox.addEventListener("change", () =>
             vscode.postMessage({ type: "setModelEnabled", id: checkbox.dataset.modelId, vendor: checkbox.dataset.modelVendor, enabled: checkbox.checked })));
           document.querySelectorAll("[data-enabled-provider]").forEach((checkbox) => {
@@ -8774,43 +8617,12 @@ async function activate(context, {
               enabled: checkbox.checked
             }));
           });
-          document.querySelectorAll("[data-capability-export]").forEach((button) => button.addEventListener("click", () =>
-            vscode.postMessage({ type: "exportCapabilities", provider: button.dataset.capabilityExport })));
-          document.querySelectorAll("[data-capability-import]").forEach((button) => button.addEventListener("click", () =>
-            vscode.postMessage({ type: "importCapabilities", provider: button.dataset.capabilityImport })));
-          document.querySelectorAll("[data-provider-display-name-edit]").forEach((button) => button.addEventListener("click", () =>
-            vscode.postMessage({ type: "editProviderDisplayName", provider: button.dataset.providerDisplayNameEdit })));
           document.querySelectorAll("[data-eligibility-mode]").forEach((input) => input.addEventListener("change", () =>
             vscode.postMessage({ type: "setEnablementMode", mode: input.dataset.eligibilityMode })));
-          document.querySelectorAll(".capability-add").forEach((button) => button.addEventListener("click", () => {
-            const modelCard = button.closest(".capability-model");
-            const domain = modelCard?.querySelector("[data-add-domain]")?.value;
-            vscode.postMessage({ type: "addCapability", id: button.dataset.modelId, vendor: button.dataset.modelVendor, domain });
-          }));
-          document.querySelectorAll(".capability-update").forEach((button) => button.addEventListener("click", () => {
-            const index = button.dataset.index;
-            const row = button.closest(".capability-row");
-            vscode.postMessage({ type: "updateCapability", index: Number(index),
-              domain: row?.querySelector("[data-cap-domain]")?.value });
-          }));
-          document.querySelectorAll(".capability-delete").forEach((button) => button.addEventListener("click", () =>
-            vscode.postMessage({ type: "deleteCapability", index: Number(button.dataset.index) })));
           document.getElementById("save")?.addEventListener("click", () => vscode.postMessage({ type: "save" }));
-          document.getElementById("discard")?.addEventListener("click", () => vscode.postMessage({ type: "discard" }));
           document.getElementById("reset")?.addEventListener("click", () => vscode.postMessage({ type: "reset" }));
           document.getElementById("refresh-models")?.addEventListener("click", () => vscode.postMessage({ type: "refreshModels" }));
           document.getElementById("refresh-routing-models")?.addEventListener("click", () => vscode.postMessage({ type: "refreshModels" }));
-          document.getElementById("research-model-capabilities")?.addEventListener("click", () =>
-            vscode.postMessage({ type: "researchModelCapabilities" }));
-          document.getElementById("clear-all-capabilities")?.addEventListener("click", () =>
-            vscode.postMessage({ type: "clearAllCapabilities" }));
-          document.querySelectorAll("[data-research-provider]").forEach((button) =>
-            button.addEventListener("click", () => vscode.postMessage({
-              type: "researchProviderCapabilities",
-              provider: button.dataset.researchProvider
-            })));
-          document.getElementById("researcher-settings")?.addEventListener("click", () =>
-            vscode.postMessage({ type: "openResearcherSettings" }));
           const parseCapabilityCreditBounds = ${parseCapabilityCreditBounds.toString()};
           const matchesCapabilityCreditBounds = ${matchesCapabilityCreditBounds.toString()};
           const normalizeCapabilityFilterSelections = ${normalizeCapabilityFilterSelections.toString()};
@@ -8955,8 +8767,8 @@ async function activate(context, {
             }
             const countBadge = document.getElementById("matrix-active-filter-count");
             if (countBadge) countBadge.textContent = String(activeCount);
-            const clearButton = document.getElementById("clear-matrix-filters");
-            if (clearButton) clearButton.disabled = activeCount === 0;
+            const resetButton = document.getElementById("reset-matrix-filters");
+            if (resetButton) resetButton.disabled = activeCount === 0;
             const emptyNotice = document.getElementById("matrix-filter-empty");
             if (emptyNotice) emptyNotice.hidden = activeCount === 0 || totalVisible > 0;
             const chips = document.getElementById("matrix-active-filter-chips");
@@ -8966,14 +8778,14 @@ async function activate(context, {
                 const button = document.createElement("button");
                 button.type = "button";
                 button.className = "filter-chip";
-                button.dataset.clearMatrixFilter = filter;
+                button.dataset.removeMatrixFilter = filter;
                 button.setAttribute("aria-label", "Remove " + filter + " filter");
                 button.append(document.createTextNode(String(label) + " "));
                 const close = document.createElement("span");
                 close.setAttribute("aria-hidden", "true");
                 close.textContent = "×";
                 button.append(close);
-                button.addEventListener("click", () => clearMatrixFilter(filter));
+                button.addEventListener("click", () => removeMatrixFilter(filter));
                 chips.append(button);
               };
               if (selectedSearch) addChip("search", "Search: " + selectedSearch);
@@ -9015,7 +8827,7 @@ async function activate(context, {
               matrixFilterCreditBasis: matrixCreditBasis(),
             });
           }
-          function clearMatrixFilter(filter) {
+          function removeMatrixFilter(filter) {
             if (filter === "search") document.getElementById("matrix-filter-search").value = "";
             if (filter === "provider") document.getElementById("matrix-filter-provider").value = "";
             if (filter === "domain") {
@@ -9164,8 +8976,8 @@ async function activate(context, {
             ].filter(Boolean).length;
             const countBadge = document.getElementById("active-filter-count");
             if (countBadge) countBadge.textContent = String(activeCount);
-            const clearButton = document.getElementById("clear-capability-filters");
-            if (clearButton) clearButton.disabled = activeCount === 0;
+            const resetButton = document.getElementById("reset-capability-filters");
+            if (resetButton) resetButton.disabled = activeCount === 0;
             const chips = document.getElementById("active-filter-chips");
             if (chips) {
               chips.replaceChildren();
@@ -9173,14 +8985,14 @@ async function activate(context, {
                 const button = document.createElement("button");
                 button.type = "button";
                 button.className = "filter-chip";
-                button.dataset.clearFilter = filter;
+                button.dataset.removeFilter = filter;
                 button.setAttribute("aria-label", "Remove " + filter + " filter");
                 button.append(document.createTextNode(String(label) + " "));
                 const close = document.createElement("span");
                 close.setAttribute("aria-hidden", "true");
                 close.textContent = "×";
                 button.append(close);
-                button.addEventListener("click", () => clearCapabilityFilter(filter));
+                button.addEventListener("click", () => removeCapabilityFilter(filter));
                 chips.append(button);
               };
               if (selectedSearch) addChip("search", "Search: " + selectedSearch);
@@ -9229,7 +9041,7 @@ async function activate(context, {
               creditBasis,
             });
           }
-          function clearCapabilityFilter(filter) {
+          function removeCapabilityFilter(filter) {
             if (filter === "search") document.getElementById("capability-filter-search").value = "";
             if (filter === "provider") document.getElementById("capability-filter-provider").value = "";
             if (filter === "domain") {
@@ -9349,7 +9161,7 @@ async function activate(context, {
               applyMatrixFilters();
               persistMatrixFilters();
             }));
-          document.getElementById("clear-matrix-filters")?.addEventListener("click", () => {
+          document.getElementById("reset-matrix-filters")?.addEventListener("click", () => {
             document.getElementById("matrix-filter-search").value = "";
             document.getElementById("matrix-filter-provider").value = "";
             setMultiSelectValues(document.getElementById("matrix-filter-domain"), []);
@@ -9398,9 +9210,9 @@ async function activate(context, {
               applyCapabilityFilters();
               persistCapabilityFilters();
             }));
-          document.querySelectorAll("[data-clear-filter]").forEach((button) =>
-            button.addEventListener("click", () => clearCapabilityFilter(button.dataset.clearFilter)));
-          document.getElementById("clear-capability-filters")?.addEventListener("click", () => {
+          document.querySelectorAll("[data-remove-filter]").forEach((button) =>
+            button.addEventListener("click", () => removeCapabilityFilter(button.dataset.removeFilter)));
+          document.getElementById("reset-capability-filters")?.addEventListener("click", () => {
             document.getElementById("capability-filter-search").value = "";
             document.getElementById("capability-filter-provider").value = "";
             setMultiSelectValues(document.getElementById("capability-filter-domain"), []);
@@ -9417,54 +9229,11 @@ async function activate(context, {
       if (message?.type === "setRoutingEnabled") {
         if (!["on", "off", "inherit"].includes(message.value)
           || (activeTargetType === "global" && message.value === "inherit")) return;
-        try {
-          if (activeTargetType === "workspace") {
-            const current = readWorkspaceModelPolicyFile();
-            if (!current.filePath || current.error) {
-              throw new Error(current.error ?? "Workspace policy location is unavailable.");
-            }
-            const document = { ...(current.rawDocument ?? { version: POLICY_SCHEMA_VERSION }) };
-            if (message.value === "inherit") delete document.enabled;
-            else document.enabled = message.value === "on";
-            fs.mkdirSync(path.dirname(current.filePath), { recursive: true });
-            fs.writeFileSync(current.filePath, `${JSON.stringify(document, null, 2)}\n`, "utf8");
-            workspaceFileState = readWorkspaceModelPolicyFile();
-            if (workspaceFileState.error) throw new Error(workspaceFileState.error);
-          } else {
-            assertGlobalPolicyWritable();
-            const current = getStoredGlobalPolicy();
-            if (current !== undefined && (!current || typeof current !== "object" || Array.isArray(current))) {
-              throw new Error("Global model settings must be an object.");
-            }
-            await context.globalState.update(MODEL_POLICY_KEY, {
-              ...current,
-              enabled: message.value === "on",
-            });
-          }
-          policy = getModelPolicyFromWorkspaceDocument(workspaceFileState.document);
-          render();
-          treeChanges.fire();
-        } catch (error) {
-          void vscode.window.showErrorMessage(`Could not change Routing Matrix enablement: ${error.message}`);
-          render();
-        }
-        return;
-      }
-      if (message?.type === "openResearcherSettings") {
-        await vscode.commands.executeCommand(
-          "aro-mgmt.openModelCapabilityResearcherSettings",
-        );
-        return;
-      }
-      if (message?.type === "researchModelCapabilities") {
-        await vscode.commands.executeCommand("aro-mgmt.researchModelCapabilities");
-        return;
-      }
-      if (message?.type === "researchProviderCapabilities") {
-        await vscode.commands.executeCommand(
-          "aro-mgmt.researchModelCapabilities",
-          { vendor: message.provider },
-        );
+        const draft = currentDraft();
+        draft.enabled = message.value === "inherit"
+          ? undefined
+          : message.value === "on";
+        render();
         return;
       }
       if (timingEnabled && message?.type === "renderReady") {
@@ -9573,88 +9342,6 @@ async function activate(context, {
         render();
         return;
       }
-      if (message.type === "clearAllCapabilities") {
-        if (getModelCapabilities().length === 0) return;
-        const confirmation = await vscode.window.showWarningMessage(
-          "Clear all stored model capability declarations? This affects every provider and cannot be undone. Model enablement and Routing Matrix assignments will not be changed.",
-          { modal: true },
-          "Clear all",
-        );
-        if (confirmation !== "Clear all") return;
-        await context.globalState.update(MODEL_CAPABILITIES_KEY, []);
-        if (getDomainSuitability().writable) {
-          await context.globalState.update(MODEL_DOMAIN_SUITABILITY_KEY, domainSuitabilityState([]));
-        }
-        render();
-        void vscode.window.showInformationMessage("Cleared all model capability declarations.");
-        return;
-      }
-      if (["addCapability", "updateCapability", "deleteCapability"].includes(message.type)) {
-        if (modelInventoryStatus !== "loaded") return;
-        const capabilities = getModelCapabilities();
-        if (message.type === "addCapability") {
-          const validation = validateModelCapability(message, {
-            models: allModelOptions,
-            domains: [...capabilityDomainNames],
-            existing: capabilities,
-          });
-          if (!validation.valid) {
-            void vscode.window.showErrorMessage(validation.reason);
-            return;
-          }
-          capabilities.push(validation.capability);
-        } else {
-          if (!Number.isInteger(message.index)
-            || message.index < 0 || message.index >= capabilities.length) return;
-          const current = capabilities[message.index];
-          if (message.type === "deleteCapability") {
-            if (isCapabilityReferencedByMatrix(getModelPolicy(), current)) {
-              void vscode.window.showErrorMessage(
-                "This capability is used by a Routing Matrix assignment. Explicitly change or clear that assignment before deleting the capability.",
-              );
-              return;
-            }
-            capabilities.splice(message.index, 1);
-          } else {
-            const updated = {
-              id: current.id,
-              vendor: current.vendor,
-              domain: message.domain,
-            };
-            const validation = validateModelCapability(updated, {
-              models: allModelOptions,
-              domains: [...capabilityDomainNames],
-              existing: capabilities.filter((_, index) => index !== message.index),
-            });
-            if (!validation.valid) {
-              void vscode.window.showErrorMessage(validation.reason);
-              return;
-            }
-            if (updated.domain !== current.domain
-              && isCapabilityReferencedByMatrix(getModelPolicy(), current)) {
-              void vscode.window.showErrorMessage(
-                "This capability is used by a Routing Matrix assignment. Explicitly change or clear that assignment before updating it.",
-              );
-              return;
-            }
-            capabilities[message.index] = validation.capability;
-          }
-        }
-        await context.globalState.update(MODEL_CAPABILITIES_KEY, capabilities);
-        const suitability = getDomainSuitability();
-        const retainedEvaluations = suitability.evaluations.filter((entry) =>
-          capabilities.some((capability) => capability.id === entry.id
-            && capability.vendor === entry.vendor && capability.domain === entry.domain),
-        );
-        if (retainedEvaluations.length !== suitability.evaluations.length) {
-          await context.globalState.update(
-            MODEL_DOMAIN_SUITABILITY_KEY,
-            domainSuitabilityState(retainedEvaluations),
-          );
-        }
-        render();
-        return;
-      }
       if (message.type === "setEnablementMode") {
         if (activeTargetType !== "workspace"
           || !["inherit", "restrict"].includes(message.mode)) return;
@@ -9721,6 +9408,51 @@ async function activate(context, {
         render();
         return;
       }
+      if (message.type === "openDomainCandidatePicker") {
+        if (!domainTabNames.has(message.domain)) return;
+        const draft = currentDraft();
+        let current = draft.domains[message.domain];
+        if (!Array.isArray(current)) {
+          const globalDraft = activeTargetType === "workspace"
+            ? savedScopeDraft("global")
+            : draft;
+          const inherited = resolveModelCandidatePool({
+            domains: globalDraft.domains,
+            mode: globalDraft.mode ?? "auto",
+            modes: { ...policyModes, system: globalDraft.mode ?? "auto" },
+            disabledModels: globalDraft.disabledModels,
+          }, { domain: message.domain });
+          current = inherited.candidates ?? [];
+        }
+        const selected = new Set(current.map((model) => `${model.vendor}\u0000${model.id}`));
+        const candidates = modelOptions.filter((model) =>
+          !selected.has(`${model.vendor}\u0000${model.id}`)
+          && isModelEnabled(model, effectiveDraftDisabledModels(activeTargetType, draft)));
+        if (candidates.length === 0) {
+          void vscode.window.showWarningMessage(
+            `No additional enabled models are available for ${message.domain}. Enable or add a model in Capabilities, then refresh inventory.`,
+          );
+          return;
+        }
+        const picked = await vscode.window.showQuickPick(
+          candidates.map((model) => ({
+            label: model.name ?? model.id,
+            description: model.vendor,
+            detail: model.id,
+            model,
+          })),
+          { placeHolder: `Select a model for ${message.domain}` },
+        );
+        if (!picked?.model) return;
+        draft.domains[message.domain] = updateModelCandidatePool(
+          current,
+          "add",
+          "",
+          picked.model,
+        );
+        render();
+        return;
+      }
       if (message.type === "setPin") {
         if (!domainTabNames.has(message.domain)) return;
         const draft = currentDraft();
@@ -9735,10 +9467,10 @@ async function activate(context, {
         render();
         return;
       }
-      if (message.type === "qualityOverride") {
+      if (message.type === "qualityExclusion") {
         if (!domainTabNames.has(message.domain)
           || !["exclude", "restore"].includes(message.action)) return;
-        const result = await updateQualityEvidence((store) => setOverride(store, {
+        const result = await updateQualityEvidence((store) => setExclusion(store, {
           domain: message.domain,
           vendor: message.model?.vendor,
           id: message.model?.id,
@@ -9840,7 +9572,6 @@ async function activate(context, {
               ...rawDocument,
               ...normalizeWorkspaceModelPolicy({
                 version: POLICY_SCHEMA_VERSION,
-                ...(workspaceFileState.document.enabled !== undefined ? { enabled: workspaceFileState.document.enabled } : {}),
                 mode: draft.mode,
                 domains: draft.domains,
                 pins: draft.pins,
@@ -9849,6 +9580,8 @@ async function activate(context, {
                   : null,
               }),
             };
+            if (draft.enabled === undefined) delete document.enabled;
+            else document.enabled = draft.enabled;
             fs.mkdirSync(path.dirname(workspaceFileState.filePath), { recursive: true });
             fs.writeFileSync(
               workspaceFileState.filePath,
@@ -9865,6 +9598,7 @@ async function activate(context, {
               domains: draft.domains,
               pins: draft.pins,
               disabledModels: draft.disabledModels ?? [],
+              enabled: draft.enabled !== false,
             });
             await context.globalState.update(MODEL_POLICY_KEY, {
               ...rawStored,
@@ -9890,15 +9624,8 @@ async function activate(context, {
         }
         return;
       }
-      if (message.type === "discard") {
-        scopeDrafts.delete(currentScopeKey());
-        render();
-        return;
-      }
       if (message.type === "reset") {
-        const draft = currentDraft();
-        draft.domains = {};
-        draft.pins = {};
+        scopeDrafts.delete(currentScopeKey());
         render();
       }
     });
@@ -9957,7 +9684,7 @@ async function activate(context, {
           await retryAutomaticAgentClassificationAfterInventoryRefresh(selectedModels);
         } catch (error) {
           void vscode.window.showErrorMessage(
-            `Inventory refreshed, but automatic agent classification could not be completed: ${error?.message ?? error}. Retry after the inventory is available.`,
+            `Inventory refreshed, but automatic agent classification could not be completed: ${error?.message ?? error}. Refresh again after the inventory is available.`,
           );
         }
       } else {
@@ -9981,7 +9708,7 @@ async function activate(context, {
       renderWithTiming("models-populated");
       if (inventoryError !== null) {
         void vscode.window.showErrorMessage(
-          `Live provider inventory rejected: ${inventoryError}. Saved or configured models remain editable but cannot be used as a live routing success. Refresh inventory to retry.`,
+          `Live provider inventory rejected: ${inventoryError}. Saved or configured models remain editable but cannot be used as a live routing success. Refresh inventory to check again.`,
           "Refresh inventory",
         ).then((action) => {
           if (action === "Refresh inventory" && modelSettingsState?.panel === panel) {
@@ -10065,10 +9792,21 @@ async function activate(context, {
       && agent.domain !== "Miscellaneous"
       ? agent.domain.trim()
       : "";
-    node.description = description ?? domain;
+    const classification = normalizeAgentClassificationRecord(agent.classification);
+    const provenanceKind = classification?.setLastBy === "user"
+      ? "user-set-last"
+      : classification?.setLastBy === "aro"
+        ? "aro-set-last"
+        : "live-detected";
+    const provenanceIcon = getAroProvenanceIcon(provenanceKind);
+    const baseDescription = description ?? domain;
+    node.description = baseDescription ? `${provenanceIcon} ${baseDescription}` : provenanceIcon;
     node.tooltip = domain
       ? `Select to open Model Settings for the ${domain} domain.`
       : "Select to open Model Settings.";
+    node.accessibilityInformation = {
+      label: `${agent.name}. ${domain ? `Assigned domain: ${domain}. ` : ""}${baseDescription}`,
+    };
     node.command = {
       command: "aro-mgmt.openModelSettings",
       title: `Show ${agent.name} in Model Settings`,
@@ -10091,17 +9829,38 @@ async function activate(context, {
   let initialTreeFillStarted = false;
   let pluginSupportCache = null;
   let marketplaceRegisteredCache = null;
+  let pluginInstallationStatesCache = null;
 
   async function refreshPluginDetection() {
     const detectionStartedAt = startTiming("Plugin support and marketplace detection");
     try {
       pluginSupportCache = await detectPluginSupport(vscode);
       marketplaceRegisteredCache = await checkMarketplaceRegisteredImpl(vscode);
+      const syncedPluginRoots = [];
+      const extensionStoragePath = typeof context.globalStorageUri?.fsPath === "string"
+        ? context.globalStorageUri.fsPath
+        : null;
+      if (extensionStoragePath) {
+        syncedPluginRoots.push(
+          path.join(
+            path.dirname(extensionStoragePath),
+            "github.copilot-chat",
+            "agentPlugins",
+          ),
+        );
+      }
+      pluginInstallationStatesCache = getCopilotPluginInstallationStates(
+        getAroMarketplacePluginNames(),
+        undefined,
+        { syncedPluginRoots },
+      );
     } finally {
       endTiming("Plugin support and marketplace detection", detectionStartedAt);
     }
     treeChanges.fire();
   }
+
+  void refreshPluginDetection();
 
   const agentManagerTree = {
     onDidChangeTreeData: treeChanges.event,
@@ -10121,7 +9880,13 @@ async function activate(context, {
       if (element?.members) {
         return element.members.map((agent) => toAgentNode(agent, {
           checkable: agent.manageable !== false && !isAlwaysEnabled(agent.id),
-          description: agent.manageable === false ? "External agent" : "",
+          description: agent.manageable === false
+            ? "Installed externally · read-only"
+            : isAlwaysEnabled(agent.id)
+              ? "Always routed · read-only"
+              : isAgentEnabled(agent)
+                ? "Routing preference: preferred"
+                : "Routing preference: not preferred",
         }));
       }
       if (element) {
@@ -10140,8 +9905,8 @@ async function activate(context, {
         unavailable.description = error.message;
         unavailable.iconPath = new vscode.ThemeIcon("warning");
         unavailable.command = {
-          command: "aro-mgmt.retryAgentDiscovery",
-          title: "Retry agent discovery",
+          command: "aro-mgmt.refreshAgentDiscovery",
+          title: "Refresh agent discovery",
         };
         if (initialTreeFillStartedAt !== null) {
           endTiming("Initial agent tree getChildren fill", initialTreeFillStartedAt);
@@ -10168,53 +9933,218 @@ async function activate(context, {
         item.command = { command, title };
         return item;
       };
-      const inventoryNode = commandNode(
-        "Inventory",
-        "list-tree",
-        "aro-mgmt.openAgentInventory",
-        "Open Agent Inventory",
-      );
-      let agentsChildren = [
-        commandNode(
-          "Classification",
-          "gear",
-          "aro-mgmt.openAgentCatalog",
-          "Open Agent Classification",
-        ),
-        inventoryNode,
-      ];
-
-      const agentInventory = sectionNode(
+      const agentInventory = commandNode(
         "Agents",
         "organization",
-        agentsChildren,
+        "aro-mgmt.openAgentCatalog",
+        "Open Agents",
       );
 
       const marketplace = sectionNode("Marketplace", "globe", [
-        commandNode(
-          "Add Marketplace",
-          "add",
-          "aro-mgmt.addMarketplace",
-          "Add the Aro Marketplace",
-        ),
-        commandNode(
-          "Browse Marketplace",
-          "globe",
-          "aro-mgmt.openMarketplace",
-          "Open Copilot Plugin Marketplace",
-        ),
-        commandNode(
-          "Agents",
-          "extensions",
-          "aro-mgmt.installAroAgents",
-          "Install Aro Agents plugin",
-        ),
-        commandNode(
-          "Skills",
-          "extensions",
-          "aro-mgmt.installAroSkills",
-          "Install Aro Skills plugin",
-        ),
+        (() => {
+          const node = statusNode(
+            "Add Marketplace",
+            marketplaceRegisteredCache === true ? "Registered" : marketplaceRegisteredCache === false ? "Not registered" : "Checking",
+            marketplaceRegisteredCache === true ? "check" : "add",
+          );
+          node.tooltip = marketplaceRegisteredCache === true
+            ? "The canonical Aro Marketplace is registered."
+            : "Register the canonical Aro Marketplace.";
+          node.accessibilityInformation = { label: `${node.label}. ${node.description}` };
+          node.command = {
+            command: "aro-mgmt.addMarketplace",
+            title: "Add the Aro Marketplace",
+          };
+          return node;
+        })(),
+        (() => {
+          const node = statusNode(
+            "Browse Marketplace",
+            marketplaceRegisteredCache === true ? "Registered" : marketplaceRegisteredCache === false ? "Not registered" : "Checking",
+            "globe",
+          );
+          node.tooltip = "Open the canonical Aro Marketplace in Copilot.";
+          node.accessibilityInformation = { label: `${node.label}. ${node.description}` };
+          node.command = {
+            command: "aro-mgmt.openMarketplace",
+            title: "Open Copilot Plugin Marketplace",
+          };
+          return node;
+        })(),
+        (() => {
+          const states = pluginInstallationStatesCache ?? getCopilotPluginInstallationStates();
+          const state = states["aro-agents"];
+          const reason = getCopilotPluginStateReason(state);
+          const supportEnabled = pluginSupportCache?.status === "enabled";
+          const installSupported = supportEnabled
+            && pluginSupportCache.supportCommands?.includes("workbench.action.chat.installPluginFromSource");
+          const checkingSupport = pluginSupportCache === null;
+          const label = checkingSupport
+            ? "Checking Agents"
+            : state === "Unknown"
+              ? "Agents status unavailable"
+              : !installSupported
+                ? "Agents install unavailable"
+                : state === "Installed"
+                  ? "Reinstall Agents"
+                  : "Install Agents";
+          const description = checkingSupport
+            ? "Checking plugin support"
+            : state === "Unknown"
+              ? reason ?? "Plugin state could not be verified"
+              : !installSupported
+                ? "Use Manage Plugins or Browse Marketplace"
+                : state === "Installed"
+                  ? "Installed"
+                  : reason ?? "Not installed";
+          const node = statusNode(label, description, "extensions");
+          node.tooltip = checkingSupport
+            ? "Checking whether Copilot Chat plugin support is available."
+            : state === "Unknown"
+              ? "Refresh plugin status detection. Plugin support availability does not prevent refresh."
+              : !installSupported
+                ? "Copilot Chat plugin installation support is unavailable. Use Manage Plugins or Browse Marketplace for available guidance."
+              : state === "Installed"
+                ? "Reinstall the Aro Agents plugin from the canonical Marketplace."
+                : "Install the Aro Agents plugin from the canonical Marketplace.";
+          node.accessibilityInformation = { label: `${node.label}. ${node.description}` };
+          if (!checkingSupport && installSupported) {
+            node.command = {
+              command: "aro-mgmt.installAroAgents",
+              title: state === "Installed"
+                ? "Reinstall Aro Agents plugin"
+                : "Install Aro Agents plugin",
+            };
+          }
+          return node;
+        })(),
+        (() => {
+          const states = pluginInstallationStatesCache ?? getCopilotPluginInstallationStates();
+          const state = states["aro-skills"];
+          const reason = getCopilotPluginStateReason(state);
+          const supportEnabled = pluginSupportCache?.status === "enabled";
+          const installSupported = supportEnabled
+            && pluginSupportCache.supportCommands?.includes("workbench.action.chat.installPluginFromSource");
+          const checkingSupport = pluginSupportCache === null;
+          const label = checkingSupport
+            ? "Checking Skills"
+            : state === "Unknown"
+              ? "Skills status unavailable"
+              : !installSupported
+                ? "Skills install unavailable"
+                : state === "Installed"
+                  ? "Reinstall Skills"
+                  : "Install Skills";
+          const description = checkingSupport
+            ? "Checking plugin support"
+            : state === "Unknown"
+              ? reason ?? "Plugin state could not be verified"
+              : !installSupported
+                ? "Use Manage Plugins or Browse Marketplace"
+                : state === "Installed"
+                  ? "Installed"
+                  : reason ?? "Not installed";
+          const node = statusNode(label, description, "extensions");
+          node.tooltip = checkingSupport
+            ? "Checking whether Copilot Chat plugin support is available."
+            : state === "Unknown"
+              ? "Refresh plugin status detection. Plugin support availability does not prevent refresh."
+              : !installSupported
+                ? "Copilot Chat plugin installation support is unavailable. Use Manage Plugins or Browse Marketplace for available guidance."
+              : state === "Installed"
+                ? "Reinstall the Aro Skills plugin from the canonical Marketplace."
+                : "Install the Aro Skills plugin from the canonical Marketplace.";
+          node.accessibilityInformation = { label: `${node.label}. ${node.description}` };
+          if (!checkingSupport && installSupported) {
+            node.command = {
+              command: "aro-mgmt.installAroSkills",
+              title: state === "Installed"
+                ? "Reinstall Aro Skills plugin"
+                : "Install Aro Skills plugin",
+            };
+          }
+          return node;
+        })(),
+        (() => {
+          const states = pluginInstallationStatesCache ?? getCopilotPluginInstallationStates();
+          const state = states["aro-agent-monitor"];
+          const reason = getCopilotPluginStateReason(state);
+          const supportEnabled = pluginSupportCache?.status === "enabled";
+          const installSupported = supportEnabled
+            && pluginSupportCache.supportCommands?.includes("workbench.action.chat.installPluginFromSource");
+          const checkingSupport = pluginSupportCache === null;
+          const label = checkingSupport
+            ? "Checking Canvas"
+            : state === "Unknown"
+              ? "Canvas status unavailable"
+              : !installSupported
+                ? "Canvas install unavailable"
+                : state === "Installed"
+                  ? "Reinstall / Update Canvas"
+                  : "Install Canvas";
+          const description = checkingSupport
+            ? "Checking plugin support"
+            : state === "Unknown"
+              ? reason ?? "Plugin state could not be verified"
+              : !installSupported
+                ? "Use Manage Plugins or Browse Marketplace"
+                : state === "Installed"
+                  ? "Installed"
+                  : reason ?? "Not installed";
+          const node = statusNode(label, description, "extensions");
+          node.tooltip = checkingSupport
+            ? "Checking whether Copilot Chat plugin support is available."
+            : state === "Unknown"
+              ? "Refresh plugin status detection. Plugin support availability does not prevent refresh."
+              : !installSupported
+                ? "Copilot Chat plugin installation support is unavailable. Use Manage Plugins or Browse Marketplace for available guidance."
+              : state === "Installed"
+                ? "Reinstall or update the Aro Agent Monitor canvas from the canonical Marketplace."
+                : "Install the Aro Agent Monitor canvas from the canonical Marketplace.";
+          node.accessibilityInformation = { label: `${node.label}. ${node.description}` };
+          if (!checkingSupport && installSupported) {
+            node.command = {
+              command: state === "Installed"
+                ? "aro-mgmt.updateAroAgentMonitor"
+                : "aro-mgmt.installAroAgentMonitor",
+              title: state === "Installed"
+                ? "Update Aro Agent Monitor canvas"
+                : "Install Aro Agent Monitor canvas",
+            };
+          }
+          return node;
+        })(),
+        (() => {
+          const node = statusNode("Manage Plugins", "Open Copilot plugin manager", "extensions");
+          const manageSupported = pluginSupportCache?.status === "enabled"
+            && pluginSupportCache.supportCommands?.includes("workbench.action.chat.managePlugins");
+          if (pluginSupportCache === null) {
+            node.description = "Checking plugin support";
+          } else if (!manageSupported) {
+            node.description = "Recovery guidance";
+          }
+          node.tooltip = manageSupported
+            ? "Manage installed Copilot plugins."
+            : "Plugin management is unavailable. Open recovery guidance and available Marketplace actions.";
+          node.accessibilityInformation = {
+            label: `Manage Plugins. ${node.description}`,
+          };
+          node.command = {
+            command: "aro-mgmt.managePlugins",
+            title: "Manage Copilot plugins",
+          };
+          return node;
+        })(),
+        (() => {
+          const node = statusNode("Refresh Marketplace status", "", "refresh");
+          node.tooltip = "Refresh marketplace registration and plugin status detection.";
+          node.accessibilityInformation = { label: "Refresh Marketplace status" };
+          node.command = {
+            command: "aro-mgmt.refreshMarketplaceStatus",
+            title: "Refresh Marketplace status",
+          };
+          return node;
+        })(),
       ]);
 
       const modelPolicy = sectionNode("Models", "settings-gear", [
@@ -10416,155 +10346,11 @@ async function activate(context, {
     vscode.commands.registerCommand("aro-mgmt.openModelSettings", openModelSettings),
     vscode.commands.registerCommand("aro-mgmt.openModelCapabilities", (selection) =>
       openModelSettings({ ...selection, section: "capabilities" })),
-    vscode.commands.registerCommand(
-      "aro-mgmt.openModelCapabilityResearcherSettings",
-      openModelCapabilityResearcherSettings,
-    ),
-    vscode.commands.registerCommand("aro-mgmt.researchModelCapabilities", async (promptOverride) => {
-      const researchOptions = promptOverride && typeof promptOverride === "object"
-        ? promptOverride
-        : {};
-      const prompt = typeof promptOverride === "string"
-        ? promptOverride
-        : typeof researchOptions.prompt === "string"
-          ? researchOptions.prompt
-          : context.globalState.get(
-            MODEL_CAPABILITY_RESEARCH_PROMPT_KEY,
-            DEFAULT_MODEL_CAPABILITY_RESEARCH_PROMPT,
-          );
-      if (typeof prompt !== "string"
-        || prompt.length > MAX_MODEL_CAPABILITY_RESEARCH_PROMPT_LENGTH) {
-        void vscode.window.showErrorMessage(
-          `Research instructions must be text no longer than ${MAX_MODEL_CAPABILITY_RESEARCH_PROMPT_LENGTH} characters.`,
-        );
-        return;
-      }
-      if (typeof promptOverride === "string" || typeof researchOptions.prompt === "string") {
-        await context.globalState.update(MODEL_CAPABILITY_RESEARCH_PROMPT_KEY, prompt);
-      }
-      const currentRun = getModelCapabilityResearchRun();
-      if (currentRun?.status === "running") {
-        const requestedVendor = typeof researchOptions.vendor === "string"
-          && researchOptions.vendor.trim()
-          ? researchOptions.vendor.trim()
-          : null;
-        const requestedProviderName = requestedVendor
-          ? getProviderDisplayName(
-            requestedVendor,
-            context.globalState.get(PROVIDER_DISPLAY_NAMES_KEY, {}),
-          )
-          : "All providers";
-        const selection = await vscode.window.showQuickPick([
-          {
-            label: `Resume ${currentRun.providerName} research`,
-            description: "Resume only the existing run; the requested scope will not start",
-            action: "resume",
-          },
-          {
-            label: `Stop ${currentRun.providerName} and start ${requestedProviderName}`,
-            description: "Saved research stays; results from the old batch will be rejected",
-            action: "replace",
-          },
-        ], {
-          title: "Model capability research is already running",
-          placeHolder: "Resume the current run or replace it with this scope",
-          ignoreFocusOut: true,
-        });
-        if (!selection) return;
-        if (selection.action === "resume") {
-          try {
-            await resumeModelCapabilityResearchRun(currentRun);
-          } catch (error) {
-            await context.globalState.update(MODEL_CAPABILITY_RESEARCH_RUN_KEY, {
-              ...currentRun,
-              status: "error",
-              error: error.message,
-            });
-            void vscode.window.showErrorMessage(
-              `Could not resume Model Capability Research: ${error.message}`,
-            );
-          }
-          return;
-        }
-        await context.globalState.update(MODEL_CAPABILITY_RESEARCH_RUN_KEY, {
-          ...currentRun,
-          status: "cancelled",
-          cancelledAt: new Date().toISOString(),
-          cancelReason: "replaced-by-new-research-scope",
-        });
-      }
-      const run = {
-        id: crypto.randomUUID(),
-        status: "running",
-        vendor: typeof researchOptions.vendor === "string" && researchOptions.vendor.trim()
-          ? researchOptions.vendor.trim()
-          : null,
-        providerName: typeof researchOptions.vendor === "string" && researchOptions.vendor.trim()
-          ? getProviderDisplayName(
-            researchOptions.vendor.trim(),
-            context.globalState.get(PROVIDER_DISPLAY_NAMES_KEY, {}),
-          )
-          : "All providers",
-        nextBatchNumber: 1,
-        exhaustedKeys: [],
-        activeBatch: null,
-        startedAt: new Date().toISOString(),
-      };
-      try {
-        await context.globalState.update(MODEL_CAPABILITY_RESEARCH_RUN_KEY, run);
-        await startNextModelCapabilityResearchBatch(run);
-      } catch (error) {
-        await context.globalState.update(MODEL_CAPABILITY_RESEARCH_RUN_KEY, {
-          ...run,
-          status: "error",
-          error: error.message,
-        });
-        void vscode.window.showErrorMessage(
-          `Could not start Model Capability Researcher: ${error.message}`,
-        );
-      }
-    }),
-    vscode.commands.registerCommand("aro-mgmt.resumeModelCapabilityResearch", async () => {
-      const currentRun = getModelCapabilityResearchRun();
-      if (!currentRun) {
-        void vscode.window.showInformationMessage(
-          "No saved model capability research run is available. Start Research all to begin.",
-        );
-        return;
-      }
-      try {
-        await resumeModelCapabilityResearchRun(currentRun);
-      } catch (error) {
-        await context.globalState.update(MODEL_CAPABILITY_RESEARCH_RUN_KEY, {
-          ...currentRun,
-          status: "error",
-          error: error.message,
-        });
-        void vscode.window.showErrorMessage(
-          `Could not resume Model Capability Research: ${error.message}`,
-        );
-      }
-    }),
-    vscode.commands.registerCommand("aro-mgmt.stopModelCapabilityResearch", async () => {
-      const run = getModelCapabilityResearchRun();
-      if (!run || run.status !== "running") {
-        void vscode.window.showInformationMessage("No model capability research run is active.");
-        return;
-      }
-      await context.globalState.update(MODEL_CAPABILITY_RESEARCH_RUN_KEY, {
-        ...run,
-        status: "cancelled",
-        cancelledAt: new Date().toISOString(),
-      });
-      void vscode.window.showInformationMessage(
-        "Model capability research stopped. Saved progress is preserved; use Resume research to continue.",
-      );
-    }),
     vscode.commands.registerCommand("aro-mgmt.openAgentCatalog", openAgentCatalog),
-    vscode.commands.registerCommand("aro-mgmt.openAgentInventory", openAgentInventory),
     vscode.commands.registerCommand("aro-mgmt.addMarketplace", async () => {
       try {
         const added = await ensureMarketplaceRegistered(vscode);
+        await refreshPluginDetection();
         await vscode.window.showInformationMessage(
           added
             ? "Aro marketplace added."
@@ -10585,13 +10371,40 @@ async function activate(context, {
         );
         return;
       }
-      await vscode.commands.executeCommand("aiCustomization.openMarketplace", {
-        section: "plugins",
-        searchQuery: "",
-        sourceId: "pluginMarketplaces.github:utopikprompt/aro-marketplace",
-      });
+      const support = await detectPluginSupport(vscode);
+      if (support.status === "enabled"
+        && support.supportCommands?.includes("workbench.action.chat.managePlugins")) {
+        await vscode.commands.executeCommand("workbench.action.chat.managePlugins");
+      } else {
+        await vscode.env.openExternal(
+          vscode.Uri.parse("https://github.com/UtopikPrompt/aro-marketplace"),
+        );
+      }
+      await refreshPluginDetection();
     }),
-    vscode.commands.registerCommand("aro-mgmt.retryAgentDiscovery", () => {
+    vscode.commands.registerCommand("aro-mgmt.managePlugins", async () => {
+      const support = await detectPluginSupport(vscode);
+      pluginSupportCache = support;
+      if (support.status === "enabled"
+        && support.supportCommands?.includes("workbench.action.chat.managePlugins")) {
+        await vscode.commands.executeCommand("workbench.action.chat.managePlugins");
+        await refreshPluginDetection();
+        return;
+      }
+
+      const choice = await vscode.window.showWarningMessage(
+        "Copilot Chat plugin management is unavailable. Update VS Code to 1.116 or later, enable chat.plugins.enabled, and ensure GitHub Copilot Chat is active. You can refresh status or open the Marketplace instead.",
+        "Refresh status",
+        "Open Marketplace",
+      );
+      if (choice === "Refresh status") {
+        await refreshPluginDetection();
+      } else if (choice === "Open Marketplace") {
+        await vscode.commands.executeCommand("aro-mgmt.openMarketplace");
+      }
+    }),
+    vscode.commands.registerCommand("aro-mgmt.refreshMarketplaceStatus", () => refreshPluginDetection()),
+    vscode.commands.registerCommand("aro-mgmt.refreshAgentDiscovery", () => {
       treeChanges.fire();
       void scheduleAutomaticAgentClassification();
     }),
@@ -10599,8 +10412,81 @@ async function activate(context, {
     vscode.commands.registerCommand("aro-mgmt.openRoutingInsights", openRoutingInsights),
     vscode.commands.registerCommand("aro-mgmt.openRequests", openMissingAgentRequests),
     vscode.commands.registerCommand("aro-mgmt.openJudgeMetrics", openJudgeMetrics),
-    vscode.commands.registerCommand("aro-mgmt.installAroAgents", () => installAroAgents(vscode)),
-    vscode.commands.registerCommand("aro-mgmt.installAroSkills", () => installAroSkills(vscode)),
+    vscode.commands.registerCommand("aro-mgmt.installAroAgents", async () => {
+      const support = await detectPluginSupport(vscode);
+      pluginSupportCache = support;
+      treeChanges.fire();
+      if (support.status !== "enabled"
+        || !support.supportCommands?.includes("workbench.action.chat.installPluginFromSource")) {
+        const choice = await vscode.window.showWarningMessage(
+          "Installing Aro Agents is unavailable because Copilot Chat plugin installation support is not enabled. Use Manage Plugins or Browse Marketplace instead.",
+          "Manage Plugins",
+          "Open Marketplace",
+          "Refresh status",
+        );
+        if (choice === "Manage Plugins") {
+          await vscode.commands.executeCommand("aro-mgmt.managePlugins");
+        } else if (choice === "Open Marketplace") {
+          await vscode.commands.executeCommand("aro-mgmt.openMarketplace");
+        } else if (choice === "Refresh status") {
+          await refreshPluginDetection();
+        }
+        return;
+      }
+      await installAroAgents(vscode);
+      await refreshPluginDetection();
+    }),
+    vscode.commands.registerCommand("aro-mgmt.installAroSkills", async () => {
+      const support = await detectPluginSupport(vscode);
+      pluginSupportCache = support;
+      treeChanges.fire();
+      if (support.status !== "enabled"
+        || !support.supportCommands?.includes("workbench.action.chat.installPluginFromSource")) {
+        const choice = await vscode.window.showWarningMessage(
+          "Installing Aro Skills is unavailable because Copilot Chat plugin installation support is not enabled. Use Manage Plugins or Browse Marketplace instead.",
+          "Manage Plugins",
+          "Open Marketplace",
+          "Refresh status",
+        );
+        if (choice === "Manage Plugins") {
+          await vscode.commands.executeCommand("aro-mgmt.managePlugins");
+        } else if (choice === "Open Marketplace") {
+          await vscode.commands.executeCommand("aro-mgmt.openMarketplace");
+        } else if (choice === "Refresh status") {
+          await refreshPluginDetection();
+        }
+        return;
+      }
+      await installAroSkills(vscode);
+      await refreshPluginDetection();
+    }),
+    vscode.commands.registerCommand("aro-mgmt.installAroAgentMonitor", async () => {
+      const support = await detectPluginSupport(vscode);
+      pluginSupportCache = support;
+      treeChanges.fire();
+      if (support.status !== "enabled"
+        || !support.supportCommands?.includes("workbench.action.chat.installPluginFromSource")) {
+        const choice = await vscode.window.showWarningMessage(
+          "Installing Aro Agent Monitor is unavailable because Copilot Chat plugin installation support is not enabled. Use Manage Plugins or Browse Marketplace instead.",
+          "Manage Plugins",
+          "Open Marketplace",
+          "Refresh status",
+        );
+        if (choice === "Manage Plugins") {
+          await vscode.commands.executeCommand("aro-mgmt.managePlugins");
+        } else if (choice === "Open Marketplace") {
+          await vscode.commands.executeCommand("aro-mgmt.openMarketplace");
+        } else if (choice === "Refresh status") {
+          await refreshPluginDetection();
+        }
+        return;
+      }
+      await installAroAgentMonitor(vscode);
+      await refreshPluginDetection();
+    }),
+    vscode.commands.registerCommand("aro-mgmt.updateAroAgentMonitor", () =>
+      vscode.commands.executeCommand("aro-mgmt.installAroAgentMonitor"),
+    ),
     vscode.commands.registerCommand("aro-mgmt.openDiagnostics", () => {
       refreshDiagnostics(true);
     }),
