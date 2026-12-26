@@ -9,6 +9,7 @@ const {
   matchesCapabilityCreditBounds,
   matchesCapabilityFacets,
   parseCapabilityCreditBounds,
+  resolveModelCostProfile,
 } = require("../src/agentManager.js");
 const {
   describeDomainEvidence,
@@ -36,6 +37,24 @@ test("Routing Matrix navigation refreshes absent or stale inventory once and pre
   );
 });
 
+test("Health view renders provider inventory warning as a compact responsive notice", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+
+  assert.match(source, /\.inventory-notice \{ display: flex;/);
+  assert.match(source, /\.inventory-notice \{[^}]*width: fit-content;/);
+  assert.match(source, /@media \(max-width: 640px\) \{ \.inventory-notice \{ width: 100%;/);
+  assert.match(source, /class="notice inventory-notice" role="status"/);
+  assert.match(source, /class="notice inventory-notice error" role="alert"/);
+  assert.match(source, /<strong>WARNING<\/strong> · Live provider inventory is still resolving/);
+  assert.match(source, /<strong>REJECTED<\/strong> · Live provider inventory unavailable/);
+  assert.match(source, /id="refresh-inventory"/);
+  assert.match(source, /\$\{providerRefreshing \? "Refreshing…" : "Refresh inventory"\}/);
+  assert.match(source, /<div class="health-grid" aria-label="Provider inventory assessment">/);
+});
+
 test("Model Policy UI does not render the Routing Matrix assignment conflict alert", () => {
   const source = readFileSync(
     fileURLToPath(new URL("../src/extension.js", import.meta.url)),
@@ -45,6 +64,17 @@ test("Model Policy UI does not render the Routing Matrix assignment conflict ale
   assert.doesNotMatch(source, /conflictNotice/);
   assert.doesNotMatch(source, /live-policy conflict/);
   assert.doesNotMatch(source, /Open Routing Matrix<\/button>/);
+});
+
+test("Model Policy UI and routing metadata have no legacy order-choice flow", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+
+  assert.doesNotMatch(source, /orderChoiceRequired|pendingOrderConflict|chooseOrder/);
+  assert.doesNotMatch(source, /Order choice required|Previous list|Use this order/);
+  assert.doesNotMatch(source, /migrationSource/);
 });
 
 test("Model Policy UI removes stale in-memory prices when live inventory is not accepted", () => {
@@ -93,6 +123,7 @@ test("Capability rows collapse unranked detail into a warning tooltip and keep r
   const render = new Function(
     "declared", "domainRankings", "model", "summarizeModelEvidence",
     "domainScoreRecords", "describeDomainEvidence", "escapeHtml",
+    "resolveModelCostProfile", "modelInventoryStatus", "modelInventorySource",
     `${source.slice(start, end)}return declarationSummary;`,
   );
   const escapeHtml = (value) => String(value)
@@ -101,13 +132,18 @@ test("Capability rows collapse unranked detail into a warning tooltip and keep r
   const renderRow = (rankings) => render(
     [{ capability: { domain: "Code" } }], rankings, model, summarizeModelEvidence,
     [], describeDomainEvidence, escapeHtml,
+    resolveModelCostProfile, "idle", "configured",
   );
 
   const unranked = renderRow(new Map());
   const detail = `Rank Not ranked · ${describeDomainEvidence(summarizeModelEvidence(model, "Code", []))}`;
   assert.match(detail, /Score unavailable \(evidence .+\) · confidence none · cost unavailable · latency unavailable/);
-  assert.ok(unranked.includes(`tabindex="0" role="img" aria-label="${detail}" title="${detail}">&#9888;&#65038;</span><span class="capability-rank-tooltip" aria-hidden="true">${detail}</span>`));
-  assert.equal(unranked.replace(/<[^>]*>/g, ""), `Code&#9888;&#65038;${detail}`);
+  assert.ok(unranked.includes(`class="fact-chip capability-rank-chip tone-none" title="${detail}"`));
+  assert.ok(unranked.includes(`class="fact-chip capability-score-chip capability-rank-warning tone-none"`));
+  assert.ok(unranked.includes(`class="fact-chip capability-confidence-chip tone-none"`));
+  assert.ok(unranked.includes(`class="fact-chip capability-cost-chip tone-none"`));
+  assert.doesNotMatch(unranked, /capability-latency-chip/);
+  assert.equal(unranked.replace(/<[^>]*>/g, ""), `CodeNot ranked⚠◉$${detail}`);
   assert.doesNotMatch(unranked, /<button/);
   assert.match(source, /\.capability-rank-warning:focus-visible \{ outline: 1px solid var\(--accent\);/);
   assert.match(source, /\.capability-rank-tooltip \{ display: none;[^}]*color: var\(--vscode-foreground\); background: var\(--raised\); \}/);
@@ -115,7 +151,8 @@ test("Capability rows collapse unranked detail into a warning tooltip and keep r
 
   const entry = { ...model, rank: 1, rankOf: 2, qualityScore: null, evidenceState: '<"stale">' };
   const ranked = renderRow(new Map([["Code", [entry]]]));
-  assert.ok(ranked.includes(`<span>${escapeHtml(`Rank #1 of 2 · ${describeDomainEvidence(entry)}`)}</span>`));
+  assert.ok(ranked.includes(`class="fact-chip capability-rank-chip tone-good" title="Rank #1 of 2"`));
+  assert.ok(ranked.includes(`class="fact-chip capability-score-chip tone-none"`));
   assert.doesNotMatch(ranked, /capability-rank-warning|<"stale">/);
 });
 
@@ -465,6 +502,22 @@ test("Capability cards preserve accessible stable sorting and model controls", (
   assert.match(source, /data-enabled-model data-model-id="\$\{escapeHtml\(model\.id\)\}"/);
   assert.match(source, /class="capability-card-metrics"/);
   assert.match(source, /data-runtime-status="\$\{runtimeStatus\.code\}"/);
+  assert.match(source, /class="runtime-status-label">\$\{escapeHtml\(runtimeStatus\.label\)\}/);
+  assert.match(source, /const declarationChips = declared\.length[\s\S]*?<div class="capability-card-chips">\$\{declarationSummary\}/);
+  assert.match(source, /\.capability-card-chips \{ display: flex; flex-flow: row wrap;/);
+  assert.match(source, /\.fact-chip \{ display: inline-grid;/);
+  assert.match(source, /capability-rank-chip/);
+  assert.match(source, /capability-confidence-chip/);
+  assert.match(source, /capability-cost-chip/);
+  assert.match(source, /capability-latency-chip/);
+  assert.match(source, /\.fact-chip\.tone-good \.fact-chip-dot \{ background: var\(--vscode-charts-green\); \}/);
+  assert.match(source, /\.fact-chip\.tone-medium \.fact-chip-dot/);
+  assert.match(source, /\.fact-chip\.tone-low \.fact-chip-dot/);
+  assert.match(source, /refreshedCostLabel/);
+  assert.match(source, /<span aria-hidden="true">✎<\/span> Edit declarations/);
+  assert.match(source, /providerCount = .*enabledCount.*group\.members\.length/);
+  assert.match(source, /<span aria-hidden="true">⇧<\/span> Export/);
+  assert.match(source, /<span aria-hidden="true">⇩<\/span> Import/);
   assert.match(source, /id="capability-sort" aria-label="Sort models within each provider"/);
   assert.match(source, /id="capability-sort-direction" type="button" aria-label="Sort direction"/);
   assert.match(source, /id="capability-sort-status" role="status" aria-live="polite"/);

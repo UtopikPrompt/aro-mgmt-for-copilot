@@ -717,13 +717,6 @@ function normalizeDomainPins(value) {
   return pins;
 }
 
-// A conflict is only pending while its domain has no chosen list.
-function normalizePolicyConflicts(value, domains) {
-  return (Array.isArray(value) ? value : []).filter((conflict) =>
-    MODEL_POLICY_DOMAINS.includes(conflict?.domain)
-    && !Object.hasOwn(domains, conflict.domain));
-}
-
 function normalizeWorkspaceModelPolicy(value) {
   const source = value && typeof value === "object" && !Array.isArray(value)
     ? value
@@ -736,7 +729,6 @@ function normalizeWorkspaceModelPolicy(value) {
     mode: normalizeModelPolicyMode(policy.mode) ?? "auto",
     domains,
     pins: normalizeDomainPins(policy.pins),
-    conflicts: normalizePolicyConflicts(policy.conflicts, domains),
     disabledModels: policy.disabledModels === undefined || policy.disabledModels === null
       ? null
       : normalizeDisabledModels(policy.disabledModels),
@@ -801,7 +793,6 @@ function normalizeModelPolicy(value) {
     ...(typeof policy.enabled === "boolean" ? { enabled: policy.enabled } : {}),
     domains,
     pins: normalizeDomainPins(policy.pins),
-    conflicts: normalizePolicyConflicts(policy.conflicts, domains),
     mode: normalizeModelPolicyMode(policy.mode),
     disabledModels: normalizeDisabledModels(policy.disabledModels),
     modes: normalizeModelPolicyModes(policy.modes),
@@ -830,9 +821,6 @@ function resolveModelPolicy(policy, target) {
         candidates,
         configured: candidates.length > 0,
       };
-    }
-    if ((scope.conflicts ?? []).some((conflict) => conflict.domain === domain)) {
-      return { source: "order-choice-required", candidates: [], configured: true };
     }
   }
   return { source: "none", configured: false };
@@ -1299,17 +1287,6 @@ function resolveEffectiveModelAssignment({
     workspacePolicy: workspaceScope,
     detectedModels,
   });
-  if (assignment.source === "order-choice-required") {
-    return {
-      source: "none",
-      configured: true,
-      eligible: false,
-      candidates: [],
-      excluded: [],
-      orderChoiceRequired: true,
-      reason: "Choose a model order for this domain before it can be routed.",
-    };
-  }
   const domain = typeof target?.domain === "string" ? target.domain : "";
   const listed = normalizeModelCandidateList(assignment.candidates ?? []);
   const ranking = orderRoutingCandidates({
@@ -1462,9 +1439,6 @@ function resolveConfiguredMatrixAssignment({
     configured: false,
     eligible: false,
     candidates: [],
-    ...(assignment.source === "order-choice-required"
-      ? { orderChoiceRequired: true }
-      : {}),
     reason: "No fallback matrix candidate is eligible for this task.",
   };
 }

@@ -16,7 +16,6 @@
 | Inventory unavailable but effective domain list is explicit and nonempty | **Current**: resolve from locally known identities | `configured-unverified`; `selectionMatrixApplied:true` |
 | Inventory unavailable, no domain list, and exact capability identities are known | **Current**: resolve from those identities | `configured-unverified/liveInventoryUnavailable-exactCapability` |
 | Explicit domain list is `[]` | **Current**: no manual order; every eligible model stays a candidate | Automatic order applies |
-| Migrated difficulty lists conflict for a domain | **Current**: route nothing for that domain | Choose and save a domain order in the Routing Matrix |
 | No candidate qualifies | **Current**: omit `model` | `inventory-unavailable-selected-chat` |
 | Candidate is enabled and eligible but exact tool coverage is unknown | **Current**: block preparation | Do not infer tool coverage |
 | Candidate exactness, identity, or catalog selector is ambiguous | **Current**: block preparation | Return precise conflict/ambiguity |
@@ -141,13 +140,14 @@ fewer than two models are comparable; `high` at 90 days or newer; else
 ## Migration
 
 **Current:** released version 1 settings and version 2 policies are migrated
-once to version 3. Workspace inheritance and replacement, manual and empty
-lists, pins, disabled models, modes, and order conflicts are preserved. No
-complexity is inferred from historical difficulty. Previous Easy/Standard/
-Complex pools become one list per domain only when their order constraints give
-one unambiguous order; otherwise the domain keeps its source lists unmodified,
-routes nothing, and asks for an order choice. Unknown or newer schemas are
-preserved and read-only.
+to version 3. Previous Easy/Standard/Complex pools become one deterministic
+list per domain by reading easy, standard, then complex. Exact `{vendor,id}`
+duplicates are removed as they are encountered, so the first occurrence wins.
+Explicit empty and manual lists, pins, disabled models, modes, and workspace
+replacement/inheritance semantics are preserved. No complexity is inferred
+from historical difficulty. Stale migration conflict metadata is removed from
+current and previous records. Unknown or newer schemas are preserved and
+read-only.
 
 ## Resolution truth
 

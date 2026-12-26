@@ -942,7 +942,13 @@ async function activate(context, {
   // Legacy state is only read; the converted copy is persisted once.
   function getStoredGlobalPolicy() {
     const stored = context.globalState.get(MODEL_POLICY_KEY);
-    if (stored !== undefined) return stored;
+    if (stored !== undefined) {
+      return [PREVIOUS_POLICY_SCHEMA_VERSION, POLICY_SCHEMA_VERSION].includes(
+        stored?.schemaVersion,
+      )
+        ? migratePreviousPolicy(stored)
+        : stored;
+    }
     const previous = context.globalState.get(PREVIOUS_MODEL_POLICY_KEY);
     if (previous !== undefined) return migratePreviousPolicy(previous);
     const legacy = context.globalState.get(LEGACY_MODEL_POLICY_KEY);
@@ -993,9 +999,12 @@ async function activate(context, {
   }
 
   async function migrateStoredModelState() {
-    if (context.globalState.get(MODEL_POLICY_KEY) === undefined
-      && getStoredGlobalPolicy() !== undefined) {
-      await context.globalState.update(MODEL_POLICY_KEY, getStoredGlobalPolicy());
+    const storedPolicy = context.globalState.get(MODEL_POLICY_KEY);
+    const migratedPolicy = getStoredGlobalPolicy();
+    if (migratedPolicy !== undefined
+      && (storedPolicy === undefined
+        || JSON.stringify(storedPolicy) !== JSON.stringify(migratedPolicy))) {
+      await context.globalState.update(MODEL_POLICY_KEY, migratedPolicy);
     }
     if (context.globalState.get(MODEL_CAPABILITIES_KEY) === undefined
       && context.globalState.get(LEGACY_MODEL_CAPABILITIES_KEY) !== undefined) {
@@ -1295,7 +1304,6 @@ async function activate(context, {
       ...(globalPolicy.enabled !== undefined ? { enabled: globalPolicy.enabled } : {}),
       domains: globalPolicy.domains,
       pins: globalPolicy.pins,
-      conflicts: globalPolicy.conflicts,
       mode: globalModes.system ?? "auto",
       modes: globalModes,
       disabledModels: globalPolicy.disabledModels,
@@ -1428,7 +1436,6 @@ async function activate(context, {
       }
       const current = migrateLegacyWorkspacePolicy(
         value,
-        context.globalState.get(LEGACY_MODEL_POLICY_KEY),
       );
       return {
         filePath: location.filePath,
@@ -1526,7 +1533,6 @@ async function activate(context, {
     return [...new Set([
       ...agents.map((agent) => agent.modelPolicyDomain),
       ...Object.keys(globalPolicy.domains ?? {}),
-      ...globalPolicy.conflicts.map((conflict) => conflict.domain),
       ...Object.keys(policy?.domains ?? {}),
       ...Object.keys(policy?.workspacePolicy?.domains ?? {}),
       ...Object.keys(normalizeModelPolicyModes(
@@ -3452,7 +3458,6 @@ async function activate(context, {
           }
           return createLanguageModelToolResult({
             ...unavailableMetadata,
-            ...(configured.orderChoiceRequired ? { orderChoiceRequired: true } : {}),
           });
         }
         const available = inventory.models;
@@ -3521,7 +3526,6 @@ async function activate(context, {
             domain,
             configured: false,
             eligible: false,
-            ...(resolved?.orderChoiceRequired ? { orderChoiceRequired: true } : {}),
             reason: `${resolved?.reason ?? "No eligible model is available for the current policy."}${candidateExclusionReason}`,
             rankBasis: "none",
             resolverEvidence: { rankBasis: "none" },
@@ -6872,6 +6876,9 @@ async function activate(context, {
               .topbar { margin: -20px -20px 20px; padding: 8px 20px; border-bottom: 1px solid var(--vscode-panel-border); color: var(--vscode-descriptionForeground); }
               .page-header p, .health-item span { color: var(--vscode-descriptionForeground); }
               .notice { margin-bottom: 16px; padding: 10px 12px; border: 1px solid var(--vscode-panel-border); border-left: 3px solid var(--vscode-editorWarning-foreground); border-radius: 4px; color: var(--vscode-descriptionForeground); background: var(--vscode-editorWidget-background); }
+              .inventory-notice { display: flex; align-items: center; gap: 10px; width: fit-content; max-width: 100%; }
+              .inventory-notice-copy { min-width: 0; }
+              .inventory-notice .action { flex: 0 0 auto; }
               .error { color: var(--vscode-errorForeground); }
               .health-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 16px 0 24px; }
               .health-item { min-width: 0; padding: 13px; border: 1px solid var(--vscode-panel-border); border-radius: 4px; background: var(--vscode-editorWidget-background); }
@@ -6886,6 +6893,7 @@ async function activate(context, {
               .tool-list span { min-width: 0; }
               .tool-list strong { flex: 0 0 auto; }
               @media (max-width: 640px) { .health-grid { grid-template-columns: 1fr; } }
+              @media (max-width: 640px) { .inventory-notice { width: 100%; align-items: flex-start; flex-wrap: wrap; } }
               @media (max-width: 760px) { .tool-list { grid-template-columns: 1fr; } }
             </style>
           </head>
@@ -6904,10 +6912,10 @@ async function activate(context, {
               <section class="panel services" aria-labelledby="provider-inventory-heading">
                 <h2 id="provider-inventory-heading">Provider inventory and routing impact</h2>
                 ${providerInventoryPending
-                  ? `<p class="notice" role="status">WARNING · Live provider inventory is still resolving. Live-attested eligibility is unavailable; fallback eligibility is independently evaluated as ${escapeHtml(routingMatrixStatus)}. <button class="action" id="refresh-inventory" disabled>Waiting for provider inventory…</button></p>`
+                  ? `<div class="notice inventory-notice" role="status"><span class="inventory-notice-copy"><strong>WARNING</strong> · Live provider inventory is still resolving. Fallback eligibility: ${escapeHtml(routingMatrixStatus)}.</span><button class="action" id="refresh-inventory" disabled>Waiting for provider inventory…</button></div>`
                   : !providerInventoryUnavailable
                     ? ""
-                    : `<p class="notice error" role="alert">REJECTED · Live provider inventory unavailable. ${escapeHtml(providerRefreshError || providerInventory.reason || "Unknown inventory error")}. Live-attested eligibility is unavailable; fallback eligibility is independently evaluated as ${escapeHtml(routingMatrixStatus)}. <button class="action" id="refresh-inventory" ${providerRefreshing ? "disabled" : ""}>${providerRefreshing ? "Refreshing…" : "Refresh inventory"}</button></p>`}
+                    : `<div class="notice inventory-notice error" role="alert"><span class="inventory-notice-copy"><strong>REJECTED</strong> · Live provider inventory unavailable. ${escapeHtml(providerRefreshError || providerInventory.reason || "Unknown inventory error")}. Fallback eligibility: ${escapeHtml(routingMatrixStatus)}.</span><button class="action" id="refresh-inventory" ${providerRefreshing ? "disabled" : ""}>${providerRefreshing ? "Refreshing…" : "Refresh inventory"}</button></div>`}
                 <div class="health-grid" aria-label="Provider inventory assessment">
                   <div class="health-item">
                     <span>Provider inventory</span>
@@ -7422,11 +7430,6 @@ async function activate(context, {
         for (const candidates of Object.values(currentPolicy.domains)) {
           for (const candidate of candidates) add(candidate);
         }
-        for (const conflict of currentPolicy.conflicts) {
-          for (const candidates of Object.values(conflict.sources ?? {})) {
-            for (const candidate of Array.isArray(candidates) ? candidates : []) add(candidate);
-          }
-        }
         for (const pin of Object.values(currentPolicy.pins)) add(pin);
       }
       return [...models.values()];
@@ -7598,7 +7601,6 @@ async function activate(context, {
         return {
           domains: { ...policy.domains },
           pins: { ...policy.pins },
-          conflicts: policy.conflicts ?? [],
           mode: policy.mode ?? "auto",
           disabledModels: policy.disabledModels,
         };
@@ -7607,16 +7609,9 @@ async function activate(context, {
       return {
         domains: workspace.domains,
         pins: workspace.pins,
-        conflicts: workspace.conflicts,
         mode: workspace.mode,
         disabledModels: workspace.disabledModels,
       };
-    }
-
-    // A domain whose previous lists disagreed stays unrouted until one order is saved.
-    function pendingOrderConflict(draft, domain) {
-      if (Object.hasOwn(draft.domains, domain)) return null;
-      return (draft.conflicts ?? []).find((conflict) => conflict.domain === domain) ?? null;
     }
 
     function effectiveDraftDisabledModels(targetType, draft = draftForScope(targetType)) {
@@ -7719,7 +7714,6 @@ async function activate(context, {
       const effectivePolicy = {
         domains: globalDraft.domains,
         pins: globalDraft.pins,
-        conflicts: globalDraft.conflicts,
         disabledModels: globalDraft.disabledModels,
         mode: isWorkspace ? policy.mode : mode,
         modes: {
@@ -7730,7 +7724,6 @@ async function activate(context, {
           version: POLICY_SCHEMA_VERSION,
           domains: activeDraft.domains,
           pins: activeDraft.pins,
-          conflicts: activeDraft.conflicts,
           mode,
           disabledModels: activeDraft.disabledModels,
         } : null,
@@ -7927,24 +7920,11 @@ async function activate(context, {
               ? "Workspace manual order"
               : pool.source === "domain"
                 ? isWorkspace ? "Inherited Global order" : "Global manual order"
-                : pool.source === "order-choice-required"
-                  ? "Order choice required"
-                  : "Automatic order";
-          const orderConflict = pool.source === "order-choice-required"
-            ? pendingOrderConflict(activeDraft, domain)
-            : null;
-          const orderChoice = pool.source !== "order-choice-required"
-            ? ""
-            : orderConflict
-              ? `<div class="notice warning order-choice"><strong>Order choice required.</strong> The previously saved lists for this domain disagree, so nothing is routed until you choose one order and save.<ul>${Object.values(orderConflict.sources ?? {}).map((list, index) => Array.isArray(list)
-                ? `<li>Previous list ${index + 1}: ${escapeHtml(list.map((model) => `${model.id} (${model.vendor})`).join(" → ") || "empty (route no matrix model)")} <button class="action choose-order" data-domain="${escapeHtml(domain)}" data-source="${index}">Use this order</button></li>`
-                : "").join("")}</ul></div>`
-              : `<p class="notice warning">Order choice required in Global scope. Choose an order there, or add a candidate here to override it.</p>`;
+                : "Automatic order";
             return `<section class="domain-pool" data-domain="${escapeHtml(domain)}">
               <div class="section">
                 <div class="section-head"><h3>Candidate ranking</h3><span class="muted small">${escapeHtml(poolSource)} · ${escapeHtml(learningLabel)}</span></div>
-                ${orderChoice}
-                ${orderChoice ? "" : emptyPoolMessage}
+                ${emptyPoolMessage}
                 <ol class="priority-list">${candidateRows || `<li class="empty-list">No candidate models.</li>`}</ol>
                 ${excludedRows ? `<h4>Excluded from this domain</h4><ul class="excluded-list">${excludedRows}</ul>` : ""}
               </div>
@@ -8068,16 +8048,16 @@ async function activate(context, {
             providerId,
             context.globalState.get(PROVIDER_DISPLAY_NAMES_KEY, {}),
           );
+          const providerCount = `<span class="provider-count"><span aria-hidden="true">◉</span> ${enabledCount} of ${group.members.length} enabled</span>`;
           const providerNameControls = canTransferProvider && providerId === "customendpoint"
-            ? `<button class="action" data-provider-display-name-edit="${escapeHtml(providerId)}">Edit name</button>`
+            ? `<button class="action" data-provider-display-name-edit="${escapeHtml(providerId)}"><span aria-hidden="true">✎</span> Edit name</button>`
             : "";
           const transferControls = canTransferProvider
-            ? `<span class="provider-transfer"><button class="action" data-capability-export="${escapeHtml(providerId)}">Export JSON</button><button class="action" data-capability-import="${escapeHtml(providerId)}">Import JSON</button></span>`
+            ? `<span class="provider-transfer"><button class="action" data-capability-export="${escapeHtml(providerId)}"><span aria-hidden="true">⇧</span> Export</button><button class="action" data-capability-import="${escapeHtml(providerId)}"><span aria-hidden="true">⇩</span> Import</button></span>`
             : "";
           const providerResearchButton = canTransferProvider
-            ? `<button class="action provider-research" type="button" data-research-provider="${escapeHtml(providerId)}" aria-label="Research capabilities for ${escapeHtml(providerDisplayName)}">Research</button>`
+            ? `<button class="action provider-research" type="button" data-research-provider="${escapeHtml(providerId)}" aria-label="Research capabilities for ${escapeHtml(providerDisplayName)}"><span aria-hidden="true">⌕</span> Research</button>`
             : "";
-          const providerCount = `<span class="provider-count">${enabledCount} of ${group.members.length} enabled</span>`;
           const showCacheColumns = group.members.some((model) => {
             const profile = resolveModelCostProfile(model);
             return profile.cacheRead !== null || profile.cacheWrite !== null;
@@ -8114,11 +8094,86 @@ async function activate(context, {
                 ?? summarizeModelEvidence(model, capability.domain, domainScoreRecords);
               const rankLabel = ranked ? `#${ranked.rank} of ${ranked.rankOf}` : "Not ranked";
               const detail = `Rank ${rankLabel} · ${describeDomainEvidence(summary)}${ranked?.manualOverride ? " · Manual override" : ""}`;
-              const status = ranked
-                ? `<span>${escapeHtml(detail)}</span>`
-                : `<span class="capability-rank-warning" tabindex="0" role="img" aria-label="${escapeHtml(detail)}" title="${escapeHtml(detail)}">&#9888;&#65038;</span><span class="capability-rank-tooltip" aria-hidden="true">${escapeHtml(detail)}</span>`;
-              return `<div class="domain-score"><span class="pill capability">${escapeHtml(capability.domain)}</span>${status}</div>`;
+                const scoreUnavailable = summary.qualityScore === null
+                  || summary.qualityScore === undefined;
+                const scoreLabel = scoreUnavailable
+                  ? `Score unavailable (evidence ${summary.evidenceState ?? "unavailable"})`
+                  : `Score ${summary.qualityScore}/100`;
+                const confidenceLabel = summary.confidence === null
+                  || summary.confidence === undefined
+                  ? "Confidence none"
+                  : `Confidence ${summary.confidence}`;
+                const costLabel = summary.costUsd === null
+                  || summary.costUsd === undefined
+                  ? "Cost unavailable"
+                  : `Cost $${Number(summary.costUsd.toFixed(6))}`;
+                const latencyLabel = summary.latencyMs === null
+                  || summary.latencyMs === undefined
+                  ? "Latency unavailable"
+                  : `Latency ${summary.latencyMs} ms`;
+                const costProfile = resolveModelCostProfile(model);
+                const liveCreditBasis = modelInventoryStatus === "loaded"
+                  && modelInventorySource === "live";
+                const inputCredits = liveCreditBasis
+                  && costProfile.comparisonEntries.input.unit === "credits-per-1m-tokens"
+                  && Number.isFinite(costProfile.comparisonEntries.input.value)
+                  ? costProfile.comparisonEntries.input.value
+                  : null;
+                const outputCredits = liveCreditBasis
+                  && costProfile.comparisonEntries.output.unit === "credits-per-1m-tokens"
+                  && Number.isFinite(costProfile.comparisonEntries.output.value)
+                  ? costProfile.comparisonEntries.output.value
+                  : null;
+                const refreshedCostLabel = inputCredits !== null || outputCredits !== null
+                  ? `Credits${inputCredits !== null ? ` · input ${inputCredits}` : ""}${outputCredits !== null ? ` · output ${outputCredits}` : ""}`
+                  : costLabel;
+                const scoreValue = Number.isFinite(summary.qualityScore)
+                  ? summary.qualityScore
+                  : null;
+                const confidenceValue = Number.isFinite(summary.confidence)
+                  ? summary.confidence
+                  : null;
+                const rankTone = ranked
+                  ? ranked.rank <= Math.max(1, Math.ceil(ranked.rankOf * 0.33))
+                    ? "good"
+                    : ranked.rank <= Math.ceil(ranked.rankOf * 0.66)
+                      ? "medium"
+                      : "low"
+                  : "none";
+                const scoreTone = scoreValue === null
+                  ? "none"
+                  : scoreValue >= 80
+                    ? "good"
+                    : scoreValue >= 60
+                      ? "medium"
+                      : "low";
+                const confidenceTone = confidenceValue === null
+                  ? "none"
+                  : confidenceValue >= 0.8
+                    ? "good"
+                    : confidenceValue >= 0.7
+                      ? "medium"
+                      : "low";
+                const rankChip = ranked
+                    ? `<span class="fact-chip capability-rank-chip tone-${rankTone}" title="${escapeHtml(`Rank ${rankLabel}`)}" aria-label="${escapeHtml(`Rank ${rankLabel}`)}"><span class="fact-chip-dot" aria-hidden="true"></span>${escapeHtml(rankLabel)}</span>`
+                    : `<span class="fact-chip capability-rank-chip tone-none" title="${escapeHtml(detail)}" aria-label="${escapeHtml(detail)}"><span class="fact-chip-dot" aria-hidden="true"></span>Not ranked</span>`;
+                const status = ranked || !scoreUnavailable
+                    ? `<span class="fact-chip capability-score-chip tone-${scoreTone}" title="${escapeHtml(scoreLabel)}" aria-label="${escapeHtml(scoreLabel)}"><span class="fact-chip-dot" aria-hidden="true"></span><span aria-hidden="true">${scoreUnavailable ? "⚠" : "✓"}</span></span>`
+                    : `<span class="fact-chip capability-score-chip capability-rank-warning tone-none" tabindex="0" role="img" aria-label="${escapeHtml(scoreLabel)}" title="${escapeHtml(scoreLabel)}"><span class="fact-chip-dot" aria-hidden="true"></span><span aria-hidden="true">⚠</span></span>`;
+                  const confidenceChip = `<span class="fact-chip capability-confidence-chip tone-${confidenceTone}" title="${escapeHtml(confidenceLabel)}" aria-label="${escapeHtml(confidenceLabel)}"><span class="fact-chip-dot" aria-hidden="true"></span><span aria-hidden="true">◉</span></span>`;
+                  const costChip = `<span class="fact-chip capability-cost-chip tone-${inputCredits !== null || outputCredits !== null ? "good" : "none"}" title="${escapeHtml(refreshedCostLabel)}" aria-label="${escapeHtml(refreshedCostLabel)}"><span class="fact-chip-dot" aria-hidden="true"></span><span aria-hidden="true">$</span></span>`;
+                  const latencyChip = summary.latencyMs === null
+                    || summary.latencyMs === undefined
+                    ? ""
+                    : `<span class="fact-chip capability-latency-chip tone-medium" title="${escapeHtml(latencyLabel)}" aria-label="${escapeHtml(latencyLabel)}"><span class="fact-chip-dot" aria-hidden="true"></span><span aria-hidden="true">◷</span></span>`;
+                const overrideChip = ranked?.manualOverride
+                  ? `<span class="fact-chip capability-override-chip" title="Manual override" aria-label="Manual override"><span aria-hidden="true">★</span></span>`
+                  : "";
+                return `<div class="domain-score"><span class="pill capability">${escapeHtml(capability.domain)}</span>${rankChip}${status}${confidenceChip}${costChip}${latencyChip}${overrideChip}<span class="capability-rank-tooltip" aria-hidden="true">${escapeHtml(detail)}</span></div>`;
             }).join("");
+            const declarationChips = declared.length
+              ? `<div class="capability-card-chips">${declarationSummary}</div>`
+              : `<span class="unknown-capability">Unknown · no capabilities declared.</span>`;
             const executionProven = executionProvenModelIdentities.has(
               `${model.vendor}\u0000${model.id}`,
             );
@@ -8197,9 +8252,9 @@ async function activate(context, {
               </header>
               <small class="model-enabled-status">${escapeHtml(enabledStatus)}</small>
               <div class="capability-card-declarations">
-                ${declarationSummary || `<span class="unknown-capability">Unknown · no capabilities declared.</span>`}
+                ${declarationChips}
                 ${renderModelSuitability(externalEvaluations, model, { escapeHtml })}
-                <details class="capability-editor" data-capability-editor="${escapeHtml(`${model.vendor ?? ""}/${model.id}`)}"><summary>Edit declarations</summary><div class="capability-model">
+                <details class="capability-editor" data-capability-editor="${escapeHtml(`${model.vendor ?? ""}/${model.id}`)}"><summary><span aria-hidden="true">✎</span> Edit declarations</summary><div class="capability-model">
                 ${declarations || `<p class="unknown-capability">No declarations to edit.</p>`}
                 <div class="capability-add-row">
                   <select data-add-domain="${escapeHtml(model.vendor ?? "")}/${escapeHtml(model.id)}" aria-label="New capability domain for ${escapeHtml(model.name)}">
@@ -8219,7 +8274,7 @@ async function activate(context, {
               ${showLongContextColumn
                 ? `<div><dt>Long context / 1M</dt><dd><span class="cost-value cost-long-context">${costProfile.longContext === null ? "—" : costProfile.longContext.toLocaleString(undefined, { maximumFractionDigits: 6 })}</span></dd></div>`
                 : ""}
-                <div><dt>Runtime</dt><dd><span class="runtime-status runtime-${runtimeStatus.tone}" data-runtime-status="${runtimeStatus.code}" role="img" aria-label="${escapeHtml(runtimeStatus.label)}" title="${escapeHtml(runtimeStatus.label)}"></span></dd></div>
+                <div><dt>Runtime</dt><dd><span class="runtime-status runtime-${runtimeStatus.tone}" data-runtime-status="${runtimeStatus.code}" role="img" aria-label="${escapeHtml(runtimeStatus.label)}" title="${escapeHtml(runtimeStatus.label)}"></span> <span class="runtime-status-label">${escapeHtml(runtimeStatus.label)}</span></dd></div>
               </dl>
             </article>`;
           }).join("");
@@ -8491,10 +8546,30 @@ async function activate(context, {
           .capability-card-header .model-enabled { flex: 0 0 auto; }
           .capability-model-card > .model-enabled-status { display: block; margin-top: 8px; overflow-wrap: anywhere; }
           .capability-card-declarations { min-width: 0; margin-top: 9px; }
+          .capability-card-chips { display: flex; flex-flow: row wrap; align-items: center; gap: 6px; }
+          .capability-card-chips .domain-score { display: inline-flex; flex: 0 1 auto; align-items: center; gap: 5px; min-width: 0; }
+          .capability-card-chips .pill { margin: 0; }
+          .fact-chip { display: inline-grid; place-items: center; min-width: 26px; height: 26px; padding: 0 7px; border: 1px solid var(--border); border-radius: 13px; color: var(--muted); background: var(--raised); font-size: 11px; line-height: 1; white-space: nowrap; }
+          .fact-chip[aria-label], .fact-chip[title] { cursor: help; }
+          .fact-chip-dot { width: 6px; height: 6px; flex: 0 0 6px; border-radius: 50%; background: var(--muted); }
+          .fact-chip.tone-good .fact-chip-dot { background: var(--vscode-charts-green); }
+          .fact-chip.tone-medium .fact-chip-dot { background: var(--vscode-charts-yellow, var(--vscode-editorWarning-foreground)); }
+          .fact-chip.tone-low .fact-chip-dot { background: var(--vscode-errorForeground); }
+          .fact-chip.tone-none .fact-chip-dot { background: var(--vscode-descriptionForeground); opacity: .75; }
+          .capability-rank-chip, .capability-score-chip, .capability-confidence-chip, .capability-cost-chip, .capability-latency-chip { grid-auto-flow: column; gap: 4px; }
+          .capability-rank-chip { color: var(--vscode-foreground); font-weight: 600; }
+          .capability-score-chip, .capability-confidence-chip, .capability-cost-chip, .capability-latency-chip, .capability-override-chip { width: 26px; min-width: 26px; padding: 0; }
+          .capability-score-chip { color: var(--vscode-editorWarning-foreground); }
+          .capability-confidence-chip { color: var(--vscode-charts-blue); }
+          .capability-cost-chip { color: var(--vscode-charts-green); }
+          .capability-latency-chip { color: var(--vscode-charts-purple); }
+          .capability-override-chip { color: var(--vscode-charts-yellow); }
+          .capability-rank-known { display: inline-flex; align-items: center; gap: 3px; }
           .capability-card-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: 10px 12px; margin: 12px 0 0; padding-top: 10px; border-top: 1px solid var(--border); }
           .capability-card-metrics > div { min-width: 0; }
           .capability-card-metrics dt { color: var(--muted); font-size: 10px; }
           .capability-card-metrics dd { margin: 3px 0 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+          .runtime-status-label { color: var(--muted); font-size: 11px; }
           .model-name { font-weight: 600; } .model-meta, .model-enabled-status, .unknown-capability { color: var(--muted); font-size: 11px; }
           .badge { color: var(--vscode-editorWarning-foreground); font-size: 11px; white-space: nowrap; }
           .runtime-status { display: inline-block; width: 10px; height: 10px; border-radius: 50%; border: 1px solid transparent; vertical-align: middle; }
@@ -8617,8 +8692,6 @@ async function activate(context, {
             }
             vscode.postMessage({ type: "setPin", domain: button.dataset.domain, model });
           }));
-          document.querySelectorAll(".choose-order").forEach((button) => button.addEventListener("click", () =>
-            vscode.postMessage({ type: "chooseOrder", domain: button.dataset.domain, source: Number(button.dataset.source) })));
           document.querySelectorAll(".candidate-list").forEach((button) => button.addEventListener("click", () => {
             let identity;
             try { identity = JSON.parse(button.dataset.model); } catch { return; }
@@ -9648,16 +9721,6 @@ async function activate(context, {
         render();
         return;
       }
-      if (message.type === "chooseOrder") {
-        if (!domainTabNames.has(message.domain) || !Number.isInteger(message.source)) return;
-        const draft = currentDraft();
-        const conflict = pendingOrderConflict(draft, message.domain);
-        const list = Object.values(conflict?.sources ?? {})[message.source];
-        if (!Array.isArray(list)) return;
-        draft.domains[message.domain] = list.map((candidate) => ({ ...candidate }));
-        render();
-        return;
-      }
       if (message.type === "setPin") {
         if (!domainTabNames.has(message.domain)) return;
         const draft = currentDraft();
@@ -9775,17 +9838,12 @@ async function activate(context, {
             const rawDocument = workspaceFileState.rawDocument;
             const document = {
               ...rawDocument,
-              // Keep the version 1 lists available for migration review.
-              ...(rawDocument?.version === 1
-                ? { migrationSource: { version: 1, domains: rawDocument.domains ?? {} } }
-                : {}),
               ...normalizeWorkspaceModelPolicy({
                 version: POLICY_SCHEMA_VERSION,
                 ...(workspaceFileState.document.enabled !== undefined ? { enabled: workspaceFileState.document.enabled } : {}),
                 mode: draft.mode,
                 domains: draft.domains,
                 pins: draft.pins,
-                conflicts: draft.conflicts,
                 disabledModels: Array.isArray(draft.disabledModels)
                   ? draft.disabledModels
                   : null,
@@ -9806,7 +9864,6 @@ async function activate(context, {
               ...rawStored,
               domains: draft.domains,
               pins: draft.pins,
-              conflicts: draft.conflicts,
               disabledModels: draft.disabledModels ?? [],
             });
             await context.globalState.update(MODEL_POLICY_KEY, {

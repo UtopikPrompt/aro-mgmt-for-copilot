@@ -1,7 +1,6 @@
 // One-time, idempotent conversion of version 1 (per-difficulty) and version 2
-// (domain-only) model policy state into version 3. Legacy state is only read;
-// nothing here chooses one legacy bucket over another, and no task complexity is
-// derived from historical difficulty.
+// (domain-only) model policy state into version 3. Legacy state is only read,
+// and task complexity is not derived from historical difficulty.
 
 const POLICY_SCHEMA_VERSION = 3;
 const PREVIOUS_POLICY_SCHEMA_VERSION = 2;
@@ -32,125 +31,75 @@ function normalizeLegacyList(value) {
   return list;
 }
 
-// Succeeds only when the within-list precedence constraints allow exactly one
-// total order.
-function mergeOrderedLists(lists) {
-  const nodes = new Map();
-  const edges = new Map();
-  const incoming = new Map();
-  for (const list of lists) {
-    for (const candidate of list) {
-      const key = identityOf(candidate);
-      if (!nodes.has(key)) {
-        nodes.set(key, candidate);
-        edges.set(key, new Set());
-        incoming.set(key, 0);
-      }
-    }
-    for (let index = 1; index < list.length; index += 1) {
-      const from = identityOf(list[index - 1]);
-      const to = identityOf(list[index]);
-      if (!edges.get(from).has(to)) {
-        edges.get(from).add(to);
-        incoming.set(to, incoming.get(to) + 1);
-      }
-    }
-  }
-  const ready = [...nodes.keys()].filter((key) => incoming.get(key) === 0);
-  const candidates = [];
-  while (ready.length) {
-    if (ready.length > 1) return { status: "conflict", reason: "ambiguous-order" };
-    const key = ready.pop();
-    candidates.push(nodes.get(key));
-    for (const next of edges.get(key)) {
-      incoming.set(next, incoming.get(next) - 1);
-      if (incoming.get(next) === 0) ready.push(next);
-    }
-  }
-  return candidates.length === nodes.size
-    ? { status: "merged", candidates }
-    : { status: "conflict", reason: "contradictory-order" };
-}
-
 function migrateLegacyCells(cells) {
-  const defined = LEGACY_CELLS.filter((cell) => Object.hasOwn(cells, cell));
-  if (!defined.length) return { status: "unset" };
-  const lists = defined.map((cell) => normalizeLegacyList(cells[cell]));
-  if (lists.every((list) => !list.length)) {
-    return defined.length === LEGACY_CELLS.length
-      ? { status: "merged", candidates: [] }
-      : { status: "conflict", reason: "ambiguous-empty" };
+  if (!LEGACY_CELLS.some((cell) => Object.hasOwn(cells, cell))) return null;
+  const seen = new Set();
+  const candidates = [];
+  for (const cell of LEGACY_CELLS) {
+    if (!Object.hasOwn(cells, cell)) continue;
+    for (const candidate of normalizeLegacyList(cells[cell])) {
+      const key = identityOf(candidate);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      candidates.push(candidate);
+    }
   }
-  if (lists.some((list) => !list.length)) {
-    return { status: "conflict", reason: "ambiguous-empty" };
-  }
-  return mergeOrderedLists(lists);
+  return candidates;
 }
 
-// `inherited` holds the global cells a workspace domain inherited, so the
-// merged workspace list keeps the previous effective behavior.
-function migrateLegacyDomains(legacyDomains, inherited = {}) {
+function migrateLegacyDomains(legacyDomains) {
   const domains = {};
-  const conflicts = [];
   for (const [domain, value] of Object.entries(isPlainObject(legacyDomains) ? legacyDomains : {})) {
     if (!isPlainObject(value) || !LEGACY_CELLS.some((cell) => Object.hasOwn(value, cell))) continue;
-    const cells = { ...(isPlainObject(inherited?.[domain]) ? inherited[domain] : {}), ...value };
-    const result = migrateLegacyCells(cells);
-    if (result.status === "merged") {
-      domains[domain] = result.candidates;
-    } else if (result.status === "conflict") {
-      conflicts.push({
-        domain,
-        reason: result.reason,
-        sources: Object.fromEntries(LEGACY_CELLS
-          .filter((cell) => Object.hasOwn(cells, cell))
-          .map((cell) => [cell, normalizeLegacyList(cells[cell])])),
-      });
-    }
+    domains[domain] = migrateLegacyCells(value);
   }
-  return { domains, conflicts };
+  return domains;
 }
 
 function migrateLegacyPolicy(legacy) {
   const source = isPlainObject(legacy) ? legacy : {};
-  const { domains, conflicts } = migrateLegacyDomains(source.domains);
   return {
     schemaVersion: POLICY_SCHEMA_VERSION,
     ...(typeof source.enabled === "boolean" ? { enabled: source.enabled } : {}),
-    domains,
+    domains: migrateLegacyDomains(source.domains),
     ...(Array.isArray(source.disabledModels) ? { disabledModels: source.disabledModels } : {}),
     pins: {},
-    conflicts,
   };
 }
 
-// Version 2 lists, pins, disabled models and conflicts carry over unchanged.
+function withoutLegacyOrderState(value, versionProperty) {
+  const cleaned = { ...value };
+  delete cleaned.conflicts;
+  delete cleaned.migrationSource;
+  cleaned[versionProperty] = POLICY_SCHEMA_VERSION;
+  return cleaned;
+}
+
+// Current and previous schemas shed stale order-choice migration metadata.
 // Unknown schema versions are returned as-is so they stay read-only.
 function migratePreviousPolicy(previous) {
   if (!isPlainObject(previous)
     || (previous.schemaVersion !== undefined
-      && previous.schemaVersion !== PREVIOUS_POLICY_SCHEMA_VERSION)) {
+      && ![PREVIOUS_POLICY_SCHEMA_VERSION, POLICY_SCHEMA_VERSION]
+        .includes(previous.schemaVersion))) {
     return previous;
   }
-  return { ...previous, schemaVersion: POLICY_SCHEMA_VERSION };
+  return withoutLegacyOrderState(previous, "schemaVersion");
 }
 
-// Returns the raw value unchanged unless it is a version 1 or 2 workspace
-// policy, so current and unknown schemas are preserved.
-function migrateLegacyWorkspacePolicy(raw, legacyGlobal) {
-  if (isPlainObject(raw) && raw.version === PREVIOUS_POLICY_SCHEMA_VERSION) {
-    return { ...raw, version: POLICY_SCHEMA_VERSION };
+// Version 1 workspace policies migrate; previous and current versions shed
+// stale legacy migration metadata. Unknown schemas are preserved.
+function migrateLegacyWorkspacePolicy(raw) {
+  if (isPlainObject(raw)
+    && [PREVIOUS_POLICY_SCHEMA_VERSION, POLICY_SCHEMA_VERSION].includes(raw.version)) {
+    return withoutLegacyOrderState(raw, "version");
   }
   if (!isPlainObject(raw) || raw.version !== 1) return raw;
-  const { domains, conflicts } = migrateLegacyDomains(raw.domains, legacyGlobal?.domains);
-  return {
+  return withoutLegacyOrderState({
     ...raw,
-    version: POLICY_SCHEMA_VERSION,
-    domains,
+    domains: migrateLegacyDomains(raw.domains),
     pins: {},
-    conflicts,
-    migrationSource: { version: 1, domains: raw.domains ?? {} },
-  };
+  }, "version");
 }
 
 // Migrated capabilities are unreviewed: research progress is not carried over
@@ -173,7 +122,6 @@ module.exports = {
   LEGACY_CELLS,
   POLICY_SCHEMA_VERSION,
   PREVIOUS_POLICY_SCHEMA_VERSION,
-  mergeOrderedLists,
   migrateLegacyCapabilities,
   migrateLegacyDomains,
   migrateLegacyPolicy,
