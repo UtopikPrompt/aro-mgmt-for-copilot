@@ -5,6 +5,73 @@ const {
 const {
   getCopilotPluginInstallationStates,
 } = require("./agentManager");
+const {
+  getAroMarketplaceCatalogItem,
+} = require("./marketplaceCatalog");
+
+const MARKETPLACE_WEB_URL = "https://github.com/UtopikPrompt/aro-marketplace";
+const LOCAL_PLUGIN_LINK_MESSAGE =
+  "This plugin link can only be opened in a local VS Code desktop window. Open this command in your local VS Code instance.";
+
+function isLocalDesktopEnvironment(vscode) {
+  const remoteName = vscode?.env?.remoteName;
+  const uiKind = vscode?.env?.uiKind;
+  if (typeof remoteName === "string" && remoteName.trim()) return false;
+  if (uiKind === 2 || uiKind === "web") return false;
+  if (/vscode\.dev|github\.dev/i.test(vscode?.env?.appName ?? "")) return false;
+  return true;
+}
+
+async function tryOpenExternal(vscode, uri) {
+  try {
+    return await vscode.env.openExternal(uri);
+  } catch {
+    return false;
+  }
+}
+
+async function openPluginInstallLink(vscode, pluginName) {
+  const item = getAroMarketplaceCatalogItem(pluginName);
+  if (!item) throw new Error(`Unknown Aro Marketplace plugin: ${pluginName}`);
+
+  if (!isLocalDesktopEnvironment(vscode)) {
+    const choice = await vscode.window.showWarningMessage(
+      LOCAL_PLUGIN_LINK_MESSAGE,
+      "Copy Plugin Link",
+      "Open Marketplace",
+    );
+    if (choice === "Copy Plugin Link") {
+      await vscode.env.clipboard.writeText(item.installPath);
+      await vscode.window.showInformationMessage(
+        "Plugin link copied. Paste it into the address bar of a local VS Code desktop window.",
+      );
+    } else if (choice === "Open Marketplace") {
+      await tryOpenExternal(vscode, vscode.Uri.parse(MARKETPLACE_WEB_URL));
+    }
+    return { opened: false, reason: "remote-or-web" };
+  }
+
+  await ensureMarketplaceRegistered(vscode);
+  const uri = vscode.Uri.parse(item.installPath);
+  const opened = await tryOpenExternal(vscode, uri);
+  if (opened === false) {
+    const choice = await vscode.window.showWarningMessage(
+      LOCAL_PLUGIN_LINK_MESSAGE,
+      "Copy Plugin Link",
+      "Open Marketplace",
+    );
+    if (choice === "Copy Plugin Link") {
+      await vscode.env.clipboard.writeText(item.installPath);
+      await vscode.window.showInformationMessage(
+        "Plugin link copied. Open it in a local VS Code desktop window.",
+      );
+    } else if (choice === "Open Marketplace") {
+      await tryOpenExternal(vscode, vscode.Uri.parse(MARKETPLACE_WEB_URL));
+    }
+    return { opened: false, reason: "desktop-open-failed" };
+  }
+  return { opened: true, reason: null };
+}
 
 /**
  * Use the repository-native plugin-layout detector as the canonical
@@ -71,9 +138,7 @@ async function showMarketplaceNotification(vscode, context) {
  */
 async function installAroAgents(vscode) {
   try {
-    await ensureMarketplaceRegistered(vscode);
-    const uri = vscode.Uri.parse("vscode://chat-plugin/install?source=UtopikPrompt%2Faro-marketplace&plugin=aro-agents&harness=copilot");
-    await vscode.env.openExternal(uri);
+    return await openPluginInstallLink(vscode, "aro-agents");
   } catch (error) {
     console.error("Failed to install Aro agents:", error);
     throw error;
@@ -87,9 +152,7 @@ async function installAroAgents(vscode) {
  */
 async function installAroSkills(vscode) {
   try {
-    await ensureMarketplaceRegistered(vscode);
-    const uri = vscode.Uri.parse("vscode://chat-plugin/install?source=UtopikPrompt%2Faro-marketplace&plugin=aro-skills&harness=copilot");
-    await vscode.env.openExternal(uri);
+    return await openPluginInstallLink(vscode, "aro-skills");
   } catch (error) {
     console.error("Failed to install Aro skills:", error);
     throw error;
@@ -103,9 +166,7 @@ async function installAroSkills(vscode) {
  */
 async function installAroAgentMonitor(vscode) {
   try {
-    await ensureMarketplaceRegistered(vscode);
-    const uri = vscode.Uri.parse("vscode://chat-plugin/install?source=UtopikPrompt%2Faro-marketplace&plugin=aro-agent-monitor&harness=copilot");
-    await vscode.env.openExternal(uri);
+    return await openPluginInstallLink(vscode, "aro-agent-monitor");
   } catch (error) {
     console.error("Failed to install Aro Agent Monitor:", error);
     throw error;
@@ -120,6 +181,8 @@ async function installAroAgentMonitor(vscode) {
  */
 module.exports = {
   isAroAgentsPluginInstalled,
+  isLocalDesktopEnvironment,
+  openPluginInstallLink,
   showMarketplaceNotification,
   installAroAgents,
   installAroSkills,

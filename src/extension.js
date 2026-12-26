@@ -928,7 +928,9 @@ async function activate(context, {
     }
     const workspaceFile = readWorkspaceModelPolicyFile();
     if (workspaceFile.error
-      && (workspaceFile.filePath || (vscode.workspace.workspaceFolders ?? []).length > 0)) {
+      && (workspaceFile.filePath
+        || (Array.isArray(vscode.workspace?.workspaceFolders)
+          && vscode.workspace.workspaceFolders.length > 0))) {
       throw new Error(workspaceFile.error);
     }
     return getModelPolicyFromWorkspaceDocument(workspaceFile.document);
@@ -1221,9 +1223,11 @@ async function activate(context, {
   }
 
   function getWorkspaceModelPolicyFilePath() {
-    const folders = vscode.workspace.workspaceFolders ?? [];
+    const folders = Array.isArray(vscode.workspace?.workspaceFolders)
+      ? vscode.workspace.workspaceFolders
+      : [];
     if (folders.length === 1) {
-      const workspaceUri = folders[0].uri;
+      const workspaceUri = folders[0]?.uri;
       const root = workspaceUri?.fsPath;
       if (!root || (workspaceUri.scheme
         && !["file", "vscode-remote"].includes(workspaceUri.scheme))) {
@@ -1530,6 +1534,24 @@ async function activate(context, {
     return resolveModelPolicyDomain(declared);
   }
 
+  function hasAgentSourceModelPolicyDomain(source) {
+    if (typeof source !== "string") return false;
+    const frontmatter = source.match(
+      /^---\s*\r?\n([\s\S]*?)\r?\n---(?:\s*\r?\n|$)/,
+    )?.[1] ?? "";
+    return /^modelPolicyDomain:\s*.*$/m.test(frontmatter);
+  }
+
+  async function openAgentDefinition(agent) {
+    if (!agent || typeof agent.filePath !== "string" || !agent.filePath.trim()) {
+      throw new Error("This agent does not expose a definition file.");
+    }
+    const document = await vscode.workspace.openTextDocument(
+      vscode.Uri.file(agent.filePath),
+    );
+    await vscode.window.showTextDocument(document, { preview: true });
+  }
+
   function readAgentSourceTools(source) {
     if (typeof source !== "string") return null;
     const frontmatter = source.match(/^---\s*\r?\n([\s\S]*?)\r?\n---(?:\s*\r?\n|$)/)?.[1] ?? "";
@@ -1722,12 +1744,10 @@ async function activate(context, {
         sourceFingerprint,
         classifierFingerprint,
       });
-      const domain = entry && typeof entry.domain === "string" && entry.domain.trim()
-        ? entry.domain.trim()
-        : classification?.domain ?? agent.domain ?? "Miscellaneous";
-      const modelPolicyDomain = isVerifiedAgentClassification(classification)
+      const domain = isVerifiedAgentClassification(classification)
         ? classification.domain
         : null;
+      const modelPolicyDomain = domain;
       return {
         ...agent,
         domain,
@@ -1745,9 +1765,15 @@ async function activate(context, {
   let automaticAgentClassificationQueue = Promise.resolve();
   const automaticAgentClassificationJobs = new Map();
 
-  async function setAgentClassification(agentId, domain) {
+  async function setAgentClassification(agentId, domain, {
+    source = "user",
+    method = "human",
+  } = {}) {
     const agent = discoverHostAgents().find((candidate) => candidate.id === agentId);
     if (!agent) throw new Error("The agent is no longer discovered.");
+    if (hasAgentSourceModelPolicyDomain(agent.source)) {
+      throw new Error("This agent is read-only because modelPolicyDomain is declared in frontmatter.");
+    }
     const canonical = resolveModelPolicyDomain(domain);
     if (domain !== null && !canonical) {
       throw new Error("The domain assignment must be canonical.");
@@ -1757,20 +1783,39 @@ async function activate(context, {
       const existing = catalog[agentId] && typeof catalog[agentId] === "object"
         ? { ...catalog[agentId] }
         : {};
+      if (source !== "user") {
+        const existingClassification = normalizeAgentClassificationRecord(existing.classification);
+        if (existingClassification?.domain) return existingClassification;
+      }
       if (domain === null) {
         delete existing.classification;
         delete existing.modelPolicyDomain;
       } else {
-        const classification = normalizeAgentClassificationRecord({
-          schemaVersion: AGENT_CLASSIFICATION_SCHEMA_VERSION,
-          status: "human-verified",
-          method: "human",
-          domain: canonical,
-          source: "user",
-          sourceFingerprint: agentSourceFingerprint(agent),
-          reason: "Domain assigned by user.",
-          updatedAt: new Date().toISOString(),
-        });
+        const classification = source === "automatic"
+          ? normalizeAgentClassificationRecord({
+            schemaVersion: AGENT_CLASSIFICATION_SCHEMA_VERSION,
+            status: "auto-verified",
+            method: "auto",
+            domain: canonical,
+            confidence: 1,
+            margin: 1,
+            evidence: "Canonical domain selected by Aro.",
+            reason: "Domain selected by Aro for an agent with no existing assignment.",
+            source: "automatic",
+            sourceFingerprint: agentSourceFingerprint(agent),
+            classifierFingerprint: currentAgentClassifierFingerprint(),
+            updatedAt: new Date().toISOString(),
+          })
+          : normalizeAgentClassificationRecord({
+            schemaVersion: AGENT_CLASSIFICATION_SCHEMA_VERSION,
+            status: "human-verified",
+            method,
+            domain: canonical,
+            source,
+            sourceFingerprint: agentSourceFingerprint(agent),
+            reason: "Domain assigned by user.",
+            updatedAt: new Date().toISOString(),
+          });
         existing.classification = classification;
         existing.modelPolicyDomain = classification.domain;
       }
@@ -2057,18 +2102,48 @@ async function activate(context, {
     return committed.classification;
   }
 
-  function scheduleAutomaticAgentClassification({
+  async function scheduleAutomaticAgentClassification({
     agent = null,
     agents = null,
     explicit = false,
     retryAfterInventoryRefresh = false,
     inventoryModels = null,
   } = {}) {
-    if (!context.globalState.get(AGENT_CATALOG_CLASSIFIER_MODEL_KEY, "")) {
-      return Promise.resolve();
-    }
     const targets = agents ?? (agent ? [agent] : discoverHostAgents());
+    const classificationTargets = [];
     for (const target of targets) {
+      if (!target?.id
+        || hasAgentSourceModelPolicyDomain(target.source)) continue;
+      const existing = getAgentCatalog()[target.id] ?? {};
+      const existingClassification = normalizeAgentClassificationRecord(
+        existing.classification,
+      );
+      if (existingClassification?.domain) continue;
+      classificationTargets.push(target);
+    }
+    let configuredModelId = context.globalState.get(
+      AGENT_CATALOG_CLASSIFIER_MODEL_KEY,
+      "",
+    );
+    if (!configuredModelId) {
+      try {
+        const models = inventoryModels
+          ? inventoryModels
+          : (await refreshModelInventorySnapshot()).models;
+        const firstModel = Array.isArray(models)
+          ? models.find((model) => typeof model?.id === "string" && model.id)
+          : null;
+        if (!firstModel) return;
+        configuredModelId = firstModel.id;
+        await context.globalState.update(
+          AGENT_CATALOG_CLASSIFIER_MODEL_KEY,
+          configuredModelId,
+        );
+      } catch {
+        return;
+      }
+    }
+    for (const target of classificationTargets) {
       if (!target?.id) continue;
       const previous = automaticAgentClassificationJobs.get(target.id)
         ?? Promise.resolve();
@@ -2120,35 +2195,36 @@ async function activate(context, {
       vscode.lm.registerTool("aroUpdateAgentCatalog", {
         async invoke({ input }) {
           if (!Array.isArray(input.entries)) throw new Error("Invalid catalog entries.");
+          for (const entry of input.entries) {
+            if (!entry || typeof entry.id !== "string" || !entry.id) continue;
+            if (typeof entry.modelPolicyDomain !== "string"
+              || !entry.modelPolicyDomain.trim()) continue;
+            const agent = discoverHostAgents().find((candidate) => candidate.id === entry.id);
+            if (!agent || hasAgentSourceModelPolicyDomain(agent.source)) continue;
+            const canonical = resolveModelPolicyDomain(entry.modelPolicyDomain);
+            if (!canonical) throw new Error(`Noncanonical model policy domain: ${entry.modelPolicyDomain}`);
+            const existing = getAgentCatalog()[agent.id] ?? {};
+            const existingClassification = normalizeAgentClassificationRecord(existing.classification);
+            if (!existingClassification?.domain) {
+              await setAgentClassification(agent.id, canonical, {
+                source: "automatic",
+                method: "auto",
+              });
+            }
+          }
           const updated = await withAgentCatalogMutation(async () => {
             const next = { ...getAgentCatalog() };
             for (const entry of input.entries) {
               if (!entry || typeof entry.id !== "string" || !entry.id) continue;
               if (typeof entry.domain !== "string" || !entry.domain.trim()) continue;
+              const agent = discoverHostAgents().find((candidate) => candidate.id === entry.id);
+              if (agent && hasAgentSourceModelPolicyDomain(agent.source)) continue;
               const existing = next[entry.id] ?? {};
-              let modelPolicyDomain = existing.modelPolicyDomain;
-              if (entry.modelPolicyDomain !== undefined) {
-                modelPolicyDomain = resolveModelPolicyDomain(entry.modelPolicyDomain);
-                if (!modelPolicyDomain) {
-                  throw new Error(`Noncanonical model policy domain: ${entry.modelPolicyDomain}`);
-                }
-              }
-              modelPolicyDomain = resolveModelPolicyDomain(modelPolicyDomain);
               next[entry.id] = {
-                domain: entry.domain.trim(),
                 description: typeof entry.description === "string" ? entry.description : "",
                 source: typeof entry.source === "string" ? entry.source : "Aro",
-                ...(modelPolicyDomain ? { modelPolicyDomain } : {}),
-                ...(modelPolicyDomain ? {
-                  classification: normalizeAgentClassificationRecord({
-                    schemaVersion: AGENT_CLASSIFICATION_SCHEMA_VERSION,
-                    status: "human-verified",
-                    method: "human",
-                    domain: modelPolicyDomain,
-                    source: "aro-catalog",
-                    reason: "Domain assignment set by Aro.",
-                    updatedAt: new Date().toISOString(),
-                  }),
+                ...(existing.classification ? {
+                  classification: normalizeAgentClassificationRecord(existing.classification),
                 } : {}),
               };
             }
@@ -2165,10 +2241,19 @@ async function activate(context, {
   }
 
   function getWorkspaceKey() {
-    const folders = vscode.workspace.workspaceFolders ?? [];
-    if (folders.length === 1) return folders[0].uri.fsPath;
+    const folders = Array.isArray(vscode.workspace?.workspaceFolders)
+      ? vscode.workspace.workspaceFolders
+      : [];
+    if (folders.length === 1) {
+      const root = folders[0]?.uri?.fsPath;
+      return typeof root === "string" && root ? root : "single-workspace";
+    }
     if (folders.length > 1) {
-      return folders.map((folder) => folder.uri.fsPath).sort().join("|");
+      return folders
+        .map((folder) => folder?.uri?.fsPath)
+        .filter((root) => typeof root === "string" && root.length > 0)
+        .sort()
+        .join("|") || "single-workspace";
     }
     return "single-workspace";
   }
@@ -3842,87 +3927,47 @@ async function activate(context, {
         ?? (typeof options?.focus === "string" ? options.focus : null);
       let classifiedAgents = [];
       try {
-        classifiedAgents = applyAgentCatalog(discoverHostAgents())
-          .filter((agent) => {
-            const id = String(agent.id ?? "").trim().toLowerCase();
-            const canonicalId = String(agent.canonicalId ?? "").trim().toLowerCase();
-            const runtimeId = String(agent.runtimeId ?? "").trim().toLowerCase();
-            const name = String(agent.name ?? "").trim().toLowerCase();
-            const filePath = String(agent.filePath ?? "").replace(/\\/g, "/");
-            return id !== "aro"
-              && canonicalId !== "aro"
-              && runtimeId !== "aro"
-              && name !== "aro"
-              && !/\/Aro\.agent\.md$/i.test(filePath);
-          });
+        classifiedAgents = applyAgentCatalog(discoverHostAgents());
       } catch {
         classifiedAgents = [];
       }
       const visibleAgents = classifiedAgents.filter((agent) => !filter
         || `${agent.id} ${agent.name}`.toLowerCase().includes(filter.toLowerCase()));
-      const provenanceGroups = [
-        { key: "aro-set", label: "Aro-set", agents: [] },
-        { key: "user-set", label: "User-set", agents: [] },
-        { key: "inherited", label: "Inherited", agents: [] },
-      ];
-      for (const agent of visibleAgents) {
-        const classification = normalizeAgentClassificationRecord(agent.classification)
-          ?? { status: "unknown" };
-        const group = classification.setLastBy === "user"
-          || classification.method === "human"
-          || classification.status === "human-verified"
-          ? provenanceGroups[1]
-          : classification.setLastBy === "inherited"
-            || classification.status === "declared-verified"
-            ? provenanceGroups[2]
-            : provenanceGroups[0];
-        group.agents.push(agent);
-      }
-      const classificationGroups = provenanceGroups
-        .filter((group) => group.agents.length > 0)
-        .map((group) => {
-          const rows = group.agents.map((agent) => {
+      const providerGroups = groupAgentsByProvider(visibleAgents);
+      const classificationGroups = providerGroups
+        .map((providerGroup) => {
+          const rows = providerGroup.members.map((agent) => {
           const classification = normalizeAgentClassificationRecord(agent.classification)
             ?? { status: "unknown" };
-          const domain = classification.domain ?? "";
+          const domain = isVerifiedAgentClassification(classification)
+            ? classification.domain
+            : "";
           const provenanceKind = classification.setLastBy === "user"
             ? "user-set-last"
-            : classification.setLastBy === "inherited"
-              ? "inherited"
-              : classification.setLastBy === "aro"
-                ? "aro-set-last"
-                : classification.status === "unknown" || !classification.domain
-                ? null
-                : "aro-set-last";
+            : classification.setLastBy === "aro"
+              ? "aro-set-last"
+              : null;
           const provenanceIcon = provenanceKind
             ? renderAroProvenanceIcon(provenanceKind, { escapeHtml })
             : "";
-          const classificationStatusText = classification.status === "unknown"
-            ? "Unknown"
-            : classification.status === "ambiguous"
-              ? "Could not determine"
-              : classification.status === "human-verified"
-                ? "User assignment"
-                : classification.status === "declared-verified"
-                  ? "Inherited from frontmatter"
-                  : classification.status === "auto-verified"
-                    ? "Aro automatic"
-                    : "Not verified";
-          const optionsHtml = `<option value="">Assign domain…</option>${MODEL_POLICY_DOMAINS
+          const provenanceSlot = `<span class="domain-provenance-slot" aria-hidden="${provenanceIcon ? "false" : "true"}">${provenanceIcon}</span>`;
+          const optionsHtml = `<option value="">No domain assigned</option>${MODEL_POLICY_DOMAINS
             .map((candidate) =>
               `<option value="${escapeHtml(candidate)}" ${candidate === domain ? "selected" : ""}>${escapeHtml(candidate)}</option>`)
             .join("")}`;
-          const hasUserAssignment = classification.method === "human"
-            || classification.status === "human-verified";
+          const readOnly = hasAgentSourceModelPolicyDomain(agent.source);
+          const saveIcon = `<svg class="icon-glyph" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 2.5h9l2 2v9h-11z"/><path d="M5 2.5v4h6v-4M5 13.5v-5h6v5"/></svg>`;
+          const broomIcon = `<svg class="icon-glyph" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m14 2-7 7"/><path d="m9 7 3 3-5 5-4-4z"/><path d="m4 12 4 4"/><path d="M2.5 14.5h5"/></svg>`;
+          const openName = `<button class="agent-name-button" type="button" data-open-definition title="Open definition" aria-label="Open definition for ${escapeHtml(agent.name)}">${escapeHtml(agent.name)}</button>`;
           return `<tr data-classification-row data-agent="${escapeHtml(agent.id)}">
-            <td><strong>${escapeHtml(agent.name)}</strong><br><span class="muted">${escapeHtml(agent.id)}</span></td>
-            <td><div class="domain-control"><select data-domain-change aria-label="Domain for ${escapeHtml(agent.name)}">${optionsHtml}</select>${provenanceIcon}</div></td>
-            <td><button class="icon-action" type="button" data-save title="Save domain assignment" aria-label="Save domain assignment for ${escapeHtml(agent.name)}">✓</button></td>
-            <td><button class="icon-action" type="button" data-clear ${domain ? "" : "disabled"} title="Clear domain assignment" aria-label="Clear domain assignment for ${escapeHtml(agent.name)}">×</button></td>
+            <td>${openName}<br><span class="muted">${escapeHtml(agent.id)}</span></td>
+            <td><div class="domain-control"><select data-domain-change aria-label="Domain for ${escapeHtml(agent.name)}" ${readOnly ? "disabled" : ""}>${optionsHtml}</select>${provenanceSlot}</div></td>
+            <td><button class="icon-action" type="button" data-save ${readOnly ? "disabled" : ""} title="Save" aria-label="Save domain assignment for ${escapeHtml(agent.name)}">${saveIcon}</button></td>
+            <td><button class="icon-action" type="button" data-clear ${readOnly || !domain ? "disabled" : ""} title="Clear" aria-label="Clear domain assignment for ${escapeHtml(agent.name)}">${broomIcon}</button></td>
           </tr>`;
           }).join("");
-          return `<details class="agent-provenance-group" open>
-            <summary><span>${escapeHtml(group.label)}</span><span class="muted">(${group.agents.length})</span></summary>
+          return `<details class="agent-provider-group">
+            <summary><span>${escapeHtml(providerGroup.sourceType)}: ${escapeHtml(providerGroup.name)}</span><span class="muted">(${providerGroup.members.length})</span></summary>
             <div class="table-wrap">
               <table class="classification-table">
                 <thead><tr><th>Agent</th><th>Domain</th><th>Save</th><th>Clear</th></tr></thead>
@@ -3987,16 +4032,23 @@ async function activate(context, {
               .action.primary { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
               .action.danger { background: var(--vscode-inputValidation-errorBackground); color: var(--vscode-errorForeground); border: 1px solid var(--vscode-inputValidation-errorBorder); }
               .catalog-actions { display: flex; gap: 8px; margin-top: 14px; }
-              .classification-table { width: 100%; border-collapse: collapse; margin-top: 18px; }
+              .classification-table { width: 100%; table-layout: fixed; border-collapse: collapse; margin-top: 18px; }
               .classification-table th, .classification-table td { padding: 9px; border-bottom: 1px solid var(--vscode-widget-border); text-align: left; vertical-align: top; }
               .classification-table th { color: var(--vscode-descriptionForeground); }
               .classification-table th, .classification-table td { overflow-wrap: anywhere; }
-              .classification-table th:nth-child(1) { width: 20%; }
-              .classification-table th:nth-child(2) { width: 56%; }
-              .classification-table th:nth-child(3), .classification-table th:nth-child(4) { width: 12%; text-align: center; }
-              .classification-table td:nth-child(3), .classification-table td:nth-child(4) { text-align: center; }
+              .classification-table th:nth-child(1) { width: 55%; }
+              .classification-table th:nth-child(2) { width: 33%; }
+              .classification-table th:nth-child(3), .classification-table th:nth-child(4) { width: 6%; text-align: center; }
+              .classification-table td:nth-child(3), .classification-table td:nth-child(4) { padding-inline: 2px; text-align: center; }
               .domain-control { display: flex; align-items: center; gap: 6px; }
+              .domain-control select { min-width: 180px; max-width: 100%; }
+              .domain-control .domain-provenance-slot { display: inline-flex; flex: 0 0 calc(1.25em + 4px); width: calc(1.25em + 4px); height: 1.25em; align-items: center; justify-content: flex-start; }
+              .agent-name-button { padding: 0; border: 0; background: transparent; color: var(--vscode-textLink-foreground); font: inherit; font-weight: 600; cursor: pointer; }
+              .agent-name-button:hover { text-decoration: underline; }
+              .agent-name-button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
               .icon-action { display: inline-grid; place-items: center; width: 30px; min-height: 30px; padding: 0; border: 1px solid var(--vscode-widget-border); border-radius: 4px; background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); }
+              .icon-action .icon-glyph { width: 14px; height: 14px; }
+              .icon-glyph { display: block; }
               .provenance-cell { display: inline-flex; align-items: center; gap: 4px; min-width: 24px; }
               .classification-actions { margin-top: 6px; max-width: 360px; }
               .classification-actions summary { cursor: pointer; color: var(--vscode-textLink-foreground); }
@@ -4018,21 +4070,22 @@ async function activate(context, {
                 margin: 0 0 16px;
               }
               .visibility-setting input { margin: 0; }
-              .agent-provenance-group {
+              .agent-provider-group {
                 margin-top: 10px;
                 border: 1px solid var(--vscode-widget-border);
                 border-radius: 6px;
               }
-              .agent-provenance-group > summary {
+              .agent-provider-group > summary {
                 display: flex;
                 align-items: center;
                 justify-content: space-between;
                 min-height: 38px;
                 padding: 8px 10px;
+                cursor: pointer;
                 font-weight: 600;
               }
-              .agent-provenance-group > .table-wrap { border-top: 1px solid var(--vscode-widget-border); }
-              .agent-provenance-group .classification-table { margin-top: 0; }
+              .agent-provider-group > .table-wrap { border-top: 1px solid var(--vscode-widget-border); }
+              .agent-provider-group .classification-table { margin-top: 0; }
               @media (max-width: 760px) {
                 .settings { grid-template-columns: 1fr; }
                 .catalog-actions, .row-actions { flex-wrap: wrap; }
@@ -4057,12 +4110,20 @@ async function activate(context, {
             <script>
               const vscode = acquireVsCodeApi();
               document.querySelectorAll("[data-classification-row]").forEach((row) => {
-                row.querySelector("[data-save]").addEventListener("click", () => vscode.postMessage({
+                row.querySelector("[data-open-definition]")?.addEventListener("click", () => vscode.postMessage({
+                  type: "openAgentDefinition",
+                  id: row.dataset.agent,
+                }));
+                const saveButton = row.querySelector("[data-save]");
+                const clearButton = row.querySelector("[data-clear]");
+                const domainSelect = row.querySelector("[data-domain-change]");
+                if (!saveButton || !clearButton || !domainSelect) return;
+                saveButton.addEventListener("click", () => vscode.postMessage({
                   type: "changeClassification",
                   id: row.dataset.agent,
-                  domain: row.querySelector("[data-domain-change]").value || null,
+                  domain: domainSelect.value || null,
                 }));
-                row.querySelector("[data-clear]").addEventListener("click", () => vscode.postMessage({
+                clearButton.addEventListener("click", () => vscode.postMessage({
                   type: "changeClassification",
                   id: row.dataset.agent,
                   domain: null,
@@ -4077,6 +4138,19 @@ async function activate(context, {
     }
 
     panel.webview.onDidReceiveMessage(async (message) => {
+      if (message.type === "openAgentDefinition") {
+        const agent = discoverHostAgents().find((candidate) => candidate.id === message.id);
+        if (!agent) {
+          void vscode.window.showWarningMessage("The agent is no longer discovered.");
+          return;
+        }
+        try {
+          await openAgentDefinition(agent);
+        } catch (error) {
+          void vscode.window.showErrorMessage(`Could not open agent definition: ${error.message}`);
+        }
+        return;
+      }
       if (message.type === "changeClassification") {
         if (message.domain !== null && !MODEL_POLICY_DOMAINS.includes(message.domain)) {
           void vscode.window.showWarningMessage("Select a domain before changing this agent.");
@@ -4098,6 +4172,13 @@ async function activate(context, {
         availableModels = (await refreshModelInventorySnapshot()).models;
         if (!classifierModelId && availableModels.length > 0) {
           classifierModelId = availableModels[0].id;
+          await context.globalState.update(
+            AGENT_CATALOG_CLASSIFIER_MODEL_KEY,
+            classifierModelId,
+          );
+          void scheduleAutomaticAgentClassification({
+            inventoryModels: availableModels,
+          });
         }
       } catch {
         availableModels = [];
@@ -9342,18 +9423,16 @@ async function activate(context, {
     node.id = `aro-mgmt.agent.${agent.id}`;
     node.agent = agent;
     node.contextValue = "agent";
-    const domain = typeof agent.domain === "string"
-      && agent.domain.trim()
-      && agent.domain !== "Miscellaneous"
-      ? agent.domain.trim()
-      : "";
     const classification = normalizeAgentClassificationRecord(agent.classification);
+    const domain = isVerifiedAgentClassification(classification)
+      ? classification.domain
+      : "";
     const provenanceKind = classification?.setLastBy === "user"
       ? "user-set-last"
       : classification?.setLastBy === "aro"
         ? "aro-set-last"
-        : "live-detected";
-    const provenanceIcon = getAroProvenanceIcon(provenanceKind);
+        : null;
+    const provenanceIcon = provenanceKind ? getAroProvenanceIcon(provenanceKind) : "";
     const baseDescription = description ?? domain;
     node.description = baseDescription ? `${provenanceIcon} ${baseDescription}` : provenanceIcon;
     node.tooltip = domain
@@ -9368,7 +9447,7 @@ async function activate(context, {
       arguments: [{
         agentId: agent.id,
         targetType: "domain",
-        targetId: agent.domain,
+        targetId: domain,
       }],
     };
     return node;
@@ -9482,9 +9561,9 @@ async function activate(context, {
       const marketplace = sectionNode("Marketplace", "globe", [
         (() => {
           const node = statusNode(
-            "Add",
+            "Add Aro's Marketplace",
             marketplaceRegisteredCache === true ? "Registered" : marketplaceRegisteredCache === false ? "Not registered" : "Checking",
-            marketplaceRegisteredCache === true ? "check" : "add",
+            "add",
           );
           node.tooltip = marketplaceRegisteredCache === true
             ? "The canonical Aro Marketplace is registered."
@@ -9492,7 +9571,7 @@ async function activate(context, {
           node.accessibilityInformation = { label: `${node.label}. ${node.description}` };
           node.command = {
             command: "aro-mgmt.addMarketplace",
-            title: "Add the Aro Marketplace",
+            title: "Add Aro's Marketplace",
           };
           return node;
         })(),
@@ -9523,7 +9602,7 @@ async function activate(context, {
             : state === "Unknown"
               ? reason ?? "Plugin state could not be verified"
               : !installSupported
-                ? "Use Manage Plugins or Browse Marketplace"
+                ? "Use Browse Marketplace"
                 : state === "Installed"
                   ? "Installed"
                   : reason ?? "Not installed";
@@ -9533,7 +9612,7 @@ async function activate(context, {
             : state === "Unknown"
               ? "Refresh plugin status detection. Plugin support availability does not prevent refresh."
               : !installSupported
-                ? "Copilot Chat plugin installation support is unavailable. Use Manage Plugins or Browse Marketplace for available guidance."
+                ? "Copilot Chat plugin installation support is unavailable. Use Browse Marketplace for available guidance."
               : state === "Installed"
                 ? "Install is available for the Aro Agents plugin in the canonical Marketplace."
                 : "Install the Aro Agents plugin from the canonical Marketplace.";
@@ -9559,7 +9638,7 @@ async function activate(context, {
             : state === "Unknown"
               ? reason ?? "Plugin state could not be verified"
               : !installSupported
-                ? "Use Manage Plugins or Browse Marketplace"
+                ? "Use Browse Marketplace"
                 : state === "Installed"
                   ? "Installed"
                   : reason ?? "Not installed";
@@ -9569,7 +9648,7 @@ async function activate(context, {
             : state === "Unknown"
               ? "Refresh plugin status detection. Plugin support availability does not prevent refresh."
               : !installSupported
-                ? "Copilot Chat plugin installation support is unavailable. Use Manage Plugins or Browse Marketplace for available guidance."
+                ? "Copilot Chat plugin installation support is unavailable. Use Browse Marketplace for available guidance."
               : state === "Installed"
                 ? "Install is available for the Aro Skills plugin in the canonical Marketplace."
                 : "Install the Aro Skills plugin from the canonical Marketplace.";
@@ -9595,7 +9674,7 @@ async function activate(context, {
             : state === "Unknown"
               ? reason ?? "Plugin state could not be verified"
               : !installSupported
-                ? "Use Manage Plugins or Browse Marketplace"
+                ? "Use Browse Marketplace"
                 : state === "Installed"
                   ? "Installed"
                   : reason ?? "Not installed";
@@ -9605,7 +9684,7 @@ async function activate(context, {
             : state === "Unknown"
               ? "Refresh plugin status detection. Plugin support availability does not prevent refresh."
               : !installSupported
-                ? "Copilot Chat plugin installation support is unavailable. Use Manage Plugins or Browse Marketplace for available guidance."
+                ? "Copilot Chat plugin installation support is unavailable. Use Browse Marketplace for available guidance."
               : state === "Installed"
                 ? "Update the Aro Agent Monitor canvas from the canonical Marketplace."
                 : "Update or install the Aro Agent Monitor canvas from the canonical Marketplace.";
@@ -9620,38 +9699,17 @@ async function activate(context, {
           }
           return node;
         })(),
-        (() => {
-          const node = statusNode("Manage", "Open Copilot plugin manager", "extensions");
-          const manageSupported = pluginSupportCache?.status === "enabled"
-            && pluginSupportCache.supportCommands?.includes("workbench.action.chat.managePlugins");
-          if (pluginSupportCache === null) {
-            node.description = "Checking plugin support";
-          } else if (!manageSupported) {
-            node.description = "Recovery guidance";
-          }
-          node.tooltip = manageSupported
-            ? "Manage installed Copilot plugins."
-            : "Plugin management is unavailable. Open recovery guidance and available Marketplace actions.";
-          node.accessibilityInformation = {
-            label: `Manage. ${node.description}`,
-          };
-          node.command = {
-            command: "aro-mgmt.managePlugins",
-            title: "Manage Copilot plugins",
-          };
-          return node;
-        })(),
-        (() => {
-          const node = statusNode("Refresh", marketplaceRegisteredCache === true ? "Registered" : marketplaceRegisteredCache === false ? "Not registered" : "Checking", "refresh");
-          node.tooltip = "Refresh marketplace registration and plugin status detection.";
-          node.accessibilityInformation = { label: `Refresh. ${node.description}` };
-          node.command = {
-            command: "aro-mgmt.refreshMarketplaceStatus",
-            title: "Refresh",
-          };
-          return node;
-        })(),
       ]);
+      marketplace.contextValue = "marketplace";
+      marketplace.description = marketplaceRegisteredCache === true
+        ? "Registered"
+        : marketplaceRegisteredCache === false
+          ? "Not registered"
+          : "Checking";
+      marketplace.tooltip = "Refresh marketplace registration and plugin status detection.";
+      marketplace.accessibilityInformation = {
+        label: `Marketplace. ${marketplace.description}`,
+      };
 
       const modelPolicy = sectionNode("Models", "settings-gear", [
         commandNode(
@@ -9852,27 +9910,6 @@ async function activate(context, {
       }
       await refreshPluginDetection();
     }),
-    vscode.commands.registerCommand("aro-mgmt.managePlugins", async () => {
-      const support = await detectPluginSupport(vscode);
-      pluginSupportCache = support;
-      if (support.status === "enabled"
-        && support.supportCommands?.includes("workbench.action.chat.managePlugins")) {
-        await vscode.commands.executeCommand("workbench.action.chat.managePlugins");
-        await refreshPluginDetection();
-        return;
-      }
-
-      const choice = await vscode.window.showWarningMessage(
-        "Copilot Chat plugin management is unavailable. Update VS Code to 1.116 or later, enable chat.plugins.enabled, and ensure GitHub Copilot Chat is active. You can refresh status or open the Marketplace instead.",
-        "Refresh",
-        "Open Marketplace",
-      );
-      if (choice === "Refresh") {
-        await refreshPluginDetection();
-      } else if (choice === "Open Marketplace") {
-        await vscode.commands.executeCommand("aro-mgmt.openMarketplace");
-      }
-    }),
     vscode.commands.registerCommand("aro-mgmt.refreshMarketplaceStatus", () => refreshPluginDetection()),
     vscode.commands.registerCommand("aro-mgmt.refreshAgentDiscovery", () => {
       treeChanges.fire();
@@ -9889,14 +9926,11 @@ async function activate(context, {
       if (support.status !== "enabled"
         || !support.supportCommands?.includes("workbench.action.chat.installPluginFromSource")) {
         const choice = await vscode.window.showWarningMessage(
-          "Installing Aro Agents is unavailable because Copilot Chat plugin installation support is not enabled. Use Manage Plugins or Browse Marketplace instead.",
-          "Manage Plugins",
+          "Installing Aro Agents is unavailable because Copilot Chat plugin installation support is not enabled. Use Browse Marketplace instead.",
           "Open Marketplace",
           "Refresh",
         );
-        if (choice === "Manage Plugins") {
-          await vscode.commands.executeCommand("aro-mgmt.managePlugins");
-        } else if (choice === "Open Marketplace") {
+        if (choice === "Open Marketplace") {
           await vscode.commands.executeCommand("aro-mgmt.openMarketplace");
         } else if (choice === "Refresh") {
           await refreshPluginDetection();
@@ -9913,14 +9947,11 @@ async function activate(context, {
       if (support.status !== "enabled"
         || !support.supportCommands?.includes("workbench.action.chat.installPluginFromSource")) {
         const choice = await vscode.window.showWarningMessage(
-          "Installing Aro Skills is unavailable because Copilot Chat plugin installation support is not enabled. Use Manage Plugins or Browse Marketplace instead.",
-          "Manage Plugins",
+          "Installing Aro Skills is unavailable because Copilot Chat plugin installation support is not enabled. Use Browse Marketplace instead.",
           "Open Marketplace",
           "Refresh",
         );
-        if (choice === "Manage Plugins") {
-          await vscode.commands.executeCommand("aro-mgmt.managePlugins");
-        } else if (choice === "Open Marketplace") {
+        if (choice === "Open Marketplace") {
           await vscode.commands.executeCommand("aro-mgmt.openMarketplace");
         } else if (choice === "Refresh") {
           await refreshPluginDetection();
@@ -9937,14 +9968,11 @@ async function activate(context, {
       if (support.status !== "enabled"
         || !support.supportCommands?.includes("workbench.action.chat.installPluginFromSource")) {
         const choice = await vscode.window.showWarningMessage(
-          "Installing Aro Agent Monitor is unavailable because Copilot Chat plugin installation support is not enabled. Use Manage Plugins or Browse Marketplace instead.",
-          "Manage Plugins",
+          "Installing Aro Agent Monitor is unavailable because Copilot Chat plugin installation support is not enabled. Use Browse Marketplace instead.",
           "Open Marketplace",
           "Refresh",
         );
-        if (choice === "Manage Plugins") {
-          await vscode.commands.executeCommand("aro-mgmt.managePlugins");
-        } else if (choice === "Open Marketplace") {
+        if (choice === "Open Marketplace") {
           await vscode.commands.executeCommand("aro-mgmt.openMarketplace");
         } else if (choice === "Refresh") {
           await refreshPluginDetection();
@@ -9992,10 +10020,7 @@ async function activate(context, {
       return text;
     }),
     vscode.commands.registerCommand("aro-mgmt.showAgentContent", async (item) => {
-      const document = await vscode.workspace.openTextDocument(
-        vscode.Uri.file(item.agent.filePath),
-      );
-      await vscode.window.showTextDocument(document, { preview: true });
+      await openAgentDefinition(item?.agent);
     }),
     vscode.commands.registerCommand("aro-mgmt.copyDiagnostics", async () => {
       const text = refreshDiagnostics(false);

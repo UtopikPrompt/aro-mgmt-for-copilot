@@ -35,10 +35,19 @@ function collectDiagnostics(vscode) {
     );
   }
 
-  const workspaceFolders = vscode.workspace.workspaceFolders ?? [];
+  const workspaceFolders = Array.isArray(vscode.workspace?.workspaceFolders)
+    ? vscode.workspace.workspaceFolders
+    : [];
   lines.push(`Workspace folders: ${workspaceFolders.length}`);
   for (const folder of workspaceFolders) {
-    lines.push(`  - ${folder.name}: ${folder.uri.fsPath}`);
+    if (!folder) continue;
+    const name = typeof folder.name === "string" && folder.name.trim()
+      ? folder.name.trim()
+      : "unnamed";
+    const fsPath = typeof folder.uri?.fsPath === "string" && folder.uri.fsPath
+      ? folder.uri.fsPath
+      : "unknown";
+    lines.push(`  - ${name}: ${fsPath}`);
   }
 
   return `${lines.join("\n")}\n`;

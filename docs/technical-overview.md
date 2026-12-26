@@ -15,6 +15,7 @@ invocation, completion, and Judge gates, use the
 
 | Area | Status | Authority |
 | --- | --- | --- |
+| Cross-page UX and provenance presentation | **Approved contract** | [Aro UX and provenance contract](architecture/aro-ux-contract.md) |
 | Extension architecture and boundaries | **Current** | [System architecture](architecture/system-architecture.md) |
 | State formats and runtime contracts | **Current / Contract** | [Runtime contracts and state](architecture/runtime-contracts-and-state.md) |
 | Agent discovery and classification | **Current** | [Agent inventory and classification](agents/agent-inventory-and-classification.md) |

@@ -4,7 +4,7 @@
 - **Owner:** Aro Management maintainers.
 - **Status:** Current.
 - **Source of truth:** `src/agentManager.js`, `src/extension.js`, `package.json`, and contributed `agents/*.agent.md`.
-- **Related links:** [Technical overview](../technical-overview.md), [System architecture](../architecture/system-architecture.md), [Model routing](../models/model-routing.md), [Approved execution flow](../approved-execution-flow.md), [Roadmap](../self-improvement-roadmap.md).
+- **Related links:** [Aro UX and provenance contract](../architecture/aro-ux-contract.md), [Technical overview](../technical-overview.md), [System architecture](../architecture/system-architecture.md), [Model routing](../models/model-routing.md), [Approved execution flow](../approved-execution-flow.md), [Roadmap](../self-improvement-roadmap.md).
 
 ## Discovery
 
@@ -35,15 +35,55 @@ exposure; current disk-only discovery gaps are informational only.
 `Content`, `AI`, and `Orchestrator`. A human-readable display domain is
 separate.
 
+## Agent domain-setting model
+
+The exact domain-setting model has three and only three sources:
+
+1. **Frontmatter declaration:** `modelPolicyDomain` in an agent definition
+   is a read-only, authoritative domain. It wins resolution and cannot be
+   changed or cleared by the Agents page or catalog settings.
+2. **Aro guessing:** Aro may infer a missing assignment and persist it as a
+   normal setting. This setting has Aro provenance (`✦`) and is not a catalog,
+   inherited, global, or live-inventory provenance state.
+3. **User selection:** the user may set or clear a domain in the Agents page.
+   A selected domain is a normal setting with user provenance (`✎`). Clearing
+   it removes the normal setting and allows Aro to fill only a missing setting
+   later.
+
+Catalog display metadata and live host inventory may identify or describe an
+agent, but neither is a setter or a source of authority for `modelPolicyDomain`.
+The model-policy domain is resolved from the frontmatter declaration first,
+then from the persisted Aro/user setting. There is no inherited/global or
+live-inventory domain fallback.
+
+When neither source is present, the Agents page shows **No domain assigned**
+and leaves the domain control editable (unless frontmatter declared the domain).
+Catalog `entry.domain`, discovery names, `agent.domain`, and legacy
+`modelPolicyDomain` metadata are not assignment sources for editable agents.
+For example, an installed copy of `ProductModernizationExpert` with no
+`modelPolicyDomain` frontmatter has no assignment until Aro guesses or the
+user selects one and persists the classification with its provenance.
+
 **Current:** classification records use schema 2 and statuses `unknown`,
 `ambiguous`, `declared-verified`, `human-verified`, and `auto-verified`.
-Declared frontmatter is accepted as declared evidence; a user assignment has
-highest precedence until removed.
+Declared frontmatter is read-only evidence; user and Aro assignments are normal
+persisted settings.
 
-**UI contract:** Agent Classification lists Agent, Domain, Set last by,
-Evidence, and Actions. Change assigns or changes the domain. Remove restores
-Aro automatic classification. Refresh re-runs classification for the agent
-using current evidence.
+**UI contract:** the Agents page lists Agent, Domain, Save, and Clear.
+Frontmatter declarations disable the domain control and save/clear actions.
+Aro-guessed values show Aro provenance and user-selected values show user
+provenance. Saving or clearing a normal setting uses the existing setting flow.
+
+**Provenance presentation:** The Agents page implements the repository-wide
+[Aro UX and provenance contract](../architecture/aro-ux-contract.md).
+Domain and evidence presentation are page-specific uses of that canonical
+contract; this page does not restate or redefine cross-page glyph meanings.
+
+**Agents page action icons:** Save uses a stable inline SVG of a floppy disk;
+Clear uses a stable inline SVG broom. Both icons include native tooltips and
+accessible labels through `title="Save"` / `aria-label="Save domain assignment..."`
+and `title="Clear"` / `aria-label="Clear domain assignment..."`. The Clear
+action does not use an eraser, emoji, or text glyph.
 
 **Current:** automatic classification requires strict JSON, exactly one
 canonical domain, confidence at least `0.85`, and margin at least `0.15`.

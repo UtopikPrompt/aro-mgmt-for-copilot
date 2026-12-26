@@ -68,6 +68,7 @@ assignments.
 ## Documentation
 
 - [Documentation hub](docs/README.md) — focused architecture, model, operations, security, and testing guides.
+- [Aro UX and provenance contract](docs/architecture/aro-ux-contract.md) — automatic behavior, cross-page provenance states, optional validation, and accessibility.
 - [Regression runner](docs/testing/regression-runner.md) — production status, real Copilot Chat/Aro handoff, callback completion, and safety boundaries.
 - [Technical overview](docs/technical-overview.md) — concise status landing page and documentation map.
 - [Approved Aro execution flow](docs/approved-execution-flow.md) — authoritative planning, approval, routing, execution, and completion workflow.

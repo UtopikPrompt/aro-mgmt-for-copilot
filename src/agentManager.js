@@ -275,11 +275,9 @@ function normalizeAgentClassificationRecord(value) {
   if (verified && (!domain || !method)) return null;
   const setLastBy = status === "human-verified"
     ? "user"
-    : status === "declared-verified"
-      ? "inherited"
-      : status === "auto-verified"
-        ? "aro"
-        : null;
+    : status === "auto-verified"
+      ? "aro"
+      : null;
   return {
     schemaVersion: AGENT_CLASSIFICATION_SCHEMA_VERSION,
     status,
@@ -317,8 +315,6 @@ function resolveAgentClassification({
   sourceFingerprint = null,
   classifierFingerprint = null,
 } = {}) {
-  const human = normalizeAgentClassificationRecord(catalogEntry?.classification);
-  if (human?.status === "human-verified") return human;
   const declared = resolveModelPolicyDomain(declaredDomain);
   if (declared) {
     return normalizeAgentClassificationRecord({
@@ -330,6 +326,8 @@ function resolveAgentClassification({
       ...(sourceFingerprint ? { sourceFingerprint } : {}),
     });
   }
+  const human = normalizeAgentClassificationRecord(catalogEntry?.classification);
+  if (human?.status === "human-verified") return human;
   const automatic = normalizeAgentClassificationRecord(catalogEntry?.classification);
   if (automatic?.status === "auto-verified"
     && (!sourceFingerprint || automatic.sourceFingerprint === sourceFingerprint)
@@ -620,13 +618,24 @@ function normalizeDispatchCoordinatorStore(value) {
 }
 
 function parseAgentName(source, fallbackName) {
+  if (typeof source !== "string") return getAgentFallbackName(fallbackName);
   const frontmatter = source.match(/^---\s*\r?\n([\s\S]*?)\r?\n---(?:\s*\r?\n|$)/)?.[1];
   const nameLine = frontmatter?.match(/^name:\s*(.*?)\s*$/m)?.[1];
-  return nameLine?.replace(/^["']|["']$/g, "") || fallbackName;
+  if (typeof nameLine !== "string") return getAgentFallbackName(fallbackName);
+  const candidate = nameLine.trim().replace(/^["']|["']$/g, "").trim();
+  return candidate || getAgentFallbackName(fallbackName);
 }
 
 function getAgentDisplayName(name, id) {
-  return name || id;
+  if (typeof name === "string" && name.trim()) return name.trim();
+  if (typeof id === "string" && id.trim()) return id.trim();
+  return "Unknown agent";
+}
+
+function getAgentFallbackName(fallbackName) {
+  return typeof fallbackName === "string" && fallbackName.trim()
+    ? fallbackName.trim()
+    : "Unknown agent";
 }
 
 function normalizeModelCandidate(candidate) {
@@ -2921,9 +2930,13 @@ function isAlwaysEnabled(agentId) {
 }
 
 function getAgentDomain(agentId, source = "", name = "") {
-  if (SPECIAL_DOMAINS[agentId]) return SPECIAL_DOMAINS[agentId];
-  if (isAlwaysEnabled(agentId)) return ORCHESTRATOR_DOMAIN;
-  return MISCELLANEOUS_DOMAIN;
+  if (typeof source !== "string") return null;
+  const frontmatter = source.match(
+    /^---\s*\r?\n([\s\S]*?)\r?\n---(?:\s*\r?\n|$)/,
+  )?.[1] ?? "";
+  const declared = frontmatter
+    .match(/^modelPolicyDomain:\s*(\S+)\s*$/m)?.[1];
+  return resolveModelPolicyDomain(declared);
 }
 
 function groupAgentsByDomain(agents) {
@@ -2931,7 +2944,11 @@ function groupAgentsByDomain(agents) {
   const domainNames = [...new Set(
     agents
       .filter((agent) => !isAlwaysEnabled(agent.id))
-      .map((agent) => agent.domain || MISCELLANEOUS_DOMAIN),
+      .map((agent) => resolveModelPolicyDomain(
+        agent.modelPolicyDomain
+        ?? agent.classification?.domain,
+      ))
+      .filter(Boolean),
   )].sort((left, right) => left.localeCompare(right));
   const domains = domainNames.map((domainName) => {
     const members = agents
@@ -3567,8 +3584,14 @@ function getAgents(
 
   const userAgentsDirectory = path.join(copilotHome, "agents");
   const externalDirectories = [];
-  for (const folder of vscode.workspace?.workspaceFolders ?? []) {
-    externalDirectories.push(path.join(folder.uri.fsPath, ".github", "agents"));
+  const workspaceFolders = Array.isArray(vscode.workspace?.workspaceFolders)
+    ? vscode.workspace.workspaceFolders
+    : [];
+  for (const folder of workspaceFolders) {
+    const fsPath = folder?.uri?.fsPath;
+    if (typeof fsPath === "string" && fsPath.length > 0) {
+      externalDirectories.push(path.join(fsPath, ".github", "agents"));
+    }
   }
   externalDirectories.push(userAgentsDirectory);
 
@@ -3663,8 +3686,10 @@ function getAgents(
   }
 
   return discoveredAgents.sort((left, right) => {
-    if (left.domain !== right.domain) return left.domain.localeCompare(right.domain);
-    return left.name.localeCompare(right.name);
+    if (left.domain !== right.domain) return String(left?.domain ?? "").localeCompare(
+      String(right?.domain ?? ""),
+    );
+    return String(left?.name ?? "").localeCompare(String(right?.name ?? ""));
   });
 }
 

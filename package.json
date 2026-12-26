@@ -39,7 +39,6 @@
     "onCommand:aro-mgmt.openAgentCatalog",
     "onCommand:aro-mgmt.addMarketplace",
     "onCommand:aro-mgmt.openMarketplace",
-    "onCommand:aro-mgmt.managePlugins",
     "onCommand:aro-mgmt.installAroAgents",
     "onCommand:aro-mgmt.installAroSkills",
     "onCommand:aro-mgmt.installAroAgentMonitor",
@@ -130,13 +129,8 @@
         "icon": "$(globe)"
       },
       {
-        "command": "aro-mgmt.managePlugins",
-        "title": "Aro Management: Manage Plugins",
-        "icon": "$(extensions)"
-      },
-      {
         "command": "aro-mgmt.addMarketplace",
-        "title": "Aro Management: Add Marketplace",
+        "title": "Aro Management: Add Aro's Marketplace",
         "icon": "$(add)"
       },
       {
@@ -897,7 +891,7 @@
         "toolReferenceName": "aroUpdateAgentCatalog",
         "canBeReferencedInPrompt": true,
         "userDescription": "Update display groups and exact canonical model-policy domains for discovered agents.",
-        "modelDescription": "Update agent catalog metadata only; do not edit or disable agents. Keep human-readable display domain separate from modelPolicyDomain. modelPolicyDomain must be exactly one of General, Code, Infrastructure, Data, Security, Business, Architecture, Research, Content, AI, Orchestrator; noncanonical values are rejected.",
+        "modelDescription": "Update agent catalog metadata only; do not edit or disable agents. Keep human-readable display domain separate from modelPolicyDomain. When an agent has no existing assignment and modelPolicyDomain is supplied, save Aro's canonical selection through the normal agent setting flow; preserve explicit user and existing assignments and never change a read-only agent whose frontmatter declares modelPolicyDomain. modelPolicyDomain must be exactly one of General, Code, Infrastructure, Data, Security, Business, Architecture, Research, Content, AI, Orchestrator; noncanonical values are rejected.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -1341,6 +1335,11 @@
     ],
     "menus": {
       "view/item/context": [
+        {
+          "command": "aro-mgmt.refreshMarketplaceStatus",
+          "when": "view == aro-mgmt.agentManagement && viewItem == marketplace",
+          "group": "inline"
+        },
         {
           "command": "aro-mgmt.showAgentContent",
           "when": "view == aro-mgmt.agentManagement && viewItem == agent",

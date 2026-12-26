@@ -1,8 +1,16 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const require = createRequire(import.meta.url);
 const {
@@ -10,6 +18,11 @@ const {
   matchesCapabilityFacets,
   parseCapabilityCreditBounds,
   resolveModelCostProfile,
+  resolveAgentClassification,
+  getAgentDomain,
+  getAgentDisplayName,
+  parseAgentName,
+  getAgents,
 } = require("../src/agentManager.js");
 const {
   describeDomainEvidence,
@@ -22,26 +35,127 @@ const {
 } = require("../src/webviewTheme.js");
 const { collectDiagnostics } = require("../src/diagnostics.js");
 
+test("Agent discovery tolerates null and partial workspace folders", () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), "aro-workspace-folders-"));
+  const validRoot = join(tempRoot, "valid");
+  const validAgentsDirectory = join(validRoot, ".github", "agents");
+  const copilotHome = join(tempRoot, "copilot");
+  mkdirSync(validAgentsDirectory, { recursive: true });
+  writeFileSync(
+    join(validAgentsDirectory, "ValidRoot.agent.md"),
+    "---\nname: Valid Root\nmodelPolicyDomain: Architecture\n---\n",
+  );
+
+  try {
+    const workspaceFolders = [
+      null,
+      {},
+      { uri: null },
+      { uri: {} },
+      { uri: { fsPath: "" } },
+      { uri: { fsPath: validRoot } },
+    ];
+    const vscode = {
+      extensions: {
+        all: [],
+        getExtension: () => undefined,
+      },
+      workspace: { workspaceFolders },
+    };
+
+    let agents;
+    assert.doesNotThrow(() => {
+      agents = getAgents(vscode, copilotHome);
+    });
+    assert.ok(agents.some((agent) => agent.id === "ValidRoot"));
+
+    vscode.workspace.workspaceFolders = null;
+    assert.doesNotThrow(() => {
+      getAgents(vscode, copilotHome);
+    });
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("Agent discovery sorts null domains without throwing", () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), "aro-null-domains-"));
+  const workspaceRoot = join(tempRoot, "workspace");
+  const agentsDirectory = join(workspaceRoot, ".github", "agents");
+  const copilotHome = join(tempRoot, "copilot");
+  mkdirSync(agentsDirectory, { recursive: true });
+  writeFileSync(
+    join(agentsDirectory, "Zulu.agent.md"),
+    "---\nname: Zulu\n---\n",
+  );
+  writeFileSync(
+    join(agentsDirectory, "Alpha.agent.md"),
+    "---\nname: Alpha\n---\n",
+  );
+
+  try {
+    const vscode = {
+      extensions: {
+        all: [],
+        getExtension: () => undefined,
+      },
+      workspace: {
+        workspaceFolders: [{ uri: { fsPath: workspaceRoot } }],
+      },
+    };
+
+    let agents;
+    assert.doesNotThrow(() => {
+      agents = getAgents(vscode, copilotHome);
+    });
+    assert.equal(agents.filter((agent) => agent.domain === null).length, 2);
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("Agent names and domains tolerate missing, empty, and malformed values", () => {
+  assert.equal(parseAgentName(null, "Fallback"), "Fallback");
+  assert.equal(parseAgentName("", "Fallback"), "Fallback");
+  assert.equal(parseAgentName("---\nname:\n---\n", "Fallback"), "Fallback");
+  assert.equal(parseAgentName("---\nname: ''\n---\n", "Fallback"), "Fallback");
+  assert.equal(parseAgentName("---\nname: \"Valid Name\"\n---\n", "Fallback"), "Valid Name");
+  assert.equal(getAgentDisplayName(null, "FallbackId"), "FallbackId");
+  assert.equal(getAgentDisplayName("", "FallbackId"), "FallbackId");
+  assert.equal(getAgentDisplayName("  ", "FallbackId"), "FallbackId");
+  assert.equal(getAgentDisplayName({}, "FallbackId"), "FallbackId");
+  assert.equal(getAgentDisplayName("  Valid Name  ", "FallbackId"), "Valid Name");
+
+  assert.equal(getAgentDomain("Broken", null), null);
+  assert.equal(getAgentDomain("Broken", ""), null);
+  assert.equal(getAgentDomain("Broken", "---\nmodelPolicyDomain:\n---\n"), null);
+  assert.equal(getAgentDomain("Broken", "---\nmodelPolicyDomain: UnknownDomain\n---\n"), null);
+  assert.equal(getAgentDomain("Broken", "---\nmodelPolicyDomain: Architecture\n---\n"), "Architecture");
+});
+
 test("Shared provenance icons are compact, labeled, and icon-only by default", () => {
   assert.deepEqual(
     Object.fromEntries(Object.entries(ARO_PROVENANCE).map(([key, value]) => [key, value.icon])),
     {
-      "aro-set-last": "codicon-sparkle",
-      "user-set-last": "codicon-account",
-      inherited: "codicon-arrow-down",
-      "live-detected": "codicon-radio-tower",
-      "user-confirmed": "codicon-pass",
+      "aro-set-last": "✦",
+      "user-set-last": "✎",
+      inherited: "↳",
+      "live-detected": "◉",
+      "user-confirmed": "✓",
     },
   );
   const icon = renderAroProvenanceIcon("aro-set-last", {
     escapeHtml: (value) => String(value),
   });
   assert.match(icon, /role="img"/);
-  assert.match(icon, /aria-label="Aro set it last"/);
-  assert.match(icon, /title="Aro set it last"/);
-  assert.match(icon, /codicon-sparkle/);
+  assert.match(icon, /aria-label="Set automatically by Aro"/);
+  assert.match(icon, /title="Set automatically by Aro"/);
+  assert.match(icon, />✦<\/span>/);
   assert.doesNotMatch(icon, /aria-hidden="true">/);
-  assert.equal(getAroProvenanceIcon("user-set-last"), "$(account)");
+  assert.equal(getAroProvenanceIcon("user-set-last"), "✎");
+  assert.equal(getAroProvenanceIcon("inherited"), "↳");
+  assert.equal(getAroProvenanceIcon("live-detected"), "◉");
+  assert.equal(getAroProvenanceIcon("user-confirmed"), "✓");
 });
 
 test("Diagnostics uses the shared live/detected provenance icon", () => {
@@ -72,6 +186,33 @@ test("Diagnostics uses the shared live/detected provenance icon", () => {
   assert.match(text, /Aro Agents native plugin: Unknown/);
 });
 
+test("Diagnostics tolerates null and malformed workspace folders", () => {
+  const vscode = {
+    version: "1.111.0",
+    env: { appName: "Visual Studio Code", remoteName: null },
+    extensions: { getExtension: () => undefined },
+    workspace: { workspaceFolders: [null, {}, { name: "Partial", uri: null }] },
+  };
+  assert.doesNotThrow(() => collectDiagnostics(vscode));
+  const text = collectDiagnostics(vscode);
+  assert.match(text, /Workspace folders: 3/);
+  assert.match(text, /Partial: unknown/);
+
+  vscode.workspace.workspaceFolders = null;
+  assert.doesNotThrow(() => collectDiagnostics(vscode));
+});
+
+test("Workspace policy and key helpers guard partial workspace folder entries", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+  assert.match(source, /function getWorkspaceModelPolicyFilePath\(\) \{\s+const folders = Array\.isArray\(vscode\.workspace\?\.\s*workspaceFolders\)/);
+  assert.match(source, /const workspaceUri = folders\[0\]\?\.uri/);
+  assert.match(source, /function getWorkspaceKey\(\) \{\s+const folders = Array\.isArray\(vscode\.workspace\?\.\s*workspaceFolders\)/);
+  assert.match(source, /const root = folders\[0\]\?\.uri\?\.\s*fsPath/);
+});
+
 test("Agent view and webview use the Agents label", () => {
   const packageJson = JSON.parse(readFileSync(
     fileURLToPath(new URL("../package.json", import.meta.url)),
@@ -100,7 +241,8 @@ test("Agent page merges domain classification and routing preference controls", 
 
   assert.match(agent, /"Agents"/);
   assert.match(agent, /<h1>Agents<\/h1>/);
-  assert.match(agent, /canonicalId !== "aro"|runtimeId !== "aro"|!\/\\\/Aro\\\.agent\\\.md\$\/i\.test/);
+  assert.match(agent, /classifiedAgents = applyAgentCatalog\(discoverHostAgents\(\)\)/);
+  assert.doesNotMatch(agent, /canonicalId !== "aro"|runtimeId !== "aro"|name !== "aro"|id !== "aro"/);
   assert.match(agent, /<th>Agent<\/th>/);
   assert.match(agent, /<th>Domain<\/th>/);
   assert.match(agent, /<th>Save<\/th>/);
@@ -109,12 +251,64 @@ test("Agent page merges domain classification and routing preference controls", 
   assert.match(agent, /data-save/);
   assert.match(agent, /data-clear/);
   assert.match(agent, /renderAroProvenanceIcon\(provenanceKind/);
-  assert.match(agent, /Aro-set|User-set|Inherited/);
-  assert.match(agent, /agent-provenance-group/);
+  assert.match(agent, /groupAgentsByProvider\(visibleAgents\)/);
+  assert.match(agent, /agent-provider-group/);
+  assert.match(agent, /readOnly \? "disabled" : ""/);
+  assert.match(agent, /readOnly \|\| !domain \? "disabled" : ""/);
   assert.doesNotMatch(agent, /data-agent-preference|data-routing-preference|Host-managed/);
   assert.doesNotMatch(agent, /Read-only routing|Show Aro in Agent Catalog|toggleAroVisibility/);
   assert.doesNotMatch(agent, /<th>Set last by<\/th>|<th>Evidence<\/th>|<th>Actions<\/th>/);
   assert.doesNotMatch(source, /const inventoryNode|"Classification"/);
+});
+
+test("Agent names open definitions independently of edit status and no separate open column remains", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+  const start = source.indexOf("async function openAgentCatalog");
+  const end = source.indexOf("async function openModelCapabilityResearcherSettings", start);
+  assert.ok(start >= 0 && end > start);
+  const agentPage = source.slice(start, end);
+
+  assert.match(agentPage, /<button class="agent-name-button" type="button" data-open-definition/);
+  assert.match(agentPage, /title="Open definition"/);
+  assert.match(agentPage, /aria-label="Open definition for \$\{escapeHtml\(agent\.name\)\}"/);
+  assert.doesNotMatch(agentPage, /<th>Open<\/th>/);
+  assert.doesNotMatch(agentPage, /<td><div class="row-action">.*open/);
+  assert.doesNotMatch(agentPage, /const openButton|const openIcon/);
+  assert.match(agentPage, /type: "openAgentDefinition"/);
+
+  assert.match(source, /async function openAgentDefinition\(agent\)/);
+  assert.match(source, /vscode\.Uri\.file\(agent\.filePath\)/);
+  assert.match(source, /vscode\.workspace\.openTextDocument/);
+  assert.match(source, /vscode\.window\.showTextDocument\(document, \{ preview: true \}\)/);
+  assert.match(source, /vscode\.commands\.registerCommand\("aro-mgmt\.showAgentContent", async \(item\) => \{\s+await openAgentDefinition\(item\?\.agent\)/);
+  assert.match(agentPage, /if \(message\.type === "openAgentDefinition"\)/);
+  assert.match(agentPage, /discoverHostAgents\(\)\.find\(\(candidate\) => candidate\.id === message\.id\)/);
+});
+
+test("Agent table prioritizes agent names while keeping domain and adjacent actions usable", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+  const start = source.indexOf("async function openAgentCatalog");
+  const end = source.indexOf("async function openModelCapabilityResearcherSettings", start);
+  assert.ok(start >= 0 && end > start);
+  const agentPage = source.slice(start, end);
+
+  assert.match(agentPage, /\.classification-table \{ width: 100%; table-layout: fixed;/);
+  assert.match(agentPage, /\.classification-table th:nth-child\(1\) \{ width: 55%; \}/);
+  assert.match(agentPage, /\.classification-table th:nth-child\(2\) \{ width: 33%; \}/);
+  assert.match(agentPage, /\.classification-table th:nth-child\(3\), \.classification-table th:nth-child\(4\) \{ width: 6%;/);
+  assert.match(agentPage, /\.domain-control select \{ min-width: 180px; max-width: 100%; \}/);
+  assert.match(agentPage, /\.classification-table td:nth-child\(3\), \.classification-table td:nth-child\(4\) \{ padding-inline: 2px;/);
+  assert.match(agentPage, /const provenanceSlot = `<span class="domain-provenance-slot"[^>]*>\$\{provenanceIcon\}<\/span>`/);
+  assert.match(agentPage, /\$\{provenanceSlot\}/);
+  assert.match(agentPage, /\.domain-control \.domain-provenance-slot \{[^}]*flex: 0 0 calc\(1\.25em \+ 4px\);[^}]*width: calc\(1\.25em \+ 4px\);[^}]*height: 1\.25em;/);
+  assert.match(agentPage, /groupAgentsByProvider\(visibleAgents\)/);
+  assert.match(agentPage, /<button class="agent-name-button" type="button" data-open-definition/);
 });
 
 test("Routing Matrix stages routing enablement and scopes reset drafts explicitly", () => {
@@ -136,7 +330,7 @@ test("Routing Matrix stages routing enablement and scopes reset drafts explicitl
   assert.doesNotMatch(routingEnabledHandler, /globalState\.update|fs\.writeFileSync/);
 });
 
-test("Agent Classification uses the merged Agents page provenance groups", () => {
+test("Agent page uses frontmatter modelPolicyDomain as the only read-only rule", () => {
   const source = readFileSync(
     fileURLToPath(new URL("../src/extension.js", import.meta.url)),
     "utf8",
@@ -151,7 +345,7 @@ test("Agent Classification uses the merged Agents page provenance groups", () =>
   assert.match(classification, /<th>Domain<\/th>/);
   assert.match(classification, /<th>Save<\/th>/);
   assert.match(classification, /<th>Clear<\/th>/);
-  assert.match(classification, /<td><strong>\$\{escapeHtml\(agent\.name\)\}<\/strong>/);
+  assert.match(classification, /<button class="agent-name-button" type="button" data-open-definition/);
   const agentHeader = classification.indexOf("<th>Agent</th>");
   const domainHeader = classification.indexOf("<th>Domain</th>");
   const saveHeader = classification.indexOf("<th>Save</th>");
@@ -159,20 +353,135 @@ test("Agent Classification uses the merged Agents page provenance groups", () =>
   assert.ok(agentHeader >= 0 && agentHeader < domainHeader);
   assert.ok(domainHeader < saveHeader);
   assert.ok(saveHeader < clearHeader);
-  assert.doesNotMatch(classification, /Set last by|Evidence|Actions|Classifier settings|override|needs review|for review/);
+  assert.doesNotMatch(classification, /Set last by|Evidence|Classifier settings|override|needs review|for review|agent-provenance-group/);
   assert.match(classification, /<select data-domain-change/);
-  assert.match(classification, /title="Save domain assignment"/);
-  assert.match(classification, /title="Clear domain assignment"/);
+  assert.match(classification, /title="Save"/);
+  assert.match(classification, /title="Clear"/);
+  assert.match(classification, /class="icon-glyph"/);
+  assert.match(classification, /saveIcon = `<svg[\s\S]*?M2\.5 2\.5h9l2 2v9h-11z[\s\S]*?M5 13\.5v-5h6v5[\s\S]*?<\/svg>`/);
+  assert.match(classification, /broomIcon = `<svg[\s\S]*?m14 2-7 7[\s\S]*?m9 7 3 3-5 5-4-4z[\s\S]*?M2\.5 14\.5h5[\s\S]*?<\/svg>`/);
+  assert.match(classification, /title="Save" aria-label="Save domain assignment for \$\{escapeHtml\(agent\.name\)\}"/);
+  assert.match(classification, /title="Clear" aria-label="Clear domain assignment for \$\{escapeHtml\(agent\.name\)\}"/);
+  assert.doesNotMatch(classification, /eraser|m7\.5 2\.5-5\.5 5\.5|trash/i);
+  assert.match(classification, /groupAgentsByProvider\(visibleAgents\)/);
+  assert.match(classification, /escapeHtml\(providerGroup\.sourceType\)\}: \$\{escapeHtml\(providerGroup\.name\)\}/);
+  assert.match(classification, /<details class="agent-provider-group"/);
+  assert.match(classification, /hasAgentSourceModelPolicyDomain\(agent\.source\)/);
+  assert.match(classification, /readOnly \? "disabled" : ""/);
+  assert.match(classification, /readOnly \|\| !domain \? "disabled" : ""/);
+  assert.match(classification, /classifiedAgents = applyAgentCatalog\(discoverHostAgents\(\)\)/);
+  assert.match(source, /if \(hasAgentSourceModelPolicyDomain\(agent\.source\)\)/);
+  assert.match(source, /This agent is read-only because modelPolicyDomain is declared in frontmatter/);
+  assert.doesNotMatch(classification, /providerGroup\.name === "Aro Management for Copilot"|agent\.provider === "Aro Management for Copilot"|agent\.plugin === "aro-agents"|agent\.marketplace === "aro-agents"/);
+  assert.doesNotMatch(classification, /id !== "aro"|canonicalId !== "aro"|runtimeId !== "aro"|name !== "aro"/);
   assert.match(classification, /renderAroProvenanceIcon\(provenanceKind, \{ escapeHtml \}\)/);
   assert.match(classification, /@media \(max-width: 760px\)/);
   assert.match(classification, /\.classification-table \{ display: block; \}/);
   assert.doesNotMatch(classification, /<th>Status \/ confidence<\/th>/);
-  assert.match(classification, /Aro-set/);
-  assert.match(classification, /User-set/);
-  assert.match(classification, /Inherited/);
-  assert.match(classification, /agent-provenance-group/);
+  assert.doesNotMatch(classification, /Aro-set|User-set|Inherited<\/summary>/);
   assert.doesNotMatch(classification, /Read-only routing|Show Aro in Agent Catalog|toggleAroVisibility/);
 });
+
+test("Frontmatter modelPolicyDomain is fixed and overrides stale catalog guesses", () => {
+  const staleHumanClassification = {
+    status: "human-verified",
+    method: "human",
+    domain: "General",
+  };
+  const resolved = resolveAgentClassification({
+    catalogEntry: {
+      domain: "General",
+      modelPolicyDomain: "General",
+      classification: staleHumanClassification,
+    },
+    declaredDomain: "Architecture",
+  });
+  assert.equal(resolved.status, "declared-verified");
+  assert.equal(resolved.domain, "Architecture");
+  assert.equal(resolved.method, "declared");
+
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+  assert.match(source, /const domain = isVerifiedAgentClassification\(classification\)[\s\S]*?classification\.domain/);
+  assert.match(source, /AGENT_CATALOG_CLASSIFIER_MODEL_KEY,\s*\n\s*""/);
+  assert.match(source, /if \(!configuredModelId\)/);
+  assert.match(source, /void scheduleAutomaticAgentClassification\(\{\s*\n\s*inventoryModels: availableModels/);
+});
+
+test("Installed copies without frontmatter show no domain unless a persisted record exists", () => {
+  const pmeSource = [
+    "---",
+    "target: github-copilot",
+    'name: "Aro · Product Modernization Expert"',
+    "---",
+  ].join("\n");
+  assert.equal(getAgentDomain("ProductModernizationExpert", pmeSource), null);
+
+  const unresolved = resolveAgentClassification({
+    catalogEntry: {
+      domain: "Architecture",
+      modelPolicyDomain: "Architecture",
+      classification: null,
+    },
+    declaredDomain: null,
+  });
+  assert.equal(unresolved.status, "unknown");
+  assert.equal(unresolved.domain, undefined);
+
+  const extensionSource = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+  assert.match(extensionSource, /<option value="">No domain assigned<\/option>/);
+  assert.doesNotMatch(extensionSource, /classification\.domain[\s\S]*resolveModelPolicyDomain\(agent\.domain\)/);
+  assert.doesNotMatch(extensionSource, /entry && typeof entry\.domain === "string"/);
+  assert.doesNotMatch(extensionSource, /classification\.domain[\s\S]*resolveModelPolicyDomain\(entry\.domain\)/);
+});
+
+test("Aro can fill only missing agent domain assignments through the existing setting flow", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+
+  assert.equal(getAgentDomain(
+    "AgentOptimizer",
+    "---\ntarget: github-copilot\nname: Agent Optimizer\n---\n",
+  ), null);
+  assert.equal(getAgentDomain(
+    "DiagramSpecialist",
+    "---\ntarget: github-copilot\nmodelPolicyDomain: Architecture\n---\n",
+  ), "Architecture");
+  assert.match(source, /setAgentClassification\(agent\.id, canonical, \{\s+source: "automatic",\s+method: "auto"/);
+  assert.doesNotMatch(source, /resolveModelPolicyDomain\(agent\.domain\)/);
+  assert.doesNotMatch(source, /resolveModelPolicyDomain\(target\.domain\)/);
+  assert.doesNotMatch(source, /resolveModelPolicyDomain\(entry\.domain\)/);
+  assert.match(source, /const domain = isVerifiedAgentClassification\(classification\)[\s\S]*?classification\.domain/);
+  assert.match(source, /hasAgentSourceModelPolicyDomain\(agent\.source\)/);
+  assert.match(source, /status: "auto-verified"/);
+  assert.match(source, /method: "auto"/);
+  assert.match(source, /source: "automatic"/);
+  assert.doesNotMatch(source, /Domain assignment set by Aro|aro-catalog|override/i);
+});
+
+test("Agent domains have no inherited or live-inventory provenance setters", () => {
+  const agentSource = readFileSync(
+    fileURLToPath(new URL("../src/agentManager.js", import.meta.url)),
+    "utf8",
+  );
+  const extensionSource = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+
+  assert.doesNotMatch(agentSource, /declared-verified[\s\S]*?inherited|setLastBy[\s\S]*?inherited/);
+  assert.doesNotMatch(extensionSource, /classification\.setLastBy === "inherited"|: "live-detected";\s*\n\s*:?const provenanceIcon/);
+  assert.match(extensionSource, /classification\.setLastBy === "user"/);
+  assert.match(extensionSource, /classification\.setLastBy === "aro"/);
+});
+
 test("Routing Matrix navigation refreshes absent or stale inventory once and preserves cached inventory", () => {
   const source = readFileSync(
     fileURLToPath(new URL("../src/extension.js", import.meta.url)),

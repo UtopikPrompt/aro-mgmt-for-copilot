@@ -98,67 +98,13 @@ const ARO_OPERATIONS_CSS = `
     justify-content: center;
     flex: 0 0 1.25em;
     margin-inline-end: 4px;
-    position: relative;
     border: 0;
     color: var(--aro-muted);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1;
     vertical-align: 1px;
-  }
-  .aro-provenance-icon::before,
-  .aro-provenance-icon::after {
-    box-sizing: border-box;
-  }
-  .aro-provenance-icon[data-provenance="aro-set-last"]::before {
-    width: 8px;
-    height: 8px;
-    border: 1.5px solid var(--vscode-charts-blue);
-    border-radius: 50%;
-    content: "";
-  }
-  .aro-provenance-icon[data-provenance="aro-set-last"]::after {
-    position: absolute;
-    width: 3px;
-    height: 3px;
-    border-radius: 50%;
-    background: var(--vscode-charts-blue);
-    content: "";
-  }
-  .aro-provenance-icon[data-provenance="user-set-last"]::before {
-    width: 7px;
-    height: 7px;
-    border: 1.5px solid var(--vscode-charts-yellow, var(--vscode-editorWarning-foreground));
-    border-radius: 50%;
-    content: "";
-  }
-  .aro-provenance-icon[data-provenance="inherited"]::before {
-    width: 7px;
-    height: 7px;
-    border-right: 1.5px solid var(--vscode-charts-purple);
-    border-bottom: 1.5px solid var(--vscode-charts-purple);
-    content: "";
-    transform: translateY(-1px) rotate(45deg);
-  }
-  .aro-provenance-icon[data-provenance="live-detected"]::before {
-    width: 8px;
-    height: 8px;
-    border: 1.5px solid var(--aro-ready);
-    border-radius: 50%;
-    content: "";
-  }
-  .aro-provenance-icon[data-provenance="live-detected"]::after {
-    position: absolute;
-    width: 3px;
-    height: 3px;
-    border-radius: 50%;
-    background: var(--aro-ready);
-    content: "";
-  }
-  .aro-provenance-icon[data-provenance="user-confirmed"]::before {
-    width: 8px;
-    height: 5px;
-    border-left: 1.5px solid var(--aro-ready);
-    border-bottom: 1.5px solid var(--aro-ready);
-    content: "";
-    transform: translateY(-1px) rotate(-45deg);
   }
   .muted, .subtle, small { color: var(--aro-muted); }
   .empty, [role="status"].loading {
@@ -188,18 +134,16 @@ function addAroOperationsThemeCss(styles) {
 }
 
 const ARO_PROVENANCE = Object.freeze({
-  "aro-set-last": Object.freeze({ icon: "codicon-sparkle", label: "Aro set it last" }),
-  "user-set-last": Object.freeze({ icon: "codicon-account", label: "User set it last" }),
-  inherited: Object.freeze({ icon: "codicon-arrow-down", label: "Inherited" }),
-  "live-detected": Object.freeze({ icon: "codicon-radio-tower", label: "Live/detected" }),
-  "user-confirmed": Object.freeze({ icon: "codicon-pass", label: "User-confirmed" }),
+  "aro-set-last": Object.freeze({ icon: "✦", label: "Set automatically by Aro" }),
+  "user-set-last": Object.freeze({ icon: "✎", label: "Set or confirmed by the user" }),
+  inherited: Object.freeze({ icon: "↳", label: "Inherited from Global" }),
+  "live-detected": Object.freeze({ icon: "◉", label: "Confirmed by live inventory" }),
+  "user-confirmed": Object.freeze({ icon: "✓", label: "Optionally confirmed by the user" }),
 });
 
 function getAroProvenanceIcon(kind) {
   const icon = ARO_PROVENANCE[kind]?.icon;
-  return typeof icon === "string" && icon.startsWith("codicon-")
-    ? `$(${icon.slice("codicon-".length)})`
-    : "";
+  return typeof icon === "string" ? icon : "";
 }
 
 function renderAroProvenanceIcon(kind, { detail = "", escapeHtml = (value) => String(value) } = {}) {
@@ -208,7 +152,7 @@ function renderAroProvenanceIcon(kind, { detail = "", escapeHtml = (value) => St
   const label = detail
     ? `${provenance.label}: ${detail}`
     : provenance.label;
-  return `<span class="aro-provenance-icon ${escapeHtml(provenance.icon)}" data-provenance="${escapeHtml(kind)}" role="img" aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}"></span>`;
+  return `<span class="aro-provenance-icon" data-provenance="${escapeHtml(kind)}" role="img" aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}">${escapeHtml(provenance.icon)}</span>`;
 }
 
 module.exports = {

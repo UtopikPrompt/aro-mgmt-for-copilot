@@ -27,7 +27,7 @@ worker or Judge actually returns. See the
 
 | State family | Scope | Current contract |
 | --- | --- | --- |
-| Agent catalog/classification | Workspace/global Memento depending on the setting | Versioned domain classification with status, method, provenance, confidence, evidence, and fingerprints |
+| Agent catalog/classification | Global Memento | Persisted normal Agent domain settings: frontmatter wins and remains read-only; Aro-inferred and user-selected domains are the only setting setters |
 | Model policy | Workspace/global configuration and Memento | Routing Matrix enablement and model enable/disable policy; Aro resolves candidates dynamically |
 | Model capabilities | Global/workspace state as implemented by settings flow | Exact model/domain declarations |
 | Domain quality evaluations | Global state, key `aro-mgmt.modelDomainScores.v1` | Schema 1 supplied records per model/domain/suite version; unknown schemas are not overwritten |

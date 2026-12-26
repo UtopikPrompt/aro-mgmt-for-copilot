@@ -21,6 +21,8 @@ const {
 } = require("../src/marketplaceCatalog.js");
 const {
   isAroAgentsPluginInstalled,
+  isLocalDesktopEnvironment,
+  openPluginInstallLink,
 } = require("../src/marketplaceNotification.js");
 
 test("Aro Agent Monitor is a complete local Marketplace catalog item", () => {
@@ -117,6 +119,184 @@ test("Marketplace notification uses canonical plugin installed state", () => {
   assert.equal(typeof isAroAgentsPluginInstalled, "function");
 });
 
+test("Plugin install links are blocked with copy guidance in remote and web environments", async () => {
+  for (const vscode of [
+    {
+      env: { remoteName: "ssh-remote", appName: "Visual Studio Code", uiKind: 1 },
+    },
+    {
+      env: { remoteName: null, appName: "Visual Studio Code", uiKind: 2 },
+    },
+  ]) {
+    assert.equal(isLocalDesktopEnvironment(vscode), false);
+    let warning;
+    let copied;
+    vscode.Uri = { parse: (value) => ({ value }) };
+    vscode.env.clipboard = { writeText: async (value) => { copied = value; } };
+    vscode.window = {
+      showWarningMessage: async (message) => {
+        warning = message;
+        return "Copy Plugin Link";
+      },
+      showInformationMessage: async () => {},
+    };
+    const result = await openPluginInstallLink(vscode, "aro-agents");
+    assert.equal(result.reason, "remote-or-web");
+    assert.match(warning, /local VS Code desktop window/i);
+    assert.equal(
+      copied,
+      "vscode://chat-plugin/install?source=UtopikPrompt%2Faro-marketplace&plugin=aro-agents&harness=copilot",
+    );
+  }
+});
+
+test("Desktop plugin install offers copy and marketplace fallback when external opening fails", async () => {
+  const vscode = {
+    env: {
+      remoteName: null,
+      appName: "Visual Studio Code",
+      uiKind: 1,
+      openExternal: async () => false,
+      clipboard: { writeText: async () => {} },
+    },
+    Uri: { parse: (value) => ({ value }) },
+    ConfigurationTarget: { Global: 1 },
+    workspace: {
+      getConfiguration: () => ({
+        inspect: () => ({
+          globalValue: [MARKETPLACE_TARGET],
+          workspaceValue: undefined,
+          workspaceFolderValue: undefined,
+        }),
+        get: () => [MARKETPLACE_TARGET],
+        update: async () => {},
+      }),
+    },
+    window: {
+      showWarningMessage: async (message) => {
+        assert.match(message, /local VS Code desktop window/i);
+        return "Copy Plugin Link";
+      },
+      showInformationMessage: async () => {},
+    },
+  };
+  assert.equal(isLocalDesktopEnvironment(vscode), true);
+  const result = await openPluginInstallLink(vscode, "aro-skills");
+  assert.deepEqual(result, { opened: false, reason: "desktop-open-failed" });
+});
+
+test("Desktop plugin install reports success for successful external opening", async () => {
+  const vscode = {
+    env: {
+      remoteName: null,
+      appName: "Visual Studio Code",
+      uiKind: 1,
+      openExternal: async () => true,
+    },
+    Uri: { parse: (value) => ({ value }) },
+    ConfigurationTarget: { Global: 1 },
+    workspace: {
+      getConfiguration: () => ({
+        inspect: () => ({
+          globalValue: [MARKETPLACE_TARGET],
+          workspaceValue: undefined,
+          workspaceFolderValue: undefined,
+        }),
+        get: () => [MARKETPLACE_TARGET],
+        update: async () => {},
+      }),
+    },
+  };
+
+  const result = await openPluginInstallLink(vscode, "aro-agents");
+  assert.deepEqual(result, { opened: true, reason: null });
+});
+
+test("Desktop plugin install handles synchronous throws, promise rejections, and rejecting thenables", async () => {
+  const openers = [
+    () => { throw new Error("synchronous open failure"); },
+    async () => { throw new Error("promise rejection"); },
+    () => ({
+      then(_resolve, reject) {
+        reject(new Error("thenable rejection"));
+      },
+    }),
+  ];
+
+  for (const openExternal of openers) {
+    const vscode = {
+      env: {
+        remoteName: null,
+        appName: "Visual Studio Code",
+        uiKind: 1,
+        openExternal,
+        clipboard: { writeText: async () => {} },
+      },
+      Uri: { parse: (value) => ({ value }) },
+      ConfigurationTarget: { Global: 1 },
+      workspace: {
+        getConfiguration: () => ({
+          inspect: () => ({
+            globalValue: [MARKETPLACE_TARGET],
+            workspaceValue: undefined,
+            workspaceFolderValue: undefined,
+          }),
+          get: () => [MARKETPLACE_TARGET],
+          update: async () => {},
+        }),
+      },
+      window: {
+        showWarningMessage: async () => undefined,
+        showInformationMessage: async () => {},
+      },
+    };
+
+    const result = await openPluginInstallLink(vscode, "aro-agent-monitor");
+    assert.deepEqual(result, {
+      opened: false,
+      reason: "desktop-open-failed",
+    });
+  }
+});
+
+test("Desktop plugin install opens the Marketplace web fallback when selected", async () => {
+  const openedUris = [];
+  const vscode = {
+    env: {
+      remoteName: null,
+      appName: "Visual Studio Code",
+      uiKind: 1,
+      openExternal: async (uri) => {
+        openedUris.push(uri.value);
+        return openedUris.length === 1 ? false : true;
+      },
+    },
+    Uri: { parse: (value) => ({ value }) },
+    ConfigurationTarget: { Global: 1 },
+    workspace: {
+      getConfiguration: () => ({
+        inspect: () => ({
+          globalValue: [MARKETPLACE_TARGET],
+          workspaceValue: undefined,
+          workspaceFolderValue: undefined,
+        }),
+        get: () => [MARKETPLACE_TARGET],
+        update: async () => {},
+      }),
+    },
+    window: {
+      showWarningMessage: async () => "Open Marketplace",
+    },
+  };
+
+  const result = await openPluginInstallLink(vscode, "aro-skills");
+  assert.deepEqual(result, { opened: false, reason: "desktop-open-failed" });
+  assert.deepEqual(openedUris, [
+    "vscode://chat-plugin/install?source=UtopikPrompt%2Faro-marketplace&plugin=aro-skills&harness=copilot",
+    "https://github.com/UtopikPrompt/aro-marketplace",
+  ]);
+});
+
 test("Marketplace notification and install actions register before external action", () => {
   const notificationSource = readFileSync(
     fileURLToPath(new URL("../src/marketplaceNotification.js", import.meta.url)),
@@ -131,15 +311,23 @@ test("Marketplace notification and install actions register before external acti
   );
   assert.match(
     notificationSource,
-    /async function installAroAgents[\s\S]*?await ensureMarketplaceRegistered\(vscode\)[\s\S]*?plugin=aro-agents/,
+    /async function openPluginInstallLink[\s\S]*?getAroMarketplaceCatalogItem\(pluginName\)/,
   );
   assert.match(
     notificationSource,
-    /async function installAroSkills[\s\S]*?await ensureMarketplaceRegistered\(vscode\)[\s\S]*?plugin=aro-skills/,
+    /async function openPluginInstallLink[\s\S]*?await ensureMarketplaceRegistered\(vscode\)/,
   );
   assert.match(
     notificationSource,
-    /async function installAroAgentMonitor[\s\S]*?await ensureMarketplaceRegistered\(vscode\)[\s\S]*?plugin=aro-agent-monitor/,
+    /async function installAroAgents[\s\S]*?openPluginInstallLink\(vscode, "aro-agents"\)/,
+  );
+  assert.match(
+    notificationSource,
+    /async function installAroSkills[\s\S]*?openPluginInstallLink\(vscode, "aro-skills"\)/,
+  );
+  assert.match(
+    notificationSource,
+    /async function installAroAgentMonitor[\s\S]*?openPluginInstallLink\(vscode, "aro-agent-monitor"\)/,
   );
 });
 
@@ -182,6 +370,31 @@ test("Marketplace browse routes through the plugin view, never the Customization
   );
 });
 
+test("Add Aro Marketplace command and tree expose the plus icon", () => {
+  const extensionSource = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+  assert.match(
+    extensionSource,
+    /"Add Aro's Marketplace"[\s\S]*?marketplaceRegisteredCache[\s\S]*?\n\s+"add",/,
+  );
+
+  const packageJson = JSON.parse(readFileSync(
+    fileURLToPath(new URL("../package.json", import.meta.url)),
+    "utf8",
+  ));
+  assert.equal(
+    packageJson.contributes.commands.some(
+      (entry) =>
+        entry.command === "aro-mgmt.addMarketplace"
+        && entry.title === "Aro Management: Add Aro's Marketplace"
+        && entry.icon === "$(add)",
+    ),
+    true,
+  );
+});
+
 test("Marketplace tree keeps plugin cards and exactly one Marketplace refresh", () => {
   const extensionSource = readFileSync(
     fileURLToPath(new URL("../src/extension.js", import.meta.url)),
@@ -190,11 +403,14 @@ test("Marketplace tree keeps plugin cards and exactly one Marketplace refresh", 
   assert.match(extensionSource, /let pluginInstallationStatesCache = null/);
   assert.match(extensionSource, /statusNode\("Install"/);
   assert.match(extensionSource, /statusNode\("Update"/);
-  assert.match(extensionSource, /statusNode\("Refresh"/);
-  assert.match(extensionSource, /statusNode\("Manage"/);
+  assert.match(extensionSource, /contextValue = "marketplace"/);
+  assert.doesNotMatch(extensionSource, /statusNode\("Refresh"/);
+  assert.doesNotMatch(extensionSource, /statusNode\("Manage"/);
+  assert.doesNotMatch(extensionSource, /aro-mgmt\.managePlugins/);
+  assert.match(extensionSource, /"Add Aro's Marketplace"/);
   assert.doesNotMatch(extensionSource, /Reinstall Agents|Reinstall Skills|Reinstall \/ Update Canvas|Checking Agents|Checking Skills|Checking Canvas/);
   assert.doesNotMatch(extensionSource, /Agents install unavailable|Skills install unavailable|Canvas install unavailable/);
-  assert.match(extensionSource, /Use Manage Plugins or Browse Marketplace/);
+  assert.match(extensionSource, /Use Browse Marketplace/);
   assert.match(extensionSource, /Installing Aro Agents is unavailable/);
   assert.match(extensionSource, /Installing Aro Skills is unavailable/);
   assert.match(extensionSource, /Installing Aro Agent Monitor is unavailable/);
@@ -202,14 +418,12 @@ test("Marketplace tree keeps plugin cards and exactly one Marketplace refresh", 
   assert.match(extensionSource, /aro-mgmt\.installAroAgentMonitor/);
   assert.match(extensionSource, /aro-mgmt\.updateAroAgentMonitor/);
   assert.doesNotMatch(extensionSource, /Refresh Agents status|Refresh Skills status|Refresh Canvas status/);
-  assert.match(extensionSource, /statusNode\("Refresh"/);
   assert.match(extensionSource, /accessibilityInformation = \{ label:/);
   assert.match(extensionSource, /aro-mgmt\.refreshMarketplaceStatus/);
   assert.doesNotMatch(extensionSource, /Refresh Agents status|Refresh Skills status|Refresh Canvas status/);
-  assert.equal((extensionSource.match(/statusNode\("Refresh"/g) ?? []).length, 1);
-  assert.match(extensionSource, /command: "aro-mgmt\.managePlugins"/);
-  assert.match(extensionSource, /Copilot Chat plugin management is unavailable/);
-  assert.match(extensionSource, /"Refresh"[\s\S]*"Open Marketplace"/);
+  assert.match(extensionSource, /marketplaceRegisteredCache === true[\s\S]*marketplace\.description/);
+  assert.doesNotMatch(extensionSource, /Copilot Chat plugin management is unavailable/);
+  assert.match(extensionSource, /"Open Marketplace"[\s\S]*"Refresh"/);
   assert.doesNotMatch(extensionSource, /Update Aro Agents|Uninstall Aro Agents|Update Aro Skills|Uninstall Aro Skills/);
   assert.doesNotMatch(extensionSource, /<button[^>]*><button/);
 
@@ -220,12 +434,6 @@ test("Marketplace tree keeps plugin cards and exactly one Marketplace refresh", 
   assert.equal(
     packageJson.activationEvents.includes(
       "onCommand:aro-mgmt.refreshMarketplaceStatus",
-    ),
-    true,
-  );
-  assert.equal(
-    packageJson.activationEvents.includes(
-      "onCommand:aro-mgmt.managePlugins",
     ),
     true,
   );
@@ -250,6 +458,15 @@ test("Marketplace tree keeps plugin cards and exactly one Marketplace refresh", 
   assert.equal(
     packageJson.contributes.commands.some(
       (entry) => entry.command === "aro-mgmt.managePlugins",
+    ),
+    false,
+  );
+  assert.equal(
+    packageJson.contributes.menus["view/item/context"].some(
+      (entry) =>
+        entry.command === "aro-mgmt.refreshMarketplaceStatus"
+        && entry.when.includes("viewItem == marketplace")
+        && entry.group === "inline",
     ),
     true,
   );
