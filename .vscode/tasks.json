@@ -11,6 +11,24 @@
       "problemMatcher": []
     },
     {
+      "label": "Aro Management: Package",
+      "type": "shell",
+      "command": "npm run dev:package",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Aro Management: Install",
+      "type": "shell",
+      "command": "npm run dev:install",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": []
+    },
+    {
       "label": "Aro Management: Test",
       "type": "shell",
       "command": "npm test",

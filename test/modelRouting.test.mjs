@@ -9,6 +9,7 @@ const {
   resolveEffectiveModelAssignment,
   modelRoutingPresentationState,
   runtimeStatusPresentation,
+  createChatFacingModelPolicyResult,
 } = require("../src/agentManager.js");
 const {
   BENCHMARK_SUITES,
@@ -43,6 +44,50 @@ const liveModels = [
 ];
 
 const now = new Date("2026-06-01T00:00:00Z");
+
+test("chat-facing model policy output is concise while preserving routing identity", () => {
+  const candidates = Array.from({ length: 20 }, (_, index) => ({
+    vendor: "provider",
+    id: `model-${index}`,
+    name: `Model ${index}`,
+    modelArgument: `model${index}`,
+    eligible: true,
+    inputCost: 1,
+    outputCost: 2,
+    qualityScore: 80,
+  }));
+  const policy = createChatFacingModelPolicyResult({
+    domain: "Code",
+    configured: true,
+    eligible: true,
+    inventoryStatus: "pending",
+    inventoryState: "PENDING_LATE_ALLOWED",
+    lateAllowed: true,
+    source: "auto",
+    modelId: "model-0",
+    vendor: "provider",
+    modelName: "Model 0",
+    modelArgument: "model0",
+    candidates,
+    moreCandidatesAvailable: true,
+    candidateDiagnostics: candidates.map(({ vendor, id }) => ({ vendor, id, status: "not-eligible" })),
+  });
+
+  assert.equal(policy.candidateCount, 20);
+  assert.equal(policy.candidates.length, 1);
+  assert.deepEqual(policy.candidates[0], {
+    vendor: "provider",
+    id: "model-0",
+    name: "Model 0",
+    modelArgument: "model0",
+    eligible: true,
+  });
+  assert.equal(policy.moreCandidatesAvailable, true);
+  assert.deepEqual(policy.diagnostics, { candidateDiagnosticCount: 20 });
+  assert.equal(policy.inventoryState, "PENDING_LATE_ALLOWED");
+  assert.equal(policy.modelArgument, "model0");
+});
+
 function evaluationRecord(model, quality) {
   const suite = BENCHMARK_SUITES.Code;
   let remaining = quality;

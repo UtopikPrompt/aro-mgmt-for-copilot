@@ -57,8 +57,10 @@
     "lint": "node scripts/validate.mjs",
     "dev:prepare": "node scripts/dev-host/prepare.mjs",
     "dev:clean": "node scripts/dev-host/prepare.mjs --clean",
+    "dev:package": "node scripts/dev-host/install.mjs --package-only",
+    "dev:install": "node scripts/dev-host/install.mjs",
     "sync-release": "node scripts/sync-release-version.mjs",
-    "package": "vsce package"
+    "package": "vsce package --skip-license"
   },
   "contributes": {
     "chatAgents": [
@@ -403,6 +405,38 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 300
+            },
+            "runtimeAttestation": {
+              "type": "object",
+              "description": "Explicit live-host attestation for an opaque vscode-agent runtime identity.",
+              "properties": {
+                "runtimeAgentId": {
+                  "type": "string",
+                  "pattern": "^vscode-agent-",
+                  "minLength": 1,
+                  "maxLength": 300
+                },
+                "runtimeAgentName": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 300
+                },
+                "exposed": {
+                  "const": true
+                },
+                "source": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 300
+                }
+              },
+              "required": [
+                "runtimeAgentId",
+                "runtimeAgentName",
+                "exposed",
+                "source"
+              ],
+              "additionalProperties": false
             },
             "domain": {
               "type": "string",

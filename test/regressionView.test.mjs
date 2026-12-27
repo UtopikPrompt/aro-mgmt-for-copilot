@@ -750,6 +750,73 @@ test("reloaded stale active state is not presented as a stoppable request", asyn
   assert.match(visible, /active regression correlation is awaiting settlement/i);
 });
 
+test("locally cancelled scenario exposes retry eligibility instead of handoff-blocked cancellation", async () => {
+  const currentBatch = batch({ completed: 0, eligible: true, reason: "Handoff is eligible." });
+  currentBatch.progress.completed = 0;
+  currentBatch.progress.nextCatalogId = "RP-02";
+  currentBatch.progress.outcomes = [{
+    catalogId: "RP-02",
+    outcome: "CANCELLED",
+  }];
+  const html = await renderView({
+    batches: [currentBatch],
+    runs: [{
+      id: "run-cancelled",
+      batchId: currentBatch.id,
+      catalogId: "RP-02",
+      title: "Scenario 2",
+      attempts: [{
+        id: "attempt-cancelled",
+        correlationId: "correlation-cancelled",
+        state: "CANCELLED",
+        terminalOutcome: "CANCELLED",
+      }],
+      events: [],
+    }],
+  });
+  const visible = defaultView(html);
+
+  assert.doesNotMatch(visible, /Handoff blocked because RP-02 is CANCELLED/);
+  assert.match(visible, /id="startRegression"[\s\S]*?data-enabled="true"[\s\S]*?>\s*Start run\s*</);
+  assert.match(visible, />Start again<\/button>/);
+});
+
+test("NOT_EXECUTABLE scenario exposes Start again without exposing stale failure blocking", async () => {
+  const currentBatch = batch({ completed: 1, eligible: true, reason: "Handoff is eligible." });
+  currentBatch.progress.completed = 1;
+  currentBatch.progress.nextCatalogId = "RP-04";
+  currentBatch.progress.outcomes = [{
+    catalogId: "RP-04",
+    outcome: "NOT_EXECUTABLE",
+  }];
+  const html = await renderView({
+    batches: [currentBatch],
+    runs: [{
+      id: "run-not-executable",
+      batchId: currentBatch.id,
+      catalogId: "RP-04",
+      title: "Scenario 4",
+      attempts: [{
+        id: "attempt-not-executable",
+        correlationId: "correlation-not-executable",
+        state: "NOT_EXECUTABLE",
+        terminalOutcome: "NOT_EXECUTABLE",
+        outcomeReason: "A required preflight check is unavailable.",
+      }],
+      events: [{
+        type: "completion",
+        correlationId: "correlation-not-executable",
+        outcome: "NOT_EXECUTABLE",
+        reason: "A required preflight check is unavailable.",
+      }],
+    }],
+  });
+  const visible = defaultView(html);
+
+  assert.doesNotMatch(visible, /Handoff blocked because RP-04 is NOT_EXECUTABLE/);
+  assert.match(visible, />Start again<\/button>/);
+});
+
 test("blocked view exposes the reason and only essential recovery actions", async () => {
   const html = await renderView({
     writable: false,

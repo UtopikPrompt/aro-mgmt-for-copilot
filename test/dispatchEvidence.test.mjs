@@ -480,5 +480,39 @@ test("project assessment routing replays supplied evidence, collector, and block
     dispatchKey: "opaque-self",
   });
   assert.equal(opaqueSelf.status, "blocked");
-  assert.equal(opaqueSelf.reason, "opaque-runtime-id-attestation-required");
+  assert.equal(opaqueSelf.reason, "coordinator-self-dispatch-not-allowed");
+
+  const opaqueGeneralist = await invoke("aroPrepareDispatch", {
+    ...assessment,
+    candidateAgentId: "vscode-agent-generalist",
+    candidateAgentName: "Aro · Generalist",
+    runtimeAttestation: {
+      runtimeAgentId: "vscode-agent-generalist",
+      runtimeAgentName: "Aro · Generalist",
+      exposed: true,
+      source: "live-agent-inventory",
+    },
+    dispatchKey: "opaque-generalist",
+  });
+  assert.equal(opaqueGeneralist.status, "ready", JSON.stringify(opaqueGeneralist));
+  assert.equal(opaqueGeneralist.catalog.agents[0].name, "Aro · Generalist");
+  assert.equal(opaqueGeneralist.catalog.agents[0].runtimeExposed, true);
+
+  const mismatchedAttestation = await invoke("aroPrepareDispatch", {
+    ...assessment,
+    candidateAgentId: "vscode-agent-generalist",
+    candidateAgentName: "Aro · Generalist",
+    runtimeAttestation: {
+      runtimeAgentId: "vscode-agent-generalist",
+      runtimeAgentName: "Aro · Quality Judge",
+      exposed: true,
+      source: "live-agent-inventory",
+    },
+    dispatchKey: "mismatched-generalist",
+  });
+  assert.equal(mismatchedAttestation.status, "blocked");
+  assert.equal(
+    mismatchedAttestation.reason,
+    "opaque-runtime-id-attestation-required",
+  );
 });

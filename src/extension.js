@@ -145,6 +145,7 @@ const {
   normalizeModelPolicyModes,
   resolveEffectiveModelAssignment,
   modelRoutingPresentationState,
+  createChatFacingModelPolicyResult,
   runtimeStatusPresentation,
   resolveConfiguredMatrixAssignment,
   resolveDispatchModelAttribution,
@@ -1261,6 +1262,14 @@ async function activate(context) {
   }
 
   function createLanguageModelToolResult(value) {
+    if (value
+      && typeof value === "object"
+      && "domain" in value
+      && "configured" in value
+      && "eligible" in value
+      && "candidates" in value) {
+      value = createChatFacingModelPolicyResult(value);
+    }
     return new vscode.LanguageModelToolResult([
       new vscode.LanguageModelTextPart(JSON.stringify(value)),
     ]);
@@ -2110,7 +2119,14 @@ async function activate(context) {
     const agents = applyAgentCatalog(
       discoverHostAgents(),
     );
-    const identity = resolveExactAgentIdentity(agents, input.candidateAgentId);
+    const opaqueRuntimeAttested = /^vscode-agent-/i.test(input.candidateAgentId)
+      && input.runtimeAttestation?.runtimeAgentId === input.candidateAgentId
+      && input.runtimeAttestation.runtimeAgentName === input.candidateAgentName
+      && input.runtimeAttestation.exposed === true;
+    const selector = opaqueRuntimeAttested
+      ? input.candidateAgentName
+      : input.candidateAgentId;
+    const identity = resolveExactAgentIdentity(agents, selector);
     if (identity.status === "not-found") {
       return {
         status: "blocked",
@@ -2177,8 +2193,16 @@ async function activate(context) {
       ...(Array.isArray(candidate.aliases) && candidate.aliases.length
         ? { aliases: [...candidate.aliases] }
         : {}),
-      runtimeExposed: candidate.runtimeExposed === true,
-      runtimeExposureEvidence: candidate.runtimeExposureEvidence ?? null,
+      runtimeExposed: opaqueRuntimeAttested
+        ? true
+        : candidate.runtimeExposed === true,
+      runtimeExposureEvidence: opaqueRuntimeAttested
+        ? {
+          source: input.runtimeAttestation.source,
+          runtimeAgentId: input.runtimeAttestation.runtimeAgentId,
+          runtimeAgentName: input.runtimeAttestation.runtimeAgentName,
+        }
+        : candidate.runtimeExposureEvidence ?? null,
     };
     return {
       status: "ready",
@@ -2258,6 +2282,22 @@ async function activate(context) {
           });
         }
         if (/^vscode-agent-/i.test(normalized.candidateAgentId)) {
+          if (normalized.candidateAgentName === "Aro") {
+            return createLanguageModelToolResult({
+              status: "blocked",
+              requestId: createDispatchRequestId(normalized),
+              dispatchKey: normalized.dispatchKey,
+              reason: "coordinator-self-dispatch-not-allowed",
+              candidateAgentId: normalized.candidateAgentId,
+              candidateAgentName: normalized.candidateAgentName,
+              catalog: { agents: [], ambiguous: false, exact: false },
+            });
+          }
+          const attestation = normalized.runtimeAttestation;
+          const acceptedAttestation = attestation?.exposed === true
+            && attestation.runtimeAgentId === normalized.candidateAgentId
+            && attestation.runtimeAgentName === normalized.candidateAgentName;
+          if (!acceptedAttestation) {
           return createLanguageModelToolResult({
             status: "blocked",
             requestId: createDispatchRequestId(normalized),
@@ -2270,6 +2310,7 @@ async function activate(context) {
             },
             catalog: { agents: [], ambiguous: false, exact: false },
           });
+        }
         }
         const result = await enqueueDispatchCoordinatorTransaction(async () => {
           const store = normalizeDispatchCoordinatorStore(
@@ -9036,54 +9077,62 @@ async function activate(context) {
       );
 
       const marketplace = sectionNode("Marketplace", "globe", [
-        (() => {
-          const node = statusNode(
-            "Add Aro's Marketplace",
-            "",
-            "add",
-          );
-          node.tooltip = marketplaceRegisteredCache === true
-            ? "The canonical Aro Marketplace is registered."
-            : "Register the canonical Aro Marketplace.";
-          node.accessibilityInformation = { label: node.label };
-          node.command = {
-            command: "aro-mgmt.addMarketplace",
-            title: "Add Aro's Marketplace",
-          };
-          return node;
-        })(),
-        (() => {
-          const node = statusNode(
-            "Browse Marketplace",
-            "",
-            "globe",
-          );
-          node.tooltip = "Open the canonical Aro Marketplace in Copilot.";
-          node.accessibilityInformation = { label: node.label };
-          node.command = {
-            command: "aro-mgmt.openMarketplace",
-            title: "Open Copilot Plugin Marketplace",
-          };
-          return node;
-        })(),
+        marketplaceRegisteredCache === true
+          ? (() => {
+            const node = statusNode(
+              "Browse Aro's Marketplace",
+              "",
+              "globe",
+            );
+            node.tooltip = "Open the canonical Aro Marketplace in Copilot.";
+            node.accessibilityInformation = { label: node.label };
+            node.command = {
+              command: "aro-mgmt.openMarketplace",
+              title: "Browse Aro's Marketplace",
+            };
+            return node;
+          })()
+          : (() => {
+            const node = statusNode(
+              "Add Aro's Marketplace",
+              "",
+              "add",
+            );
+            node.tooltip = "Register the canonical Aro Marketplace.";
+            node.accessibilityInformation = { label: node.label };
+            node.command = {
+              command: "aro-mgmt.addMarketplace",
+              title: "Add Aro's Marketplace",
+            };
+            return node;
+          })(),
         (() => {
           const states = pluginInstallationStatesCache ?? getCopilotPluginInstallationStates();
           const state = states["aro-agents"];
-          const reason = getCopilotPluginStateReason(state);
+          const catalogVersion = getAroMarketplaceCatalogItem(
+            "aro-agents",
+          )?.version;
           const supportEnabled = pluginSupportCache?.status === "enabled";
           const installSupported = supportEnabled
             && pluginSupportCache.supportCommands?.includes("workbench.action.chat.installPluginFromSource");
           const checkingSupport = pluginSupportCache === null;
-          const description = checkingSupport
-            ? "Checking plugin support"
-            : state === "Unknown"
-              ? reason ?? "Plugin state could not be verified"
-              : !installSupported
-                ? "Use Browse Marketplace"
-                : state === "Installed"
-                  ? "Installed"
-                  : reason ?? "Not installed";
-          const node = statusNode("Install Aro Agents", description, "extensions");
+          const registered = marketplaceRegisteredCache === true;
+          const description = registered
+            ? checkingSupport
+              ? "Checking plugin support"
+              : state === "Installed"
+                ? `Installed${catalogVersion ? ` v${catalogVersion}` : ""}`
+                : state === "Missing"
+                  ? "Not installed"
+                  : ""
+            : catalogVersion
+              ? `Version ${catalogVersion}`
+              : "";
+          const node = statusNode(
+            registered ? "Aro agents" : "Install Aro agents",
+            description,
+            "extensions",
+          );
           node.tooltip = checkingSupport
             ? "Checking whether Copilot Chat plugin support is available."
             : state === "Unknown"
@@ -9105,21 +9154,30 @@ async function activate(context) {
         (() => {
           const states = pluginInstallationStatesCache ?? getCopilotPluginInstallationStates();
           const state = states["aro-skills"];
-          const reason = getCopilotPluginStateReason(state);
+          const catalogVersion = getAroMarketplaceCatalogItem(
+            "aro-skills",
+          )?.version;
           const supportEnabled = pluginSupportCache?.status === "enabled";
           const installSupported = supportEnabled
             && pluginSupportCache.supportCommands?.includes("workbench.action.chat.installPluginFromSource");
           const checkingSupport = pluginSupportCache === null;
-          const description = checkingSupport
-            ? "Checking plugin support"
-            : state === "Unknown"
-              ? reason ?? "Plugin state could not be verified"
-              : !installSupported
-                ? "Use Browse Marketplace"
-                : state === "Installed"
-                  ? "Installed"
-                  : reason ?? "Not installed";
-          const node = statusNode("Install Aro Skills", description, "extensions");
+          const registered = marketplaceRegisteredCache === true;
+          const description = registered
+            ? checkingSupport
+              ? "Checking plugin support"
+              : state === "Installed"
+                ? `Installed${catalogVersion ? ` v${catalogVersion}` : ""}`
+                : state === "Missing"
+                  ? "Not installed"
+                  : ""
+            : catalogVersion
+              ? `Version ${catalogVersion}`
+              : "";
+          const node = statusNode(
+            registered ? "Aro skills" : "Install Aro skills",
+            description,
+            "extensions",
+          );
           node.tooltip = checkingSupport
             ? "Checking whether Copilot Chat plugin support is available."
             : state === "Unknown"
@@ -9148,6 +9206,7 @@ async function activate(context) {
           const catalogVersion = getAroMarketplaceCatalogItem(
             "aro-agent-monitor",
           )?.version;
+          const registered = marketplaceRegisteredCache === true;
           const state = monitor.state;
           const installedVersion = typeof monitor.version === "string"
             ? monitor.version
@@ -9158,40 +9217,46 @@ async function activate(context) {
           const checkingSupport = pluginSupportCache === null;
           const monitorAction = state === "Missing"
             ? {
-              label: "Install Aro Agent Monitor",
+              label: registered
+                ? "Aro Agent Monitor"
+                : "Install Aro Agent Monitor",
               command: "aro-mgmt.installAroAgentMonitor",
               title: "Install Aro Agent Monitor",
             }
             : state === "Installed" && installedVersion
               && installedVersion !== catalogVersion
               ? {
-                label: "Update Aro Agent Monitor",
+                label: "Aro Agent Monitor",
                 command: "aro-mgmt.updateAroAgentMonitor",
                 title: "Update Aro Agent Monitor",
               }
               : state === "Installed" && installedVersion
                 && installedVersion === catalogVersion
                 ? {
-                  label: "Aro Agent Monitor Installed",
+                  label: "Aro Agent Monitor",
                   command: null,
                   title: "Aro Agent Monitor is current",
                 }
                 : {
-                  label: "Check Aro Agent Monitor",
+                  label: registered
+                    ? "Aro Agent Monitor"
+                    : "Install Aro Agent Monitor",
                   command: "aro-mgmt.refreshMarketplaceStatus",
                   title: "Refresh Aro Agent Monitor status",
                 };
-          const description = checkingSupport
-            ? "Checking plugin support"
-            : state === "Unknown"
-              ? "Refresh plugin status"
-              : monitorAction.command === null
-                ? `Installed ${catalogVersion}`
-              : !installSupported
-                ? "Use Browse Marketplace"
-                : state === "Installed"
-                  ? `Installed ${installedVersion}`
-                  : "Not installed";
+          const description = registered
+            ? checkingSupport
+              ? "Checking plugin support"
+              : state === "Unknown"
+                ? ""
+                : monitorAction.command === null
+                  ? `Installed v${catalogVersion ?? ""}`
+                  : state === "Installed"
+                    ? `Update v${catalogVersion ?? installedVersion ?? ""}`
+                    : "Not installed"
+            : catalogVersion
+              ? `Version ${catalogVersion}`
+              : "";
           const node = statusNode(monitorAction.label, description, "extensions");
           node.tooltip = checkingSupport
             ? "Checking whether Copilot Chat plugin support is available."

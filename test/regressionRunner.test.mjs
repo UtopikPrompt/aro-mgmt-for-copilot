@@ -209,6 +209,42 @@ test("catalog alternatives are general, validated enum lists; RP-01 topology and
   assert.equal(parseRegressionCatalog(duplicateValue).executable, false);
 });
 
+test("RP-02 competitive planning reports callback and read-only execution contract", () => {
+  const rp02 = catalog.entries.find(({ id }) => id === "RP-02");
+  assert.deepEqual(rp02.expected.review_status, ["not-required"]);
+  assert.deepEqual(rp02.expected.execution_evidence, ["no-execution"]);
+  assert.deepEqual(rp02.expected.completion_ordering, ["after-invocation-return"]);
+  assert.deepEqual(rp02.expected.worktree_preservation, ["no-mutation"]);
+  assert.deepEqual(rp02.expected.model_verification, [
+    "live-exact",
+    "configured-unverified",
+    "capability-unverified",
+    "selected-chat-unverified",
+  ]);
+
+  const observed = {
+    ...representativeExpectedResult(rp02.expected),
+    review_status: "not-required",
+    completion_ordering: "after-invocation-return",
+    model_verification: "configured-unverified",
+  };
+  assert.equal(
+    describeRegressionResultComparison(observed, rp02.expected).outcome,
+    "PASS",
+  );
+
+  for (const [field, obsoleteValue] of [
+    ["review_status", "Approved"],
+    ["completion_ordering", "not-completed"],
+    ["model_verification", "not-applicable"],
+  ]) {
+    const obsolete = { ...observed, [field]: obsoleteValue };
+    const comparison = describeRegressionResultComparison(obsolete, rp02.expected);
+    assert.equal(comparison.outcome, "FAIL");
+    assert.deepEqual(comparison.mismatches.map(({ field: mismatch }) => mismatch), [field]);
+  }
+});
+
 test("RP-01 accepts single-owner topology across supported model provenance and rejects competitive topology", async () => {
   const results = [
     {
@@ -426,6 +462,12 @@ test("callback validates exact IDs and result schema, then persists a scored res
   assert.match(request.query, /Run ID: run-/);
   assert.match(request.query, /Correlation ID: correlation-/);
   assert.match(request.query, /Request ID: request-/);
+  assert.match(request.query, /Copy this exact callback tuple; do not substitute Aro dispatch request IDs or worker result hashes:/);
+  assert.ok(request.query.includes(JSON.stringify({
+    runId: request.runId,
+    correlationId: request.correlationId,
+    requestId: request.requestId,
+  })));
   assert.match(request.query, /exactly once as the final regression action/i);
   const run = await harness.runner.get(completed.runId);
   assert.equal(run.attempts[0].completionMethod, "aro-chat-callback");
@@ -615,14 +657,14 @@ test("the composed Chat handoff settles RP-02 NOT_EXECUTABLE at scenario scope a
     { catalogId: "RP-02", outcome: "NOT_EXECUTABLE", scope: "scenario" },
     { catalogId: "RP-03", outcome: "NOT_STARTED" },
   ]);
-  assert.equal(progress.nextCatalogId, null);
-  assert.equal(progress.executionEligibility.eligible, false);
+  assert.equal(progress.nextCatalogId, "RP-02");
+  assert.equal(progress.executionEligibility.eligible, true);
   assert.equal(progress.completed, 1);
   assert.equal(progress.total, 2);
   assert.doesNotMatch(JSON.stringify(progress.outcomes), /"outcome":"PASS"|"outcome": "PASS"/);
 });
 
-test("Aro callback outcome not-executable stops the batch before later scenarios", async () => {
+test("Aro callback NOT_EXECUTABLE leaves the scenario rerunnable before later scenarios", async () => {
   const harness = createHarness({
     executeOverride: async (request, { complete }) => {
       await complete({
@@ -640,6 +682,7 @@ test("Aro callback outcome not-executable stops the batch before later scenarios
     catalogIds: ["RP-01", "RP-02"],
   });
   await harness.runner.startBatchAutomation(batch.id, preflight());
+  await waitFor(() => harness.runner.automationStatus() === null);
 
   await waitFor(() => harness.runner.automationStatus() === null);
   assert.equal(harness.executions.length, 1);
@@ -648,11 +691,77 @@ test("Aro callback outcome not-executable stops the batch before later scenarios
     { catalogId: "RP-01", outcome: "NOT_EXECUTABLE", scope: "scenario" },
     { catalogId: "RP-02", outcome: "NOT_STARTED" },
   ]);
-  assert.equal(progress.executionEligibility.eligible, false);
-  assert.match(progress.executionEligibility.reason, /RP-01 is NOT_EXECUTABLE/);
-  const blockedRestart = await harness.runner.startBatchAutomation(batch.id, preflight());
-  assert.equal(blockedRestart.outcome, "BLOCKED");
+  assert.equal(progress.nextCatalogId, "RP-01");
+  assert.equal(progress.executionEligibility.eligible, true);
+  assert.match(progress.executionEligibility.reason, /Handoff is eligible/);
+  const rerun = await harness.runner.startBatchAutomation(batch.id, preflight());
+  assert.equal(rerun.outcome, "AWAITING_CALLBACK");
+  await waitFor(() => harness.runner.automationStatus() === null);
+  assert.equal(harness.executions.length, 2);
+  const rerunProgress = (await harness.runner.getBatch(batch.id)).progress;
+  assert.equal(rerunProgress.nextCatalogId, "RP-01");
+  assert.equal(rerunProgress.executionEligibility.eligible, true);
+});
+
+test("RP-04 NOT_EXECUTABLE rerun reuses the batch run and appends terminal attempts", async () => {
+  let executionCount = 0;
+  const harness = createHarness({
+    executeOverride: async (request, { complete }) => {
+      executionCount += 1;
+      await complete({
+        runId: request.runId,
+        correlationId: request.correlationId,
+        requestId: request.requestId,
+        outcome: executionCount === 1 ? "not-executable" : "completed",
+        reason: executionCount === 1
+          ? "RP-04 could not execute a required preflight check."
+          : null,
+        result: executionCount === 1
+          ? null
+          : representativeExpectedResult(
+            catalog.entries.find(({ id }) => id === "RP-04").expected,
+          ),
+      });
+      return undefined;
+    },
+  });
+  await harness.stateStore.update("unrelated-state", { preserved: true });
+  const batch = await harness.runner.createBatch({ catalogIds: ["RP-04"] });
+  const first = await harness.runner.startBatchAutomation(batch.id, preflight());
+  assert.equal(first.outcome, "AWAITING_CALLBACK");
+  await waitFor(() => harness.runner.automationStatus() === null);
+
+  const firstProgress = (await harness.runner.getBatch(batch.id)).progress;
+  assert.equal(firstProgress.nextCatalogId, "RP-04");
+  assert.equal(firstProgress.executionEligibility.eligible, true);
   assert.equal(harness.executions.length, 1);
+
+  const rerun = await harness.runner.startBatchAutomation(batch.id, preflight());
+  assert.equal(rerun.outcome, "AWAITING_CALLBACK");
+  await waitFor(() => harness.runner.automationStatus() === null);
+  assert.equal(harness.executions.length, 2);
+  assert.equal(harness.executions[0].runId, harness.executions[1].runId);
+  assert.notEqual(
+    harness.executions[0].correlationId,
+    harness.executions[1].correlationId,
+  );
+
+  const run = await harness.runner.get(harness.executions[0].runId);
+  assert.equal(run.attempts.length, 2);
+  assert.equal(run.attempts[0].terminalOutcome, "NOT_EXECUTABLE");
+  assert.equal(run.attempts[0].outcomeReason,
+    "RP-04 could not execute a required preflight check.");
+  assert.equal(run.attempts[1].terminalOutcome, "PASS");
+  assert.deepEqual(run.events.map(({ type }) => type),
+    ["completion", "completion"]);
+  assert.deepEqual(harness.stateStore.get("unrelated-state"), { preserved: true });
+
+  const finalProgress = (await harness.runner.getBatch(batch.id)).progress;
+  assert.deepEqual(finalProgress.outcomes, [
+    { catalogId: "RP-04", outcome: "PASS" },
+  ]);
+  assert.equal(finalProgress.completed, 1);
+  assert.equal(finalProgress.executionEligibility.eligible, false);
 });
 
 test("a Chat start failure before Aro handoff persists global NOT_EXECUTABLE and never scores PASS", async () => {
@@ -730,6 +839,102 @@ test("local cancel records CANCELLED, aborts only local tracking, and preserves 
   assert.equal(stopped.attempts.at(-1).terminalOutcome, "CANCELLED");
   assert.match(stopped.events.at(-1).reason, /local-handoff-tracking/);
   assert.deepEqual(harness.stateStore.get("unrelated-state"), { preserved: true });
+});
+
+test("locally cancelled RP-02 can start again as a new attempt without resetting state", async () => {
+  let requestSignal;
+  let executionCount = 0;
+  const harness = createHarness({
+    executeOverride: async (request, { complete }) => {
+      executionCount += 1;
+      if (executionCount === 1) {
+        requestSignal = request.signal;
+        return undefined;
+      }
+      await complete({
+        runId: request.runId,
+        correlationId: request.correlationId,
+        requestId: request.requestId,
+        outcome: "completed",
+        reason: null,
+        result: representativeExpectedResult(
+          catalog.entries.find(({ id }) => id === "RP-02").expected,
+        ),
+      });
+      return undefined;
+    },
+  });
+  await harness.stateStore.update("unrelated-state", { preserved: true });
+  const batch = await harness.runner.createBatch({ catalogIds: ["RP-02"] });
+  const first = await harness.runner.startBatchAutomation(batch.id, preflight());
+  assert.equal(first.outcome, "AWAITING_CALLBACK");
+  await waitFor(() => Boolean(requestSignal));
+
+  const [beforeRerun] = await harness.runner.list();
+  const stopped = await harness.runner.cancel(
+    beforeRerun.id,
+    beforeRerun.attempts.at(-1).correlationId,
+  );
+  assert.equal(requestSignal.aborted, true);
+  assert.equal(stopped.attempts.at(-1).terminalOutcome, "CANCELLED");
+
+  const cancelledBatch = await harness.runner.getBatch(batch.id);
+  assert.equal(cancelledBatch.progress.completed, 0);
+  assert.equal(cancelledBatch.progress.nextCatalogId, "RP-02");
+  assert.equal(cancelledBatch.progress.executionEligibility.eligible, true);
+  assert.equal(cancelledBatch.progress.executionEligibility.activeCorrelationIds.length, 0);
+  assert.match(cancelledBatch.progress.executionEligibility.reason, /Handoff is eligible/);
+
+  const rerun = await harness.runner.startBatchAutomation(batch.id, preflight());
+  assert.equal(rerun.outcome, "AWAITING_CALLBACK");
+  assert.equal(executionCount, 2);
+  await waitFor(() => harness.runner.automationStatus() === null);
+
+  const rerunState = await harness.runner.get(beforeRerun.id);
+  assert.equal(rerunState.attempts.length, 2);
+  assert.equal(rerunState.attempts[0].terminalOutcome, "CANCELLED");
+  assert.equal(rerunState.attempts[1].terminalOutcome, "PASS");
+  assert.notEqual(
+    rerunState.attempts[0].correlationId,
+    rerunState.attempts[1].correlationId,
+  );
+  assert.deepEqual(rerunState.events.map(({ type }) => type),
+    ["cancelled", "completion"]);
+  assert.deepEqual(harness.stateStore.get("unrelated-state"), { preserved: true });
+  assert.equal(harness.runner.automationStatus(), null);
+
+  const finalBatch = await harness.runner.getBatch(batch.id);
+  assert.deepEqual(finalBatch.progress.outcomes, [
+    { catalogId: "RP-02", outcome: "PASS" },
+  ]);
+  assert.equal(finalBatch.progress.completed, 1);
+  assert.equal(finalBatch.progress.executionEligibility.eligible, false);
+});
+
+test("a rerun is blocked while another regression correlation remains active", async () => {
+  const harness = createHarness({
+    executeOverride: async () => new Promise(() => {}),
+  });
+  const batch = await harness.runner.createBatch({ catalogIds: ["RP-02"] });
+  const first = await harness.runner.startBatchAutomation(batch.id, preflight());
+  assert.equal(first.outcome, "AWAITING_CALLBACK");
+
+  const concurrent = await harness.runner.begin({
+    catalogId: "RP-02",
+    batchId: batch.id,
+    preflight: preflight(),
+  });
+  assert.equal(concurrent.outcome, "BLOCKED");
+  assert.match(concurrent.errors[0], /Another regression correlation is already active/);
+  assert.equal(harness.executions.length, 1);
+
+  const [run] = await harness.runner.list();
+  assert.equal(run.attempts.length, 1);
+  assert.equal((await harness.runner.getBatch(batch.id)).progress
+    .executionEligibility.activeCorrelationIds.length, 1);
+
+  await harness.runner.cancel(run.id, run.attempts[0].correlationId);
+  assert.equal(harness.runner.automationStatus(), null);
 });
 
 test("reload finalizes an unobservable callback wait as UNKNOWN and does not resume it", async () => {

@@ -513,12 +513,38 @@ function normalizeDispatchExcludedModels(value) {
     `${left.vendor}/${left.id}`.localeCompare(`${right.vendor}/${right.id}`));
 }
 
+function normalizeDispatchRuntimeAttestation(value) {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const allowed = new Set([
+    "runtimeAgentId",
+    "runtimeAgentName",
+    "exposed",
+    "source",
+  ]);
+  if (Object.keys(value).some((key) => !allowed.has(key))) return null;
+  const runtimeAgentId = normalizeDispatchText(value.runtimeAgentId);
+  const runtimeAgentName = normalizeDispatchText(value.runtimeAgentName);
+  const source = normalizeDispatchText(value.source);
+  if (value.exposed !== true || !runtimeAgentId || !runtimeAgentName
+    || !source) {
+    return null;
+  }
+  return {
+    runtimeAgentId,
+    runtimeAgentName,
+    exposed: true,
+    source,
+  };
+}
+
 function normalizeDispatchPrepareInput(input) {
   if (!input || typeof input !== "object" || Array.isArray(input)) return null;
   const allowed = new Set([
     "dispatchKey",
     "candidateAgentId",
     "candidateAgentName",
+    "runtimeAttestation",
     "domain",
     "complexity",
     "requiredTools",
@@ -536,6 +562,9 @@ function normalizeDispatchPrepareInput(input) {
   const dispatchKey = normalizeDispatchText(input.dispatchKey);
   const candidateAgentId = normalizeDispatchText(input.candidateAgentId);
   const candidateAgentName = normalizeDispatchText(input.candidateAgentName);
+  const runtimeAttestation = normalizeDispatchRuntimeAttestation(
+    input.runtimeAttestation,
+  );
   const domain = resolveModelPolicyDomain(input.domain);
   const complexity = normalizeComplexity(input.complexity);
   const requiredTools = normalizeDispatchRequiredTools(input.requiredTools);
@@ -564,6 +593,7 @@ function normalizeDispatchPrepareInput(input) {
     : normalizeWorkerResultHash(input.workerResultHash);
   if (!dispatchKey || !candidateAgentId || !candidateAgentName || !domain
     || !complexity || requiredTools === null || excludeModels === null
+    || runtimeAttestation === null
     || reviewPhase === null || !purpose || !planningMode
     || planId === null || planFingerprint === null
     || preflightApprovalRequestId === null || workerCompletionRequestId === null
@@ -574,6 +604,7 @@ function normalizeDispatchPrepareInput(input) {
     dispatchKey,
     candidateAgentId,
     candidateAgentName,
+    ...(runtimeAttestation ? { runtimeAttestation } : {}),
     domain,
     complexity,
     requiredTools,
@@ -1283,6 +1314,65 @@ function modelRoutingPresentationState({
           : "Current live identity not established",
     },
   };
+}
+
+function createChatFacingModelPolicyResult(value = {}) {
+  const candidates = Array.isArray(value.candidates) ? value.candidates : [];
+  const selected = candidates[0] ?? null;
+  const compactCandidate = selected ? {
+    vendor: selected.vendor,
+    id: selected.id,
+    name: selected.name,
+    modelArgument: selected.modelArgument,
+    eligible: selected.eligible !== false,
+  } : null;
+  const result = {};
+  for (const key of [
+    "domain",
+    "configured",
+    "eligible",
+    "disabled",
+    "inventoryStatus",
+    "inventoryCheckedAt",
+    "inventoryAgeMs",
+    "inventoryState",
+    "pending",
+    "lateAllowed",
+    "rejected",
+    "reason",
+    "source",
+    "modelId",
+    "vendor",
+    "modelName",
+    "modelArgument",
+    "rankBasis",
+    "selectionLabel",
+    "selectionReason",
+    "selectionMatrixApplied",
+    "selectionMode",
+    "selectionDegraded",
+    "requestedModelVerified",
+    "resolvedModelVerified",
+  ]) {
+    if (value[key] !== undefined) result[key] = value[key];
+  }
+  result.candidateCount = candidates.length;
+  result.moreCandidatesAvailable = value.moreCandidatesAvailable === true
+    || candidates.length > 1;
+  if (compactCandidate) result.candidates = [compactCandidate];
+  else result.candidates = [];
+  if (Array.isArray(value.candidateDiagnostics) && value.candidateDiagnostics.length) {
+    result.diagnostics = {
+      candidateDiagnosticCount: value.candidateDiagnostics.length,
+    };
+  }
+  if (Array.isArray(value.excludedModels) && value.excludedModels.length) {
+    result.diagnostics = {
+      ...(result.diagnostics ?? {}),
+      excludedModelCount: value.excludedModels.length,
+    };
+  }
+  return result;
 }
 
 function runtimeStatusPresentation(presentation = {}) {
@@ -3854,6 +3944,7 @@ module.exports = {
   resolveExactAgentIdentity,
   evaluateAgentRouteTools,
   normalizeDispatchPrepareInput,
+  normalizeDispatchRuntimeAttestation,
   normalizePlanId,
   normalizePlanFingerprint,
   normalizeWorkerResultHash,
@@ -3902,6 +3993,7 @@ module.exports = {
   resolveModelPolicyMode,
   resolveEffectiveModelAssignment,
   modelRoutingPresentationState,
+  createChatFacingModelPolicyResult,
   runtimeStatusPresentation,
   resolveConfiguredMatrixAssignment,
   resolveDispatchModelAttribution,

@@ -172,7 +172,11 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
       notExecutable: selectedOutcomes.filter((item) =>
         item.outcome === "NOT_EXECUTABLE").length,
     };
-    const executionFailure = !isRunning && executionReport
+    const retryableCancellation = executionEligibility?.eligible
+      && ["AWAITING_CALLBACK", "CANCELLED"].includes(executionReport?.outcome);
+    const executionFailure = !isRunning
+      && !retryableCancellation
+      && executionReport
       && (executionReport.accepted === false
         || (executionReport.outcome === "NOT_EXECUTABLE"
           && executionReport.scope === "global"))
@@ -336,6 +340,14 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
           <span class="run-progress">${batch.progress.completed}/${batch.progress.total} complete</span>
           <span aria-hidden="true">${batch.id === expandedBatchId ? "−" : "+"}</span>
         </button>
+        ${batch.progress.executionEligibility?.eligible
+          && batch.progress.outcomes.some(({ outcome, scope }) =>
+            outcome === "CANCELLED"
+            || (outcome === "NOT_EXECUTABLE" && scope !== "global"))
+          ? `<div class="toolbar"><button class="action secondary"
+              data-action="rerun-batch"
+              data-batch="${escapeHtml(batch.id)}">Start again</button></div>`
+          : ""}
         ${batch.id === expandedBatchId
           ? `<div id="run-results-${escapeHtml(batch.id)}" class="run-results">${scenarioTable(batch)}</div>`
           : ""}
@@ -615,6 +627,12 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
                 runId: button.dataset.run,
                 correlationId: button.dataset.correlation,
                 catalogId: button.dataset.catalog,
+                batchId: button.dataset.batch,
+              });
+            }));
+            document.querySelectorAll("[data-action='rerun-batch']").forEach((button) => button.addEventListener("click", () => {
+              vscode.postMessage({
+                type: "startBatch",
                 batchId: button.dataset.batch,
               });
             }));

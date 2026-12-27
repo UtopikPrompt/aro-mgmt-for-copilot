@@ -449,8 +449,8 @@ function createRegressionRunner({
 
   function batchProgress(batch, store) {
     const outcomes = batch.catalogIds.map((catalogId) => {
-      const run = store.runs.find((candidate) =>
-        candidate.catalogId === catalogId && candidate.batchId === batch.id);
+      const run = store.runs.filter((candidate) =>
+        candidate.catalogId === catalogId && candidate.batchId === batch.id).at(-1);
       const attempt = run?.attempts.at(-1);
       const outcome = attempt ? summarizeAttempt(attempt) : "NOT_STARTED";
       return {
@@ -460,10 +460,10 @@ function createRegressionRunner({
       };
     });
     const completed = outcomes.filter(({ outcome }) =>
-      REGRESSION_TERMINAL_OUTCOMES.includes(outcome)).length;
+      ["PASS", "FAIL", "NOT_EXECUTABLE"].includes(outcome)).length;
     const stopped = outcomes.find((item) =>
-      ["CANCELLING", "UNKNOWN", "BLOCKED", "CANCELLED"].includes(item.outcome)
-      || item.outcome === "NOT_EXECUTABLE");
+      ["CANCELLING", "UNKNOWN", "BLOCKED"].includes(item.outcome)
+      || (item.outcome === "NOT_EXECUTABLE" && item.scope === "global"));
     const activeCorrelationIds = store.runs.flatMap((run) =>
       run.attempts.filter((attempt) =>
         ["PREFLIGHT", "EXECUTING", "CANCELLING"]
@@ -471,10 +471,14 @@ function createRegressionRunner({
         .map((attempt) => attempt.correlationId));
     const nextCatalogId = stopped || activeCorrelationIds.length
       ? null
-      : outcomes.find(({ outcome }) => outcome === "NOT_STARTED")?.catalogId ?? null;
+      : outcomes.find(({ outcome }) => outcome === "CANCELLED")?.catalogId
+        ?? outcomes.find(({ outcome, scope }) =>
+          outcome === "NOT_EXECUTABLE" && scope !== "global")?.catalogId
+        ?? outcomes.find(({ outcome }) => outcome === "NOT_STARTED")?.catalogId
+        ?? null;
     const canStartAutomation = !stopped && activeCorrelationIds.length === 0
       && outcomes.every(({ outcome }) =>
-        ["NOT_STARTED", "PASS", "FAIL"].includes(outcome));
+        ["NOT_STARTED", "PASS", "FAIL", "CANCELLED", "NOT_EXECUTABLE"].includes(outcome));
     const executionReason = activeCorrelationIds.length
       ? `Handoff blocked while an active regression correlation is awaiting settlement (${activeCorrelationIds.join(", ")}).`
       : stopped
@@ -695,7 +699,15 @@ function createRegressionRunner({
     }
     const correlationId = createId("correlation");
     const requestId = createId("request");
-    const operationRunId = runId || createId("run");
+    const reuseStore = readStore();
+    const reusedRun = runId
+      ? reuseStore.runs.find((run) => run.id === runId)
+      : batchId
+        ? reuseStore.runs.filter((run) =>
+          run.batchId === batchId && run.catalogId === entry.id).at(-1)
+        : reuseStore.runs.filter((run) =>
+          !run.batchId && run.catalogId === entry.id).at(-1);
+    const operationRunId = reusedRun?.id ?? runId ?? createId("run");
     const startedAt = clock();
     const now = startedAt.toISOString();
     const expiresAt = new Date(startedAt.getTime() + REGRESSION_EXECUTION_TTL_MS).toISOString();
@@ -722,6 +734,11 @@ function createRegressionRunner({
       "For a completed scenario, pass outcome=completed, reason=null, and result containing exactly these seven catalog fields with their observed enum values; do not add, omit, or infer fields:",
       JSON.stringify(RESULT_FIELDS),
       "For a scenario that cannot execute, pass outcome=not-executable, result=null, and reason with the concise actionable blocker. Do not fabricate a result or mark unavailable work as completed. The callback validates the exact IDs and schema and records PASS or FAIL only for completed results.",
+      `Copy this exact callback tuple; do not substitute Aro dispatch request IDs or worker result hashes: ${JSON.stringify({
+        runId: operationRunId,
+        correlationId,
+        requestId,
+      })}`,
       "Never include credentials, secrets, raw prompts, raw transcripts, file contents, or absolute user paths in the callback or chat response.",
       `Finish before ${expiresAt}. If the callback is unavailable or rejected, do not claim completion; the local runner will await its callback deadline.`,
     ].join("\n\n");
@@ -737,9 +754,18 @@ function createRegressionRunner({
       if (batch && !batch.selectedCatalogIds.includes(entry.id)) {
         return { outcome: "NOT_EXECUTABLE", scope: "scenario", errors: ["Scenario is not selected in this batch."] };
       }
-      const existing = store.runs.find((run) => run.id === operationRunId);
+      let existing = runId
+        ? store.runs.find((run) => run.id === runId)
+        : batchId
+          ? store.runs.filter((run) =>
+            run.batchId === batchId && run.catalogId === entry.id).at(-1)
+          : store.runs.filter((run) =>
+            !run.batchId && run.catalogId === entry.id).at(-1);
       if (runId && (!existing || existing.catalogId !== entry.id)) {
         return { outcome: "NOT_EXECUTABLE", scope: "scenario", errors: ["The rerun target is missing or belongs to another scenario."] };
+      }
+      if (batchId && existing && existing.batchId !== batchId) {
+        return { outcome: "NOT_EXECUTABLE", scope: "scenario", errors: ["The rerun target belongs to another batch."] };
       }
       const attempt = {
         id: correlationId,
@@ -1372,13 +1398,16 @@ function createRegressionRunner({
     await initialization;
     return transact(async () => {
       const store = readStore();
+      if (store.activeCorrelationId !== null) {
+        return { outcome: "BLOCKED", errors: ["Another regression correlation is already active."] };
+      }
       const batch = store.batches.find((candidate) => candidate.id === batchId);
       if (!batch || !batch.selectedCatalogIds.includes(catalogId)) {
         return { outcome: "NOT_EXECUTABLE", scope: "global", errors: ["Selected batch scenario not found."] };
       }
 
-      const existing = store.runs.find((run) =>
-        run.batchId === batchId && run.catalogId === catalogId);
+      const existing = store.runs.filter((run) =>
+        run.batchId === batchId && run.catalogId === catalogId).at(-1);
       if (existing && existing.attempts.some((attempt) =>
         ["PREFLIGHT", "EXECUTING", "CANCELLING"]
           .includes(attempt.state))) {

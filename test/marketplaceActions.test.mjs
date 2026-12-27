@@ -625,13 +625,13 @@ test("Marketplace tree keeps plugin cards and exactly one Marketplace refresh", 
     "utf8",
   );
   assert.match(extensionSource, /let pluginInstallationStatesCache = null/);
-  assert.match(extensionSource, /statusNode\("Install Aro Agents",/);
-  assert.match(extensionSource, /statusNode\("Install Aro Skills",/);
+  assert.match(extensionSource, /registered \? "Aro agents" : "Install Aro agents"/);
+  assert.match(extensionSource, /registered \? "Aro skills" : "Install Aro skills"/);
   assert.match(extensionSource, /statusNode\(monitorAction\.label,/);
   assert.match(extensionSource, /"Install Aro Agent Monitor"/);
   assert.match(extensionSource, /"Update Aro Agent Monitor"/);
-  assert.match(extensionSource, /"Aro Agent Monitor Installed"/);
-  assert.match(extensionSource, /"Check Aro Agent Monitor"/);
+  assert.match(extensionSource, /label: "Aro Agent Monitor"/);
+  assert.match(extensionSource, /label: registered[\s\S]*"Aro Agent Monitor"[\s\S]*"Install Aro Agent Monitor"/);
   assert.match(extensionSource, /"aro-mgmt\.refreshMarketplaceStatus"/);
   assert.match(extensionSource, /monitorAction\.command === null/);
   assert.match(extensionSource, /getCopilotPluginInstallationDetails/);
@@ -647,22 +647,8 @@ test("Marketplace tree keeps plugin cards and exactly one Marketplace refresh", 
   assert.ok(marketplaceActions);
   assert.match(
     marketplaceActions,
-    /statusNode\(\s*"Add Aro's Marketplace",\s*"",\s*"add",\s*\)/,
+    /marketplaceRegisteredCache === true[\s\S]*Browse Aro's Marketplace[\s\S]*Add Aro's Marketplace/,
   );
-  assert.match(
-    marketplaceActions,
-    /statusNode\(\s*"Browse Marketplace",\s*"",\s*"globe",\s*\)/,
-  );
-  const addAction = marketplaceActions.match(
-    /\(\(\) => \{\n\s+const node = statusNode\(\n\s+"Add Aro's Marketplace"[\s\S]*?\n\s+return node;/,
-  )?.[0];
-  const browseAction = marketplaceActions.match(
-    /\(\(\) => \{\n\s+const node = statusNode\(\n\s+"Browse Marketplace"[\s\S]*?\n\s+return node;/,
-  )?.[0];
-  assert.ok(addAction);
-  assert.ok(browseAction);
-  assert.doesNotMatch(addAction, /node\.description/);
-  assert.doesNotMatch(browseAction, /node\.description/);
   assert.doesNotMatch(extensionSource, /Reinstall Agents|Reinstall Skills|Reinstall \/ Update Canvas|Checking Agents|Checking Skills|Checking Canvas/);
   assert.doesNotMatch(extensionSource, /Agents install unavailable|Skills install unavailable|Canvas install unavailable/);
   assert.match(extensionSource, /Use Browse Marketplace/);

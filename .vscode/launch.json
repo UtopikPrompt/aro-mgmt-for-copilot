@@ -2,6 +2,16 @@
   "version": "0.2.0",
   "configurations": [
     {
+      "name": "Install Aro Management Extension",
+      "type": "node",
+      "request": "launch",
+      "program": "${workspaceFolder}/scripts/dev-host/install.mjs",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "stopOnEntry": false,
+      "internalConsoleOptions": "neverOpen"
+    },
+    {
       "name": "Debug Aro Management Extension",
       "type": "extensionHost",
       "request": "launch",
@@ -28,6 +38,20 @@
       "env": {
         "NODE_OPTIONS": "--trace-warnings"
       },
+      "outFiles": [
+        "${workspaceFolder}/src/**/*.js"
+      ]
+    },
+    {
+      "name": "Install and Debug Aro Management Extension",
+      "type": "extensionHost",
+      "request": "launch",
+      "preLaunchTask": "Aro Management: Install",
+      "args": [
+        "--disable-extension=UtopikPrompt.agent-roster-for-copilot-chat",
+        "--extensionDevelopmentPath=${userHome}/.cache/aro-mgmt-for-copilot/dev-host",
+        "--folder-uri=file://${userHome}/.cache/aro-mgmt-for-copilot/dev-workspace"
+      ],
       "outFiles": [
         "${workspaceFolder}/src/**/*.js"
       ]
