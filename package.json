@@ -2,7 +2,7 @@
   "name": "aro-mgmt-for-copilot",
   "displayName": "Aro Management for Copilot",
   "description": "Management workflows for the Aro Copilot agent ecosystem.",
-  "version": "0.1.14",
+  "version": "0.2.0",
   "publisher": "UtopikPrompt",
   "icon": "resources/extension-icon.png",
   "engines": {
@@ -411,20 +411,63 @@
             },
             "domain": {
               "type": "string",
-              "enum": ["Product", "Experience", "Architecture", "Code", "Infrastructure", "Data", "AI", "Security", "Research", "Content", "Coordination"]
+              "enum": [
+                "Product",
+                "Experience",
+                "Architecture",
+                "Code",
+                "Infrastructure",
+                "Data",
+                "AI",
+                "Security",
+                "Research",
+                "Content",
+                "Coordination"
+              ]
             },
             "complexity": {
               "type": "object",
               "description": "Task complexity metadata. The extension derives the 0-100 total.",
               "properties": {
-                "scope": { "type": "integer", "minimum": 0, "maximum": 20 },
-                "dependencies": { "type": "integer", "minimum": 0, "maximum": 20 },
-                "uncertainty": { "type": "integer", "minimum": 0, "maximum": 20 },
-                "consequences": { "type": "integer", "minimum": 0, "maximum": 20 },
-                "verification": { "type": "integer", "minimum": 0, "maximum": 20 },
-                "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
+                "scope": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 20
+                },
+                "dependencies": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 20
+                },
+                "uncertainty": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 20
+                },
+                "consequences": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 20
+                },
+                "verification": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 20
+                },
+                "confidence": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                }
               },
-              "required": ["scope", "dependencies", "uncertainty", "consequences", "verification", "confidence"],
+              "required": [
+                "scope",
+                "dependencies",
+                "uncertainty",
+                "consequences",
+                "verification",
+                "confidence"
+              ],
               "additionalProperties": false
             },
             "requiredTools": {
@@ -653,10 +696,28 @@
               "type": "integer",
               "minimum": 0
             },
-            "quality": { "type": "integer", "minimum": 0, "maximum": 100, "description": "Final Judge quality score; requires qualityConfidence." },
-            "qualityConfidence": { "type": "number", "minimum": 0, "maximum": 1 },
-            "validatedOutcomeScore": { "type": "integer", "minimum": 0, "maximum": 100, "description": "Validated specialist outcome; requires validatedOutcomeConfidence." },
-            "validatedOutcomeConfidence": { "type": "number", "minimum": 0, "maximum": 1 },
+            "quality": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100,
+              "description": "Final Judge quality score; requires qualityConfidence."
+            },
+            "qualityConfidence": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "validatedOutcomeScore": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100,
+              "description": "Validated specialist outcome; requires validatedOutcomeConfidence."
+            },
+            "validatedOutcomeConfidence": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
             "revisionCount": {
               "type": "integer",
               "minimum": 0
@@ -744,7 +805,19 @@
                   },
                   "domain": {
                     "type": "string",
-                    "enum": ["Product", "Experience", "Architecture", "Code", "Infrastructure", "Data", "AI", "Security", "Research", "Content", "Coordination"]
+                    "enum": [
+                      "Product",
+                      "Experience",
+                      "Architecture",
+                      "Code",
+                      "Infrastructure",
+                      "Data",
+                      "AI",
+                      "Security",
+                      "Research",
+                      "Content",
+                      "Coordination"
+                    ]
                   },
                   "evidence": {
                     "type": "string",
@@ -901,7 +974,19 @@
                   },
                   "modelPolicyDomain": {
                     "type": "string",
-                    "enum": ["Product", "Experience", "Architecture", "Code", "Infrastructure", "Data", "AI", "Security", "Research", "Content", "Coordination"]
+                    "enum": [
+                      "Product",
+                      "Experience",
+                      "Architecture",
+                      "Code",
+                      "Infrastructure",
+                      "Data",
+                      "AI",
+                      "Security",
+                      "Research",
+                      "Content",
+                      "Coordination"
+                    ]
                   },
                   "description": {
                     "type": "string"
@@ -937,19 +1022,62 @@
             "complexity": {
               "type": "object",
               "properties": {
-                "scope": { "type": "integer", "minimum": 0, "maximum": 20 },
-                "dependencies": { "type": "integer", "minimum": 0, "maximum": 20 },
-                "uncertainty": { "type": "integer", "minimum": 0, "maximum": 20 },
-                "consequences": { "type": "integer", "minimum": 0, "maximum": 20 },
-                "verification": { "type": "integer", "minimum": 0, "maximum": 20 },
-                "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
+                "scope": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 20
+                },
+                "dependencies": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 20
+                },
+                "uncertainty": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 20
+                },
+                "consequences": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 20
+                },
+                "verification": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 20
+                },
+                "confidence": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                }
               },
-              "required": ["scope", "dependencies", "uncertainty", "consequences", "verification", "confidence"],
+              "required": [
+                "scope",
+                "dependencies",
+                "uncertainty",
+                "consequences",
+                "verification",
+                "confidence"
+              ],
               "additionalProperties": false
             },
             "domain": {
               "type": "string",
-              "enum": ["Product", "Experience", "Architecture", "Code", "Infrastructure", "Data", "AI", "Security", "Research", "Content", "Coordination"]
+              "enum": [
+                "Product",
+                "Experience",
+                "Architecture",
+                "Code",
+                "Infrastructure",
+                "Data",
+                "AI",
+                "Security",
+                "Research",
+                "Content",
+                "Coordination"
+              ]
             },
             "excludeModels": {
               "type": "array",
@@ -1040,7 +1168,19 @@
                   },
                   "domain": {
                     "type": "string",
-                    "enum": ["Product", "Experience", "Architecture", "Code", "Infrastructure", "Data", "AI", "Security", "Research", "Content", "Coordination"]
+                    "enum": [
+                      "Product",
+                      "Experience",
+                      "Architecture",
+                      "Code",
+                      "Infrastructure",
+                      "Data",
+                      "AI",
+                      "Security",
+                      "Research",
+                      "Content",
+                      "Coordination"
+                    ]
                   },
                   "evidence": {
                     "type": "string",
@@ -1095,15 +1235,42 @@
               "items": {
                 "type": "object",
                 "properties": {
-                  "id": { "type": "string", "maxLength": 200 },
-                  "vendor": { "type": "string", "maxLength": 120 },
+                  "id": {
+                    "type": "string",
+                    "maxLength": 200
+                  },
+                  "vendor": {
+                    "type": "string",
+                    "maxLength": 120
+                  },
                   "domain": {
                     "type": "string",
-                    "enum": ["Product", "Experience", "Architecture", "Code", "Infrastructure", "Data", "AI", "Security", "Research", "Content", "Coordination"]
+                    "enum": [
+                      "Product",
+                      "Experience",
+                      "Architecture",
+                      "Code",
+                      "Infrastructure",
+                      "Data",
+                      "AI",
+                      "Security",
+                      "Research",
+                      "Content",
+                      "Coordination"
+                    ]
                   },
-                  "suiteId": { "type": "string", "maxLength": 40 },
-                  "suiteVersion": { "type": "string", "maxLength": 40 },
-                  "protocol": { "type": "string", "maxLength": 80 },
+                  "suiteId": {
+                    "type": "string",
+                    "maxLength": 40
+                  },
+                  "suiteVersion": {
+                    "type": "string",
+                    "maxLength": 40
+                  },
+                  "protocol": {
+                    "type": "string",
+                    "maxLength": 80
+                  },
                   "results": {
                     "type": "array",
                     "minItems": 1,
@@ -1111,42 +1278,126 @@
                     "items": {
                       "type": "object",
                       "properties": {
-                        "taskId": { "type": "string", "maxLength": 120 },
-                        "result": { "type": "string", "maxLength": 2000 },
+                        "taskId": {
+                          "type": "string",
+                          "maxLength": 120
+                        },
+                        "result": {
+                          "type": "string",
+                          "maxLength": 2000
+                        },
                         "criteria": {
                           "type": "object",
                           "properties": {
-                            "correctness": { "type": "number", "minimum": 0, "maximum": 50 },
-                            "completeness": { "type": "number", "minimum": 0, "maximum": 20 },
-                            "constraints": { "type": "number", "minimum": 0, "maximum": 20 },
-                            "clarity": { "type": "number", "minimum": 0, "maximum": 10 }
+                            "correctness": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 50
+                            },
+                            "completeness": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 20
+                            },
+                            "constraints": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 20
+                            },
+                            "clarity": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 10
+                            }
                           },
-                          "required": ["correctness", "completeness", "constraints", "clarity"],
+                          "required": [
+                            "correctness",
+                            "completeness",
+                            "constraints",
+                            "clarity"
+                          ],
                           "additionalProperties": false
                         },
-                        "quality": { "type": "number", "minimum": 0, "maximum": 100 },
-                        "inputTokens": { "type": "integer", "minimum": 0 },
-                        "outputTokens": { "type": "integer", "minimum": 0 },
-                        "costUsd": { "type": ["number", "null"], "minimum": 0 },
-                        "latencyMs": { "type": ["number", "null"], "minimum": 0 }
+                        "quality": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 100
+                        },
+                        "inputTokens": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "outputTokens": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "costUsd": {
+                          "type": [
+                            "number",
+                            "null"
+                          ],
+                          "minimum": 0
+                        },
+                        "latencyMs": {
+                          "type": [
+                            "number",
+                            "null"
+                          ],
+                          "minimum": 0
+                        }
                       },
-                      "required": ["taskId", "result", "criteria", "quality", "inputTokens", "outputTokens", "costUsd", "latencyMs"],
+                      "required": [
+                        "taskId",
+                        "result",
+                        "criteria",
+                        "quality",
+                        "inputTokens",
+                        "outputTokens",
+                        "costUsd",
+                        "latencyMs"
+                      ],
                       "additionalProperties": false
                     }
                   },
                   "provenance": {
                     "type": "object",
                     "properties": {
-                      "source": { "type": "string", "maxLength": 500 },
-                      "evaluator": { "type": "string", "maxLength": 500 },
-                      "reference": { "type": "string", "maxLength": 500 }
+                      "source": {
+                        "type": "string",
+                        "maxLength": 500
+                      },
+                      "evaluator": {
+                        "type": "string",
+                        "maxLength": 500
+                      },
+                      "reference": {
+                        "type": "string",
+                        "maxLength": 500
+                      }
                     },
-                    "required": ["source", "evaluator", "reference"],
+                    "required": [
+                      "source",
+                      "evaluator",
+                      "reference"
+                    ],
                     "additionalProperties": false
                   },
-                  "evaluatedAt": { "type": "string", "maxLength": 40 }
+                  "evaluatedAt": {
+                    "type": "string",
+                    "maxLength": 40
+                  }
                 },
-                "required": ["id", "vendor", "domain", "suiteId", "suiteVersion", "protocol", "results", "provenance", "evaluatedAt"],
+                "required": [
+                  "id",
+                  "vendor",
+                  "domain",
+                  "suiteId",
+                  "suiteVersion",
+                  "protocol",
+                  "results",
+                  "provenance",
+                  "evaluatedAt"
+                ],
                 "additionalProperties": false
               }
             },
@@ -1164,7 +1415,19 @@
                   },
                   "domain": {
                     "type": "string",
-                    "enum": ["Product", "Experience", "Architecture", "Code", "Infrastructure", "Data", "AI", "Security", "Research", "Content", "Coordination"]
+                    "enum": [
+                      "Product",
+                      "Experience",
+                      "Architecture",
+                      "Code",
+                      "Infrastructure",
+                      "Data",
+                      "AI",
+                      "Security",
+                      "Research",
+                      "Content",
+                      "Coordination"
+                    ]
                   },
                   "status": {
                     "type": "string",
@@ -1227,25 +1490,72 @@
               "items": {
                 "type": "object",
                 "properties": {
-                  "id": { "type": "string" },
-                  "vendor": { "type": "string" },
+                  "id": {
+                    "type": "string"
+                  },
+                  "vendor": {
+                    "type": "string"
+                  },
                   "domain": {
                     "type": "string",
-                    "enum": ["Product", "Experience", "Architecture", "Code", "Infrastructure", "Data", "AI", "Security", "Research", "Content", "Coordination"]
+                    "enum": [
+                      "Product",
+                      "Experience",
+                      "Architecture",
+                      "Code",
+                      "Infrastructure",
+                      "Data",
+                      "AI",
+                      "Security",
+                      "Research",
+                      "Content",
+                      "Coordination"
+                    ]
                   },
                   "evaluation": {
                     "type": "object",
                     "properties": {
-                      "benchmark": { "type": "string", "maxLength": 200 },
-                      "version": { "type": "string", "maxLength": 100 },
-                      "metric": { "type": "string", "maxLength": 200 },
-                      "scale": { "type": "string", "maxLength": 100 },
-                      "direction": { "type": "string", "enum": ["higher", "lower"] },
-                      "score": { "type": "number" },
-                      "scaleMin": { "type": "number" },
-                      "scaleMax": { "type": "number" },
-                      "publishedAt": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
-                      "evidence": { "type": "string", "minLength": 40, "maxLength": 1000 },
+                      "benchmark": {
+                        "type": "string",
+                        "maxLength": 200
+                      },
+                      "version": {
+                        "type": "string",
+                        "maxLength": 100
+                      },
+                      "metric": {
+                        "type": "string",
+                        "maxLength": 200
+                      },
+                      "scale": {
+                        "type": "string",
+                        "maxLength": 100
+                      },
+                      "direction": {
+                        "type": "string",
+                        "enum": [
+                          "higher",
+                          "lower"
+                        ]
+                      },
+                      "score": {
+                        "type": "number"
+                      },
+                      "scaleMin": {
+                        "type": "number"
+                      },
+                      "scaleMax": {
+                        "type": "number"
+                      },
+                      "publishedAt": {
+                        "type": "string",
+                        "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                      },
+                      "evidence": {
+                        "type": "string",
+                        "minLength": 40,
+                        "maxLength": 1000
+                      },
                       "sources": {
                         "type": "array",
                         "minItems": 2,
@@ -1253,20 +1563,50 @@
                         "items": {
                           "type": "object",
                           "properties": {
-                            "title": { "type": "string", "maxLength": 300 },
-                            "url": { "type": "string", "maxLength": 2048 },
-                            "type": { "type": "string", "enum": ["official", "independent"] }
+                            "title": {
+                              "type": "string",
+                              "maxLength": 300
+                            },
+                            "url": {
+                              "type": "string",
+                              "maxLength": 2048
+                            },
+                            "type": {
+                              "type": "string",
+                              "enum": [
+                                "official",
+                                "independent"
+                              ]
+                            }
                           },
-                          "required": ["title", "url", "type"],
+                          "required": [
+                            "title",
+                            "url",
+                            "type"
+                          ],
                           "additionalProperties": false
                         }
                       }
                     },
-                    "required": ["benchmark", "version", "metric", "scale", "direction", "score", "evidence", "sources"],
+                    "required": [
+                      "benchmark",
+                      "version",
+                      "metric",
+                      "scale",
+                      "direction",
+                      "score",
+                      "evidence",
+                      "sources"
+                    ],
                     "additionalProperties": false
                   }
                 },
-                "required": ["id", "vendor", "domain", "evaluation"],
+                "required": [
+                  "id",
+                  "vendor",
+                  "domain",
+                  "evaluation"
+                ],
                 "additionalProperties": false
               }
             }
