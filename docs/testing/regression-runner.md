@@ -1,0 +1,106 @@
+# Regression runner
+
+- **Audience:** Maintainers and release reviewers.
+- **Status:** production-safe status view plus a development-only Copilot Chat/Aro handoff.
+- **Source catalog:** [Manual regression prompts](regression-prompts.md).
+
+## Enablement
+
+Executable regression contributions remain absent from production
+`package.json`. Run `npm run dev:prepare`, then use F5. The disposable overlay
+contributes the runner commands and the `aroCompleteRegressionAttempt`
+Language Model tool; it links the development host to the live source tree and
+does not enable an API proposal. `npm run dev:clean` removes the host.
+
+Production contributes only **Regression status** under Operations and the
+non-executable `aro-mgmt.openRegressionStatus` status command.
+
+## Real Copilot Chat and Aro execution
+
+Each run opens a new Copilot Chat using `workbench.action.chat.newChat` and
+`workbench.action.chat.open` with mode `Aro` and the exact regression prompt.
+The contributed Aro agent performs its normal orchestration and invokes real
+runtime-exposed workers and tools. The extension does not issue its own model
+request, recreate Aro's instructions, capture a Chat response, or infer a
+result from opening the Chat.
+
+Aro must invoke `aroCompleteRegressionAttempt` exactly once, only after all
+required worker invocations have actually returned. The callback carries the
+exact run, correlation, and request IDs. For completed work it carries
+`reason: null` and exactly the seven catalog fields; when the scenario cannot
+execute it carries `outcome: "not-executable"`, `result: null`, and a concise
+actionable blocker reason. The extension validates the active ID tuple and
+result schema, compares completed results to the catalog, and persists the
+resulting PASS or FAIL. A missing or invalid callback never becomes a passing
+result. A Chat command that fails before Aro is handed off is persisted as a
+global NOT_EXECUTABLE blocker; once the request has been handed off, missing or
+invalid callback data remains unscored and settles UNKNOWN at its deadline.
+
+No global permission or auto-approval setting is changed. Every executable
+scenario embeds the evidence needed for its task and explicitly limits Aro,
+workers, and Judges to that supplied evidence. They do not request filesystem
+reads/searches, terminal, shell, command execution, Python, or permission
+approval, and they do not delegate prerequisites that require those tools.
+Regression execution also forbids host memory, preference, and voting tools;
+it never reads or changes persistent user or repository memories. Permission
+prompts are not waited on or auto-approved.
+
+Strategy 1 therefore removes permission gates from the catalog: the dirty
+worktree scenario validates routing and safety reasoning against a supplied
+state snapshot, not a real workspace edit. It does not provide live evidence
+that an extension can edit a dirty repository without prompting. A separate
+live test of real repository reading/mutation would need an explicitly
+controlled, isolated regression profile; that profile is not configured or
+implicitly enabled by this runner. Real worker/model routing and callback
+results remain live evidence, subject to the selected Chat host and inventory.
+
+## Callback, expiry, and batch progression
+
+Each attempt has a unique run, correlation, and request ID, one active
+correlation globally, and a 30-minute callback deadline. While waiting, the
+view says **Awaiting callback**, displays its expiry, and offers local cancel
+and **Mark UNKNOWN** actions. These actions stop local tracking only; they do
+not claim to cancel or capture the active Copilot Chat response. A callback
+arriving after cancellation, expiry, reload, or another terminal decision is
+rejected.
+
+The compact view keeps overview and scenario outcomes visible, shows stored
+blocker reasons for NOT_EXECUTABLE, and renders expected/observed field
+comparisons only when a FAIL exists. It does not display chronological event
+logs or batch JSON. An active EXECUTING attempt remains visibly in progress and
+offers a status refresh action.
+
+The initial batch has one confirmation; any manual setup must be completed
+before this point. Each subsequent Chat opens only after the preceding attempt
+reaches terminal PASS or FAIL through the callback. Any NOT_EXECUTABLE result,
+UNKNOWN, global blocker, cancellation, reload, or expiry stops the batch.
+Remaining scenarios stay unstarted until a new batch is created after the
+underlying setup issue is resolved. The runner never advances on a presumed
+Chat response or on a timeout.
+
+State is written only under `aro-mgmt.regressionRuns.v3`. A malformed value is
+preserved read-only until the user explicitly resets that one key. Accepted
+completion writes are read back and validated. Exports contain no credentials,
+prompts, transcripts, file contents, or user paths. The callback proves that
+the extension received a tool invocation with valid structured data; it does
+not claim independent observation of the full Chat transcript or model.
+
+## Catalog and validation
+
+The catalog is executable only when it contains `RP-01` through `RP-20` in
+order, with the seven expected fields:
+
+`route`, `mode`, `review_status`, `execution_evidence`,
+`completion_ordering`, `worktree_preservation`, and `model_verification`.
+
+`schemaValid: true` means only that the callback result matched the exact
+seven-field enum schema; each observed field remains one exact enum string.
+Expected catalog fields may list multiple permitted enum values separated by
+` | `; a single value remains an exact expectation. `FAIL` means an observed
+value is not among that field's expected alternatives. Historical stored
+results are not rewritten or rescored when catalog expectations change.
+Catalog validation also rejects missing
+`Task`, `Domain`, `Intent`, `Scope`, `Evidence`, or `Acceptance criteria`,
+missing supplied-evidence tool policy, repository paths, file-reading
+instructions, and terminal commands. This is static automation evidence; it
+does not claim that a live Chat route or model inventory was observed.

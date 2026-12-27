@@ -1,17 +1,38 @@
 # Aro Management for Copilot
 
-Manage your Aro agent ecosystem in VS Code: configure agents, shape model
-routing, research model capabilities, and review routing outcomes.
+Manage your Aro agent ecosystem in VS Code: assign agent domains, manage model
+enablement, discover model capabilities, and review routing outcomes.
 
 ![Aro Management for Copilot banner](resources/banner.jpg)
 
-> **🛠️ Aro Marketplace** 📦
-> Discover and install agents and skills from the official repository.
+> **🛠️ Aro Marketplace** </br>
+> 📦 Discover and install agents and skills from the official repository.</br>
 > 🔗 <a href="https://github.com/UtopikPrompt/aro-marketplace">Explore the Aro Marketplace ↗</a>
 
 ## How Aro works
 
-Aro coordinates specialist agents to execute tasks efficiently. It selects the right routing and model policy for each request, breaks work into bounded tasks, and reconciles results. For high-stakes or complex tasks, Aro invokes the phase-specific **Aro · Preflight Judge** before execution and **Aro · Quality Judge** after execution.
+Aro is a thin coordinator: it frames and routes work, while the selected
+specialist owns the bounded plan and execution. Non-trivial, multi-domain,
+high-stakes/high-precision, uncertain, or consequential requests trigger
+competitive read-only planning with the same evidence and criteria for every
+candidate. The **Aro · Preflight Judge** approves one exact plan; the
+**Aro · Quality Judge** reviews the actual returned result when a final gate
+applies.
+
+After a `ready` preparation, Aro immediately invokes the exact selected
+worker/model route and does not call completion before that invocation
+returns. Model precedence is live inventory, locally known identities, then
+active host; degraded routes remain explicitly unverified and remote/SSH host
+fallback is host-local. Every eligible model is a candidate in every domain.
+Other models rank dynamically by quality you have confirmed for similar tasks,
+then benchmark evidence, then lowest credits. Aro owns task-to-agent and
+task-to-model selection.
+Invocation returns are recorded from an explicit coordinator attestation plus
+result hash; that attestation is not host-observed proof.
+
+See [Approved Aro execution flow](docs/approved-execution-flow.md) for the
+authoritative workflow and verdict contracts. The other summaries and agent
+instructions link to that source of truth.
 
 Aro Management also contributes **Aro · Generalist** as a built-in last-resort
 worker, so Aro can fall back to it when the specialist Agent Plugin is not
@@ -28,22 +49,28 @@ focused request for the smallest needed decision.
 - **Model routing** — Organize model candidates for different kinds of work.
 - **Model capabilities** — Declare model strengths or research all providers or one selected provider with the Model Capability Researcher.
 - **Routing Insights** — Review routing outcomes and optional user feedback under Operations.
+- **Regression status** — Production exposes an Operations status page with development setup instructions. The development-only runner opens real Copilot Chat in the contributed Aro mode and advances a selected batch only after Aro's validated completion callback. Reload never resumes it. See [the runner guide](docs/testing/regression-runner.md).
 - **Requests** — Review privacy-safe `NO_RIGHT_FIT` and missing-agent requests. GitHub actions are click-gated, and nothing is created, submitted, or commented on automatically. See [Missing-agent requests](docs/technical-overview.md#missing-agent-requests).
 - **Built-in diagnostics** — Check extension setup and quickly share diagnostic information.
-- **Marketplace** — Install Aro plugins directly from the Agents view. The "Install Aro plugins" action installs both Aro agents and Aro skills sequentially from the repository `UtopikPrompt/aro-marketplace`. For backward compatibility, the legacy alias `UtopikPrompt/aro-marketplace` is also supported.
+- **Marketplace** — Install, reinstall, or update Aro Agents, Aro Skills, and Aro Agent Monitor directly from the Agents view through the canonical repository `UtopikPrompt/aro-marketplace`. The [Aro Agent Monitor repository](https://github.com/UtopikPrompt/aro-canvas-for-copilot) is available as an item link.
 
 ## Screenshots
 
 ### Routing matrix
 
 The matrix is on by default. Change its Global default or set a Workspace
-on/off override; **Inherit Global** removes the override. When off, workers
-use the selected Chat model and existing matrix settings are retained.
+on/off setting; **Inherit Global** removes the Workspace setting. When off, workers
+use the selected Chat model; changing this switch does not alter saved matrix
+assignments.
 
-<img src="resources/routing-matrix.png" alt="Routing Matrix showing model candidate pools by difficulty" width="800">
+<img src="resources/routing-matrix.png" alt="Earlier Routing Matrix screenshot; it predates the single per-domain candidate pool" width="800">
 
 ## Documentation
 
-- [Technical overview](docs/technical-overview.md) — routing, model policy, capability research, and runtime boundaries.
-- [Aro execution flow](docs/approved-execution-flow.md) — request classes, approval gates, and review process.
+- [Documentation hub](docs/README.md) — focused architecture, model, operations, security, and testing guides.
+- [Aro ecosystem services](docs/ecosystem-services.md) — canonical service ownership, status, activation, publication, and sharing boundaries.
+- [Aro UX and provenance contract](docs/architecture/aro-ux-contract.md) — automatic behavior, cross-page provenance states, optional validation, and accessibility.
+- [Regression runner](docs/testing/regression-runner.md) — production status, real Copilot Chat/Aro handoff, callback completion, and safety boundaries.
+- [Technical overview](docs/technical-overview.md) — concise status landing page and documentation map.
+- [Approved Aro execution flow](docs/approved-execution-flow.md) — authoritative planning, approval, routing, execution, and completion workflow.
 - [Aro Evolution roadmap](docs/self-improvement-roadmap.md) — complete implementation plan for governed agent evolution, memory, MCP, knowledge sharing, fine-tuning, and rollback.

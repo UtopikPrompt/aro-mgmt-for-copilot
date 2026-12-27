@@ -1,0 +1,1610 @@
+const crypto = require("node:crypto");
+const fs = require("node:fs");
+const path = require("node:path");
+const {
+  REGRESSION_SCHEMA_VERSION,
+  REGRESSION_STATES,
+  REGRESSION_TERMINAL_OUTCOMES,
+  REGRESSION_EXECUTION_TTL_MS,
+  RESULT_FIELDS,
+  parseRegressionCatalog,
+  normalizeObservedResult,
+  describeRegressionResultComparison,
+} = require("./regressionSchema");
+
+const REGRESSION_STORE_KEY = "aro-mgmt.regressionRuns.v3";
+const PLAN_METADATA = Object.freeze({
+  planId: "regression-batch-orchestration-v3-preflight-1",
+  owner: "GeneralCodingSpecialist",
+  route: "Code/complex",
+  fingerprint: "2171063da25065e894ede2667c8efe17e4971566deac1f86d659740f6ec02d62",
+});
+const EXECUTION_ATTESTATIONS = Object.freeze({
+  source: "aro-regression-completion-tool",
+  method: "callback-tool",
+  hostObserved: true,
+});
+const AUTOMATION_ADVANCE_OUTCOMES = Object.freeze(["PASS", "FAIL"]);
+
+function clone(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+function hash(value) {
+  return crypto.createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}
+
+function createId(prefix) {
+  return `${prefix}-${crypto.randomUUID()}`;
+}
+
+function isObject(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function validV3Store(value) {
+  const allowedRootKeys = [
+    "schemaVersion",
+    "planMetadata",
+    "activeCorrelationId",
+    "batches",
+    "runs",
+  ];
+  if (!isObject(value) || value.schemaVersion !== REGRESSION_SCHEMA_VERSION
+    || Object.keys(value).some((key) => !allowedRootKeys.includes(key))
+    || !Array.isArray(value.runs) || !Array.isArray(value.batches)
+    || !(value.activeCorrelationId === null
+      || typeof value.activeCorrelationId === "string")
+    || !isObject(value.planMetadata)
+    || Object.keys(value.planMetadata).sort().join(",")
+      !== Object.keys(PLAN_METADATA).sort().join(",")
+    || Object.keys(PLAN_METADATA).some((key) =>
+      value.planMetadata[key] !== PLAN_METADATA[key])) {
+    return false;
+  }
+  const runsValid = value.runs.every((run) =>
+    isObject(run) && typeof run.id === "string" && typeof run.catalogId === "string"
+    && Array.isArray(run.attempts) && Array.isArray(run.events)
+    && run.attempts.every((attempt) =>
+      isObject(attempt) && typeof attempt.id === "string"
+      && typeof attempt.correlationId === "string"
+      && REGRESSION_STATES.includes(attempt.state))
+  );
+  const batchesValid = value.batches.every((batch) =>
+    isObject(batch) && typeof batch.id === "string"
+    && Array.isArray(batch.catalogIds) && batch.catalogIds.every((id) =>
+      typeof id === "string")
+    && Array.isArray(batch.selectedCatalogIds)
+    && batch.selectedCatalogIds.every((id) => batch.catalogIds.includes(id))
+    && REGRESSION_STATES.includes(batch.state)
+    && batch.state !== "CANCELLING");
+  const activeAttempts = value.runs.flatMap((run) =>
+    run.attempts.filter((attempt) =>
+      ["PREFLIGHT", "EXECUTING", "CANCELLING"]
+        .includes(attempt.state)));
+  return runsValid && batchesValid
+    && activeAttempts.length === (value.activeCorrelationId === null ? 0 : 1)
+    && (value.activeCorrelationId === null
+      || activeAttempts[0]?.correlationId === value.activeCorrelationId);
+}
+
+function emptyStore() {
+  return {
+    schemaVersion: REGRESSION_SCHEMA_VERSION,
+    planMetadata: { ...PLAN_METADATA },
+    activeCorrelationId: null,
+    batches: [],
+    runs: [],
+  };
+}
+
+function summarizeAttempt(attempt) {
+  return attempt.terminalOutcome ?? attempt.state ?? "NOT_STARTED";
+}
+
+function publicRun(run) {
+  const attempts = run.attempts.map((attempt) => {
+    const latestReasonEvent = [...run.events].reverse().find((event) =>
+      event.correlationId === attempt.correlationId
+      && typeof event.reason === "string");
+    return {
+      ...clone(attempt),
+      recoverable: attempt.state === "CANCELLING"
+        || attempt.state === "PREFLIGHT",
+      outcome: summarizeAttempt(attempt),
+      terminalState: attempt.terminalOutcome
+        ? ["PASS", "FAIL"].includes(attempt.terminalOutcome)
+          ? "COMPLETED"
+          : attempt.terminalOutcome
+        : "ACTIVE",
+      ...(latestReasonEvent ? {
+        latestEventType: latestReasonEvent.type,
+        latestReason: latestReasonEvent.reason,
+        ...(attempt.terminalOutcome ? {
+          terminalEventType: latestReasonEvent.type,
+          terminalReason: latestReasonEvent.reason,
+        } : {}),
+      } : {}),
+    };
+  });
+  return {
+    ...clone(run),
+    attempts,
+    outcome: attempts.at(-1)?.outcome ?? "NOT_STARTED",
+  };
+}
+
+function validateCompletionEvidence(evidence) {
+  if (!evidence || typeof evidence !== "object" || Array.isArray(evidence)
+    || Object.keys(evidence).sort().join(",") !== "attestation,checks,profile,worktree") {
+    return false;
+  }
+  const attestation = evidence.attestation;
+  if (!attestation || typeof attestation !== "object" || Array.isArray(attestation)
+    || Object.keys(attestation).sort().join(",") !== "hostObserved,method,source"
+    || attestation.source !== EXECUTION_ATTESTATIONS.source
+    || attestation.method !== EXECUTION_ATTESTATIONS.method
+    || attestation.hostObserved !== EXECUTION_ATTESTATIONS.hostObserved) {
+    return false;
+  }
+  if (!["preserved", "no-mutation", "stop-and-report", "not-applicable"]
+    .includes(evidence.worktree?.status)
+    || evidence.worktree?.source !== "user-attested"
+    || Object.keys(evidence.worktree ?? {}).sort().join(",") !== "source,status") {
+    return false;
+  }
+  if (evidence.profile?.extensionMode !== "development"
+    || evidence.profile?.isolation !== "user-attested"
+    || Object.keys(evidence.profile ?? {}).sort().join(",") !== "extensionMode,isolation") {
+    return false;
+  }
+  return Array.isArray(evidence.checks) && evidence.checks.length <= 20
+    && evidence.checks.every((check) =>
+      check && typeof check === "object" && !Array.isArray(check)
+      && Object.keys(check).sort().join(",") === "name,outcome"
+      && typeof check.name === "string" && check.name.length > 0
+      && check.name.length <= 120
+      && ["passed", "failed", "unknown", "not-applicable"].includes(check.outcome));
+}
+
+function describeCompletionInputErrors(input) {
+  const errors = [];
+  if (!isObject(input)) {
+    return ["input must be a JSON object"];
+  }
+  const expectedKeys = [
+    "correlationId", "outcome", "reason", "requestId", "result", "runId",
+  ];
+  const actualKeys = Object.keys(input).sort();
+  if (actualKeys.join(",") !== expectedKeys.join(",")) {
+    const missing = expectedKeys.filter((key) => !Object.hasOwn(input, key));
+    const extra = actualKeys.filter((key) => !expectedKeys.includes(key));
+    if (missing.length) errors.push(`missing top-level field(s): ${missing.join(", ")}`);
+    if (extra.length) errors.push(`unexpected top-level field(s): ${extra.join(", ")}`);
+  }
+  for (const field of ["runId", "correlationId", "requestId"]) {
+    if (typeof input[field] !== "string") errors.push(`${field} must be a string`);
+  }
+  if (!["completed", "not-executable"].includes(input.outcome)) {
+    errors.push("outcome must be completed or not-executable");
+  }
+  if (input.outcome === "completed" && input.reason !== null) {
+    errors.push("a completed callback must set reason to null");
+  }
+  if (input.outcome === "not-executable"
+    && (typeof input.reason !== "string" || !input.reason.trim())) {
+    errors.push("a not-executable callback must include a concise reason of at most 500 characters");
+  }
+  if (input.outcome === "not-executable" && typeof input.reason === "string"
+    && input.reason.length > 500) {
+    errors.push("a not-executable callback reason must not exceed 500 characters");
+  }
+  if (input.outcome === "completed" && !normalizeObservedResult(input.result)) {
+    errors.push(`result must contain exactly these allowed enum fields: ${RESULT_FIELDS.join(", ")}`);
+  }
+  if (input.outcome === "not-executable" && input.result !== null) {
+    errors.push("a not-executable callback must not include a result");
+  }
+  return errors;
+}
+
+function createRegressionRunner({
+  stateStore,
+  catalogPath,
+  execute,
+  clock = () => new Date(),
+}) {
+  let queue = Promise.resolve();
+  const pendingExecutions = new Map();
+  let automation = null;
+  let memory = emptyStore();
+  let readOnly = null;
+  let readOnlyEvidence = null;
+  let lastExecutionReport = null;
+  const transact = (operation) => {
+    const task = queue.catch(() => {}).then(operation);
+    queue = task.catch(() => {});
+    return task;
+  };
+
+  function preserveRawState(rawState) {
+    try {
+      const serialized = JSON.stringify(rawState);
+      return serialized === undefined
+        ? { type: typeof rawState, value: String(rawState) }
+        : JSON.parse(serialized);
+    } catch (error) {
+      return {
+        type: typeof rawState,
+        value: (() => {
+          try {
+            return String(rawState);
+          } catch {
+            return "[unprintable]";
+          }
+        })(),
+        serializationError: error.message,
+      };
+    }
+  }
+
+  function blockReadOnly(reason, evidence) {
+    if (readOnly) return readOnly;
+    readOnlyEvidence = {
+      ...evidence,
+      rawState: preserveRawState(evidence.rawState),
+    };
+    readOnly = `${reason} Preserved evidence: ${JSON.stringify(readOnlyEvidence)}`;
+    return readOnly;
+  }
+
+  function ensureWritable() {
+    if (readOnly) throw new Error(readOnly);
+  }
+
+  function currentActiveCorrelationIds() {
+    return memory.runs.flatMap((run) =>
+      run.attempts.filter((attempt) =>
+        ["PREFLIGHT", "EXECUTING", "CANCELLING"]
+          .includes(attempt.state))
+      .map((attempt) => attempt.correlationId));
+  }
+
+  function currentAutomationStatus() {
+    if (!automation) return null;
+    const correlationId = automation.correlationId ?? null;
+    const localExecution = correlationId
+      ? pendingExecutions.get(correlationId)
+      : null;
+    return {
+      active: true,
+      batchId: automation.batchId,
+      correlationId,
+      cancellable: Boolean(localExecution?.controller),
+      started: correlationId !== null,
+    };
+  }
+
+  function reportExecution(result, extra = {}) {
+    lastExecutionReport = {
+      ...clone(extra),
+      outcome: result?.outcome ?? "EXECUTION_FAILED",
+      accepted: ["PASS", "FAIL", "NOT_EXECUTABLE"].includes(result?.outcome),
+      reason: result?.errors?.join(" ")
+        || result?.reason
+        || extra.reason
+        || (["PASS", "FAIL", "NOT_EXECUTABLE"].includes(result?.outcome)
+          ? "Regression execution completed."
+          : "Regression execution did not complete."),
+      activeCorrelationIds: currentActiveCorrelationIds(),
+    };
+    return result;
+  }
+
+  try {
+    const v3 = stateStore.get(REGRESSION_STORE_KEY);
+    if (v3 !== undefined) {
+      if (validV3Store(v3)) memory = clone(v3);
+      else {
+        blockReadOnly("The v3 regression store is malformed; regression state is blocked read-only.", {
+          kind: "v3-initial-read-validation-mismatch",
+          rawState: v3,
+        });
+      }
+    }
+  } catch (error) {
+    blockReadOnly("Regression state could not be read; regression state is blocked read-only.", {
+      kind: "initial-read-error",
+      error: error.message,
+      rawState: undefined,
+    });
+  }
+
+  let initializationNeeded = false;
+  try {
+    initializationNeeded = !readOnly && stateStore.get(REGRESSION_STORE_KEY) === undefined;
+  } catch (error) {
+    blockReadOnly("Regression state could not be re-read; regression state is blocked read-only.", {
+      kind: "initial-reread-error",
+      error: error.message,
+      rawState: undefined,
+    });
+  }
+  const initialization = initializationNeeded
+    ? transact(() => writeStore(memory)).catch((error) => {
+      blockReadOnly("Regression state could not be initialized atomically; regression state is blocked read-only.", {
+        kind: "initial-write-error",
+        error: error.message,
+        rawState: undefined,
+      });
+    })
+    : Promise.resolve();
+
+  const readStore = () => {
+    ensureWritable();
+    let raw;
+    try {
+      raw = stateStore.get(REGRESSION_STORE_KEY);
+    } catch (error) {
+      blockReadOnly("The v3 regression store could not be parsed on read; regression state is blocked read-only.", {
+        kind: "v3-read-parse-mismatch",
+        error: error.message,
+        rawState: undefined,
+      });
+      throw new Error(readOnly);
+    }
+    let rawIsValid = true;
+    try {
+      rawIsValid = raw === undefined || validV3Store(raw);
+    } catch (error) {
+      blockReadOnly("The v3 regression store could not be validated on read; regression state is blocked read-only.", {
+        kind: "v3-read-validation-error",
+        error: error.message,
+        rawState: raw,
+      });
+      throw new Error(readOnly);
+    }
+    if (!rawIsValid || raw === undefined) {
+      blockReadOnly("The v3 regression store became malformed; regression state is blocked read-only.", {
+        kind: "v3-read-validation-mismatch",
+        rawState: raw,
+      });
+      throw new Error(readOnly);
+    }
+    try {
+      memory = clone(raw);
+      return clone(memory);
+    } catch (error) {
+      blockReadOnly("The v3 regression store could not be cloned on read; regression state is blocked read-only.", {
+        kind: "v3-read-clone-mismatch",
+        error: error.message,
+        rawState: raw,
+      });
+      throw new Error(readOnly);
+    }
+  };
+
+  async function writeStore(store) {
+    ensureWritable();
+    if (!validV3Store(store)) throw new Error("Refusing to persist malformed v3 regression state.");
+    await stateStore.update(REGRESSION_STORE_KEY, clone(store));
+    let readBack;
+    try {
+      readBack = stateStore.get(REGRESSION_STORE_KEY);
+    } catch (error) {
+      blockReadOnly("Regression v3 state could not be parsed after write; regression state is blocked read-only.", {
+        kind: "v3-write-readback-parse-mismatch",
+        error: error.message,
+        rawState: undefined,
+      });
+      throw new Error(readOnly);
+    }
+    let readBackIsValid;
+    try {
+      readBackIsValid = validV3Store(readBack);
+    } catch (error) {
+      blockReadOnly("Regression v3 state could not be validated after write; regression state is blocked read-only.", {
+        kind: "v3-write-readback-validation-error",
+        error: error.message,
+        rawState: readBack,
+      });
+      throw new Error(readOnly);
+    }
+    if (!readBackIsValid) {
+      blockReadOnly("Regression v3 state failed validation after write; regression state is blocked read-only.", {
+        kind: "v3-write-readback-validation-mismatch",
+        rawState: readBack,
+      });
+      throw new Error(readOnly);
+    }
+    let expectedHash;
+    let actualHash;
+    try {
+      expectedHash = hash(store);
+      actualHash = hash(readBack);
+    } catch (error) {
+      blockReadOnly("Regression v3 state could not be hashed after write; regression state is blocked read-only.", {
+        kind: "v3-write-readback-hash-error",
+        error: error.message,
+        rawState: readBack,
+      });
+      throw new Error(readOnly);
+    }
+    if (actualHash !== expectedHash) {
+      blockReadOnly("Regression v3 state write/readback hash mismatch; regression state is blocked read-only.", {
+        kind: "v3-write-readback-hash-mismatch",
+        expectedHash,
+        actualHash,
+        rawState: readBack,
+      });
+      throw new Error(readOnly);
+    }
+    memory = clone(readBack);
+  }
+
+  const readCatalog = () => {
+    ensureWritable();
+    return parseRegressionCatalog(fs.readFileSync(path.resolve(catalogPath), "utf8"));
+  };
+
+  function batchProgress(batch, store) {
+    const outcomes = batch.catalogIds.map((catalogId) => {
+      const run = store.runs.find((candidate) =>
+        candidate.catalogId === catalogId && candidate.batchId === batch.id);
+      const attempt = run?.attempts.at(-1);
+      const outcome = attempt ? summarizeAttempt(attempt) : "NOT_STARTED";
+      return {
+        catalogId,
+        outcome,
+        ...(attempt?.outcomeScope ? { scope: attempt.outcomeScope } : {}),
+      };
+    });
+    const completed = outcomes.filter(({ outcome }) =>
+      REGRESSION_TERMINAL_OUTCOMES.includes(outcome)).length;
+    const stopped = outcomes.find((item) =>
+      ["CANCELLING", "UNKNOWN", "BLOCKED", "CANCELLED"].includes(item.outcome)
+      || item.outcome === "NOT_EXECUTABLE");
+    const activeCorrelationIds = store.runs.flatMap((run) =>
+      run.attempts.filter((attempt) =>
+        ["PREFLIGHT", "EXECUTING", "CANCELLING"]
+          .includes(attempt.state))
+        .map((attempt) => attempt.correlationId));
+    const nextCatalogId = stopped || activeCorrelationIds.length
+      ? null
+      : outcomes.find(({ outcome }) => outcome === "NOT_STARTED")?.catalogId ?? null;
+    const canStartAutomation = !stopped && activeCorrelationIds.length === 0
+      && outcomes.every(({ outcome }) =>
+        ["NOT_STARTED", "PASS", "FAIL"].includes(outcome));
+    const executionReason = activeCorrelationIds.length
+      ? `Handoff blocked while an active regression correlation is awaiting settlement (${activeCorrelationIds.join(", ")}).`
+      : stopped
+        ? `Handoff blocked because ${stopped.catalogId} is ${stopped.outcome}.`
+        : nextCatalogId
+          ? "Handoff is eligible."
+          : "Handoff blocked because the batch has no pending scenario.";
+    return {
+      completed,
+      total: outcomes.length,
+      outcomes,
+      nextCatalogId,
+      canStartAutomation,
+      executionEligibility: {
+        eligible: canStartAutomation && nextCatalogId !== null,
+        activeCorrelationIds,
+        reason: executionReason,
+      },
+    };
+  }
+
+  function settleExpiredAttempts(store, settledAt) {
+    const expiresAt = settledAt.getTime();
+    const settled = [];
+    for (const run of store.runs) {
+      for (const attempt of run.attempts) {
+        if (attempt.state !== "EXECUTING") continue;
+        const executionExpiresAt = Date.parse(attempt.expiresAt);
+        if (!Number.isFinite(executionExpiresAt) || expiresAt < executionExpiresAt) continue;
+        const terminalAt = settledAt.toISOString();
+        attempt.state = "UNKNOWN";
+        attempt.terminalOutcome = "UNKNOWN";
+        attempt.terminalAt = terminalAt;
+        attempt.recoverable = false;
+        run.events.push({
+          id: createId("event"),
+          type: "finalized-unknown",
+          correlationId: attempt.correlationId,
+          recordedAt: terminalAt,
+          reason: "execution-window-expired",
+          hostObserved: false,
+        });
+        run.updatedAt = terminalAt;
+        if (store.activeCorrelationId === attempt.correlationId) {
+          store.activeCorrelationId = null;
+        }
+        const batch = run.batchId
+          ? store.batches.find((candidate) => candidate.id === run.batchId)
+          : null;
+        if (batch) batch.updatedAt = terminalAt;
+        settled.push({
+          runId: run.id,
+          correlationId: attempt.correlationId,
+          batchId: run.batchId ?? null,
+        });
+      }
+    }
+    return settled;
+  }
+
+  function reconcileLocalExecutions(store, settledAt) {
+    const settled = [];
+    const now = settledAt.toISOString();
+    for (const run of store.runs) {
+      for (const attempt of run.attempts) {
+        if (!["PREFLIGHT", "EXECUTING", "CANCELLING"]
+          .includes(attempt.state)) {
+          continue;
+        }
+        const localExecution = pendingExecutions.get(attempt.correlationId);
+        if (localExecution && localExecution.controller) continue;
+        attempt.state = "UNKNOWN";
+        attempt.terminalOutcome = "UNKNOWN";
+        attempt.terminalAt = now;
+        attempt.recoverable = false;
+        run.events.push({
+          id: createId("event"),
+          type: "finalized-unknown",
+          correlationId: attempt.correlationId,
+          recordedAt: now,
+          reason: "local-request-no-longer-observable",
+          hostObserved: false,
+          scope: "global",
+        });
+        run.updatedAt = now;
+        if (store.activeCorrelationId === attempt.correlationId) {
+          store.activeCorrelationId = null;
+        }
+        const batch = run.batchId
+          ? store.batches.find((candidate) => candidate.id === run.batchId)
+          : null;
+        if (batch) batch.updatedAt = now;
+        settled.push({
+          runId: run.id,
+          correlationId: attempt.correlationId,
+          batchId: run.batchId ?? null,
+        });
+      }
+    }
+    if (automation?.correlationId) {
+      const match = store.runs.flatMap((run) => run.attempts).find((attempt) =>
+        attempt.correlationId === automation.correlationId);
+      if (!match
+        || match.terminalOutcome
+        || store.activeCorrelationId !== automation.correlationId
+        || !pendingExecutions.has(automation.correlationId)) {
+        stopAutomation("automation-correlation-not-active");
+      }
+    }
+    return settled;
+  }
+
+  async function settleExpiredExecutions() {
+    await initialization;
+    const settled = await transact(async () => {
+      const store = readStore();
+      const now = clock();
+      const changes = [
+        ...settleExpiredAttempts(store, now),
+        ...reconcileLocalExecutions(store, now),
+      ];
+      if (changes.length) await writeStore(store);
+      return changes;
+    });
+    if (automation && settled.some(({ batchId }) => batchId === automation.batchId)) {
+      stopAutomation("execution-window-expired");
+    }
+    if (settled.length) {
+      lastExecutionReport = {
+        accepted: false,
+        outcome: "CALLBACK_EXPIRED",
+        reason: "The execution window expired; the attempt was finalized as UNKNOWN. A new batch can now be started.",
+        activeCorrelationIds: currentActiveCorrelationIds(),
+      };
+    }
+    for (const { runId, correlationId } of settled) {
+      const attempt = memory.runs
+        .find((run) => run.id === runId)?.attempts
+        .find((candidate) => candidate.correlationId === correlationId);
+      if (attempt?.terminalOutcome === "UNKNOWN") {
+        pendingExecutions.get(correlationId)?.controller?.abort();
+      }
+    }
+    return settled;
+  }
+
+  async function createBatch({ catalogIds } = {}) {
+    await initialization;
+    ensureWritable();
+    await settleExpiredExecutions();
+    const catalog = readCatalog();
+    if (!catalog.executable) {
+      return { outcome: "NOT_EXECUTABLE", scope: "global", errors: catalog.errors };
+    }
+    const requested = Array.isArray(catalogIds)
+      ? [...new Set(catalogIds)]
+      : catalog.entries.map(({ id }) => id);
+    if (!requested.length || requested.some((id) =>
+      !catalog.entries.some((entry) => entry.id === id))) {
+      return { outcome: "NOT_EXECUTABLE", scope: "global", errors: ["Batch selection is invalid."] };
+    }
+    return transact(async () => {
+      const store = readStore();
+      const now = clock().toISOString();
+      const batch = {
+        id: createId("batch"),
+        schemaVersion: REGRESSION_SCHEMA_VERSION,
+        planMetadata: { ...PLAN_METADATA },
+        catalogFingerprint: catalog.fingerprint,
+        catalogIds: requested,
+        selectedCatalogIds: requested,
+        state: "PREFLIGHT",
+        createdAt: now,
+        updatedAt: now,
+      };
+      store.batches.push(batch);
+      await writeStore(store);
+      return clone(batch);
+    });
+  }
+
+  async function begin({ catalogId, runId, batchId, preflight, explicitConfirmation }) {
+    await initialization;
+    ensureWritable();
+    await settleExpiredExecutions();
+    if (explicitConfirmation !== true && preflight?.confirmed !== true) {
+      return reportExecution({
+        outcome: "NOT_EXECUTABLE",
+        scope: "global",
+        errors: ["Explicit user execution confirmation is required."],
+      });
+    }
+    const catalog = readCatalog();
+    if (!catalog.executable) {
+      return reportExecution({
+        outcome: "NOT_EXECUTABLE",
+        scope: "global",
+        errors: catalog.errors,
+        storeUnchanged: true,
+      });
+    }
+    const entry = catalog.entries.find((candidate) => candidate.id === catalogId);
+    if (!entry) {
+      return reportExecution({
+        outcome: "NOT_EXECUTABLE",
+        scope: "scenario",
+        errors: ["Unknown catalog ID."],
+      });
+    }
+    if (!preflight || preflight.confirmed !== true
+      || preflight.worktree !== "preserved"
+      || preflight.profileIsolation !== "user-attested") {
+      return reportExecution({
+        outcome: "NOT_EXECUTABLE",
+        scope: "global",
+        errors: ["Preflight confirmation and attestations are required."],
+      });
+    }
+    const correlationId = createId("correlation");
+    const requestId = createId("request");
+    const operationRunId = runId || createId("run");
+    const startedAt = clock();
+    const now = startedAt.toISOString();
+    const expiresAt = new Date(startedAt.getTime() + REGRESSION_EXECUTION_TTL_MS).toISOString();
+    const controller = new AbortController();
+    const ownedAutomation = automation?.batchId === batchId ? automation : null;
+    pendingExecutions.set(correlationId, {
+      controller,
+      promise: null,
+      handoffStarted: false,
+    });
+    const prompt = [
+      "You are Aro in the contributed Copilot Chat agent mode. Execute this regression scenario through your actual dispatch and worker/tool workflow. Do not manufacture tools, routing, worker returns, or results.",
+      "Regression tool policy: treat the Scenario text as the complete evidence package. Use supplied evidence only. Do not request or invoke filesystem reads, searches, terminal, shell, command execution, or Python, and do not delegate work that requires those tools. Never auto-approve or change host tool permissions.",
+      "If the scenario's purpose genuinely requires repository/host access, report outcome=not-executable, result=null, and a concise reason naming the concrete unavailable prerequisite or blocker. Stop immediately rather than waiting for permission. Do not call a permission request acceptable just because it appeared, and never change host permissions.",
+      `Plan ID: ${PLAN_METADATA.planId}`,
+      `Plan fingerprint: ${PLAN_METADATA.fingerprint}`,
+      `Run ID: ${operationRunId}`,
+      `Correlation ID: ${correlationId}`,
+      `Request ID: ${requestId}`,
+      `Catalog ID: ${entry.id}`,
+      `Scenario: ${entry.title}`,
+      entry.prompt,
+      "After all required worker invocations have actually returned, invoke UtopikPrompt.aro-mgmt-for-copilot/aroCompleteRegressionAttempt exactly once as the final regression action. Do not invoke it early, repeat it, or substitute a chat response for the callback.",
+      "For a completed scenario, pass outcome=completed, reason=null, and result containing exactly these seven catalog fields with their observed enum values; do not add, omit, or infer fields:",
+      JSON.stringify(RESULT_FIELDS),
+      "For a scenario that cannot execute, pass outcome=not-executable, result=null, and reason with the concise actionable blocker. Do not fabricate a result or mark unavailable work as completed. The callback validates the exact IDs and schema and records PASS or FAIL only for completed results.",
+      "Never include credentials, secrets, raw prompts, raw transcripts, file contents, or absolute user paths in the callback or chat response.",
+      `Finish before ${expiresAt}. If the callback is unavailable or rejected, do not claim completion; the local runner will await its callback deadline.`,
+    ].join("\n\n");
+    const prepared = await transact(async () => {
+      const store = readStore();
+      if (store.activeCorrelationId !== null) {
+        return { outcome: "BLOCKED", errors: ["Another regression correlation is already active."], storeUnchanged: true };
+      }
+      const batch = batchId ? store.batches.find((candidate) => candidate.id === batchId) : null;
+      if (batchId && !batch) {
+        return { outcome: "NOT_EXECUTABLE", scope: "global", errors: ["Batch not found."] };
+      }
+      if (batch && !batch.selectedCatalogIds.includes(entry.id)) {
+        return { outcome: "NOT_EXECUTABLE", scope: "scenario", errors: ["Scenario is not selected in this batch."] };
+      }
+      const existing = store.runs.find((run) => run.id === operationRunId);
+      if (runId && (!existing || existing.catalogId !== entry.id)) {
+        return { outcome: "NOT_EXECUTABLE", scope: "scenario", errors: ["The rerun target is missing or belongs to another scenario."] };
+      }
+      const attempt = {
+        id: correlationId,
+        correlationId,
+        requestId,
+        number: existing ? existing.attempts.length + 1 : 1,
+        catalogId: entry.id,
+        catalogFingerprint: catalog.fingerprint,
+        startedAt: now,
+        expiresAt,
+        recoverable: true,
+        state: "PREFLIGHT",
+        completionMethod: "aro-chat-callback",
+        planMetadata: { ...PLAN_METADATA },
+      };
+      if (existing) {
+        existing.attempts.push(clone(attempt));
+        existing.updatedAt = now;
+      } else {
+        store.runs.push({
+          id: operationRunId,
+          ...(batchId ? { batchId } : {}),
+          catalogId: entry.id,
+          title: entry.title,
+          planMetadata: { ...PLAN_METADATA },
+          createdAt: now,
+          updatedAt: now,
+          preflight: {
+            confirmed: true,
+            worktree: "preserved",
+            worktreeSource: "user-attested",
+            profileIsolation: "user-attested",
+            extensionMode: "development",
+          },
+          attempts: [clone(attempt)],
+          events: [],
+        });
+      }
+      if (batch) {
+        batch.state = "PREFLIGHT";
+        batch.updatedAt = now;
+      }
+      store.activeCorrelationId = correlationId;
+      await writeStore(store);
+      return { outcome: "PREFLIGHT", runId: operationRunId, correlationId, requestId };
+    });
+    if (prepared.outcome !== "PREFLIGHT") {
+      pendingExecutions.delete(correlationId);
+      return reportExecution(prepared);
+    }
+    if (ownedAutomation && ownedAutomation === automation) {
+      ownedAutomation.correlationId = correlationId;
+    }
+    let resolveCallback;
+    const callback = new Promise((resolve) => { resolveCallback = resolve; });
+    const localExecution = pendingExecutions.get(correlationId);
+    if (localExecution) localExecution.resolveCallback = resolveCallback;
+    await transact(async () => {
+      const store = readStore();
+      const run = store.runs.find((candidate) => candidate.id === operationRunId);
+      const attempt = run?.attempts.find((candidate) => candidate.correlationId === correlationId);
+      if (attempt && store.activeCorrelationId === correlationId) {
+        attempt.state = "EXECUTING";
+        run.updatedAt = clock().toISOString();
+        await writeStore(store);
+      }
+    });
+    const executionPromise = Promise.resolve()
+      .then(() => execute({
+        query: prompt,
+        runId: operationRunId,
+        correlationId,
+        requestId,
+        signal: controller.signal,
+        callback,
+        onHandoff: () => {
+          const pending = pendingExecutions.get(correlationId);
+          if (pending) pending.handoffStarted = true;
+          ownedAutomation?.markHandoffStarted?.();
+        },
+      }));
+    if (localExecution) localExecution.promise = executionPromise;
+    let executionResult;
+    try {
+      try {
+        executionResult = await executionPromise;
+      } catch (error) {
+        const handoffStarted = pendingExecutions.get(correlationId)?.handoffStarted;
+        if (!handoffStarted && !controller.signal.aborted) {
+          const reason = "Copilot Chat did not start the Aro request. Verify that the contributed Aro mode and Chat are available, then retry.";
+          await transact(async () => {
+            const store = readStore();
+            const run = store.runs.find((candidate) => candidate.id === operationRunId);
+            const attempt = run?.attempts.find((candidate) =>
+              candidate.correlationId === correlationId);
+            if (!attempt || store.activeCorrelationId !== correlationId) return;
+            const blockedAt = clock().toISOString();
+            attempt.state = "NOT_EXECUTABLE";
+            attempt.terminalOutcome = "NOT_EXECUTABLE";
+            attempt.outcomeScope = "global";
+            attempt.outcomeReason = reason;
+            attempt.terminalAt = blockedAt;
+            attempt.recoverable = false;
+            run.events.push({
+              id: createId("event"),
+              type: "handoff-not-executable",
+              correlationId,
+              recordedAt: blockedAt,
+              reason,
+              hostObserved: false,
+              scope: "global",
+            });
+            store.activeCorrelationId = null;
+            run.updatedAt = blockedAt;
+            const batch = run.batchId
+              ? store.batches.find((candidate) => candidate.id === run.batchId)
+              : null;
+            if (batch) {
+              batch.state = "NOT_EXECUTABLE";
+              batch.updatedAt = blockedAt;
+            }
+            await writeStore(store);
+          });
+          stopAutomation("chat-handoff-failed-before-start");
+          return reportExecution({
+            outcome: "NOT_EXECUTABLE",
+            scope: "global",
+            reason,
+            errors: [reason],
+            runId: operationRunId,
+            correlationId,
+            requestId,
+          });
+        }
+        await finalizeFailure(operationRunId, correlationId, "copilot-chat-handoff-failed", "UNKNOWN");
+        const stored = await get(operationRunId);
+        const terminal = stored?.attempts.findLast((attempt) =>
+          attempt.correlationId === correlationId);
+        return reportExecution({
+          outcome: terminal?.terminalOutcome ?? "UNKNOWN",
+          runId: operationRunId,
+          correlationId,
+          requestId,
+          accepted: false,
+          reason: controller.signal.aborted
+            ? "The local Chat handoff was cancelled or expired; no Copilot Chat response was captured."
+            : `Copilot Chat handoff failed before a completion callback: ${error?.message
+              || "the Chat command failed."}`,
+          errors: [error?.message || "No completion callback was received."],
+        }, {
+          runId: operationRunId,
+          correlationId,
+          requestId,
+        });
+      }
+      if (["PASS", "FAIL", "NOT_EXECUTABLE"].includes(executionResult?.outcome)
+        && executionResult?.accepted === true) {
+        return reportExecution(executionResult);
+      }
+      if (executionResult?.outcome === "NOT_EXECUTABLE") {
+        const report = reportExecution(await transact(async () => {
+          const store = readStore();
+          const run = store.runs.find((candidate) => candidate.id === operationRunId);
+          const attempt = run?.attempts.find((candidate) => candidate.id === correlationId);
+          if (!attempt || store.activeCorrelationId !== correlationId
+            || !["PREFLIGHT", "EXECUTING", "CANCELLING"].includes(attempt.state)) {
+            return { outcome: "NOT_EXECUTABLE", errors: ["Prepared correlation is no longer active."] };
+          }
+          const settledAt = clock().toISOString();
+          const scope = executionResult.scope === "scenario" ? "scenario" : "global";
+          const reason = executionResult.reason || "execution-not-executable";
+          attempt.state = "NOT_EXECUTABLE";
+          attempt.terminalOutcome = "NOT_EXECUTABLE";
+          attempt.outcomeScope = scope;
+          attempt.outcomeReason = reason;
+          attempt.terminalAt = settledAt;
+          attempt.recoverable = false;
+          run.events.push({
+            id: createId("event"),
+            type: "execution-not-executable",
+            correlationId,
+            recordedAt: settledAt,
+            reason,
+            hostObserved: false,
+            scope,
+          });
+          store.activeCorrelationId = null;
+          run.updatedAt = settledAt;
+          const batch = run.batchId
+            ? store.batches.find((candidate) => candidate.id === run.batchId)
+            : null;
+          if (batch && scope === "global") {
+            batch.state = "NOT_EXECUTABLE";
+            batch.updatedAt = settledAt;
+          }
+          await writeStore(store);
+          if (scope === "global") stopAutomation(reason);
+          return {
+            outcome: "NOT_EXECUTABLE",
+            scope,
+            reason,
+            errors: executionResult.errors ?? [],
+            runId: operationRunId,
+            correlationId,
+            requestId,
+          };
+        }));
+        if (report.outcome === "NOT_EXECUTABLE") {
+          stopAutomation("scenario-not-executable");
+        }
+        return report;
+      }
+      const stored = await get(operationRunId);
+      const terminal = stored?.attempts.findLast((attempt) =>
+        attempt.correlationId === correlationId);
+      return reportExecution({
+        accepted: false,
+        outcome: terminal?.terminalOutcome ?? "UNKNOWN",
+        runId: operationRunId,
+        correlationId,
+        requestId,
+        reason: "No valid Copilot Chat completion callback was received.",
+        errors: ["The attempt remains unscored unless Aro calls the completion tool."],
+      });
+    } finally {
+      if (executionPromise === pendingExecutions.get(correlationId)?.promise) {
+        pendingExecutions.delete(correlationId);
+      }
+    }
+  }
+
+  function stopAutomation(reason) {
+    if (!automation) return;
+    automation = null;
+    return reason;
+  }
+
+  async function advanceAutomation(runId, outcome) {
+    const currentAutomation = automation;
+    if (!currentAutomation) return null;
+    if (!AUTOMATION_ADVANCE_OUTCOMES.includes(outcome)) {
+      stopAutomation(`terminal-${outcome.toLowerCase()}`);
+      return null;
+    }
+    currentAutomation.correlationId = null;
+    const run = await transact(() => {
+      const match = readStore().runs.find((candidate) => candidate.id === runId);
+      return match ? publicRun(match) : null;
+    });
+    if (automation !== currentAutomation) return null;
+    if (!run || run.batchId !== currentAutomation.batchId) {
+      stopAutomation("batch-mismatch");
+      return null;
+    }
+    const batch = await transact(() => {
+      const store = readStore();
+      const match = store.batches.find((candidate) =>
+        candidate.id === currentAutomation.batchId);
+      return match ? { ...clone(match), progress: batchProgress(match, store) } : null;
+    });
+    if (automation !== currentAutomation) return null;
+    if (!batch?.progress.executionEligibility.eligible
+      || !batch.progress.nextCatalogId) {
+      stopAutomation(
+        batch?.progress.nextCatalogId ? "execution-not-eligible" : "batch-complete",
+      );
+      return null;
+    }
+    const expectedBatchId = currentAutomation.batchId;
+    const preflight = clone(currentAutomation.preflight);
+    let result;
+    try {
+      result = await begin({
+        batchId: expectedBatchId,
+        catalogId: batch.progress.nextCatalogId,
+        preflight,
+        explicitConfirmation: true,
+      });
+    } catch {
+      stopAutomation("copilot-chat-handoff-failed");
+      return null;
+    }
+    if (!["PASS", "FAIL", "NOT_EXECUTABLE"].includes(result?.outcome)) {
+      stopAutomation("execution-not-terminal");
+    }
+    return result;
+  }
+
+  async function startBatchAutomation(batchId, preflight) {
+    await initialization;
+    await settleExpiredExecutions();
+    if (automation) {
+      return reportExecution({
+        outcome: "BLOCKED",
+        errors: ["An automated regression batch is already active."],
+      });
+    }
+    if (!preflight || preflight.confirmed !== true
+      || preflight.worktree !== "preserved"
+      || preflight.profileIsolation !== "user-attested") {
+      return reportExecution({
+        outcome: "NOT_EXECUTABLE",
+        scope: "global",
+        errors: ["Preflight confirmation and attestations are required."],
+      });
+    }
+    const batch = await getBatch(batchId);
+    if (!batch) {
+      return reportExecution({
+        outcome: "NOT_EXECUTABLE",
+        scope: "global",
+        errors: ["Batch not found."],
+      });
+    }
+    if (!batch.progress.executionEligibility.eligible
+      || !batch.progress.nextCatalogId) {
+      return reportExecution({
+        outcome: "BLOCKED",
+        errors: [batch.progress.executionEligibility.reason],
+      });
+    }
+    if (automation) {
+      return reportExecution({
+        outcome: "BLOCKED",
+        errors: ["An automated regression batch is already active."],
+      });
+    }
+    const automationRecord = {
+      batchId,
+      preflight: clone(preflight),
+      correlationId: null,
+      promise: null,
+      handoffStarted: false,
+      markHandoffStarted() {
+        this.handoffStarted = true;
+        this.resolveHandoff?.();
+      },
+    };
+    const handoffPromise = new Promise((resolve) => {
+      automationRecord.resolveHandoff = resolve;
+    });
+    automation = automationRecord;
+    const operation = (async () => {
+      try {
+        const result = await begin({
+          batchId,
+          catalogId: batch.progress.nextCatalogId,
+          preflight: clone(preflight),
+          explicitConfirmation: true,
+        });
+        if (!["PASS", "FAIL", "NOT_EXECUTABLE"].includes(result?.outcome)) {
+          stopAutomation("initial-execution-not-terminal");
+        } else if (["UNKNOWN", "CANCELLED"].includes(result.outcome)) {
+          stopAutomation(`initial-execution-${result.outcome.toLowerCase()}`);
+        }
+        return result;
+      } catch (error) {
+        stopAutomation("initial-chat-handoff-failed");
+        throw error;
+      }
+    })();
+    automationRecord.promise = operation;
+    const first = await Promise.race([
+      operation,
+      handoffPromise.then(() => null),
+    ]);
+    if (first === null) {
+      return {
+        accepted: true,
+        outcome: "AWAITING_CALLBACK",
+        batchId,
+        correlationId: automationRecord.correlationId,
+      };
+    }
+    return first;
+  }
+
+  async function finalizeFailure(runId, correlationId, reason, outcome) {
+    return transact(async () => {
+      const store = readStore();
+      const run = store.runs.find((candidate) => candidate.id === runId);
+      const attempt = run?.attempts.find((candidate) => candidate.correlationId === correlationId);
+      if (!attempt || !["PREFLIGHT", "EXECUTING", "CANCELLING"].includes(attempt.state)) {
+        return null;
+      }
+      const terminalOutcome = attempt.state === "CANCELLING" ? "CANCELLED" : outcome;
+      const now = clock().toISOString();
+      run.events.push({
+        id: createId("event"),
+        type: terminalOutcome === "CANCELLED" ? "cancelled" : "finalized-unknown",
+        correlationId,
+        recordedAt: now,
+        reason,
+        hostObserved: false,
+      });
+      attempt.terminalOutcome = terminalOutcome;
+      attempt.state = terminalOutcome;
+      attempt.terminalAt = now;
+      attempt.recoverable = false;
+      if (store.activeCorrelationId === correlationId) store.activeCorrelationId = null;
+      run.updatedAt = now;
+      await writeStore(store);
+      return publicRun(run);
+    });
+  }
+
+  async function complete(input) {
+    await initialization;
+    ensureWritable();
+    const inputErrors = describeCompletionInputErrors(input);
+    if (inputErrors.length) {
+      return { accepted: false, reason: "invalid-input", errors: inputErrors };
+    }
+    const result = await transact(async () => {
+      const store = readStore();
+      const run = store.runs.find((candidate) => candidate.id === input.runId);
+      const attempt = run?.attempts.find((candidate) =>
+        candidate.correlationId === input.correlationId
+        && candidate.requestId === input.requestId);
+      if (!attempt) return { accepted: false, reason: "active-correlation-not-found" };
+      if (attempt.terminalOutcome) {
+        return { accepted: false, reason: "attempt-already-finalized" };
+      }
+      if (store.activeCorrelationId !== input.correlationId) {
+        return { accepted: false, reason: "active-correlation-not-found" };
+      }
+      if (attempt.state !== "EXECUTING") {
+        return { accepted: false, reason: "correlation-not-active" };
+      }
+      const completedAt = clock();
+      if (completedAt.getTime() >= Date.parse(attempt.expiresAt)) {
+        const now = completedAt.toISOString();
+        attempt.state = "UNKNOWN";
+        attempt.terminalOutcome = "UNKNOWN";
+        attempt.terminalAt = now;
+        run.events.push({
+          id: createId("event"),
+          type: "finalized-unknown",
+          correlationId: attempt.correlationId,
+          recordedAt: now,
+          reason: "execution-window-expired",
+          hostObserved: false,
+        });
+        store.activeCorrelationId = null;
+        run.updatedAt = now;
+        await writeStore(store);
+        return { accepted: false, reason: "execution-window-expired" };
+      }
+      const catalog = readCatalog();
+      if (!catalog.executable) {
+        return { accepted: false, reason: "catalog-not-executable" };
+      }
+      const entry = catalog.entries.find((candidate) => candidate.id === run.catalogId);
+      if (!entry || catalog.fingerprint !== attempt.catalogFingerprint) {
+        return { accepted: false, reason: "catalog-version-conflict" };
+      }
+      const observed = input.outcome === "completed"
+        ? normalizeObservedResult(input.result)
+        : null;
+      const comparison = observed
+        ? describeRegressionResultComparison(observed, entry.expected)
+        : null;
+      const outcome = input.outcome === "completed"
+        ? comparison?.outcome
+        : "NOT_EXECUTABLE";
+      const now = completedAt.toISOString();
+      const evidence = {
+        attestation: { ...EXECUTION_ATTESTATIONS },
+        worktree: { status: "preserved", source: "user-attested" },
+        profile: { extensionMode: "development", isolation: "user-attested" },
+        checks: [{
+          name: "aro-regression-completion-callback",
+          outcome: "passed",
+        }],
+      };
+      run.events.push({
+        id: createId("event"),
+        type: "completion",
+        correlationId: input.correlationId,
+        completedAt: now,
+        outcome,
+        ...(outcome === "NOT_EXECUTABLE"
+          ? { reason: input.reason.trim(), scope: "scenario" }
+          : {}),
+        ...(observed ? { result: observed } : {}),
+        ...(comparison ? {
+          expectedResult: clone(entry.expected),
+          comparison: {
+            schemaValid: comparison.schemaValid,
+            mismatches: clone(comparison.mismatches),
+          },
+        } : {}),
+        evidence,
+      });
+      attempt.state = outcome;
+      attempt.terminalOutcome = outcome;
+      if (outcome === "NOT_EXECUTABLE") {
+        attempt.outcomeScope = "scenario";
+        attempt.outcomeReason = input.reason.trim();
+      }
+      attempt.terminalAt = now;
+      attempt.recoverable = false;
+      store.activeCorrelationId = null;
+      run.updatedAt = now;
+      await writeStore(store);
+      return {
+        accepted: true,
+        outcome,
+        ...(outcome === "NOT_EXECUTABLE" ? { reason: input.reason.trim() } : {}),
+        correlationId: input.correlationId,
+        requestId: input.requestId,
+        runId: run.id,
+        recorded: true,
+        advancesBatch: AUTOMATION_ADVANCE_OUTCOMES.includes(outcome)
+          || (outcome === "NOT_EXECUTABLE"
+            && attempt.outcomeScope === "scenario"),
+      };
+    });
+    if (!result.accepted && !result.errors) {
+      const rejectionDetails = {
+        "active-correlation-not-found":
+          "No active attempt matches the exact runId, correlationId, and requestId tuple; refresh the Regression Runner.",
+        "attempt-already-finalized":
+          "This attempt is already terminal; no additional model result can be recorded.",
+        "correlation-not-active":
+          "The correlation is not currently EXECUTING; refresh the Regression Runner and preserve its terminal state.",
+        "execution-window-expired":
+          "The execution deadline elapsed and the attempt was finalized UNKNOWN; start a new regression attempt.",
+        "catalog-not-executable":
+          "The regression catalog is currently malformed; correct the catalog before starting a new attempt.",
+        "catalog-version-conflict":
+          "The regression catalog changed after execution started; preserve the conflict and start a new attempt.",
+      };
+      result.errors = [rejectionDetails[result.reason]
+        || "The structured result was rejected; refresh the Regression Runner and inspect its exact state."];
+    }
+    if (result.accepted) {
+      if (automation?.correlationId === result.correlationId) {
+        automation.correlationId = null;
+      }
+      pendingExecutions.get(result.correlationId)?.resolveCallback?.(result);
+      if (result.advancesBatch && automation) {
+        setTimeout(() => {
+          void advanceAutomation(result.runId, result.outcome);
+        }, 100);
+      }
+    } else if ([
+      "execution-window-expired",
+      "catalog-not-executable",
+      "catalog-version-conflict",
+    ].includes(result.reason)) {
+      stopAutomation(result.reason);
+      pendingExecutions.get(input.correlationId)?.controller?.abort();
+    }
+    if (result.reason === "execution-window-expired") {
+      lastExecutionReport = {
+        accepted: false,
+        outcome: "EXECUTION_EXPIRED",
+        reason: "The execution window expired; the attempt was finalized as UNKNOWN. A new batch can now be started.",
+        activeCorrelationIds: currentActiveCorrelationIds(),
+      };
+    }
+    return result;
+  }
+
+  async function finalizeAttempt({ runId, correlationId, action }) {
+    if (!["cancel", "unknown"].includes(action)) return null;
+    await initialization;
+    const finalized = await transact(async () => {
+      const store = readStore();
+      const run = store.runs.find((candidate) => candidate.id === runId);
+      const attempt = run?.attempts.find((candidate) => candidate.correlationId === correlationId);
+      if (!attempt || !["PREFLIGHT", "EXECUTING", "CANCELLING"]
+        .includes(attempt.state)) {
+        return null;
+      }
+      if (store.activeCorrelationId !== correlationId) return null;
+      const now = clock().toISOString();
+      if (action === "cancel") {
+        const localExecution = pendingExecutions.get(correlationId);
+        attempt.state = "CANCELLED";
+        attempt.terminalOutcome = "CANCELLED";
+        attempt.terminalAt = now;
+        run.events.push({
+          id: createId("event"),
+          type: "cancelled",
+          correlationId,
+          recordedAt: now,
+          reason: localExecution
+            ? "user-cancelled-local-handoff-tracking"
+            : "user-cancelled-local-tracking",
+          hostObserved: false,
+        });
+      } else {
+        if (attempt.state === "CANCELLING") return null;
+        attempt.state = "UNKNOWN";
+        attempt.terminalOutcome = "UNKNOWN";
+        attempt.terminalAt = now;
+        run.events.push({
+          id: createId("event"),
+          type: "finalized-unknown",
+          correlationId,
+          recordedAt: now,
+          reason: "no-aro-callback-before-local-unknown",
+          hostObserved: false,
+          scope: "global",
+        });
+      }
+      attempt.recoverable = false;
+      store.activeCorrelationId = null;
+      run.updatedAt = now;
+      const batch = run.batchId
+        ? store.batches.find((candidate) => candidate.id === run.batchId)
+        : null;
+      if (batch) batch.updatedAt = now;
+      await writeStore(store);
+      pendingExecutions.get(correlationId)?.controller?.abort();
+      return publicRun(run);
+    });
+    if (finalized?.attempts.at(-1)?.correlationId === correlationId) {
+      const outcome = finalized.attempts.at(-1).outcome;
+      if (automation) {
+        stopAutomation(`terminal-${outcome.toLowerCase()}`);
+      }
+    }
+    return finalized;
+  }
+
+  async function markScenarioNotExecutable(batchId, catalogId, reason = "scenario-not-executable") {
+    await initialization;
+    return transact(async () => {
+      const store = readStore();
+      const batch = store.batches.find((candidate) => candidate.id === batchId);
+      if (!batch || !batch.selectedCatalogIds.includes(catalogId)) {
+        return { outcome: "NOT_EXECUTABLE", scope: "global", errors: ["Selected batch scenario not found."] };
+      }
+
+      const existing = store.runs.find((run) =>
+        run.batchId === batchId && run.catalogId === catalogId);
+      if (existing && existing.attempts.some((attempt) =>
+        ["PREFLIGHT", "EXECUTING", "CANCELLING"]
+          .includes(attempt.state))) {
+        return { outcome: "BLOCKED", errors: ["Scenario already has an active attempt."] };
+      }
+      const catalog = readCatalog();
+      if (!catalog.executable) {
+        return { outcome: "NOT_EXECUTABLE", scope: "global", errors: catalog.errors };
+      }
+      const entry = catalog.entries.find((candidate) => candidate.id === catalogId);
+      const now = clock().toISOString();
+      const correlationId = createId("correlation");
+      const attempt = {
+        id: correlationId,
+        correlationId,
+        requestId: createId("request"),
+        number: existing ? existing.attempts.length + 1 : 1,
+        catalogId,
+        catalogFingerprint: catalog.fingerprint,
+        startedAt: now,
+        expiresAt: now,
+        state: "NOT_EXECUTABLE",
+        terminalOutcome: "NOT_EXECUTABLE",
+        outcomeScope: "scenario",
+        terminalAt: now,
+        completionMethod: "user-attested-control",
+        planMetadata: { ...PLAN_METADATA },
+      };
+      const run = existing ?? {
+        id: createId("run"),
+        batchId,
+        catalogId,
+        title: entry?.title ?? catalogId,
+        planMetadata: { ...PLAN_METADATA },
+        createdAt: now,
+        updatedAt: now,
+        attempts: [],
+        events: [],
+      };
+      run.attempts.push(attempt);
+      run.events.push({
+        id: createId("event"),
+        type: "scenario-not-executable",
+        correlationId,
+        recordedAt: now,
+        reason,
+        scope: "scenario",
+        hostObserved: false,
+      });
+      run.updatedAt = now;
+      if (!existing) store.runs.push(run);
+      batch.updatedAt = now;
+      await writeStore(store);
+      return publicRun(run);
+    });
+  }
+
+  async function resetRegressionState() {
+    await initialization;
+    if (pendingExecutions.size) {
+      return reportExecution({
+        outcome: "BLOCKED",
+        errors: ["A Copilot Chat callback is still settling; settle the active attempt before reset."],
+      });
+    }
+    return transact(async () => {
+      let rawV3;
+      try {
+        rawV3 = stateStore.get(REGRESSION_STORE_KEY);
+      } catch (error) {
+        return {
+          accepted: false,
+          outcome: "RESET_FAILED",
+          reason: `Regression state could not be read before reset: ${error.message}`,
+        };
+      }
+      const fresh = emptyStore();
+      try {
+        await stateStore.update(REGRESSION_STORE_KEY, clone(fresh));
+        const v3ReadBack = stateStore.get(REGRESSION_STORE_KEY);
+        if (!validV3Store(v3ReadBack) || hash(v3ReadBack) !== hash(fresh)) {
+          throw new Error("fresh v3 store failed exact readback validation");
+        }
+      } catch (error) {
+        let rollbackError = null;
+        try {
+          await stateStore.update(REGRESSION_STORE_KEY, rawV3);
+        } catch (restoreError) {
+          rollbackError = restoreError;
+        }
+        return {
+          accepted: false,
+          outcome: "RESET_FAILED",
+          reason: `Regression state reset failed: ${error.message}; ${
+            rollbackError
+              ? `rollback also failed: ${rollbackError.message}`
+              : "the prior v3 value was restored"}.`,
+        };
+      }
+      automation = null;
+      memory = clone(fresh);
+      readOnly = null;
+      readOnlyEvidence = null;
+      lastExecutionReport = {
+        accepted: true,
+        outcome: "RESET_COMPLETED",
+        reason: "A fresh writable v3 regression store was initialized.",
+        activeCorrelationIds: [],
+      };
+      return {
+        accepted: true,
+        outcome: "RESET_COMPLETED",
+        activeCorrelationIds: [],
+        reason: lastExecutionReport.reason,
+      };
+    });
+  }
+
+  async function list() {
+    await settleExpiredExecutions();
+    return transact(() => {
+      const store = readStore();
+      return store.runs.map(publicRun).sort((a, b) =>
+        b.updatedAt.localeCompare(a.updatedAt));
+    });
+  }
+
+  async function get(runId) {
+    await settleExpiredExecutions();
+    return transact(() => {
+      const run = readStore().runs.find((candidate) => candidate.id === runId);
+      return run ? publicRun(run) : null;
+    });
+  }
+
+  async function getBatch(batchId) {
+    await settleExpiredExecutions();
+    return transact(() => {
+      const store = readStore();
+      const batch = store.batches.find((candidate) => candidate.id === batchId);
+      return batch ? { ...clone(batch), progress: batchProgress(batch, store) } : null;
+    });
+  }
+
+  async function listBatches() {
+    await settleExpiredExecutions();
+    return transact(() => {
+      const store = readStore();
+      return store.batches.map((batch) =>
+        ({ ...clone(batch), progress: batchProgress(batch, store) }))
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    });
+  }
+
+  async function exportAll() {
+    if (readOnly) {
+      return {
+        schemaVersion: REGRESSION_SCHEMA_VERSION,
+        planMetadata: { ...PLAN_METADATA },
+        privacy: {
+          credentialsIncluded: false,
+          rawSecretsIncluded: false,
+          rawTranscriptsIncluded: false,
+          completionSource: EXECUTION_ATTESTATIONS.method,
+        },
+        readOnlyReason: readOnly,
+        readOnlyEvidence: clone(readOnlyEvidence),
+        batches: [],
+        runs: [],
+      };
+    }
+    return {
+      schemaVersion: REGRESSION_SCHEMA_VERSION,
+      planMetadata: { ...PLAN_METADATA },
+      privacy: {
+        credentialsIncluded: false,
+        rawSecretsIncluded: false,
+        rawTranscriptsIncluded: false,
+        completionSource: EXECUTION_ATTESTATIONS.method,
+      },
+      readOnlyReason: readOnly,
+      readOnlyEvidence,
+      batches: await listBatches(),
+      runs: await list(),
+    };
+  }
+
+  return {
+    initialized: initialization,
+    health: () => ({
+      writable: !readOnly,
+      readOnlyReason: readOnly,
+      readOnlyEvidence: readOnlyEvidence ? clone(readOnlyEvidence) : null,
+      key: REGRESSION_STORE_KEY,
+      observedAt: clock().toISOString(),
+      automation: currentAutomationStatus(),
+    }),
+    automationStatus: currentAutomationStatus,
+    readCatalog,
+    createBatch,
+    begin,
+    startBatchAutomation,
+    resetRegressionState,
+    complete,
+    cancel: (runId, correlationId) =>
+      finalizeAttempt({ runId, correlationId, action: "cancel" }),
+    finalizeUnknown: (runId, correlationId) =>
+      finalizeAttempt({ runId, correlationId, action: "unknown" }),
+    markScenarioNotExecutable,
+    list,
+    settleExpiredExecutions,
+    get,
+    getBatch,
+    listBatches,
+    exportAll,
+    lastExecutionResult: () => lastExecutionReport ? clone(lastExecutionReport) : null,
+  };
+}
+
+module.exports = {
+  PLAN_METADATA,
+  REGRESSION_STORE_KEY,
+  EXECUTION_ATTESTATIONS,
+  REGRESSION_EXECUTION_TTL_MS,
+  RESULT_FIELDS,
+  AUTOMATION_ADVANCE_OUTCOMES,
+  validateCompletionEvidence,
+  createRegressionRunner,
+};

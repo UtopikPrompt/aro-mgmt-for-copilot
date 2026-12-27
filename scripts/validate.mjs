@@ -1,10 +1,34 @@
 import fs from "node:fs";
 import { createRequire } from "node:module";
+import { mergeManifests } from "./dev-host/prepare.mjs";
 
 const require = createRequire(import.meta.url);
-const { MODEL_POLICY_DOMAINS } = require("../src/agentManager.js");
+const {
+  MODEL_POLICY_DOMAINS,
+  DISPATCH_PURPOSES,
+  PLANNING_MODES,
+  JUDGE_CAUSE_CLASSES,
+} = require("../src/agentManager.js");
+const {
+  PHASE2_CLEANUP_PROTOCOL,
+  PHASE2_CLEANUP_RETAIN_MS,
+  PHASE2_CLEANUP_MATRIX,
+} = require("../src/phase2Cleanup.js");
+const { RESULT_FIELDS, RESULT_VALUES } = require("../src/regressionSchema.js");
 
 const manifest = JSON.parse(fs.readFileSync("package.json", "utf8"));
+const regressionContributions = JSON.parse(
+  fs.readFileSync("scripts/dev-host/regression-contributions.json", "utf8"),
+);
+const developmentManifest = mergeManifests(manifest, regressionContributions);
+if (
+  Object.hasOwn(manifest, "enabledApiProposals")
+  || Object.hasOwn(regressionContributions, "enabledApiProposals")
+  || Object.hasOwn(developmentManifest, "enabledApiProposals")
+) {
+  console.error("Regression Chat handoff must not require a proposed Language Model API.");
+  process.exit(1);
+}
 const dependencies = manifest.extensionDependencies ?? [];
 const commands = manifest.contributes?.commands ?? [];
 const requiredCommands = [
@@ -16,38 +40,42 @@ const requiredCommands = [
   "aro-mgmt.showAgentContent",
   "aro-mgmt.openModelSettings",
   "aro-mgmt.openModelCapabilities",
-  "aro-mgmt.researchModelCapabilities",
-  "aro-mgmt.openModelCapabilityResearcherSettings",
   "aro-mgmt.openAgentCatalog",
   "aro-mgmt.openRoutingHealth",
   "aro-mgmt.openRoutingInsights",
   "aro-mgmt.openRequests",
-  "aro-mgmt.openMissingAgentRequests",
-  "aro-mgmt.openModelLearning",
+  "aro-mgmt.openRegressionStatus",
 ];
 const requiredTools = [
   "aroGetModelPolicy",
-  "aroGetAgentCatalog",
   "aroUpdateAgentCatalog",
-  "aroRecordRoutingOutcome",
   "aroRecordUserFeedback",
   "aroRecordMissingAgentRequest",
   "aroGetModelCapabilityResearchContext",
   "aroApplyModelCapabilityResearch",
+  "aroPrepareDispatch",
+  "aroCompleteDispatch",
+  "aroHashPayload",
 ];
 const requiredAgents = [
   { path: "./agents/Aro.agent.md", when: undefined },
   { path: "./agents/Generalist.agent.md", when: undefined },
-  { path: "./agents/PreflightJudge.agent.md", when: "!aroMgmt.agentDisabled.PreflightJudge" },
-  { path: "./agents/QualityJudge.agent.md", when: "!aroMgmt.agentDisabled.QualityJudge" },
+  { path: "./agents/PreflightJudge.agent.md", when: undefined },
+  { path: "./agents/QualityJudge.agent.md", when: undefined },
   {
     path: "./agents/ModelCapabilityResearcher.agent.md",
-    when: "!aroMgmt.agentDisabled.ModelCapabilityResearcher",
+    when: undefined,
   },
 ];
+const requiredAgentDomains = {
+  "./agents/Aro.agent.md": "Coordination",
+  "./agents/Generalist.agent.md": "Coordination",
+  "./agents/PreflightJudge.agent.md": "Coordination",
+  "./agents/QualityJudge.agent.md": "Coordination",
+  "./agents/ModelCapabilityResearcher.agent.md": "Research",
+};
 const tools = manifest.contributes?.languageModelTools ?? [];
 const agents = manifest.contributes?.chatAgents ?? [];
-const agentCatalogTool = tools.find((entry) => entry.name === "aroGetAgentCatalog");
 const modelPolicyTool = tools.find((entry) => entry.name === "aroGetModelPolicy");
 const aroAgent = fs.readFileSync("./agents/Aro.agent.md", "utf8");
 const preflightJudgeAgent = fs.readFileSync("./agents/PreflightJudge.agent.md", "utf8");
@@ -57,16 +85,108 @@ if (
   || !/^name:\s*"Aro · Quality Judge"/m.test(qualityJudgeAgent)
   || !preflightJudgeAgent.includes("ONLY PREFLIGHT")
   || !qualityJudgeAgent.includes("ONLY FINAL")
-  || /aroBeginJudgeContext/.test(preflightJudgeAgent)
-  || /aroRecordJudgeVerdict/.test(preflightJudgeAgent)
-  || /aroBeginJudgeContext/.test(qualityJudgeAgent)
-  || /aroRecordJudgeVerdict/.test(qualityJudgeAgent)
-  || !aroAgent.includes("aroBeginJudgeContext")
-  || !aroAgent.includes("aroRecordJudgeVerdict")
   || /tools:\s*\[[^\]]*(?:edit|execute|delegate)/i.test(preflightJudgeAgent)
   || /tools:\s*\[[^\]]*(?:edit|execute|delegate)/i.test(qualityJudgeAgent)
 ) {
   console.error("Judge agents must split PREFLIGHT/FINAL phases.");
+  process.exit(1);
+}
+
+for (const [path, phrases] of [
+  ["./agents/Aro.agent.md", [
+    "coordinator-attested",
+    "workerResultHash",
+    "preflightApprovalRequestId",
+    "workerCompletionRequestId",
+    "## Dispatch gate",
+    "Never invoke an agent or Generalist before `aroPrepareDispatch` succeeds",
+    "A `blocked` result stops that candidate",
+    "reroute or narrow scope only by its returned reason",
+    "A `ready` result invokes",
+    "the exact candidate and model route immediately",
+    "never read or search",
+    "Call `aroCompleteDispatch` only after the invocation has returned",
+    "trivially bounded read-only document task",
+    "documentation/read specialist directly",
+    "`planningMode: single`",
+    "do not invoke a Preflight Judge for that simple work",
+    "never synthesize an opaque",
+    "Never select Aro itself as a worker.",
+    "Aro · Project Assessment Expert",
+    "`requiredTools: []`",
+    "Aro · Context and Schema Auditor",
+    "`read` and `search`",
+    "do not invent",
+    "Aro · Generalist` only as the last resort",
+    "Before any unapproved execution",
+    "Aro dynamically ranks candidates",
+    "Model routing uses domain plus task complexity",
+    "no older than 180 days",
+  ]],
+  ["./agents/PreflightJudge.agent.md", [
+    "planFingerprint",
+    "planningMode",
+    "causeClasses",
+    "modelCapabilityEvidence",
+  ]],
+  ["./agents/QualityJudge.agent.md", [
+    "workerCompletionRequestId",
+    "workerResultHash",
+    "causeClasses",
+    "host-observed invocation proof",
+  ]],
+]) {
+  const source = fs.readFileSync(path, "utf8");
+  for (const phrase of phrases) {
+    if (!source.includes(phrase)) {
+      console.error(`Runtime lifecycle wording is missing from ${path}: ${phrase}`);
+      process.exit(1);
+    }
+  }
+}
+const dispatchGatePosition = aroAgent.indexOf("## Dispatch gate");
+const aroTitlePosition = aroAgent.indexOf("# Aro");
+const aroRolePosition = aroAgent.indexOf("Aro is a thin coordinator.");
+if (
+  dispatchGatePosition < 0
+  || aroTitlePosition < 0
+  || aroRolePosition < 0
+  || dispatchGatePosition > aroTitlePosition
+  || dispatchGatePosition > aroRolePosition
+) {
+  console.error("Aro dispatch gate must precede the Aro title and role introduction.");
+  process.exit(1);
+}
+const dispatchExtensionSource = fs.readFileSync("./src/extension.js", "utf8");
+const prepareRegistration = dispatchExtensionSource.indexOf(
+  'const prepareTool = vscode.lm.registerTool("aroPrepareDispatch"',
+);
+const canonicalSelfBlock = dispatchExtensionSource.indexOf(
+  'normalized.candidateAgentId === "Aro"',
+  prepareRegistration,
+);
+const opaqueSelfBlock = dispatchExtensionSource.indexOf(
+  "/^vscode-agent-/i.test(normalized.candidateAgentId)",
+  prepareRegistration,
+);
+const prepareCatalogWork = dispatchExtensionSource.indexOf(
+  "const candidateResult = normalizePrepareCatalogResult(normalized);",
+  prepareRegistration,
+);
+const preparePolicyWork = dispatchExtensionSource.indexOf(
+  "invokeRegisteredModelPolicy",
+  prepareRegistration,
+);
+if (
+  prepareRegistration < 0
+  || canonicalSelfBlock < prepareRegistration
+  || opaqueSelfBlock < canonicalSelfBlock
+  || prepareCatalogWork < canonicalSelfBlock
+  || preparePolicyWork < canonicalSelfBlock
+  || !dispatchExtensionSource.includes("coordinator-self-dispatch-not-allowed")
+  || !dispatchExtensionSource.includes("opaque-runtime-id-attestation-required")
+) {
+  console.error("aroPrepareDispatch must reject canonical and opaque Aro self-dispatch before catalog or policy work.");
   process.exit(1);
 }
 const catalogDomainEnum = tools.find((entry) => entry.name === "aroUpdateAgentCatalog")
@@ -78,59 +198,223 @@ if (
   JSON.stringify(catalogDomainEnum) !== JSON.stringify(MODEL_POLICY_DOMAINS)
   || JSON.stringify(policyDomainEnum) !== JSON.stringify(MODEL_POLICY_DOMAINS)
   || JSON.stringify(researchDomainEnum) !== JSON.stringify(MODEL_POLICY_DOMAINS)
-  || JSON.stringify(modelPolicyTool?.inputSchema?.required) !== JSON.stringify(["domain", "difficulty"])
+  || JSON.stringify(modelPolicyTool?.inputSchema?.required) !== JSON.stringify(["domain"])
+  || Object.hasOwn(modelPolicyTool?.inputSchema?.properties ?? {}, "difficulty")
   || !modelPolicyTool?.modelDescription?.includes(
     "use the provider name shown in Capabilities as the middle segment of the modelArgument",
   )
-  || !/missing or ambiguous catalog results must not skip\s+the Routing Matrix lookup\./.test(aroAgent)
 ) {
   console.error("Aro must resolve canonical task-domain policy and use the Capabilities provider name for customendpoint routing.");
   process.exit(1);
 }
-const catalogIdsSchema = agentCatalogTool?.inputSchema?.properties?.ids;
-const catalogNameSchema = agentCatalogTool?.inputSchema?.properties?.name;
-const catalogFlexibleSelectorSchema = agentCatalogTool?.inputSchema?.properties?.selector;
-const catalogSelectorExclusion = agentCatalogTool?.inputSchema?.not?.anyOf;
+const aroTools = aroAgent.match(/^tools:\s*\[(.*)\]$/m)?.[1] ?? "";
+const aroToolNames = [...aroTools.matchAll(/"([^"]+)"|\b(agent)\b/g)]
+  .map((match) => match[1] ?? match[2]);
+if (!/^strict-tools-list:\s*true\s*$/m.test(aroAgent)
+  || !/^deferred-tool-loading:\s*false\s*$/m.test(aroAgent)
+  || JSON.stringify(aroToolNames) !== JSON.stringify([
+  "agent",
+  "UtopikPrompt.aro-mgmt-for-copilot/aroPrepareDispatch",
+  "UtopikPrompt.aro-mgmt-for-copilot/aroCompleteDispatch",
+  "UtopikPrompt.aro-mgmt-for-copilot/aroHashPayload",
+  "UtopikPrompt.aro-mgmt-for-copilot/aroRecordMissingAgentRequest",
+  "UtopikPrompt.aro-mgmt-for-copilot/aroCompleteRegressionAttempt",
+]) || /memory|preference|vote/i.test(aroTools)) {
+  console.error("Aro must enforce its declared tool list and expose only coordinator tools, the agent bridge, and regression callback.");
+  process.exit(1);
+}
+const prepareTool = tools.find((entry) => entry.name === "aroPrepareDispatch");
+const completeTool = tools.find((entry) => entry.name === "aroCompleteDispatch");
+const taskDomainFallbackPhrases = [
+  "The canonical task `domain` supplied by Aro takes precedence over candidate `modelPolicyDomain`.",
+  "Use `Coordination` as the deterministic task-domain fallback when no narrower canonical task domain applies.",
+  "A missing candidate `modelPolicyDomain` is non-blocking, and candidate-domain mismatch is diagnostic; neither changes the canonical task domain or model policy.",
+];
+const compactContractText = (text) => text.replace(/\s+/g, " ").trim();
+const compactAroAgent = compactContractText(aroAgent);
+const regressionStatusCommand = commands.find(
+  (entry) => entry.command === "aro-mgmt.openRegressionStatus",
+);
+const regressionCallbackTool = regressionContributions.contributes?.languageModelTools
+  ?.find((entry) => entry.name === "aroCompleteRegressionAttempt");
+const regressionIds = [
+  "aroMgmt.regression.enabled",
+  "aro-mgmt.openRegressionRunner",
+  "aro-mgmt.runRegression",
+];
+if (regressionIds.some((id) => JSON.stringify(manifest).includes(id))) {
+  console.error("Production manifest must not contain development regression contribution IDs.");
+  process.exit(1);
+}
+if (tools.some((entry) => entry.name === "aroCompleteRegressionAttempt")) {
+  console.error("The regression completion callback must remain development-only.");
+  process.exit(1);
+}
 if (
-  agentCatalogTool?.inputSchema?.additionalProperties !== false
-  || Object.keys(agentCatalogTool?.inputSchema?.properties ?? {}).length !== 3
-  || !catalogIdsSchema
-  || catalogIdsSchema.type !== "array"
-  || catalogIdsSchema.maxItems !== 100
-  || catalogIdsSchema.items?.type !== "string"
-  || catalogIdsSchema.items?.minLength !== 1
-  || catalogIdsSchema.items?.maxLength !== 300
-  || (agentCatalogTool.inputSchema.required ?? []).includes("ids")
-  || !catalogNameSchema
-  || catalogNameSchema.type !== "string"
-  || catalogNameSchema.minLength !== 1
-  || catalogNameSchema.maxLength !== 300
-  || (agentCatalogTool.inputSchema.required ?? []).includes("name")
-  || !catalogFlexibleSelectorSchema
-  || catalogFlexibleSelectorSchema.type !== "string"
-  || catalogFlexibleSelectorSchema.minLength !== 1
-  || catalogFlexibleSelectorSchema.maxLength !== 300
-  || (agentCatalogTool.inputSchema.required ?? []).includes("selector")
-  || catalogSelectorExclusion?.length !== 3
-  || !agentCatalogTool.modelDescription?.includes("Omit all selectors for the legacy full result")
-  || !agentCatalogTool.modelDescription?.includes(
-    "ids selector returns matching {id, modelPolicyDomain, tools} entries in discovered-agent order",
+  !regressionStatusCommand
+  || commands.filter((entry) => entry.command === "aro-mgmt.openRegressionStatus").length !== 1
+  || !manifest.activationEvents?.includes("onCommand:aro-mgmt.openRegressionStatus")
+) {
+  console.error("Production regression status contribution must be static and unique.");
+  process.exit(1);
+}
+if (
+  !regressionContributions.activationEvents?.includes("onCommand:aro-mgmt.runRegression")
+  || !regressionContributions.activationEvents?.includes(
+    "onCommand:aro-mgmt.openRegressionRunner",
   )
-  || !agentCatalogTool.modelDescription?.includes("exact, case-sensitive display-name match")
-  || !agentCatalogTool.modelDescription?.includes(
-    "flexible exact lookup by runtime/file ID first, then exact frontmatter display name",
+  || !regressionContributions.activationEvents?.includes(
+    "onLanguageModelTool:aroCompleteRegressionAttempt",
   )
-  || !agentCatalogTool.modelDescription?.includes("Duplicate exact names are explicitly marked ambiguous")
-  || !agentCatalogTool.modelDescription?.includes("Provide at most one selector")
-  || !agentCatalogTool.modelDescription?.includes(
-    "Declared tools and catalog membership do not prove current Copilot runtime exposure",
+  || !regressionContributions.contributes?.commands?.some(
+    (entry) => entry.command === "aro-mgmt.runRegression",
   )
-  || !agentCatalogTool.modelDescription?.includes("Unknown selectors never trigger a full result")
-  || !agentCatalogTool.modelDescription?.includes(
-    "an empty array means explicitly tool-free, while null means its declaration is unavailable",
+  || !regressionContributions.contributes?.commands?.some(
+    (entry) => entry.command === "aro-mgmt.openRegressionRunner",
+  )
+  || Object.keys(regressionContributions.contributes ?? {}).some(
+    (name) => !["commands", "languageModelTools"].includes(name),
+  )
+  || !regressionCallbackTool
+  || regressionCallbackTool.inputSchema?.additionalProperties !== false
+  || JSON.stringify(regressionCallbackTool.inputSchema?.required)
+    !== JSON.stringify([
+      "runId", "correlationId", "requestId", "outcome", "result", "reason",
+    ])
+  || JSON.stringify(regressionCallbackTool.inputSchema?.properties?.reason?.type)
+    !== JSON.stringify(["string", "null"])
+  || regressionCallbackTool.inputSchema?.properties?.reason?.maxLength !== 500
+  || regressionCallbackTool.inputSchema?.properties?.result?.additionalProperties !== false
+  || JSON.stringify(regressionCallbackTool.inputSchema?.properties?.result?.required)
+    !== JSON.stringify(RESULT_FIELDS)
+  || RESULT_FIELDS.some((field) =>
+    JSON.stringify(regressionCallbackTool.inputSchema?.properties?.result
+      ?.properties?.[field]?.enum) !== JSON.stringify(RESULT_VALUES[field]))
+  || JSON.stringify(regressionCallbackTool.inputSchema?.properties?.outcome?.enum)
+    !== JSON.stringify(["completed", "not-executable"])
+) {
+  console.error("Development regression contribution fragment is incomplete.");
+  process.exit(1);
+}
+try {
+  mergeManifests(developmentManifest, regressionContributions);
+  console.error("Development overlay merge did not reject duplicate contribution IDs.");
+  process.exit(1);
+} catch (error) {
+  if (!error?.message?.includes("Duplicate")) {
+    throw error;
+  }
+}
+if (
+  !prepareTool
+  || prepareTool.inputSchema?.additionalProperties !== false
+  || JSON.stringify(prepareTool.inputSchema?.required) !== JSON.stringify([
+    "dispatchKey",
+    "candidateAgentId",
+    "candidateAgentName",
+    "domain",
+    "complexity",
+    "requiredTools",
+    "purpose",
+    "planningMode",
+  ])
+  || JSON.stringify(prepareTool.inputSchema?.properties?.domain?.enum)
+  !== JSON.stringify(MODEL_POLICY_DOMAINS)
+  || JSON.stringify(prepareTool.inputSchema?.properties?.purpose?.enum)
+  !== JSON.stringify(DISPATCH_PURPOSES)
+  || JSON.stringify(prepareTool.inputSchema?.properties?.planningMode?.enum)
+  !== JSON.stringify(PLANNING_MODES)
+  || !prepareTool.inputSchema?.properties?.planFingerprint?.pattern
+  || !prepareTool.inputSchema?.properties?.preflightApprovalRequestId
+  || !prepareTool.modelDescription?.includes("Aro dynamically ranks candidates")
+  || taskDomainFallbackPhrases.some((phrase) =>
+    !prepareTool.modelDescription.includes(phrase)
+    || !compactAroAgent.includes(phrase))
+  || completeTool?.inputSchema?.type !== "object"
+  || completeTool.inputSchema.additionalProperties !== false
+  || JSON.stringify(completeTool.inputSchema.required) !== JSON.stringify([
+    "requestId",
+    "type",
+    "invocationReturnAttestation",
+    "workerResultHash",
+  ])
+  || JSON.stringify(completeTool.inputSchema.properties?.type?.enum)
+  !== JSON.stringify(["routing", "judge"])
+  || JSON.stringify(
+    completeTool.inputSchema.properties?.causeClasses?.items?.enum,
+  ) !== JSON.stringify(JUDGE_CAUSE_CLASSES)
+  || completeTool.inputSchema.properties?.invocationReturnAttestation?.const
+  !== "coordinator-attested"
+  || Object.hasOwn(completeTool.inputSchema.properties ?? {}, "judgeVerdict")
+  || JSON.stringify(completeTool.inputSchema.properties?.reviewPhase?.enum)
+  !== JSON.stringify(["preflight", "final"])
+  || !completeTool.modelDescription?.includes(
+    "not host-observed proof",
   )
 ) {
-  console.error("aroGetAgentCatalog must preserve legacy selectors and bound flexible exact lookup.");
+  console.error("Invalid deterministic dispatch coordinator contribution.");
+  process.exit(1);
+}
+
+const regressionChatHandoffSource = fs.readFileSync("./src/regressionChatHandoff.js", "utf8");
+if (
+  !regressionChatHandoffSource.includes('"workbench.action.chat.newChat"')
+  || !regressionChatHandoffSource.includes('"workbench.action.chat.open"')
+  || !regressionChatHandoffSource.includes('mode: CHAT_MODE')
+  || regressionChatHandoffSource.includes("vscode.lm")
+  || regressionChatHandoffSource.includes("sendRequest")
+  || !regressionChatHandoffSource.includes('const CHAT_MODE = "Aro"')
+  || !fs.readFileSync("./src/extension.js", "utf8")
+    .includes('registerTool("aroCompleteRegressionAttempt"')
+) {
+  console.error("Regression execution must hand the exact prompt to the contributed Aro Chat mode.");
+  process.exit(1);
+}
+
+for (const phrase of [
+  "planId",
+  "planFingerprint",
+  "preflightApprovalRequestId",
+  "approvedModelRouteFingerprint",
+  "workerResultHash",
+  "invocationReturnAttestation",
+]) {
+  const prepareText = JSON.stringify(prepareTool);
+  const completeText = JSON.stringify(completeTool);
+  if (!prepareText.includes(phrase) && !completeText.includes(phrase)) {
+    console.error(`Runtime lifecycle schema is missing ${phrase}.`);
+    process.exit(1);
+  }
+}
+const removedExternalTools = [
+  "aroRecordRoutingOutcome",
+  "aroBeginJudgeContext",
+  "aroRecordJudgeVerdict",
+  "aroSetModelPreference",
+  "aroRecordModelAvailabilityObservation",
+  "aroGetAgentCatalog",
+];
+if (removedExternalTools.some((name) =>
+  tools.some((entry) => entry.name === name)
+  || manifest.activationEvents?.includes(`onLanguageModelTool:${name}`),
+)) {
+  console.error("Removed Phase 2 capabilities must not remain external LM tools.");
+  process.exit(1);
+}
+for (const command of [
+  "aro-mgmt.openMissingAgentRequests",
+  "aro-mgmt.openModelLearning",
+]) {
+  if (
+    commands.some((entry) => entry.command === command)
+    || manifest.activationEvents?.includes(`onCommand:${command}`)
+  ) {
+    console.error(`Removed Phase 2 Stage 2 command alias remains: ${command}`);
+    process.exit(1);
+  }
+}
+if (manifest.extensionKind !== undefined) {
+  console.error("Agent discovery must follow the active host instead of forcing extensionKind.");
   process.exit(1);
 }
 const feedbackTool = tools.find((entry) => entry.name === "aroRecordUserFeedback");
@@ -172,6 +456,14 @@ for (const expected of requiredAgents) {
     console.error(`Unexpected enablement condition for ${expected.path}`);
     process.exit(1);
   }
+  const source = fs.readFileSync(expected.path.slice(2), "utf8");
+  const frontmatter = source.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] ?? "";
+  const domain = frontmatter.match(/^modelPolicyDomain:\s*(\S+)\s*$/m)?.[1];
+  if (domain !== requiredAgentDomains[expected.path]
+    || !MODEL_POLICY_DOMAINS.includes(domain)) {
+    console.error(`Invalid modelPolicyDomain for ${expected.path}: ${domain ?? "missing"}`);
+    process.exit(1);
+  }
 }
 for (const tool of requiredTools) {
   if (!tools.some((entry) => entry.name === tool)) {
@@ -199,8 +491,9 @@ for (const activationEvent of [
   "onCommand:aro-mgmt.openRoutingInsights",
   "onCommand:aro-mgmt.openRequests",
   "onLanguageModelTool:aroRecordMissingAgentRequest",
-  "onCommand:aro-mgmt.researchModelCapabilities",
-  "onCommand:aro-mgmt.openModelCapabilityResearcherSettings",
+  "onLanguageModelTool:aroHashPayload",
+  "onLanguageModelTool:aroPrepareDispatch",
+  "onLanguageModelTool:aroCompleteDispatch",
   "onLanguageModelTool:aroRecordUserFeedback",
   "onLanguageModelTool:aroGetModelCapabilityResearchContext",
   "onLanguageModelTool:aroApplyModelCapabilityResearch",
@@ -232,6 +525,7 @@ if (
 for (const path of [
   "main",
   "src/extension.js",
+  "src/phase2Cleanup.js",
   "src/capabilityTransfer.js",
   "src/providerDisplayNames.js",
   "src/diagnostics.js",
@@ -248,6 +542,36 @@ for (const path of [
       console.error(`Missing extension entry point: ${manifest.main}`);
       process.exit(1);
     }
+
+    const expectedPurgeMatrix = [
+      "global:modelPreferences",
+      "workspace:modelPreferences",
+      "workspace:modelAvailability",
+      "global:marketplaceRegistered",
+      "global:marketplaceConfiguration",
+      "workspace:marketplaceConfiguration",
+      "workspaceFolder:marketplaceConfiguration",
+    ];
+    if (
+      PHASE2_CLEANUP_PROTOCOL !== "aro-phase2-stage3-read-only-purge"
+      || PHASE2_CLEANUP_RETAIN_MS !== 90 * 24 * 60 * 60 * 1000
+      || JSON.stringify(PHASE2_CLEANUP_MATRIX.map((entry) => entry.id))
+      !== JSON.stringify(expectedPurgeMatrix)
+    ) {
+      console.error("Invalid Phase 2 Stage 3 purge protocol.");
+      process.exit(1);
+    }
+
+    const phase2Extension = fs.readFileSync("src/extension.js", "utf8");
+    const phase2AgentManager = fs.readFileSync("src/agentManager.js", "utf8");
+    if (
+      !phase2Extension.includes("runPhase2Stage3Cleanup(vscode, context")
+      || /migrateAgentIds|migrateAgentCatalog|cleanModelPolicyDomainState/
+        .test(`${phase2Extension}\n${phase2AgentManager}`)
+    ) {
+      console.error("Legacy runtime migration or missing Phase 2 Stage 3 activation.");
+      process.exit(1);
+    }
   } else if (!fs.existsSync(path)) {
     console.error(`Missing runtime file: ${path}`);
     process.exit(1);
@@ -255,15 +579,101 @@ for (const path of [
 }
 
 const launch = JSON.parse(fs.readFileSync(".vscode/launch.json", "utf8"));
+const tasks = JSON.parse(fs.readFileSync(".vscode/tasks.json", "utf8"));
 const legacyExtension = "UtopikPrompt.agent-roster-for-copilot-chat";
+const overlayDevelopmentPath =
+  "--extensionDevelopmentPath=${userHome}/.cache/aro-mgmt-for-copilot/dev-host";
+const neutralWorkspaceUri =
+  "--folder-uri=file://${userHome}/.cache/aro-mgmt-for-copilot/dev-workspace";
 for (const configuration of launch.configurations ?? []) {
+  const developmentPaths = configuration.args?.filter(
+    (argument) => argument.startsWith("--extensionDevelopmentPath="),
+  ) ?? [];
+  const workspaceUris = configuration.args?.filter(
+    (argument) => argument.startsWith("--folder-uri="),
+  ) ?? [];
   if (
     configuration.type !== "extensionHost"
     || !configuration.args?.includes(`--disable-extension=${legacyExtension}`)
+    || configuration.preLaunchTask !== "Aro Management: Prepare Development Host"
+    || developmentPaths.length !== 1
+    || developmentPaths[0] !== overlayDevelopmentPath
+    || workspaceUris.length !== 1
+    || workspaceUris[0] !== neutralWorkspaceUri
+    || configuration.args?.some((argument) => argument.startsWith("--file-uri="))
+    || JSON.stringify(configuration.outFiles) !== JSON.stringify(["${workspaceFolder}/src/**/*.js"])
   ) {
-    console.error(`Extension Host launch configuration must disable ${legacyExtension}.`);
+    console.error(
+      `Extension Host launch configurations must use the overlay and neutral workspace only.`,
+    );
     process.exit(1);
   }
+}
+if (!tasks.tasks?.some(
+  (task) => task.label === "Aro Management: Prepare Development Host"
+    && task.command === "npm run dev:prepare",
+)) {
+  console.error("Missing development overlay preparation task.");
+  process.exit(1);
+}
+const extensionSource = fs.readFileSync("src/extension.js", "utf8");
+const modulePreamble = extensionSource.slice(0, extensionSource.indexOf("async function activate"));
+if (
+  modulePreamble.includes("./regressionRunner")
+  || modulePreamble.includes("./regressionView")
+  || extensionSource.includes("getConfiguration().get(\"aroMgmt.regression.enabled\"")
+  || !extensionSource.includes("loadedManifest = context.extension?.packageJSON")
+  || !extensionSource.includes("createRegressionRunner")
+  || !extensionSource.includes("const { createRegressionStatusView } = require(\"./regressionStatusView\")")
+  || !extensionSource.includes('timingEnabled\n    && loadedCommands.some(({ command }) => command === regressionContributionIds.runCommand)')
+  || !extensionSource.includes("regressionRunner\n              ? regressionContributionIds.openCommand")
+  || !extensionSource.includes(': "aro-mgmt.openRegressionStatus"')
+  || !extensionSource.includes('node.tooltip = title')
+  || !extensionSource.includes('vscode.commands.registerCommand(\n      "aro-mgmt.openRegressionStatus"')
+) {
+  console.error(
+    "Production regression status must remain static while executable modules require dev contributions.",
+  );
+  process.exit(1);
+}
+const statusViewSource = fs.readFileSync("src/regressionStatusView.js", "utf8");
+if (
+  !statusViewSource.includes("<h1>Regression setup needed</h1>")
+  || /(?:require|from)\s*\(?\s*["'][^"']*regression(?:Runner|Schema|View)/.test(statusViewSource)
+  || /\bvscode\.lm\b|\bregisterTool\b|\brunRegression\b/.test(statusViewSource)
+) {
+  console.error("Regression status view must be a safe, non-executable production surface.");
+  process.exit(1);
+}
+const vscodeIgnore = fs.readFileSync(".vscodeignore", "utf8").split(/\r?\n/);
+for (const path of [
+  "src/regressionRunner.js",
+  "src/regressionChatHandoff.js",
+  "src/regressionSchema.js",
+  "src/regressionView.js",
+]) {
+  if (!vscodeIgnore.includes(path)) {
+    console.error(`Production package must exclude ${path}.`);
+    process.exit(1);
+  }
+}
+if (
+  vscodeIgnore.includes("src/regressionStatusView.js")
+  && !vscodeIgnore.includes("!src/regressionStatusView.js")
+) {
+  console.error("Production package must include the regression status module.");
+  process.exit(1);
+}
+const runnerGuide = fs.readFileSync("docs/testing/regression-runner.md", "utf8");
+if (
+  !runnerGuide.includes("npm run dev:prepare")
+  || !runnerGuide.includes("npm run dev:clean")
+  || !runnerGuide.includes("production")
+  || !runnerGuide.includes("live source")
+  || !runnerGuide.includes("Regression status")
+) {
+  console.error("Regression runner guide must document the disposable dev overlay workflow.");
+  process.exit(1);
 }
 
 console.log(`Validated management extension dependencies and ${commands.length} commands.`);

@@ -1,0 +1,484 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  mkdtempSync, readFileSync, rmSync, writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Module, { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+
+const require = createRequire(import.meta.url);
+const root = fileURLToPath(new URL("..", import.meta.url));
+const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+const { QUALITY_EVIDENCE_KEY } = require("../src/qualityEvidence.js");
+
+// Stands in for any VS Code API the coordinator does not depend on.
+function inert(overrides = {}) {
+  const children = new Map(Object.entries(overrides));
+  return new Proxy(function stub() {}, {
+    get(target, key) {
+      if (key === "then") return undefined;
+      if (key === Symbol.toPrimitive) return () => "";
+      if (key === Symbol.iterator) return Array.prototype[Symbol.iterator].bind([]);
+      if (!children.has(key)) children.set(key, inert());
+      return children.get(key);
+    },
+    apply: () => inert(),
+    construct: () => inert(),
+  });
+}
+
+function memento() {
+  const values = new Map();
+  return {
+    get: (key, fallback) => (values.has(key) ? structuredClone(values.get(key)) : fallback),
+    update: async (key, value) => {
+      if (value === undefined) values.delete(key);
+      else values.set(key, structuredClone(value));
+    },
+    keys: () => [...values.keys()],
+    setKeysForSync: () => {},
+  };
+}
+
+async function activateCoordinator({ extraExtensions = [] } = {}) {
+  const tools = new Map();
+  const models = [["cheap", 1], ["costly", 9]].map(([id, price]) => ({
+    vendor: "provider", id, name: id, family: id, inputCost: price, outputCost: price,
+  }));
+  const extension = {
+    id: `${manifest.publisher}.${manifest.name}`,
+    extensionPath: root,
+    packageJSON: manifest,
+  };
+  const vscode = inert({
+    lm: inert({
+      registerTool: (name, provider) => {
+        tools.set(name, provider);
+        return { dispose() {} };
+      },
+      selectChatModels: async () => models,
+    }),
+    extensions: inert({
+      all: [extension, ...extraExtensions],
+      getExtension: (id) => id === extension.id ? extension : undefined,
+    }),
+    workspace: inert({
+      workspaceFolders: undefined,
+      getConfiguration: () => inert({
+        get: (_key, fallback) => fallback,
+        inspect: () => ({}),
+      }),
+    }),
+    LanguageModelTextPart: class { constructor(value) { this.value = value; } },
+    LanguageModelToolResult: class { constructor(content) { this.content = content; } },
+  });
+  const load = Module._load;
+  Module._load = function (request, ...rest) {
+    return request === "vscode" ? vscode : load.call(this, request, ...rest);
+  };
+  const context = {
+    extensionPath: root,
+    extensionUri: inert(),
+    extension,
+    globalState: memento(),
+    workspaceState: memento(),
+    subscriptions: [],
+  };
+  try {
+    const extensionModulePath = require.resolve("../src/extension.js");
+    delete require.cache[extensionModulePath];
+    await require(extensionModulePath).activate(context);
+  } finally {
+    Module._load = load;
+  }
+  const invoke = async (name, input) => {
+    const result = await tools.get(name).invoke({ input });
+    return JSON.parse(result.content[0].value);
+  };
+  return { context, invoke };
+}
+
+test("no-domain candidate routes ready and dispatch evidence uses task policy", async () => {
+  const extensionPath = mkdtempSync(join(tmpdir(), "aro-no-domain-"));
+  const agentPath = "./NoDomainWorker.agent.md";
+  writeFileSync(join(extensionPath, "NoDomainWorker.agent.md"), [
+    "---",
+    'name: "Aro · No Domain Worker"',
+    'description: "Test worker with known tools and no model policy domain."',
+    "tools: [ read ]",
+    "---",
+    "",
+    "# No Domain Worker",
+    "",
+  ].join("\n"));
+  const noDomainExtension = {
+    id: "tests.no-domain-workers",
+    extensionPath,
+    packageJSON: {
+      name: "no-domain-workers",
+      contributes: { chatAgents: [{ path: agentPath }] },
+    },
+  };
+  process.once("exit", () => {
+    rmSync(extensionPath, { recursive: true, force: true });
+  });
+
+  const { context, invoke } = await activateCoordinator({
+    extraExtensions: [noDomainExtension],
+  });
+  const complexity = {
+    scope: 4, dependencies: 4, uncertainty: 4, consequences: 4, verification: 4,
+    confidence: 0.9,
+  };
+  const worker = {
+    candidateAgentId: "NoDomainWorker",
+    candidateAgentName: "Aro · No Domain Worker",
+    domain: "Code",
+    complexity,
+    requiredTools: ["read"],
+  };
+  const judge = {
+    candidateAgentId: "QualityJudge",
+    candidateAgentName: "Aro · Quality Judge",
+    domain: "Coordination",
+    complexity,
+    requiredTools: ["read"],
+  };
+  const preflight = {
+    candidateAgentId: "PreflightJudge",
+    candidateAgentName: "Aro · Preflight Judge",
+    domain: "Coordination",
+    complexity,
+    requiredTools: ["read"],
+  };
+  const plan = { planId: "plan-1", planFingerprint: "a".repeat(64) };
+  const workerResultHash = "b".repeat(64);
+  const returned = {
+    invocationReturnAttestation: "coordinator-attested", workerResultHash,
+  };
+
+  const missing = await invoke("aroPrepareDispatch",
+    { ...worker, complexity: undefined, dispatchKey: "none", purpose: "planning" });
+  assert.equal(missing.status, "blocked");
+
+  const planning = await invoke("aroPrepareDispatch",
+    { ...worker, dispatchKey: "plan", purpose: "planning" });
+  assert.equal(planning.status, "ready", JSON.stringify(planning));
+  assert.equal(planning.catalog.agents[0].modelPolicyDomain, null);
+  assert.equal(planning.domain, "Code");
+  assert.equal(planning.policy.domain, "Code");
+  assert.equal(context.globalState.get("aro-mgmt.agentCatalog.v1"), undefined);
+  assert.match(planning.routeFingerprint, /^[a-f0-9]{64}$/);
+  assert.equal(planning.modelIdentityEvidence.resolved, null);
+
+  const candidateNotFound = await invoke("aroPrepareDispatch", {
+    candidateAgentId: "MissingWorker",
+    candidateAgentName: "Aro · Missing Worker",
+    domain: "Code",
+    complexity,
+    requiredTools: [],
+    dispatchKey: "candidate-not-found",
+    purpose: "planning",
+  });
+  assert.equal(candidateNotFound.status, "blocked");
+  assert.equal(candidateNotFound.reason, "candidate-not-found");
+
+  const notPrepared = await invoke("aroCompleteDispatch", {
+    ...returned,
+    requestId: "not-prepared",
+    type: "routing",
+    outcome: "needs_input",
+  });
+  assert.equal(notPrepared.reason, "request-id-not-prepared");
+
+  const unsupportedPlanningFields = await invoke("aroCompleteDispatch", {
+    ...returned,
+    requestId: planning.requestId,
+    type: "routing",
+    outcome: "needs_input",
+    reviewPhase: "preflight",
+  });
+  assert.equal(
+    unsupportedPlanningFields.reason,
+    "unsupported-completion-field",
+  );
+  assert.deepEqual(
+    unsupportedPlanningFields.unsupportedFields,
+    ["reviewPhase"],
+  );
+
+  const invalidConfidence = await invoke("aroCompleteDispatch", {
+    ...returned,
+    requestId: planning.requestId,
+    type: "routing",
+    outcome: "needs_input",
+    confidence: "unknown",
+  });
+  assert.equal(invalidConfidence.reason, "invalid-confidence");
+
+  const invalidHash = await invoke("aroCompleteDispatch", {
+    ...returned,
+    requestId: planning.requestId,
+    type: "routing",
+    outcome: "needs_input",
+    workerResultHash: "not-a-sha256",
+  });
+  assert.equal(invalidHash.reason, "invocation-return-attestation-required");
+
+  const planningCompletion = await invoke("aroCompleteDispatch", {
+    ...returned,
+    requestId: planning.requestId,
+    type: "routing",
+    outcome: "needs_input",
+    confidence: "high",
+    causeClasses: ["evidence"],
+  });
+  assert.equal(planningCompletion.status, "recorded", JSON.stringify(planningCompletion));
+  assert.equal(planningCompletion.type, "routing");
+
+  const duplicatePlanningCompletion = await invoke("aroCompleteDispatch", {
+    ...returned,
+    requestId: planning.requestId,
+    type: "routing",
+    outcome: "needs_input",
+    confidence: "high",
+    causeClasses: ["evidence"],
+  });
+  assert.equal(duplicatePlanningCompletion.status, "recorded");
+  assert.equal(duplicatePlanningCompletion.duplicate, true);
+
+  const review = await invoke("aroPrepareDispatch", {
+    ...preflight, ...plan, dispatchKey: "preflight", purpose: "preflight",
+    reviewPhase: "preflight",
+  });
+  assert.equal(review.status, "ready", JSON.stringify(review));
+  const wrongReviewCompletion = await invoke("aroCompleteDispatch", {
+    ...returned,
+    requestId: review.requestId,
+    type: "routing",
+    outcome: "approved",
+  });
+  assert.equal(wrongReviewCompletion.reason, "completion-purpose-conflict");
+  assert.equal(wrongReviewCompletion.preparedPurpose, "preflight");
+  assert.equal(wrongReviewCompletion.expectedCompletionType, "judge");
+
+  const approval = await invoke("aroCompleteDispatch", {
+    ...returned, ...plan, requestId: review.requestId, type: "judge",
+    reviewPhase: "preflight", verdict: "approved", confidence: "high",
+    judgedAgentId: worker.candidateAgentId,
+    judgedAgentName: worker.candidateAgentName,
+    approvedWorkerAgentId: worker.candidateAgentId,
+    approvedWorkerAgentName: worker.candidateAgentName,
+    approvedModelRouteFingerprint: planning.routeFingerprint,
+  });
+  assert.equal(approval.status, "recorded", JSON.stringify(approval));
+
+  const execution = await invoke("aroPrepareDispatch", {
+    ...worker, ...plan, dispatchKey: "execute", purpose: "execution",
+    preflightApprovalRequestId: review.requestId,
+  });
+  assert.equal(execution.status, "ready", JSON.stringify(execution));
+  assert.equal(execution.routeFingerprint, planning.routeFingerprint);
+
+  const rejected = await invoke("aroCompleteDispatch", {
+    ...returned, requestId: execution.requestId, type: "routing", outcome: "approved",
+    validatedOutcomeScore: 101, validatedOutcomeConfidence: 0.9,
+  });
+  assert.equal(rejected.reason, "invalid-quality-score");
+  const completion = await invoke("aroCompleteDispatch", {
+    ...returned, requestId: execution.requestId, type: "routing", outcome: "approved",
+    validatedOutcomeScore: 70, validatedOutcomeConfidence: 0.9,
+  });
+  assert.equal(completion.status, "recorded", JSON.stringify(completion));
+
+  const finalReview = await invoke("aroPrepareDispatch", {
+    ...judge, dispatchKey: "final", purpose: "final", reviewPhase: "final",
+    workerCompletionRequestId: execution.requestId, workerResultHash,
+  });
+  assert.equal(finalReview.status, "ready", JSON.stringify(finalReview));
+  const verdict = await invoke("aroCompleteDispatch", {
+    ...returned, requestId: finalReview.requestId, type: "judge", reviewPhase: "final",
+    verdict: "approved", confidence: "high", quality: 90, qualityConfidence: 0.8,
+    judgedAgentId: worker.candidateAgentId,
+    judgedAgentName: worker.candidateAgentName,
+  });
+  assert.equal(verdict.status, "recorded", JSON.stringify(verdict));
+
+  const stored = context.globalState.get(QUALITY_EVIDENCE_KEY);
+  assert.equal(stored.observations.length, 1);
+  const [observation] = stored.observations;
+  assert.equal(observation.routeFingerprint, planning.routeFingerprint);
+  assert.deepEqual(observation.complexity, complexity);
+  assert.deepEqual(observation.judge, { quality: 90, confidence: 0.8 });
+  assert.deepEqual(observation.specialist, { quality: 70, confidence: 0.9 });
+  assert.equal(observation.confirmed, null);
+  assert.equal(observation.runtimeResolved, null);
+});
+
+test("candidate domain mismatch is diagnostic without changing task policy or assignment", async () => {
+  const extensionPath = mkdtempSync(join(tmpdir(), "aro-domain-mismatch-"));
+  process.once("exit", () => {
+    rmSync(extensionPath, { recursive: true, force: true });
+  });
+  const agentPath = "./DomainMismatchWorker.agent.md";
+  writeFileSync(join(extensionPath, "DomainMismatchWorker.agent.md"), [
+    "---",
+    'name: "Aro · Domain Mismatch Worker"',
+    'description: "Test worker assigned to a different canonical domain."',
+    "tools: [ read ]",
+    "modelPolicyDomain: Coordination",
+    "---",
+    "",
+    "# Domain Mismatch Worker",
+    "",
+  ].join("\n"));
+  const mismatchExtension = {
+    id: "tests.domain-mismatch-workers",
+    extensionPath,
+    packageJSON: {
+      name: "domain-mismatch-workers",
+      contributes: { chatAgents: [{ path: agentPath }] },
+    },
+  };
+  const { context, invoke } = await activateCoordinator({
+    extraExtensions: [mismatchExtension],
+  });
+  const preparation = await invoke("aroPrepareDispatch", {
+    candidateAgentId: "DomainMismatchWorker",
+    candidateAgentName: "Aro · Domain Mismatch Worker",
+    domain: "Code",
+    complexity: {
+      scope: 4, dependencies: 4, uncertainty: 4, consequences: 4, verification: 4,
+      confidence: 0.9,
+    },
+    requiredTools: ["read"],
+    dispatchKey: "domain-mismatch",
+    purpose: "planning",
+  });
+
+  assert.equal(preparation.status, "ready", JSON.stringify(preparation));
+  assert.equal(preparation.diagnostics.candidateDomainMismatch, true);
+  assert.equal(preparation.domain, "Code");
+  assert.equal(preparation.policy.domain, "Code");
+  assert.equal(
+    preparation.catalog.agents[0].modelPolicyDomain,
+    "Coordination",
+  );
+  assert.equal(context.globalState.get("aro-mgmt.agentCatalog.v1"), undefined);
+});
+
+test("project assessment routing replays supplied evidence, collector, and blocked routes", async () => {
+  const extensionPath = mkdtempSync(join(tmpdir(), "aro-project-assessment-"));
+  process.once("exit", () => {
+    rmSync(extensionPath, { recursive: true, force: true });
+  });
+  const assessmentPath = "./ProjectAssessmentExpert.agent.md";
+  const collectorPath = "./ContextAndSchemaAuditor.agent.md";
+  writeFileSync(join(extensionPath, "ProjectAssessmentExpert.agent.md"), [
+    "---",
+    'name: "Aro · Project Assessment Expert"',
+    'description: "Assess supplied project evidence without tools."',
+    "tools: []",
+    "modelPolicyDomain: Architecture",
+    "---",
+    "",
+    "# Project Assessment Expert",
+    "",
+  ].join("\n"));
+  writeFileSync(join(extensionPath, "ContextAndSchemaAuditor.agent.md"), [
+    "---",
+    'name: "Aro · Context and Schema Auditor"',
+    'description: "Collect technical project evidence read-only."',
+    "tools: [ read, search ]",
+    "modelPolicyDomain: Data",
+    "---",
+    "",
+    "# Context and Schema Auditor",
+    "",
+  ].join("\n"));
+  const provider = {
+    id: "tests.project-assessment-workers",
+    extensionPath,
+    packageJSON: {
+      name: "project-assessment-workers",
+      contributes: {
+        chatAgents: [{ path: assessmentPath }, { path: collectorPath }],
+      },
+    },
+  };
+  const { invoke } = await activateCoordinator({ extraExtensions: [provider] });
+  const complexity = {
+    scope: 5, dependencies: 4, uncertainty: 5, consequences: 4, verification: 4,
+    confidence: 0.9,
+  };
+  const assessment = {
+    candidateAgentId: "project-assessment-workers:ProjectAssessmentExpert",
+    candidateAgentName: "Aro · Project Assessment Expert",
+    domain: "Architecture",
+    complexity,
+    requiredTools: [],
+    dispatchKey: "supplied-evidence",
+    purpose: "planning",
+  };
+  const collector = {
+    candidateAgentId: "project-assessment-workers:ContextAndSchemaAuditor",
+    candidateAgentName: "Aro · Context and Schema Auditor",
+    domain: "Data",
+    complexity,
+    requiredTools: ["read", "search"],
+  };
+
+  const suppliedEvidence = await invoke("aroPrepareDispatch", assessment);
+  assert.equal(suppliedEvidence.status, "ready", JSON.stringify(suppliedEvidence));
+  assert.deepEqual(suppliedEvidence.toolCoverage.requiredTools, []);
+  assert.equal(suppliedEvidence.candidateAgentName, assessment.candidateAgentName);
+
+  const evidenceCollection = await invoke("aroPrepareDispatch", {
+    ...collector,
+    dispatchKey: "technical-evidence",
+    purpose: "planning",
+  });
+  assert.equal(evidenceCollection.status, "ready", JSON.stringify(evidenceCollection));
+  assert.deepEqual(evidenceCollection.toolCoverage.requiredTools, ["read", "search"]);
+
+  const inventedTool = await invoke("aroPrepareDispatch", {
+    ...collector,
+    requiredTools: ["read", "search", "execute"],
+    dispatchKey: "invented-tool",
+    purpose: "planning",
+  });
+  assert.equal(inventedTool.status, "blocked");
+  assert.equal(inventedTool.reason, "tool-coverage-incomplete");
+  assert.deepEqual(inventedTool.toolCoverage.missingTools, ["execute"]);
+
+  const unapprovedExecution = await invoke("aroPrepareDispatch", {
+    ...collector,
+    dispatchKey: "unapproved-execution",
+    purpose: "execution",
+    planId: "project-assessment-plan",
+    planFingerprint: "c".repeat(64),
+    preflightApprovalRequestId: "missing-preflight",
+  });
+  assert.equal(unapprovedExecution.status, "blocked");
+  assert.equal(unapprovedExecution.reason, "preflight-approval-not-recorded");
+
+  const canonicalSelf = await invoke("aroPrepareDispatch", {
+    ...assessment,
+    candidateAgentId: "Aro",
+    candidateAgentName: "Aro",
+    dispatchKey: "canonical-self",
+  });
+  assert.equal(canonicalSelf.status, "blocked");
+  assert.equal(canonicalSelf.reason, "coordinator-self-dispatch-not-allowed");
+
+  const opaqueSelf = await invoke("aroPrepareDispatch", {
+    ...assessment,
+    candidateAgentId: "vscode-agent-opaque-self",
+    candidateAgentName: "Aro",
+    dispatchKey: "opaque-self",
+  });
+  assert.equal(opaqueSelf.status, "blocked");
+  assert.equal(opaqueSelf.reason, "opaque-runtime-id-attestation-required");
+});

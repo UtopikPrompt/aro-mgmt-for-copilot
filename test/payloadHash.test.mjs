@@ -1,0 +1,194 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import test from "node:test";
+
+const require = createRequire(import.meta.url);
+const { hashUtf8Payload, registerPayloadHashTool } = require("../src/payloadHash.js");
+const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+const extensionSource = readFileSync(new URL("../src/extension.js", import.meta.url), "utf8");
+const aroAgent = readFileSync(new URL("../agents/Aro.agent.md", import.meta.url), "utf8");
+const executionFlow = readFileSync(
+  new URL("../docs/approved-execution-flow.md", import.meta.url),
+  "utf8",
+);
+
+test("SHA-256 hashes exact UTF-8 payload text", () => {
+  assert.equal(
+    hashUtf8Payload("abc"),
+    "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+  );
+  assert.equal(
+    hashUtf8Payload(" hello\n"),
+    "77cf7aed39921ddd7fece3a0c8a95b57ba1d2f33d1a127f6f24c9dca12f66375",
+  );
+  assert.equal(
+    hashUtf8Payload("Aro 🔒"),
+    "01751a58aa3822227dc1cad78dec1242cf0b40bf3a47ceb7d4f7075b7e2e4005",
+  );
+  assert.notEqual(hashUtf8Payload("abc"), hashUtf8Payload("abc\n"));
+  assert.throws(() => hashUtf8Payload(null), TypeError);
+});
+
+test("registered Language Model tool hashes only its supplied payload", async () => {
+  let registeredName;
+  let registeredProvider;
+  const disposable = { dispose() {} };
+  const vscode = {
+    lm: {
+      registerTool(name, provider) {
+        registeredName = name;
+        registeredProvider = provider;
+        return disposable;
+      },
+    },
+  };
+  const createResult = (value) => value;
+
+  assert.equal(registerPayloadHashTool(vscode, createResult), disposable);
+  assert.equal(registeredName, "aroHashPayload");
+  assert.deepEqual(
+    await registeredProvider.invoke({ input: { payload: "abc" } }),
+    {
+      algorithm: "SHA-256",
+      sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    },
+  );
+  assert.deepEqual(
+    await registeredProvider.invoke({ input: { payload: 42 } }),
+    { status: "blocked", reason: "invalid-payload" },
+  );
+});
+
+test("hash tool is activated, contributed, allowlisted, and documented", () => {
+  const tool = manifest.contributes.languageModelTools.find(
+    ({ name }) => name === "aroHashPayload",
+  );
+  assert.ok(tool);
+  assert.equal(tool.toolReferenceName, "aroHashPayload");
+  assert.equal(tool.canBeReferencedInPrompt, true);
+  assert.deepEqual(tool.inputSchema.required, ["payload"]);
+  assert.equal(tool.inputSchema.properties.payload.type, "string");
+  assert.equal(tool.inputSchema.additionalProperties, false);
+  assert.ok(manifest.activationEvents.includes("onLanguageModelTool:aroHashPayload"));
+  assert.match(extensionSource, /require\("\.\/payloadHash"\)/);
+  assert.match(
+    extensionSource,
+    /registerPayloadHashTool\(vscode, createLanguageModelToolResult\)/,
+  );
+  assert.match(aroAgent, /strict-tools-list:\s*true/);
+  assert.match(
+    aroAgent,
+    /"UtopikPrompt\.aro-mgmt-for-copilot\/aroHashPayload"/,
+  );
+  assert.match(aroAgent, /For `workerResultHash`/);
+  assert.match(executionFlow, /For a\s+`planFingerprint`/);
+  assert.match(tool.modelDescription, /does not prove an invocation occurred/);
+});
+
+test("Aro agent requires preparation before its first agent invocation", () => {
+  const gatePosition = aroAgent.indexOf("## Dispatch gate");
+  const titlePosition = aroAgent.indexOf("# Aro");
+  const rolePosition = aroAgent.indexOf("Aro is a thin coordinator.");
+
+  assert.ok(gatePosition >= 0);
+  assert.ok(titlePosition > gatePosition);
+  assert.ok(rolePosition > gatePosition);
+  assert.match(
+    aroAgent,
+    /Never invoke an agent or Generalist before `aroPrepareDispatch` succeeds/,
+  );
+  assert.match(
+    aroAgent,
+    /A `blocked` result stops that candidate/,
+  );
+  assert.match(
+    aroAgent,
+    /reroute or narrow scope only by its returned reason/,
+  );
+  assert.match(
+    aroAgent,
+    /A `ready` result invokes[\s\S]*the exact candidate and model route immediately/,
+  );
+  assert.match(
+    aroAgent,
+    /Call `aroCompleteDispatch` only after the invocation has returned/,
+  );
+});
+
+test("Aro sends simple read-only document work directly without Preflight", () => {
+  assert.match(
+    aroAgent,
+    /trivially bounded read-only document task[\s\S]*documentation\/read specialist directly/,
+  );
+  assert.match(aroAgent, /`purpose: planning`.*`planningMode: single`|`planning` with `planningMode: single`/);
+  assert.match(aroAgent, /do not\s+invoke a Preflight Judge for that simple work/i);
+  assert.match(
+    aroAgent,
+    /next action[\s\S]*never read or search/i,
+  );
+  assert.match(aroAgent, /never synthesize an opaque\s+or alternate Judge ID/);
+
+  assert.match(
+    executionFlow,
+    /simple read-only planning\s+does not go to Preflight/i,
+  );
+  assert.match(
+    executionFlow,
+    /immediate next action is the exact[\s\S]*must not read or search/,
+  );
+  assert.match(
+    executionFlow,
+    /large or summarized result is not[\s\S]*Routing Matrix selection failed/,
+  );
+  assert.match(
+    executionFlow,
+    /never synthesize an opaque or\s+alternate Judge ID/,
+  );
+});
+
+test("Aro routes project assessment by evidence ownership and never dispatches itself", () => {
+  assert.match(aroAgent, /Never select Aro itself as a worker/);
+  assert.match(
+    aroAgent,
+    /assessment evidence is already[\s\S]*Aro · Project Assessment Expert[\s\S]*`requiredTools: \[\]`/,
+  );
+  assert.match(
+    aroAgent,
+    /technical evidence collection[\s\S]*Aro · Context and Schema Auditor[\s\S]*`read` and `search`/,
+  );
+  assert.match(aroAgent, /do not invent\s+tools/);
+  assert.match(aroAgent, /Aro · Generalist` only as the last resort/);
+  assert.match(
+    aroAgent,
+    /Before any unapproved execution,[\s\S]*`planning` invocation[\s\S]*Approved[\s\S]*Preflight/,
+  );
+
+  const prepareStart = extensionSource.indexOf(
+    'const prepareTool = vscode.lm.registerTool("aroPrepareDispatch"',
+  );
+  const selfBlock = extensionSource.indexOf(
+    'normalized.candidateAgentId === "Aro"',
+    prepareStart,
+  );
+  const opaqueBlock = extensionSource.indexOf(
+    "/^vscode-agent-/i.test(normalized.candidateAgentId)",
+    prepareStart,
+  );
+  const catalogWork = extensionSource.indexOf(
+    "const candidateResult = normalizePrepareCatalogResult(normalized);",
+    prepareStart,
+  );
+  const policyWork = extensionSource.indexOf(
+    "invokeRegisteredModelPolicy",
+    prepareStart,
+  );
+
+  assert.ok(prepareStart >= 0);
+  assert.ok(selfBlock > prepareStart);
+  assert.ok(opaqueBlock > selfBlock);
+  assert.ok(catalogWork > selfBlock);
+  assert.ok(policyWork > selfBlock);
+  assert.match(extensionSource, /coordinator-self-dispatch-not-allowed/);
+  assert.match(extensionSource, /opaque-runtime-id-attestation-required/);
+});

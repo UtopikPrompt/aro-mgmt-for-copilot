@@ -5,6 +5,7 @@ description: "Provide last-resort general implementation or review only after sp
 user-invocable: false
 disable-model-invocation: false
 tools: [ "*" ]
+modelPolicyDomain: Coordination
 ---
 
 ## Efficient File Reading
@@ -60,7 +61,7 @@ It must never preempt routine specialist work.
 - Preserve unrelated staged, unstaged, and untracked work.
 - For implementation, make the smallest authorized change and run the cheapest
   meaningful relevant test and lint check.
-- For review or diagnosis, remain read-only unless implementation was explicitly
+- For diagnosis, remain read-only unless implementation was explicitly
   authorized.
 - If a dedicated specialist clearly fits better, stop and return its exact name
   and routing reason to Aro instead of proceeding. Do not guess or dispatch
@@ -88,7 +89,7 @@ reason=<why no fit>; suggested_role=<missing role>; evidence=<checks performed>;
 dedup_key=<privacy-safe stable key>; target_repository=UtopikPrompt/aro-agents-for-copilot
 ```
 
-Preferred structured shape:
+Structured shape:
 
 ```json
 {

@@ -2,97 +2,70 @@ const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
 const crypto = require("node:crypto");
+const { rankDomainCandidates } = require("./domainScore");
+const { getAroMarketplacePluginNames } = require("./marketplaceCatalog");
+const {
+  normalizeComplexity,
+  normalizeSignal,
+  normalizeEvidenceStore,
+  summarizeModelQuality,
+} = require("./qualityEvidence");
+const {
+  POLICY_SCHEMA_VERSION,
+  migrateLegacyWorkspacePolicy,
+} = require("./policyMigration");
 
 const MANAGEMENT_EXTENSION_ID = "UtopikPrompt.aro-mgmt-for-copilot";
-const MARKETPLACE_REGISTERED_KEY = "aro-mgmt.marketplaceRegistered";
-const RENAMED_AGENT_IDS = {
-  ArchitectureRecordsExpert: "ArchitectureRecordsSpecialist",
-  AzureDevOpsAgent: "AzureDevOpsSpecialist",
-  Brainstorm: "BrainstormingPartner",
-  CIDiagnostics: "CIDiagnosticsSpecialist",
-  CloudDeploymentAgent: "CloudDeploymentSpecialist",
-  ContextSchemaAuditor: "ContextAndSchemaAuditor",
-  DatabaseORMGenerator: "DatabaseAndORMSpecialist",
-  DevContainerSpecialist: "DevelopmentContainerSpecialist",
-  DocumentationSuiteGenerator: "DocumentationSpecialist",
-  FastApiSpecialist: "FastAPISpecialist",
-  FrameworkDiagnostician: "FrameworkDiagnosticsSpecialist",
-  Generalist: "GeneralCodingSpecialist",
-  GitWorkflowAgent: "GitAndPullRequestSpecialist",
-  GithubAgent: "GitHubIssuesAndProjectsSpecialist",
-  GraphQLTRPCAgent: "GraphQLAndTRPCSpecialist",
-  IaCGenerator: "InfrastructureAsCodeSpecialist",
-  KubernetesEngineer: "KubernetesSpecialist",
-  LLMInferenceSpecialist: "LocalLLMInferenceSpecialist",
-  MockupWireframeSpecialist: "UIMockupAndWireframeSpecialist",
-  MultiLanguageBuilder: "PolyglotBuildSpecialist",
-  QualityGuardrailReviewer: "SpecificationAndCodeReviewer",
-  ReactViteSpecialist: "ReactAndViteSpecialist",
-  RebuildEngineer: "SystemRebuildAssessmentLead",
-  SecurityAuthAgent: "SecurityAndIdentitySpecialist",
-  TestInfrastructureGenerator: "TestInfrastructureSpecialist",
-  WebResearchAgent: "WebResearcher",
-  CodeArchitectureExpert: "ArchitectureExpert",
-  CodeComfyUICustomNodeSpecialist: "ComfyUICustomNodeSpecialist",
-  CodeContextSchemaAuditor: "ContextAndSchemaAuditor",
-  CodeDatabaseORMGenerator: "DatabaseAndORMSpecialist",
-  CodeDesignSystemSpecialist: "DesignSystemSpecialist",
-  CodeExpressSpecialist: "ExpressSpecialist",
-  CodeFastApiSpecialist: "FastAPISpecialist",
-  CodeFrameworkDiagnostician: "FrameworkDiagnosticsSpecialist",
-  CodeGeneralist: "GeneralCodingSpecialist",
-  CodeGraphQLTRPCAgent: "GraphQLAndTRPCSpecialist",
-  CodeMockupWireframeSpecialist: "UIMockupAndWireframeSpecialist",
-  CodeNextJsSpecialist: "NextJsSpecialist",
-  CodeProductModernizationExpert: "ProductModernizationExpert",
-  CodeQualityGuardrailReviewer: "SpecificationAndCodeReviewer",
-  CodeReactViteSpecialist: "ReactAndViteSpecialist",
-  CodeRebuildEngineer: "SystemRebuildAssessmentLead",
-  CodeSpringBootSpecialist: "SpringBootSpecialist",
-  GovArchitectureRecordsExpert: "ArchitectureRecordsSpecialist",
-  GovDocumentationSuiteGenerator: "DocumentationSpecialist",
-  GovGithubAgent: "GitHubIssuesAndProjectsSpecialist",
-  GovGitWorkflowAgent: "GitAndPullRequestSpecialist",
-  GovOfficeDocumentGenerator: "OfficeDocumentGenerator",
-  GovWebResearchAgent: "WebResearcher",
-  InfraAzureDevOpsAgent: "AzureDevOpsSpecialist",
-  InfraCIDiagnostics: "CIDiagnosticsSpecialist",
-  InfraCloudDeploymentAgent: "CloudDeploymentSpecialist",
-  InfraDevContainerSpecialist: "DevelopmentContainerSpecialist",
-  InfraIaCGenerator: "InfrastructureAsCodeSpecialist",
-  InfraKubernetesEngineer: "KubernetesSpecialist",
-  InfraLLMInferenceSpecialist: "LocalLLMInferenceSpecialist",
-  InfraMCPServerGenerator: "MCPServerGenerator",
-  InfraMonorepoManager: "MonorepoManager",
-  InfraObservabilitySpecialist: "ObservabilitySpecialist",
-  InfraPerformanceProfiler: "PerformanceProfiler",
-  InfraReleaseManager: "ReleaseManager",
-  InfraSecurityAuthAgent: "SecurityAndIdentitySpecialist",
-  InfraTestInfrastructureGenerator: "TestInfrastructureSpecialist",
-};
-const DISABLED_AGENTS_KEY = "aro-mgmt.disabledAgents";
-const DISABLED_AGENT_GROUPS_KEY = "aro-mgmt.disabledAgentGroups";
-const DISABLED_CONTEXT_PREFIX = "aroMgmt.agentDisabled.";
-const MODEL_POLICY_KEY = "aro-mgmt.modelPolicy.v1";
+const MODEL_POLICY_KEY = "aro-mgmt.modelPolicy.v3";
+const PREVIOUS_MODEL_POLICY_KEY = "aro-mgmt.modelPolicy.v2";
+const LEGACY_MODEL_POLICY_KEY = "aro-mgmt.modelPolicy.v1";
 const MODEL_POLICY_MODE_KEY = "aro-mgmt.modelPolicyMode.v1";
-const MODEL_POLICY_MODES = ["auto", "manual"];
+const MODEL_POLICY_MODES = ["auto"];
+const MODEL_POLICY_DOMAINS = Object.freeze([
+  "Product",
+  "Experience",
+  "Architecture",
+  "Code",
+  "Infrastructure",
+  "Data",
+  "AI",
+  "Security",
+  "Research",
+  "Content",
+  "Coordination",
+]);
+// Attribution values for optional user feedback records only; they never
+// participate in dispatch or model policy.
 const DIFFICULTIES = ["easy", "standard", "complex"];
-const MODEL_PREFERENCES_KEY = "aro-mgmt.modelPreferences.v1";
-const MODEL_CAPABILITIES_KEY = "aro-mgmt.modelCapabilities.v1";
-const MODEL_CAPABILITY_RANKINGS_KEY = "aro-mgmt.modelCapabilityRankings.v1";
-const MODEL_CAPABILITY_RESEARCH_PROGRESS_KEY = "aro-mgmt.modelCapabilityResearchProgress.v1";
+const MODEL_CAPABILITIES_KEY = "aro-mgmt.modelCapabilities.v2";
+const LEGACY_MODEL_CAPABILITIES_KEY = "aro-mgmt.modelCapabilities.v1";
+const MODEL_CAPABILITY_RESEARCH_PROGRESS_KEY = "aro-mgmt.modelCapabilityResearchProgress.v2";
 const AGENT_CATALOG_KEY = "aro-mgmt.agentCatalog.v1";
 const AGENT_CATALOG_CLASSIFIER_MODEL_KEY = "aro-mgmt.agentCatalogClassifierModel";
 const AGENT_CATALOG_CLASSIFIER_PROMPT_KEY = "aro-mgmt.agentCatalogClassifierPrompt";
 const AGENT_CATALOG_SHOW_ARO_KEY = "aro-mgmt.agentCatalog.showAro";
+const AGENT_CLASSIFICATION_SCHEMA_VERSION = 2;
+const AGENT_CLASSIFICATION_STATUSES = Object.freeze([
+  "unknown",
+  "ambiguous",
+  "declared-verified",
+  "human-verified",
+  "auto-verified",
+]);
+const AGENT_CLASSIFICATION_VERIFIED_STATUSES = Object.freeze([
+  "declared-verified",
+  "human-verified",
+  "auto-verified",
+]);
+const AGENT_CLASSIFICATION_METHODS = Object.freeze([
+  "declared",
+  "human",
+  "auto",
+]);
+const AGENT_CLASSIFICATION_MIN_CONFIDENCE = 0.85;
+const AGENT_CLASSIFICATION_MIN_MARGIN = 0.15;
 const ROUTING_HISTORY_KEY = "aro-mgmt.routingHistory.v1";
 const USER_FEEDBACK_KEY = "aro-mgmt.userFeedback.v1";
-const MODEL_AVAILABILITY_KEY = "aro-mgmt.modelAvailability.v1";
-const AVAILABILITY_FAILURE_WINDOW_MS = 24 * 60 * 60 * 1000;
-const AVAILABILITY_QUARANTINE_MS = 60 * 60 * 1000;
-const AVAILABILITY_FAILURE_THRESHOLD = 3;
-const AVAILABILITY_FAILURE_TYPES = ["model_unavailable", "provider_unavailable"];
-const inProcessAvailabilityProbeClaims = new Set();
 const JUDGE_VERDICTS_KEY = "aro-mgmt.judgeVerdicts.v1";
 const JUDGE_VERDICTS_GLOBAL_KEY = "aro-mgmt.judgeVerdicts.global.v1";
 const JUDGE_CONTEXT_KEY = "aro-mgmt.judgeContext.v1";
@@ -119,7 +92,22 @@ const SCOPE_VIOLATION_TYPES = [
 ];
 const DEFECT_SEVERITIES = ["low", "medium", "high", "critical"];
 const JUDGE_VERDICTS = ["approved", "needs_revision", "rejected", "needs_input"];
-const JUDGE_PHASES = ["preflight", "implementation", "review", "final"];
+const JUDGE_PHASES = ["preflight", "final"];
+const JUDGE_CAUSE_CLASSES = [
+  "authorization",
+  "safety_destructiveness",
+  "scope",
+  "evidence",
+  "feasibility",
+  "criteria",
+  "plan_consistency",
+];
+const PLAN_ID_MAX_LENGTH = 200;
+const PLAN_FINGERPRINT_HEX_LENGTH = 64;
+const PLAN_LIFECYCLE_PURPOSES = ["planning", "preflight", "execution", "final"];
+const DISPATCH_PURPOSES = PLAN_LIFECYCLE_PURPOSES;
+const PLANNING_MODES = ["single", "competitive"];
+const INVOCATION_RETURN_ATTESTATIONS = ["coordinator-attested"];
 const JUDGE_CONFIDENCE_LEVELS = ["low", "medium", "high"];
 const USER_FEEDBACK_CATEGORIES = [
   "model_answer",
@@ -184,35 +172,470 @@ function getAgentId(agentPath) {
     .replace(/\.md$/i, "");
 }
 
-function migrateAgentIds(agentIds) {
-  if (!Array.isArray(agentIds)) return [];
-  return [...new Set(agentIds.map((id) => RENAMED_AGENT_IDS[id] ?? id))];
+function getAgentFilename(agentPath) {
+  return path.basename(agentPath.replace(/\\/g, "/"));
 }
 
-function migrateAgentCatalog(catalog) {
-  if (!catalog || typeof catalog !== "object" || Array.isArray(catalog)) return catalog;
-  let migrated = catalog;
-  for (const [oldId, newId] of Object.entries(RENAMED_AGENT_IDS)) {
-    if (!Object.hasOwn(migrated, oldId)) continue;
-    if (migrated === catalog) migrated = { ...catalog };
-    if (!Object.hasOwn(migrated, newId)) migrated[newId] = migrated[oldId];
-    delete migrated[oldId];
+function createDiscoveredAgentIdentity(agent, {
+  runtimeId = null,
+  providerQualifiedId = null,
+  filePath = agent?.filePath ?? null,
+  aliases = [],
+} = {}) {
+  const fileId = typeof filePath === "string" && filePath
+    ? getAgentId(filePath)
+    : agent?.id ?? null;
+  const filename = typeof filePath === "string" && filePath
+    ? getAgentFilename(filePath)
+    : null;
+  const canonicalId = agent?.id || fileId;
+  const identityAliases = [
+    runtimeId,
+    providerQualifiedId,
+    ...aliases,
+  ].filter((alias) => typeof alias === "string" && alias.trim().length > 0);
+  return {
+    ...agent,
+    id: canonicalId,
+    ...(canonicalId ? { canonicalId } : {}),
+    ...(runtimeId ? { runtimeId } : {}),
+    ...(fileId ? { fileId } : {}),
+    ...(filename ? { filename } : {}),
+    ...(providerQualifiedId ? { providerQualifiedId } : {}),
+    ...(identityAliases.length
+      ? { aliases: [...new Set(identityAliases)] }
+      : {}),
+  };
+}
+
+function getExactAgentIdentityMatches(agents, selector) {
+  if (typeof selector !== "string" || !Array.isArray(agents)) return [];
+  const matches = agents.filter((agent) => [
+    agent?.id,
+    agent?.canonicalId,
+    agent?.runtimeId,
+    agent?.fileId,
+    agent?.filename,
+    agent?.providerQualifiedId,
+    ...(Array.isArray(agent?.aliases) ? agent.aliases : []),
+  ].includes(selector));
+  if (matches.length > 0) return matches;
+  return agents.filter((agent) => agent?.name === selector);
+}
+
+function resolveExactAgentIdentity(agents, selector) {
+  const matches = getExactAgentIdentityMatches(agents, selector);
+  return {
+    status: matches.length === 0
+      ? "not-found"
+      : matches.length === 1
+        ? "exact"
+        : "ambiguous",
+    matches,
+  };
+}
+
+function normalizeAgentClassificationRecord(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const status = AGENT_CLASSIFICATION_STATUSES.includes(value.status)
+    ? value.status
+    : "unknown";
+  const method = AGENT_CLASSIFICATION_METHODS.includes(value.method)
+    ? value.method
+    : null;
+  const domain = MODEL_POLICY_DOMAINS.includes(value.domain) ? value.domain : null;
+  const confidence = typeof value.confidence === "number"
+    && Number.isFinite(value.confidence)
+    && value.confidence >= 0
+    && value.confidence <= 1
+    ? value.confidence
+    : null;
+  const text = (candidate, maxLength = 2000) =>
+    typeof candidate === "string" && candidate.trim()
+    && candidate.trim().length <= maxLength
+      ? candidate.trim()
+      : null;
+  const evidence = text(value.evidence);
+  const reason = text(value.reason);
+  const normalizedSource = text(value.source, 300);
+  const source = status === "human-verified"
+    ? "user"
+    : status === "declared-verified"
+      ? "frontmatter"
+      : status === "auto-verified"
+        ? "automatic"
+        : normalizedSource;
+  const sourceFingerprint = text(value.sourceFingerprint, 128);
+  const classifierFingerprint = text(value.classifierFingerprint, 128);
+  const notificationFingerprint = text(value.notificationFingerprint, 300);
+  const updatedAt = Number.isNaN(Date.parse(value.updatedAt))
+    ? null
+    : new Date(value.updatedAt).toISOString();
+  const verified = AGENT_CLASSIFICATION_VERIFIED_STATUSES.includes(status);
+  if (verified && (!domain || !method)) return null;
+  const setLastBy = status === "human-verified"
+    ? "user"
+    : status === "auto-verified"
+      ? "aro"
+      : null;
+  return {
+    schemaVersion: AGENT_CLASSIFICATION_SCHEMA_VERSION,
+    status,
+    ...(setLastBy ? { setLastBy } : {}),
+    ...(domain ? { domain } : {}),
+    ...(method ? { method } : {}),
+    ...(source ? { source } : {}),
+    ...(confidence !== null ? { confidence } : {}),
+    ...(typeof value.margin === "number" && Number.isFinite(value.margin)
+      && value.margin >= 0 && value.margin <= 1 ? { margin: value.margin } : {}),
+    ...(evidence ? { evidence } : {}),
+    ...(reason ? { reason } : {}),
+    ...(sourceFingerprint ? { sourceFingerprint } : {}),
+    ...(classifierFingerprint ? { classifierFingerprint } : {}),
+    ...(notificationFingerprint ? { notificationFingerprint } : {}),
+    ...(updatedAt ? { updatedAt } : {}),
+  };
+}
+
+function isVerifiedAgentClassification(value) {
+  const record = normalizeAgentClassificationRecord(value);
+  return Boolean(
+    record
+    && AGENT_CLASSIFICATION_VERIFIED_STATUSES.includes(record.status)
+    && MODEL_POLICY_DOMAINS.includes(record.domain)
+    && (record.status !== "auto-verified"
+      || (record.confidence >= AGENT_CLASSIFICATION_MIN_CONFIDENCE
+        && record.margin >= AGENT_CLASSIFICATION_MIN_MARGIN)),
+  );
+}
+
+function resolveAgentClassification({
+  catalogEntry = null,
+  declaredDomain = null,
+  sourceFingerprint = null,
+  classifierFingerprint = null,
+} = {}) {
+  const declared = resolveModelPolicyDomain(declaredDomain);
+  if (declared) {
+    return normalizeAgentClassificationRecord({
+      schemaVersion: AGENT_CLASSIFICATION_SCHEMA_VERSION,
+      status: "declared-verified",
+      method: "declared",
+      domain: declared,
+      source: "frontmatter",
+      ...(sourceFingerprint ? { sourceFingerprint } : {}),
+    });
   }
-  return migrated;
+  const human = normalizeAgentClassificationRecord(catalogEntry?.classification);
+  if (human?.status === "human-verified") return human;
+  const automatic = normalizeAgentClassificationRecord(catalogEntry?.classification);
+  if (automatic?.status === "auto-verified"
+    && (!sourceFingerprint || automatic.sourceFingerprint === sourceFingerprint)
+    && (!classifierFingerprint
+      || automatic.classifierFingerprint === classifierFingerprint)) {
+    return automatic;
+  }
+  return normalizeAgentClassificationRecord(
+    automatic?.status === "ambiguous"
+      ? automatic
+      : { status: "unknown" },
+  );
 }
 
-function getDisabledContextKey(agentId) {
-  return `${DISABLED_CONTEXT_PREFIX}${agentId}`;
+function evaluateAgentRouteTools(input) {
+  const MAX_TOOLS = 100;
+  const MAX_TOOL_LENGTH = 300;
+  const invalid = {
+    valid: false,
+    fullyCovered: false,
+    declarationKnown: false,
+    declaredTools: null,
+    requiredTools: [],
+    matchedTools: [],
+    missingTools: [],
+    reason: "invalid-input",
+  };
+  if (!input || typeof input !== "object" || Array.isArray(input)) return { ...invalid };
+
+  const normalizeToolList = (tools, { allowNull = false } = {}) => {
+    if (tools === null && allowNull) return null;
+    if (!Array.isArray(tools) || tools.length > MAX_TOOLS) return undefined;
+    const normalized = [];
+    const seen = new Set();
+    for (const tool of tools) {
+      if (typeof tool !== "string" || tool.length > MAX_TOOL_LENGTH) {
+        return undefined;
+      }
+      const normalizedTool = tool.trim();
+      if (!normalizedTool) continue;
+      if (seen.has(normalizedTool)) continue;
+      seen.add(normalizedTool);
+      normalized.push(normalizedTool);
+    }
+    return normalized;
+  };
+
+  const declaredTools = normalizeToolList(input.declaredTools, { allowNull: true });
+  const requiredInput = input.requiredTools ?? [];
+  const requiredTools = normalizeToolList(requiredInput);
+  if (declaredTools === undefined || requiredTools === undefined) return { ...invalid };
+
+  const declarationCovers = (declaration, requirement) => {
+    if (declaration === "*") return true;
+    if (declaration === requirement) return true;
+    if (!declaration.endsWith("/*")) return false;
+    const declarationPrefix = declaration.slice(0, -1);
+    if (requirement.startsWith(declarationPrefix)) return true;
+    return false;
+  };
+
+  const matchedTools = [];
+  const missingTools = [];
+  for (const requirement of requiredTools) {
+    if (declaredTools?.some((declaration) =>
+      declarationCovers(declaration, requirement))) {
+      matchedTools.push(requirement);
+    } else {
+      missingTools.push(requirement);
+    }
+  }
+
+  return {
+    valid: true,
+    fullyCovered: declaredTools !== null && missingTools.length === 0,
+    declarationKnown: declaredTools !== null,
+    declaredTools,
+    requiredTools,
+    matchedTools,
+    missingTools,
+    reason: declaredTools === null ? "unknown-declaration" : "evaluated",
+  };
+}
+
+const DISPATCH_COORDINATOR_KEY = "aro-mgmt.dispatchCoordinator.v1";
+const DISPATCH_COMPLETION_TYPES = ["routing", "judge"];
+
+function normalizeDispatchText(value, maxLength = 300) {
+  if (typeof value !== "string") return null;
+  const normalized = value.trim();
+  return normalized && normalized.length <= maxLength ? normalized : null;
+}
+
+function normalizePlanId(value) {
+  return normalizeDispatchText(value, PLAN_ID_MAX_LENGTH);
+}
+
+function normalizePlanFingerprint(value) {
+  if (typeof value !== "string") return null;
+  const normalized = value.trim().toLowerCase();
+  return /^[a-f0-9]{64}$/.test(normalized) ? normalized : null;
+}
+
+function normalizeWorkerResultHash(value) {
+  return normalizePlanFingerprint(value);
+}
+
+function normalizePlanReference(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const planId = normalizePlanId(value.planId);
+  const planFingerprint = normalizePlanFingerprint(value.planFingerprint);
+  return planId && planFingerprint ? { planId, planFingerprint } : null;
+}
+
+function normalizeDispatchPurpose(value) {
+  return DISPATCH_PURPOSES.includes(value) ? value : null;
+}
+
+function normalizePlanningMode(value) {
+  return PLANNING_MODES.includes(value) ? value : null;
+}
+
+function normalizeInvocationReturnAttestation(value) {
+  return INVOCATION_RETURN_ATTESTATIONS.includes(value) ? value : null;
+}
+
+function normalizeCauseClasses(value) {
+  if (!Array.isArray(value) || value.length > JUDGE_CAUSE_CLASSES.length) return null;
+  const normalized = [...new Set(value)];
+  return normalized.every((entry) => JUDGE_CAUSE_CLASSES.includes(entry))
+    ? normalized
+    : null;
+}
+
+function normalizeModelCapabilityEvidence(value) {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > 20) return null;
+  const normalized = [];
+  for (const entry of value) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)
+      || Object.keys(entry).some((key) =>
+        !["vendor", "modelId", "domain", "evidence"].includes(key))) {
+      return null;
+    }
+    const vendor = normalizeDispatchText(entry.vendor);
+    const modelId = normalizeDispatchText(entry.modelId);
+    const domain = resolveModelPolicyDomain(entry.domain);
+    const evidence = normalizeDispatchText(entry.evidence, 1000);
+    if (!vendor || !modelId || !domain || !evidence) return null;
+    normalized.push({ vendor, modelId, domain, evidence });
+  }
+  return normalized;
+}
+
+function normalizeDispatchRequiredTools(value) {
+  if (!Array.isArray(value) || value.length > 100) return null;
+  const normalized = [];
+  const seen = new Set();
+  for (const entry of value) {
+    const tool = normalizeDispatchText(entry);
+    if (!tool) return null;
+    if (seen.has(tool)) continue;
+    seen.add(tool);
+    normalized.push(tool);
+  }
+  return normalized.sort();
+}
+
+function normalizeDispatchExcludedModels(value) {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > 100) return null;
+  const normalized = [];
+  const seen = new Set();
+  for (const entry of value) {
+    const vendor = normalizeDispatchText(entry?.vendor);
+    const id = normalizeDispatchText(entry?.id);
+    if (!vendor || !id) return null;
+    const key = `${vendor}\u0000${id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    normalized.push({ vendor, id });
+  }
+  return normalized.sort((left, right) =>
+    `${left.vendor}/${left.id}`.localeCompare(`${right.vendor}/${right.id}`));
+}
+
+function normalizeDispatchPrepareInput(input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+  const allowed = new Set([
+    "dispatchKey",
+    "candidateAgentId",
+    "candidateAgentName",
+    "domain",
+    "complexity",
+    "requiredTools",
+    "excludeModels",
+    "reviewPhase",
+    "purpose",
+    "planningMode",
+    "planId",
+    "planFingerprint",
+    "preflightApprovalRequestId",
+    "workerCompletionRequestId",
+    "workerResultHash",
+  ]);
+  if (Object.keys(input).some((key) => !allowed.has(key))) return null;
+  const dispatchKey = normalizeDispatchText(input.dispatchKey);
+  const candidateAgentId = normalizeDispatchText(input.candidateAgentId);
+  const candidateAgentName = normalizeDispatchText(input.candidateAgentName);
+  const domain = resolveModelPolicyDomain(input.domain);
+  const complexity = normalizeComplexity(input.complexity);
+  const requiredTools = normalizeDispatchRequiredTools(input.requiredTools);
+  const excludeModels = normalizeDispatchExcludedModels(input.excludeModels);
+  const reviewPhase = input.reviewPhase === undefined
+    ? undefined
+    : ["preflight", "final"].includes(input.reviewPhase)
+      ? input.reviewPhase
+      : null;
+  const purpose = normalizeDispatchPurpose(input.purpose);
+  const planningMode = input.planningMode === undefined
+    ? "single"
+    : normalizePlanningMode(input.planningMode);
+  const planId = input.planId === undefined ? undefined : normalizePlanId(input.planId);
+  const planFingerprint = input.planFingerprint === undefined
+    ? undefined
+    : normalizePlanFingerprint(input.planFingerprint);
+  const preflightApprovalRequestId = input.preflightApprovalRequestId === undefined
+    ? undefined
+    : normalizeDispatchText(input.preflightApprovalRequestId);
+  const workerCompletionRequestId = input.workerCompletionRequestId === undefined
+    ? undefined
+    : normalizeDispatchText(input.workerCompletionRequestId);
+  const workerResultHash = input.workerResultHash === undefined
+    ? undefined
+    : normalizeWorkerResultHash(input.workerResultHash);
+  if (!dispatchKey || !candidateAgentId || !candidateAgentName || !domain
+    || !complexity || requiredTools === null || excludeModels === null
+    || reviewPhase === null || !purpose || !planningMode
+    || planId === null || planFingerprint === null
+    || preflightApprovalRequestId === null || workerCompletionRequestId === null
+    || workerResultHash === null) {
+    return null;
+  }
+  return {
+    dispatchKey,
+    candidateAgentId,
+    candidateAgentName,
+    domain,
+    complexity,
+    requiredTools,
+    ...(excludeModels.length ? { excludeModels } : {}),
+    ...(reviewPhase ? { reviewPhase } : {}),
+    purpose,
+    planningMode,
+    ...(planId ? { planId } : {}),
+    ...(planFingerprint ? { planFingerprint } : {}),
+    ...(preflightApprovalRequestId ? { preflightApprovalRequestId } : {}),
+    ...(workerCompletionRequestId ? { workerCompletionRequestId } : {}),
+    ...(workerResultHash ? { workerResultHash } : {}),
+  };
+}
+
+function stableJsonFingerprint(value) {
+  return crypto.createHash("sha256")
+    .update(JSON.stringify(value))
+    .digest("hex");
+}
+
+function createDispatchRequestId(preparedInput) {
+  return `aro-dispatch-${stableJsonFingerprint(preparedInput).slice(0, 32)}`;
+}
+
+function normalizeDispatchCoordinatorStore(value) {
+  const store = value && typeof value === "object" && !Array.isArray(value)
+    ? value
+    : {};
+  const preparations = store.preparations
+    && typeof store.preparations === "object"
+    && !Array.isArray(store.preparations)
+    ? { ...store.preparations }
+    : {};
+  const completions = store.completions
+    && typeof store.completions === "object"
+    && !Array.isArray(store.completions)
+    ? { ...store.completions }
+    : {};
+  return { schemaVersion: 2, preparations, completions };
 }
 
 function parseAgentName(source, fallbackName) {
+  if (typeof source !== "string") return getAgentFallbackName(fallbackName);
   const frontmatter = source.match(/^---\s*\r?\n([\s\S]*?)\r?\n---(?:\s*\r?\n|$)/)?.[1];
   const nameLine = frontmatter?.match(/^name:\s*(.*?)\s*$/m)?.[1];
-  return nameLine?.replace(/^["']|["']$/g, "") || fallbackName;
+  if (typeof nameLine !== "string") return getAgentFallbackName(fallbackName);
+  const candidate = nameLine.trim().replace(/^["']|["']$/g, "").trim();
+  return candidate || getAgentFallbackName(fallbackName);
 }
 
 function getAgentDisplayName(name, id) {
-  return name || id;
+  if (typeof name === "string" && name.trim()) return name.trim();
+  if (typeof id === "string" && id.trim()) return id.trim();
+  return "Unknown agent";
+}
+
+function getAgentFallbackName(fallbackName) {
+  return typeof fallbackName === "string" && fallbackName.trim()
+    ? fallbackName.trim()
+    : "Unknown agent";
 }
 
 function normalizeModelCandidate(candidate) {
@@ -247,6 +670,26 @@ function normalizeDisabledModels(value) {
   return [...models.values()];
 }
 
+function normalizeCandidateOrders(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const orders = {};
+  for (const domain of MODEL_POLICY_DOMAINS) {
+    const candidates = [];
+    const seen = new Set();
+    for (const entry of Array.isArray(value[domain]) ? value[domain] : []) {
+      if (typeof entry?.vendor !== "string" || !entry.vendor.trim()
+        || typeof entry?.id !== "string" || !entry.id.trim()) continue;
+      const candidate = { vendor: entry.vendor.trim(), id: entry.id.trim() };
+      const key = `${candidate.vendor}\u0000${candidate.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      candidates.push(candidate);
+    }
+    if (candidates.length) orders[domain] = candidates;
+  }
+  return orders;
+}
+
 function isModelEnabled(model, disabledModels = []) {
   if (!Array.isArray(disabledModels)) return true;
   return !disabledModels.some((candidate) =>
@@ -275,19 +718,6 @@ function groupModelsByProvider(models) {
     }));
 }
 
-function normalizeDifficultyMap(value) {
-  const map = value && typeof value === "object" ? value : {};
-  const normalized = {};
-  for (const difficulty of DIFFICULTIES) {
-    if (!Object.hasOwn(map, difficulty)) continue;
-    const candidates = normalizeModelCandidateList(map[difficulty]);
-    if (candidates.length || Array.isArray(map[difficulty])) {
-      normalized[difficulty] = candidates;
-    }
-  }
-  return normalized;
-}
-
 function normalizeModelCandidateList(value) {
   const entries = Array.isArray(value) ? value : [value];
   const candidates = [];
@@ -303,249 +733,30 @@ function normalizeModelCandidateList(value) {
   return candidates;
 }
 
-function availabilityModelKey(vendor, id) {
-  return `${vendor}\u0000${id}`;
-}
-
-function normalizeModelAvailabilityState(value) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-  const normalized = {};
-  for (const [key, record] of Object.entries(value)) {
-    if (!record || typeof record !== "object" || Array.isArray(record)
-      || typeof record.vendor !== "string" || !record.vendor.trim()
-      || typeof record.id !== "string" || !record.id.trim()) continue;
-    const identity = availabilityModelKey(record.vendor, record.id);
-    const failures = Array.isArray(record.failures)
-      ? record.failures.filter(Number.isFinite).sort((a, b) => a - b)
-      : [];
-    normalized[identity] = {
-      vendor: record.vendor,
-      id: record.id,
-      failures,
-      quarantinedUntil: Number.isFinite(record.quarantinedUntil)
-        ? record.quarantinedUntil
-        : 0,
-    };
-  }
-  return normalized;
-}
-
-function applyAvailabilityObservation(state, observation, now = Date.now()) {
-  const validFailure = observation
-    && observation.kind === "availability_failure"
-    && AVAILABILITY_FAILURE_TYPES.includes(observation.failureType)
-    && typeof observation.vendor === "string" && observation.vendor.trim()
-    && typeof observation.id === "string" && observation.id.trim()
-    && Object.keys(observation).every((key) =>
-      ["kind", "failureType", "vendor", "id"].includes(key),
-    );
-  const validSuccess = observation
-    && observation.kind === "verified_success"
-    && observation.resolvedModelVerified === true
-    && typeof observation.vendor === "string" && observation.vendor.trim()
-    && typeof observation.id === "string" && observation.id.trim()
-    && Object.keys(observation).every((key) =>
-      ["kind", "resolvedModelVerified", "vendor", "id"].includes(key),
-    );
-  if ((!validFailure && !validSuccess) || !Number.isFinite(now)) {
-    return { accepted: false, state: normalizeModelAvailabilityState(state) };
-  }
-  const next = normalizeModelAvailabilityState(state);
-  const key = availabilityModelKey(observation.vendor, observation.id);
-  inProcessAvailabilityProbeClaims.delete(key);
-  const existing = next[key] ?? {
-    vendor: observation.vendor,
-    id: observation.id,
-    failures: [],
-    quarantinedUntil: 0,
-  };
-  if (validSuccess) {
-    delete next[key];
-    return { accepted: true, state: next, quarantined: false };
-  }
-  const failures = existing.failures.filter((timestamp) =>
-    timestamp > now - AVAILABILITY_FAILURE_WINDOW_MS && timestamp <= now,
-  );
-  failures.push(now);
-  const quarantinedUntil = failures.length >= AVAILABILITY_FAILURE_THRESHOLD
-    ? now + AVAILABILITY_QUARANTINE_MS
-    : existing.quarantinedUntil > now
-      ? existing.quarantinedUntil
-      : 0;
-  next[key] = {
-    vendor: observation.vendor,
-    id: observation.id,
-    failures,
-    quarantinedUntil,
-  };
-  return {
-    accepted: true,
-    state: next,
-    quarantined: quarantinedUntil > now,
-    quarantinedUntil,
-  };
-}
-
-function isModelQuarantined(state, model, now = Date.now()) {
-  const record = normalizeModelAvailabilityState(state)[
-    availabilityModelKey(model?.vendor, model?.id)
-  ];
-  return Boolean(record && record.quarantinedUntil > now);
-}
-
-function claimExpiredQuarantineProbe(
-  state,
-  model,
-  now = Date.now(),
-  inProcessClaims = inProcessAvailabilityProbeClaims,
-) {
-  const record = normalizeModelAvailabilityState(state)[
-    availabilityModelKey(model?.vendor, model?.id)
-  ];
-  if (!record || !record.quarantinedUntil || record.quarantinedUntil > now) return false;
-  const key = availabilityModelKey(record.vendor, record.id);
-  if (inProcessClaims.has(key)) return false;
-  inProcessClaims.add(key);
-  return true;
-}
-
-function hasExpiredQuarantineProbeClaim(
-  state,
-  model,
-  now = Date.now(),
-  inProcessClaims = inProcessAvailabilityProbeClaims,
-) {
-  const record = normalizeModelAvailabilityState(state)[
-    availabilityModelKey(model?.vendor, model?.id)
-  ];
-  if (!record || !record.quarantinedUntil || record.quarantinedUntil > now) return false;
-  return inProcessClaims.has(availabilityModelKey(record.vendor, record.id));
-}
-
-function defaultModelCapabilities(models = []) {
-  const inventory = (Array.isArray(models) ? models : [])
-    .filter((model) => typeof model?.vendor === "string" && model.vendor.trim());
-  const capabilities = [];
-  for (const [domain, assignments] of Object.entries(DEFAULT_MODEL_RECOMMENDATIONS)) {
-    for (const [difficulty, recommendedName] of Object.entries(assignments)) {
-      const requestedName = canonicalModelName(recommendedName);
-      const model = inventory.find((candidate) =>
-        [candidate.id, candidate.name, candidate.family]
-          .map(canonicalModelName)
-          .some((name) => name && name === requestedName),
-      );
-      if (model) {
-        capabilities.push({
-          id: model.id,
-          vendor: model.vendor.trim(),
-          domain,
-          difficulty,
-        });
-      }
-    }
-  }
-  return normalizeModelCapabilities(capabilities);
-}
-
-function normalizeDomainAssignments(value) {
-  const domains = value && typeof value === "object" && !Array.isArray(value)
-    ? value
-    : {};
-  const normalized = {};
-  for (const [domain, assignments] of Object.entries(domains)) {
-    if (!MODEL_POLICY_DOMAINS.includes(domain)) continue;
-    const map = normalizeDifficultyMap(assignments);
-    if (Object.keys(map).length) normalized[domain] = map;
-  }
-  return normalized;
-}
-
 function normalizeWorkspaceModelPolicy(value) {
-  const policy = value && typeof value === "object" && !Array.isArray(value)
+  const source = value && typeof value === "object" && !Array.isArray(value)
     ? value
     : {};
+  const policy = migrateLegacyWorkspacePolicy(source);
   return {
-    version: 1,
+    version: POLICY_SCHEMA_VERSION,
     ...(typeof policy.enabled === "boolean" ? { enabled: policy.enabled } : {}),
     mode: normalizeModelPolicyMode(policy.mode) ?? "auto",
-    domains: normalizeDomainAssignments(policy.domains),
     disabledModels: policy.disabledModels === undefined || policy.disabledModels === null
       ? null
       : normalizeDisabledModels(policy.disabledModels),
+    candidateOrder: normalizeCandidateOrders(policy.candidateOrder),
   };
-}
-
-function setModelAssignment(assignments, difficulty, model) {
-  if (!DIFFICULTIES.includes(difficulty)) return normalizeDifficultyMap(assignments);
-  const updated = normalizeDifficultyMap(assignments);
-  const candidates = normalizeModelCandidateList(model);
-  if (candidates.length) {
-    updated[difficulty] = candidates;
-  } else {
-    updated[difficulty] = [];
-  }
-  return updated;
-}
-
-function updateModelCandidatePool(assignments, difficulty, action, identity, candidate, toIndex) {
-  const updated = normalizeDifficultyMap(assignments);
-  if (!DIFFICULTIES.includes(difficulty)
-    || !["add", "remove", "move"].includes(action)) return updated;
-  const list = [...(updated[difficulty] ?? [])];
-  const keyOf = (model) => `${model.vendor}\u0000${model.id}`;
-  if (action === "add") {
-    const normalized = normalizeModelCandidate(candidate);
-    if (normalized && !list.some((item) => keyOf(item) === keyOf(normalized))) {
-      list.push(normalized);
-    }
-  } else if (action === "remove") {
-    const index = list.findIndex((item) => keyOf(item) === identity);
-    if (index >= 0) list.splice(index, 1);
-  } else {
-    const normalizedIdentity = typeof identity === "string"
-      ? identity
-      : typeof candidate?.vendor === "string" && typeof candidate?.id === "string"
-        ? `${candidate.vendor}\u0000${candidate.id}`
-        : "";
-    if (typeof candidate === "object" && candidate
-      && `${candidate.vendor}\u0000${candidate.id}` !== normalizedIdentity) {
-      return updated;
-    }
-    const sourceIndex = typeof identity === "number"
-      ? identity
-      : Number.isInteger(candidate?.fromIndex)
-        ? candidate.fromIndex
-        : list.findIndex((item) => keyOf(item) === normalizedIdentity);
-    const destinationIndex = Number.isInteger(toIndex)
-      ? toIndex
-      : Number.isInteger(candidate?.toIndex)
-        ? candidate.toIndex
-        : -1;
-    if (!Number.isInteger(sourceIndex) || sourceIndex < 0
-      || sourceIndex >= list.length
-      || !Number.isInteger(destinationIndex) || destinationIndex < 0
-      || destinationIndex >= list.length
-      || keyOf(list[sourceIndex]) !== normalizedIdentity) {
-      return updated;
-    }
-    if (sourceIndex !== destinationIndex) {
-      const [moved] = list.splice(sourceIndex, 1);
-      list.splice(destinationIndex, 0, moved);
-    }
-  }
-  if (list.length || action === "remove") updated[difficulty] = list;
-  else delete updated[difficulty];
-  return updated;
 }
 
 function normalizeModelPolicy(value) {
   const policy = value && typeof value === "object" ? value : {};
   return {
     ...(typeof policy.enabled === "boolean" ? { enabled: policy.enabled } : {}),
-    domains: normalizeDomainAssignments(policy.domains),
     mode: normalizeModelPolicyMode(policy.mode),
     disabledModels: normalizeDisabledModels(policy.disabledModels),
     modes: normalizeModelPolicyModes(policy.modes),
+    candidateOrder: normalizeCandidateOrders(policy.candidateOrder),
     workspacePolicy: policy.workspacePolicy
       ? normalizeWorkspaceModelPolicy(policy.workspacePolicy)
       : null,
@@ -558,64 +769,11 @@ function isModelPolicyEnabled(policy) {
 }
 
 function resolveModelPolicy(policy, target) {
-  const normalized = normalizeModelPolicy(policy);
-  const difficulty = ["easy", "standard", "complex"].includes(target?.difficulty)
-    ? target.difficulty
-    : "standard";
-  const workspaceScope = target?.workspacePolicy ?? normalized.workspacePolicy;
-  const workspaceDomainMap = target?.domain ? workspaceScope?.domains?.[target.domain] : null;
-  if (workspaceDomainMap?.[difficulty]) {
-    const candidates = normalizeModelCandidateList(workspaceDomainMap[difficulty]);
-    return {
-      source: "workspace",
-      difficulty,
-      ...(candidates[0] ?? {}),
-      candidates,
-      configured: candidates.length > 0,
-    };
-  }
-  const domainMap = target?.domain ? normalized.domains[target.domain] : null;
-  if (domainMap?.[difficulty]) {
-    const candidates = normalizeModelCandidateList(domainMap[difficulty]);
-    return {
-      source: "domain",
-      difficulty,
-      ...(candidates[0] ?? {}),
-      candidates,
-      configured: candidates.length > 0,
-    };
-  }
-  return { source: "none", difficulty, configured: false };
+  return { source: "none", configured: false };
 }
 
-function resolveModelCandidatePool(policy, target, capabilities = []) {
-  const configured = resolveModelPolicy(policy, target);
-  if (configured.source !== "none") return configured;
-
-  const normalized = normalizeModelPolicy(policy);
-  const workspaceScope = target?.workspacePolicy ?? normalized.workspacePolicy;
-  const domain = typeof target?.domain === "string" ? target.domain : "";
-  const globalModes = normalizeModelPolicyModes(
-    target?.modes ?? normalized.modes,
-  );
-  const domainMode = normalizeModelPolicyMode(globalModes.domains[domain]);
-  const mode = domainMode
-    ?? normalizeModelPolicyMode(workspaceScope?.mode)
-    ?? normalizeModelPolicyMode(globalModes.system)
-    ?? normalizeModelPolicyMode(normalized.mode)
-    ?? "auto";
-  if (mode !== "auto" || !domain) return configured;
-
-  const candidates = normalizeModelCapabilities(capabilities)
-    .filter((entry) => entry.domain === domain && entry.difficulty === configured.difficulty)
-    .map(({ id, vendor }) => ({ id, vendor }));
-
-  return {
-    source: candidates.length ? "capability" : "none",
-    difficulty: configured.difficulty,
-    candidates,
-    configured: false,
-  };
+function resolveModelCandidatePool(policy, target) {
+  return resolveModelPolicy(policy, target);
 }
 
 function effectiveDisabledModels(policy, workspacePolicy) {
@@ -625,13 +783,31 @@ function effectiveDisabledModels(policy, workspacePolicy) {
   return normalizeDisabledModels([...global, ...workspace.disabledModels]);
 }
 
+function effectiveCandidateOrder(policy, workspacePolicy, domain) {
+  const normalized = normalizeModelPolicy(policy);
+  const workspace = workspacePolicy ?? normalized.workspacePolicy;
+  if (workspace) {
+    const normalizedWorkspace = normalizeWorkspaceModelPolicy(workspace);
+    if (Object.hasOwn(normalizedWorkspace.candidateOrder, domain)) {
+      return normalizedWorkspace.candidateOrder[domain].map(({ vendor, id }) => ({
+        vendor,
+        id,
+      }));
+    }
+  }
+  return (normalized.candidateOrder[domain] ?? []).map(({ vendor, id }) => ({
+    vendor,
+    id,
+  }));
+}
+
 function resolveEffectiveEligibleModels({ policy, workspacePolicy, detectedModels = [] }) {
   const disabled = effectiveDisabledModels(policy, workspacePolicy);
   return detectedModels.filter((model) => isModelEnabled(model, disabled));
 }
 
 function modelCapabilityKey(capability) {
-  return `${capability.vendor}/${capability.id}|${capability.domain}|${capability.difficulty}`;
+  return `${capability.vendor}/${capability.id}|${capability.domain}`;
 }
 
 function normalizeModelCapabilities(value) {
@@ -642,13 +818,11 @@ function normalizeModelCapabilities(value) {
     if (!entry || typeof entry !== "object"
       || typeof entry.id !== "string" || !entry.id.trim()
       || typeof entry.vendor !== "string" || !entry.vendor.trim()
-      || !MODEL_POLICY_DOMAINS.includes(entry.domain)
-      || !DIFFICULTIES.includes(entry.difficulty)) continue;
+      || !MODEL_POLICY_DOMAINS.includes(entry.domain)) continue;
     const capability = {
       id: entry.id.trim(),
       vendor: entry.vendor.trim(),
       domain: entry.domain,
-      difficulty: entry.difficulty,
     };
     const key = modelCapabilityKey(capability);
     if (seen.has(key)) continue;
@@ -658,61 +832,8 @@ function normalizeModelCapabilities(value) {
   return normalized;
 }
 
-function capabilityRankingKey(ranking) {
-  return `${ranking.vendor}/${ranking.id}|${ranking.domain}|${ranking.difficulty}`;
-}
-
-function normalizeModelCapabilityRankings(value) {
-  if (!Array.isArray(value)) return [];
-  const normalized = [];
-  const seen = new Set();
-  for (const entry of value) {
-    if (!entry || typeof entry !== "object"
-      || typeof entry.id !== "string" || !entry.id.trim()
-      || typeof entry.vendor !== "string" || !entry.vendor.trim()
-      || !MODEL_POLICY_DOMAINS.includes(entry.domain)
-      || !DIFFICULTIES.includes(entry.difficulty)
-      || typeof entry.benchmark !== "string" || !entry.benchmark.trim()
-      || typeof entry.version !== "string" || !entry.version.trim()
-      || typeof entry.metric !== "string" || !entry.metric.trim()
-      || typeof entry.scale !== "string" || !entry.scale.trim()
-      || !["higher", "lower"].includes(entry.direction)
-      || typeof entry.score !== "number" || !Number.isFinite(entry.score)
-      || typeof entry.evidence !== "string" || !entry.evidence.trim()
-      || !Array.isArray(entry.sources)) continue;
-    const ranking = {
-      id: entry.id.trim(),
-      vendor: entry.vendor.trim(),
-      domain: entry.domain,
-      difficulty: entry.difficulty,
-      benchmark: entry.benchmark.trim(),
-      version: entry.version.trim(),
-      metric: entry.metric.trim(),
-      scale: entry.scale.trim(),
-      direction: entry.direction,
-      score: entry.score,
-      evidence: entry.evidence.trim(),
-      sources: entry.sources
-        .filter((source) => source && typeof source.title === "string"
-          && typeof source.url === "string"
-          && ["official", "independent"].includes(source.type))
-        .map((source) => ({
-          title: source.title.trim(),
-          url: source.url,
-          type: source.type,
-        })),
-    };
-    if (ranking.sources.length < 2) continue;
-    const key = capabilityRankingKey(ranking);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    normalized.push(ranking);
-  }
-  return normalized;
-}
-
 function modelCapabilityResearchKey(entry) {
-  return `${entry.vendor}/${entry.id}|${entry.domain}|${entry.difficulty}`;
+  return `${entry.vendor}/${entry.id}|${entry.domain}`;
 }
 
 function normalizeModelCapabilityResearchProgress(value) {
@@ -724,7 +845,6 @@ function normalizeModelCapabilityResearchProgress(value) {
       || typeof entry.id !== "string" || !entry.id.trim()
       || typeof entry.vendor !== "string" || !entry.vendor.trim()
       || !MODEL_POLICY_DOMAINS.includes(entry.domain)
-      || !DIFFICULTIES.includes(entry.difficulty)
       || !["supported", "unsupported", "blocked"].includes(entry.status)
       || typeof entry.evidence !== "string" || !entry.evidence.trim()
       || entry.evidence.trim().length > 1000
@@ -743,9 +863,7 @@ function normalizeModelCapabilityResearchProgress(value) {
       id: entry.id.trim(),
       vendor: entry.vendor.trim(),
       domain: entry.domain,
-      difficulty: entry.difficulty,
       status: entry.status,
-      rankingReviewed: entry.rankingReviewed === true,
       evidence: entry.evidence.trim(),
       sources,
     };
@@ -755,50 +873,6 @@ function normalizeModelCapabilityResearchProgress(value) {
     normalized.push(progress);
   }
   return normalized;
-}
-
-function rankCandidatesByCapabilityBenchmark(candidates, rankings, domain, difficulty) {
-  const normalized = normalizeModelCapabilityRankings(rankings)
-    .filter((entry) => entry.domain === domain && entry.difficulty === difficulty);
-  const candidatesWithRanking = candidates.map((candidate, index) => {
-    const matches = normalized.filter((entry) =>
-      entry.vendor === candidate.vendor && entry.id === candidate.id,
-    );
-    return { candidate, index, ranking: matches.length === 1 ? matches[0] : null };
-  });
-  if (candidatesWithRanking.length < 2
-    || candidatesWithRanking.some((entry) => !entry.ranking)) {
-    return candidates;
-  }
-  const comparisonKey = (ranking) => [
-    ranking.benchmark,
-    ranking.version,
-    ranking.metric,
-    ranking.scale,
-    ranking.direction,
-  ].join("\u0000");
-  const comparison = comparisonKey(candidatesWithRanking[0].ranking);
-  if (candidatesWithRanking.some((entry) =>
-    comparisonKey(entry.ranking) !== comparison,
-  )) {
-    return candidates;
-  }
-  const direction = candidatesWithRanking[0].ranking.direction;
-  return candidatesWithRanking
-    .sort((left, right) => (
-      direction === "higher"
-        ? right.ranking.score - left.ranking.score
-        : left.ranking.score - right.ranking.score
-    ) || left.index - right.index)
-    .map(({ candidate, ranking }, index) => ({
-      ...candidate,
-      capabilityBenchmark: ranking.benchmark,
-      capabilityBenchmarkVersion: ranking.version,
-      capabilityBenchmarkMetric: ranking.metric,
-      capabilityBenchmarkScore: ranking.score,
-      capabilityBenchmarkScale: ranking.scale,
-      capabilityBenchmarkRank: index + 1,
-    }));
 }
 
 function validateModelCapability(capability, {
@@ -820,14 +894,10 @@ function validateModelCapability(capability, {
     || !domains.includes(candidate.domain)) {
     return { valid: false, reason: "Choose an existing model-policy domain." };
   }
-  if (!DIFFICULTIES.includes(candidate.difficulty)) {
-    return { valid: false, reason: "Choose Easy, Standard, or Complex difficulty." };
-  }
   const normalized = {
     id: candidate.id,
     vendor: candidate.vendor,
     domain: candidate.domain,
-    difficulty: candidate.difficulty,
   };
   if (normalizeModelCapabilities(existing).some((entry) =>
     modelCapabilityKey(entry) === modelCapabilityKey(normalized),
@@ -837,282 +907,26 @@ function validateModelCapability(capability, {
   return { valid: true, capability: normalized };
 }
 
-function isCapabilityReferencedByMatrix(policy, capability) {
-  const normalized = normalizeModelPolicy(policy);
-  const sources = [
-    normalized.domains,
-    normalized.workspacePolicy?.domains,
-  ];
-  return sources.some((domains) => {
-    const models = normalizeModelCandidateList(
-      domains?.[capability?.domain]?.[capability?.difficulty],
-    );
-    return models.some((model) =>
-      model.id === capability.id && model.vendor === capability.vendor,
-    );
-  });
-}
-
 function normalizeModelPolicyMode(value) {
   return MODEL_POLICY_MODES.includes(value) ? value : null;
 }
 
 function normalizeModelPolicyModes(value) {
   const modes = value && typeof value === "object" ? value : {};
-  const normalized = {
+  return {
     system: normalizeModelPolicyMode(modes.system),
     domains: {},
   };
-  for (const [domain, mode] of Object.entries(modes.domains && typeof modes.domains === "object" ? modes.domains : {})) {
-    if (!MODEL_POLICY_DOMAINS.includes(domain)) continue;
-    const normalizedMode = normalizeModelPolicyMode(mode);
-    if (normalizedMode) normalized.domains[domain] = normalizedMode;
-  }
-  return normalized;
 }
 
 function resolveModelPolicyMode(modes, target) {
   const normalized = normalizeModelPolicyModes(modes);
-  const domainMode = target?.domain ? normalized.domains[target.domain] : null;
-  if (domainMode) return { source: "domain", mode: domainMode };
   if (normalized.system) return { source: "system", mode: normalized.system };
   return { source: "default", mode: "auto" };
 }
 
-const MODEL_POLICY_DOMAINS = [
-  "General",
-  "Code",
-  "Infrastructure",
-  "Data",
-  "Security",
-  "Business",
-  "Architecture",
-  "Research",
-  "Content",
-  "AI",
-  "Orchestrator",
-];
-
-function modelPreferenceKey({ vendor, id, domain, difficulty }) {
-  return JSON.stringify([vendor, id, domain, difficulty]);
-}
-
-function normalizeModelPreferences(value) {
-  if (!Array.isArray(value)) return [];
-  const preferences = new Map();
-  for (const entry of value) {
-    const model = normalizeModelCandidate(entry);
-    if (!model || !MODEL_POLICY_DOMAINS.includes(entry?.domain)
-      || !DIFFICULTIES.includes(entry?.difficulty)
-      || entry?.preference !== "downrank") continue;
-    const preference = {
-      id: model.id,
-      vendor: model.vendor,
-      domain: entry.domain,
-      difficulty: entry.difficulty,
-      preference: "downrank",
-    };
-    preferences.set(modelPreferenceKey(preference), preference);
-  }
-  return [...preferences.values()];
-}
-
-function updateModelPreference(preferences, change) {
-  const current = normalizeModelPreferences(preferences);
-  const model = normalizeModelCandidate(change);
-  if (!model || !MODEL_POLICY_DOMAINS.includes(change?.domain)
-    || !DIFFICULTIES.includes(change?.difficulty)
-    || !["downrank", "restore"].includes(change?.action)) {
-    return {
-      accepted: false,
-      changed: false,
-      preferences: current,
-      reason: "A model preference needs an exact model, canonical domain, difficulty, and action.",
-    };
-  }
-  const preference = {
-    id: model.id,
-    vendor: model.vendor,
-    domain: change.domain,
-    difficulty: change.difficulty,
-    preference: "downrank",
-  };
-  const key = modelPreferenceKey(preference);
-  const exists = current.some((entry) => modelPreferenceKey(entry) === key);
-  if (change.action === "downrank" && !exists) {
-    current.push(preference);
-  } else if (change.action === "restore" && exists) {
-    current.splice(
-      current.findIndex((entry) => modelPreferenceKey(entry) === key),
-      1,
-    );
-  }
-  return {
-    accepted: true,
-    changed: exists !== (change.action === "downrank"),
-    preferences: current,
-  };
-}
-
-function isModelDownranked(preferences, model, domain, difficulty) {
-  if (!model || !MODEL_POLICY_DOMAINS.includes(domain) || !DIFFICULTIES.includes(difficulty)) {
-    return false;
-  }
-  const key = modelPreferenceKey({
-    vendor: model.vendor,
-    id: model.id,
-    domain,
-    difficulty,
-  });
-  return normalizeModelPreferences(preferences)
-    .some((entry) => modelPreferenceKey(entry) === key);
-}
-
-function rankCandidatesByPreference(candidates, preferences, domain, difficulty) {
-  const downranked = new Set(normalizeModelPreferences(preferences)
-    .filter((entry) => entry.domain === domain && entry.difficulty === difficulty)
-    .map((entry) => `${entry.vendor}\u0000${entry.id}`));
-  return candidates
-    .map((candidate, index) => ({ candidate, index }))
-    .sort((left, right) => {
-      const leftDownranked = downranked.has(`${left.candidate.vendor}\u0000${left.candidate.id}`);
-      const rightDownranked = downranked.has(`${right.candidate.vendor}\u0000${right.candidate.id}`);
-      return Number(leftDownranked) - Number(rightDownranked) || left.index - right.index;
-    })
-    .map(({ candidate }) => candidate);
-}
-
 function resolveModelPolicyDomain(requestedDomain) {
   return MODEL_POLICY_DOMAINS.includes(requestedDomain) ? requestedDomain : null;
-}
-
-function cleanModelPolicyDomainState({ catalog, policy, modes, capabilities }) {
-  const cleanDomains = (value) => {
-    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
-    return Object.fromEntries(Object.entries(value).filter(([domain]) =>
-      MODEL_POLICY_DOMAINS.includes(domain),
-    ));
-  };
-  let cleanCatalog = catalog;
-  if (catalog && typeof catalog === "object" && !Array.isArray(catalog)) {
-    cleanCatalog = { ...catalog };
-    for (const [id, entry] of Object.entries(catalog)) {
-      if (!entry || typeof entry !== "object" || Array.isArray(entry)
-        || entry.modelPolicyDomain === undefined
-        || MODEL_POLICY_DOMAINS.includes(entry.modelPolicyDomain)) continue;
-      const cleanEntry = { ...entry };
-      delete cleanEntry.modelPolicyDomain;
-      cleanCatalog[id] = cleanEntry;
-    }
-  }
-  const cleanPolicy = policy && typeof policy === "object" && !Array.isArray(policy)
-    ? {
-      ...policy,
-      ...(Object.hasOwn(policy, "domains") ? { domains: cleanDomains(policy.domains) } : {}),
-      ...(policy.workspacePolicy && typeof policy.workspacePolicy === "object"
-        && !Array.isArray(policy.workspacePolicy)
-        ? {
-          workspacePolicy: {
-            ...policy.workspacePolicy,
-            ...(Object.hasOwn(policy.workspacePolicy, "domains")
-              ? { domains: cleanDomains(policy.workspacePolicy.domains) }
-              : {}),
-          },
-        }
-        : {}),
-    }
-    : policy;
-  const cleanModes = modes && typeof modes === "object" && !Array.isArray(modes)
-    ? {
-      ...modes,
-      ...(Object.hasOwn(modes, "domains") ? { domains: cleanDomains(modes.domains) } : {}),
-    }
-    : modes;
-  const cleanCapabilities = Array.isArray(capabilities)
-    ? capabilities.filter((entry) => MODEL_POLICY_DOMAINS.includes(entry?.domain))
-    : capabilities;
-  return {
-    catalog: cleanCatalog,
-    policy: cleanPolicy,
-    modes: cleanModes,
-    capabilities: cleanCapabilities,
-  };
-}
-
-const DEFAULT_MODEL_RECOMMENDATIONS = {
-  General: { easy: "Claude Haiku 5.5", standard: "Claude Sonnet 5.5", complex: "Gemini 4 Neon" },
-  Code: { easy: "MAI Code 2 Flash", standard: "MAI Code 2", complex: "Claude Opus 5.5" },
-  Infrastructure: { easy: "GPT-6 Luna", standard: "GPT-6.2 Sol", complex: "Claude Opus 5.5" },
-  Security: { easy: "GPT-6.2 Sol", standard: "Claude Opus 5.5", complex: "Claude Fable 5.2" },
-  Business: { easy: "Claude Haiku 5.5", standard: "Gemini 4 Neon", complex: "Claude Fable 5.2" },
-  Architecture: { easy: "Claude Sonnet 5.5", standard: "Claude Opus 5.5", complex: "Claude Fable 5.2" },
-  Research: { easy: "Gemini 4 Hydrogen", standard: "Gemini 4 Carbon", complex: "Claude Fable 5.2" },
-  Data: { easy: "MAI Code 2 Flash", standard: "MAI Code 2", complex: "Gemini 4 Neon" },
-  Content: { easy: "Claude Haiku 5.5", standard: "Claude Sonnet 5.5", complex: "Claude Opus 5.5" },
-  AI: { easy: "Gemini 4 Hydrogen", standard: "Claude Sonnet 5.5", complex: "Claude Opus 5.5" },
-  Orchestrator: { easy: "Claude Haiku 5.5", standard: "Claude Sonnet 5.5", complex: "Gemini 4 Neon" },
-};
-
-function canonicalModelName(value) {
-  return String(value ?? "")
-    .toLowerCase()
-    .replace(/[_./]/g, "-")
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-|-$/g, "");
-}
-
-const MODEL_INPUT_COST_SNAPSHOT = {
-  "claude-haiku-5-5": 0.10,
-  "claude-sonnet-5-5": 2.00,
-  "claude-sonnet-5": 2.00,
-  "claude-opus-5-5": 4.00,
-  "claude-fable-5-2": 8.00,
-  "claude-fable-5-1": 10.00,
-  "claude-fable-5": 10.00,
-  "gpt-6-luna": 0.10,
-  "gpt-6-1-terra": 1.00,
-  "gpt-6-2-sol": 2.00,
-  "gpt-6-1-sol": 2.00,
-  "gpt-6-2-astra": 8.00,
-  "gpt-6-astra": 10.00,
-  "gemini-4-hydrogen": 1.50,
-  "gemini-4-neon": 3.00,
-  "gemini-4-carbon": 4.00,
-  "mai-code-2-flash": 0.05,
-  "mai-code-2": 0.50,
-  "grok-4-7": 2.00,
-  "kimi-k3": 0,
-};
-
-function canonicalModelCostName(value) {
-  return String(value ?? "")
-    .toLowerCase()
-    .replace(/[_./]/g, "-")
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-|-$/g, "");
-}
-
-function getModelInputCost(model) {
-  const profile = resolveModelCostProfile(model);
-  if (profile.input !== null) return profile.input;
-  if (typeof model?.vendor === "string"
-    && model.vendor.trim().toLowerCase() === "customendpoint") return null;
-  const names = [model?.id, model?.name, model?.family]
-    .map(canonicalModelCostName)
-    .filter(Boolean);
-  for (const name of names) {
-    if (Object.prototype.hasOwnProperty.call(MODEL_INPUT_COST_SNAPSHOT, name)) {
-      return MODEL_INPUT_COST_SNAPSHOT[name];
-    }
-  }
-  for (const name of names) {
-    for (const [prefix, cost] of Object.entries(MODEL_INPUT_COST_SNAPSHOT)) {
-      if (name === prefix || name.includes(prefix) || prefix.includes(name)) {
-        return cost;
-      }
-    }
-  }
-  return null;
 }
 
 function finiteCost(value) {
@@ -1126,8 +940,8 @@ function finiteCost(value) {
   return null;
 }
 
-function findLiveCostValue(model, dimension) {
-  if (!model || typeof model !== "object") return null;
+function findLiveCostEntry(model, dimension) {
+  if (!model || typeof model !== "object") return { value: null, unit: null };
   const patterns = {
     input: /^(input(?:cost|credits)?|costinput|prompt(?:cost|credits)?|prompttokens?)$/i,
     output: /^(output(?:cost|credits)?|costoutput|completion(?:cost|credits)?|completiontokens?)$/i,
@@ -1142,52 +956,54 @@ function findLiveCostValue(model, dimension) {
   ]);
 
   function visit(value, depth) {
-    if (!value || typeof value !== "object" || depth > 4) return null;
+    if (!value || typeof value !== "object" || depth > 4) {
+      return { value: null, unit: null };
+    }
     for (const [key, candidate] of Object.entries(value)) {
       if (typeof candidate === "object" && candidate !== null) {
         const normalizedKey = String(key).replace(/[^a-z0-9]/gi, "").toLowerCase();
         if (containerNames.has(normalizedKey)) {
           const found = visit(candidate, depth + 1);
-          if (found !== null) return found;
+          if (found.value !== null) return found;
         }
         if (patterns[dimension].test(String(key))) {
           const nested = finiteCost(candidate.value ?? candidate.credits ?? candidate.amount ?? candidate.cost);
-          if (nested !== null) return nested;
+          if (nested !== null) {
+            return {
+              value: nested,
+              unit: typeof candidate.unit === "string" && candidate.unit.trim()
+                ? candidate.unit.trim().toLowerCase()
+                : typeof candidate.per === "string" && candidate.per.trim()
+                  ? `per-${candidate.per.trim().toLowerCase()}`
+                  : "credits-per-1m-tokens",
+            };
+          }
         }
         continue;
       }
       if (patterns[dimension].test(String(key))) {
         const found = finiteCost(candidate);
-        if (found !== null) return found;
+        if (found !== null) {
+          return { value: found, unit: "credits-per-1m-tokens" };
+        }
       }
     }
-    return null;
+    return { value: null, unit: null };
   }
 
   return visit(model, 0);
 }
 
 function resolveModelCostProfile(model) {
-  const profile = {
-    input: findLiveCostValue(model, "input"),
-    output: findLiveCostValue(model, "output"),
-    cacheRead: findLiveCostValue(model, "cacheRead"),
-    cacheWrite: findLiveCostValue(model, "cacheWrite"),
-    longContext: findLiveCostValue(model, "longContext"),
-  };
-
-  const vendor = typeof model?.vendor === "string" ? model.vendor.trim().toLowerCase() : "";
-  if (profile.input === null && vendor !== "customendpoint") {
-    const names = [model?.id, model?.name, model?.family]
-      .map(canonicalModelCostName)
-      .filter(Boolean);
-    for (const name of names) {
-      if (Object.prototype.hasOwnProperty.call(MODEL_INPUT_COST_SNAPSHOT, name)) {
-        profile.input = MODEL_INPUT_COST_SNAPSHOT[name];
-        break;
-      }
-    }
-  }
+  const entries = Object.fromEntries([
+    "input", "output", "cacheRead", "cacheWrite", "longContext",
+  ].map((dimension) => [dimension, findLiveCostEntry(model, dimension)]));
+  const profile = Object.fromEntries(
+    Object.entries(entries).map(([dimension, entry]) => [
+      dimension,
+      entry.value,
+    ]),
+  );
 
   Object.defineProperties(profile, {
     inputCost: { value: profile.input, enumerable: false },
@@ -1195,264 +1011,225 @@ function resolveModelCostProfile(model) {
     cacheReadCost: { value: profile.cacheRead, enumerable: false },
     cacheWriteCost: { value: profile.cacheWrite, enumerable: false },
     longContextCost: { value: profile.longContext, enumerable: false },
+    comparisonEntries: { value: entries, enumerable: false },
   });
   return profile;
 }
 
-function adaptiveModelRecommendation({
-  history = [],
-  judgeHistory = [],
-  eligibleModels = [],
-  capabilities = [],
-  capabilityRankings = [],
-  preferences = [],
-  domain = "",
-  difficulty = "standard",
-}) {
-  const declaredModels = normalizeModelCapabilities(capabilities)
-    .filter((entry) => entry.domain === domain && entry.difficulty === difficulty);
-  eligibleModels = eligibleModels.filter((model) =>
-    declaredModels.some((entry) => entry.id === model.id && entry.vendor === model.vendor),
-  );
-  const verifiedHistory = verifiedRoutingHistory(history);
-  const exact = verifiedHistory.filter((record) =>
-    record.domain === domain
-    && record.difficulty === difficulty
-    && (record.requestedModelId || record.requestedModelVerifiedId),
-  );
-  const pooled = verifiedHistory.filter((record) =>
-    (record.requestedModelId || record.requestedModelVerifiedId)
-    && (record.domain === domain || record.difficulty === difficulty)
-    && !exact.includes(record),
-  );
-  const verifiedJudgeHistory = normalizeJudgeVerdictHistory(judgeHistory).filter((record) =>
-    record.resolvedModelVerified === true
-    && record.resolvedModelId
-    && record.resolvedModelVendor
-  );
-  const exactJudge = verifiedJudgeHistory.filter((record) =>
-    record.domain === domain
-    && record.difficulty === difficulty,
-  );
-  const pooledJudge = verifiedJudgeHistory.filter((record) =>
-    (record.domain === domain || record.difficulty === difficulty)
-    && !exactJudge.includes(record),
-  );
-
-  const candidateStats = eligibleModels.map((model) => {
-    const exactRecords = exact.filter((record) =>
-      record.requestedModelId === model.id
-      || record.requestedModelVerifiedId === model.id,
-    );
-    const pooledRecords = pooled.filter((record) =>
-      record.requestedModelId === model.id
-      || record.requestedModelVerifiedId === model.id,
-    );
-    const exactJudgeRecords = exactJudge.filter((record) =>
-      record.resolvedModelId === model.id
-      && record.resolvedModelVendor === model.vendor,
-    );
-    const pooledJudgeRecords = pooledJudge.filter((record) =>
-      record.resolvedModelId === model.id
-      && record.resolvedModelVendor === model.vendor,
-    );
-    const successes = exactRecords.filter((record) => record.outcome === "approved").length
-      + pooledRecords.filter((record) => record.outcome === "approved").length * 0.25;
-    const failures = exactRecords.filter((record) => record.outcome === "rejected").length
-      + pooledRecords.filter((record) => record.outcome === "rejected").length * 0.25;
-    const judgeWeights = {
-      approved: 1,
-      needs_revision: 0.65,
-      needs_input: 0.4,
-      rejected: 0,
-    };
-    const judgeSuccesses = exactJudgeRecords.reduce((total, record) =>
-      total + judgeWeights[record.verdict], 0)
-      + pooledJudgeRecords.reduce((total, record) =>
-        total + judgeWeights[record.verdict] * 0.25, 0);
-    const judgeEffectiveSamples = exactJudgeRecords.length
-      + pooledJudgeRecords.length * 0.25;
-    const routingEffectiveSamples = exactRecords.length + pooledRecords.length * 0.25;
-    const effectiveSamples = routingEffectiveSamples + judgeEffectiveSamples;
-    const routingScore = (successes + 1) / (routingEffectiveSamples + 2);
-    const judgeScore = judgeEffectiveSamples
-      ? (judgeSuccesses + 0.5) / (judgeEffectiveSamples + 1)
-      : null;
-    const score = judgeScore === null
-      ? routingScore
-      : routingEffectiveSamples
-        ? (routingScore * routingEffectiveSamples + judgeScore * judgeEffectiveSamples)
-        / effectiveSamples
-        : judgeScore;
+function parseCapabilityCreditBounds(minRaw, maxRaw, options = {}) {
+  const minText = typeof minRaw === "string" ? minRaw.trim()
+    : minRaw === undefined || minRaw === null ? "" : String(minRaw);
+  const maxText = typeof maxRaw === "string" ? maxRaw.trim()
+    : maxRaw === undefined || maxRaw === null ? "" : String(maxRaw);
+  const parse = (text, badInput, label) => {
+    if (badInput || text && (!text.match(/^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i)
+      || !Number.isFinite(Number(text)) || Number(text) < 0)) {
+      return {
+        active: Boolean(text) || Boolean(badInput),
+        value: null,
+        error: `Enter a valid non-negative ${label} credits value, or reset the credit filters.`,
+      };
+    }
     return {
-      ...model,
-      inputCost: getModelInputCost(model),
-      exactSamples: exactRecords.length,
-      pooledSamples: pooledRecords.length,
-      effectiveSamples,
-      successes,
-      failures,
-      judgeExactSamples: exactJudgeRecords.length,
-      judgePooledSamples: pooledJudgeRecords.length,
-      judgeEffectiveSamples,
-      judgeScore,
-      score,
-      evidenceSource: exactRecords.length
-        ? "exact"
-        : pooledRecords.length
-          ? "pooled"
-          : "none",
+      active: Boolean(text),
+      value: text ? Number(text) : null,
+      error: "",
     };
-  });
-
-  const defaultCandidates = candidateStats
-    .slice()
-    .sort((left, right) => String(left.name ?? left.id).localeCompare(String(right.name ?? right.id))
-      || left.vendor.localeCompare(right.vendor)
-      || left.id.localeCompare(right.id));
-  const benchmarkOrder = rankCandidatesByCapabilityBenchmark(
-    defaultCandidates,
-    capabilityRankings,
-    domain,
-    difficulty,
-  );
-  const benchmarkCandidates = new Map(benchmarkOrder.map((candidate) => [
-    `${candidate.vendor}\u0000${candidate.id}`,
-    candidate,
-  ]));
-  const learnedOrder = candidateStats
-    .map((candidate) => benchmarkCandidates.get(
-      `${candidate.vendor}\u0000${candidate.id}`,
-    ) ?? candidate)
-    .filter((candidate) =>
-      candidate.exactSamples >= 2
-      || (difficulty !== "complex" && candidate.exactSamples >= 1)
-      || candidate.judgeExactSamples >= 2
-      || (difficulty !== "complex" && candidate.judgeExactSamples >= 1),
-    )
-    .sort((left, right) => {
-      const scoreGap = right.score - left.score;
-      if (Math.abs(scoreGap) <= 0.03) {
-        const leftCost = left.inputCost;
-        const rightCost = right.inputCost;
-        if (Number.isFinite(leftCost) && Number.isFinite(rightCost) && leftCost !== rightCost) {
-          return leftCost - rightCost;
-        }
-      }
-      return scoreGap
-        || right.exactSamples - left.exactSamples
-        || String(left.name ?? left.id).localeCompare(String(right.name ?? right.id));
-    });
-  const learnedIdentities = new Set(learnedOrder.map((candidate) =>
-    `${candidate.vendor}\u0000${candidate.id}`,
-  ));
-  const evidenceOrder = learnedOrder.length
-    ? [...learnedOrder, ...benchmarkOrder.filter((candidate) =>
-      !learnedIdentities.has(`${candidate.vendor}\u0000${candidate.id}`),
-    )]
-    : benchmarkOrder;
-  const candidates = rankCandidatesByPreference(
-    evidenceOrder,
-    preferences,
-    domain,
-    difficulty,
-  );
-  const recommended = candidates[0] ?? null;
-  const recommendationIdentity = recommended
-    ? `${recommended.vendor}\u0000${recommended.id}`
+  };
+  const min = parse(minText, Boolean(options.minBadInput), "Min");
+  const max = parse(maxText, Boolean(options.maxBadInput), "Max");
+  const error = min.active && max.active && min.value > max.value
+    ? "Min credits must be less than or equal to Max credits. Correct either value or reset the credit filters."
     : "";
-  const rankBasis = !recommended
-    ? "none"
-    : isModelDownranked(preferences, recommended, domain, difficulty)
-      ? "preference"
-      : learnedIdentities.has(recommendationIdentity)
-        ? "learned"
-        : recommended?.capabilityBenchmarkRank
-          ? "benchmark"
-          : "default";
+  if (min.error || max.error) {
+    return {
+      active: min.active || max.active,
+      min: min.value,
+      max: max.value,
+      error: min.error || max.error,
+    };
+  }
+  return { active: min.active || max.active, min: min.value, max: max.value, error };
+}
+
+function matchesCapabilityCreditBounds(input, output, bounds, basis = "input") {
+  if (!bounds?.active) return true;
+  if (bounds.error) return false;
+  if (basis !== "input" && basis !== "output") return false;
+  const selected = basis === "input" ? input : output;
+  if (typeof selected !== "number" || !Number.isFinite(selected) || selected < 0) return false;
+  return (bounds.min === null || selected >= bounds.min)
+    && (bounds.max === null || selected <= bounds.max);
+}
+
+function normalizeCapabilityFilterSelections(value) {
+  const values = Array.isArray(value) ? value : typeof value === "string" && value ? [value] : [];
+  return [...new Set(values
+    .filter((entry) => typeof entry === "string")
+    .map((entry) => entry.trim())
+    .filter(Boolean))];
+}
+
+function matchesCapabilityFacets(capabilities, domains) {
+  const selectedDomains = normalizeCapabilityFilterSelections(domains);
+  if (!selectedDomains.length) return true;
+  if (!Array.isArray(capabilities)) return false;
+  return capabilities.some((capability) => selectedDomains.includes(capability?.domain));
+}
+
+// Input plus output credits per 1M tokens, or null when either is unknown.
+function modelCredits(model) {
+  const { input, output } = resolveModelCostProfile(model).comparisonEntries;
+  return [input, output].every((entry) =>
+    entry.value !== null && entry.unit === "credits-per-1m-tokens")
+    ? input.value + output.value
+    : null;
+}
+
+function compareByCredits(left, right) {
+  return (left.credits ?? Infinity) === (right.credits ?? Infinity)
+    ? String(left.name ?? left.id).localeCompare(String(right.name ?? right.id))
+      || left.vendor.localeCompare(right.vendor)
+      || left.id.localeCompare(right.id)
+    : (left.credits ?? Infinity) - (right.credits ?? Infinity);
+}
+
+// Aro-managed order: supported learned quality, comparable benchmark evidence,
+// and finally credits. Every supplied model remains a candidate unless fresh
+// low-quality evidence automatically excludes it.
+function orderRoutingCandidates({
+  models = [],
+  domain = "",
+  complexity = null,
+  evaluationRecords = [],
+  qualityEvidence,
+  candidateOrder = [],
+  now = new Date(),
+}) {
+  const store = normalizeEvidenceStore(qualityEvidence);
+  const keyOf = (model) => `${model.vendor}\u0000${model.id}`;
+  const configuredPositions = new Map(
+    normalizeModelCandidateList(candidateOrder).map((candidate, index) => [
+      keyOf(candidate),
+      index,
+    ]),
+  );
+  const configuredOrder = (left, right) => {
+    const leftPosition = configuredPositions.get(keyOf(left));
+    const rightPosition = configuredPositions.get(keyOf(right));
+    if (leftPosition !== undefined && rightPosition !== undefined) {
+      return leftPosition - rightPosition;
+    }
+    if (leftPosition !== undefined) return -1;
+    if (rightPosition !== undefined) return 1;
+    return 0;
+  };
+  const configuredThenCredits = (left, right) =>
+    configuredOrder(left, right) || compareByCredits(left, right);
+  const configuredModels = models
+    .map((model, index) => ({ model, index }))
+    .sort((left, right) => configuredOrder(left.model, right.model)
+      || left.index - right.index)
+    .map(({ model }) => model);
+  const benchmark = rankDomainCandidates({
+    candidates: configuredModels, domain, records: evaluationRecords, now,
+  });
+  const excluded = [];
+  const available = new Map();
+  for (const entry of benchmark.candidates) {
+    const key = keyOf(entry);
+    const learnedQuality = summarizeModelQuality(store, entry, domain, complexity, now);
+    const candidate = { ...entry, credits: modelCredits(entry), learnedQuality };
+    if (learnedQuality.exclusion === "auto") {
+      excluded.push({
+        ...candidate,
+        reason: "excluded-low-quality",
+      });
+      continue;
+    }
+    available.set(key, candidate);
+  }
+  const ordered = [];
+  const take = (key, rankReason) => {
+    const candidate = available.get(key);
+    if (!candidate) return;
+    available.delete(key);
+    ordered.push({ ...candidate, rankReason });
+  };
+  [...available.values()]
+    .filter((candidate) => candidate.learnedQuality.support)
+    .sort((left, right) => right.learnedQuality.quality - left.learnedQuality.quality
+      || configuredThenCredits(left, right))
+    .forEach((candidate) =>
+      take(keyOf(candidate), `learned-${candidate.learnedQuality.support}`));
+  const supplemental = rankDomainCandidates({
+    candidates: [...available.values()].sort(configuredThenCredits),
+    domain,
+    records: evaluationRecords,
+    now,
+  });
+  if (supplemental.basis === "evidence") {
+    for (const candidate of supplemental.candidates) {
+      if (candidate.evidenceState === "current") take(keyOf(candidate), "evidence");
+    }
+  }
+  [...available.values()].sort(configuredThenCredits)
+    .forEach((candidate) => take(
+      keyOf(candidate),
+      configuredPositions.has(keyOf(candidate)) ? "configured" : "credits",
+    ));
+  const candidates = ordered.map((candidate, index) => ({
+    ...candidate,
+    rank: index + 1,
+    rankOf: ordered.length,
+  }));
   return {
-    recommended,
-    mode: learnedOrder.length ? "learned" : recommended ? "capability" : "none",
-    rankBasis,
-    evidenceSource: rankBasis === "learned" ? recommended.evidenceSource
-      : rankBasis === "benchmark" ? "comparable-benchmark"
-        : recommended ? "declared-capability" : "none",
-    exactSamples: recommended?.exactSamples ?? 0,
-    pooledSamples: recommended?.pooledSamples ?? 0,
-    score: rankBasis === "learned" ? recommended.score : null,
-    judgeExactSamples: recommended?.judgeExactSamples ?? 0,
-    judgePooledSamples: recommended?.judgePooledSamples ?? 0,
-    judgeScore: rankBasis === "learned" ? recommended.judgeScore ?? null : null,
+    basis: candidates[0]?.rankReason ?? "none",
+    comparableCount: benchmark.comparableCount,
     candidates,
+    excluded,
   };
 }
 
-function resolveAutoModelAssignment({
-  history = [],
-  judgeHistory = [],
+// Auto-managed recommendation for a domain.
+function recommendDomainModel({
   eligibleModels = [],
-  capabilities = [],
-  capabilityRankings = [],
-  preferences = [],
+  evaluationRecords = [],
   domain = "",
-  difficulty = "standard",
+  complexity = null,
+  qualityEvidence,
+  candidateOrder = [],
+  now = new Date(),
 }) {
-  const candidates = normalizeModelCapabilities(capabilities)
-    .filter((entry) => entry.domain === domain && entry.difficulty === difficulty)
-    .map((entry) => eligibleModels.find((model) =>
-      model.id === entry.id && model.vendor === entry.vendor,
-    ))
-    .filter(Boolean);
-  const adaptive = adaptiveModelRecommendation({
-    history,
-    judgeHistory,
-    eligibleModels: candidates,
-    capabilities,
-    capabilityRankings,
-    preferences,
+  const ranking = orderRoutingCandidates({
+    models: eligibleModels,
     domain,
-    difficulty,
+    complexity,
+    evaluationRecords,
+    qualityEvidence,
+    candidateOrder,
+    now,
   });
-  if (adaptive.recommended) {
-    return {
-      source: adaptive.mode === "learned" ? "learned" : "capability",
-      rankBasis: adaptive.rankBasis,
-      difficulty,
-      id: adaptive.recommended.id,
-      vendor: adaptive.recommended.vendor,
-      name: adaptive.recommended.name ?? adaptive.recommended.id,
-      candidates: adaptive.candidates.map((candidate) => ({
-        id: candidate.id,
-        vendor: candidate.vendor,
-        name: candidate.name ?? candidate.id,
-      })),
-      ...(adaptive.mode === "learned" ? {
-        exactSamples: adaptive.exactSamples,
-        pooledSamples: adaptive.pooledSamples,
-        score: adaptive.score,
-        judgeExactSamples: adaptive.judgeExactSamples,
-        judgePooledSamples: adaptive.judgePooledSamples,
-        judgeScore: adaptive.judgeScore,
-      } : {}),
-    };
-  }
-  return { source: "none", difficulty, configured: false };
+  const recommended = ranking.candidates[0] ?? null;
+  return {
+    recommended,
+    mode: recommended ? "auto" : "none",
+    rankBasis: ranking.basis,
+    comparableCount: ranking.comparableCount,
+    candidates: ranking.candidates,
+    excluded: ranking.excluded,
+  };
 }
 
-function resolveExactEffectiveModelAssignment({
+function resolveEffectiveModelAssignment({
   policy,
   target,
-  history = [],
-  judgeHistory = [],
-  capabilities = [],
-  capabilityRankings = [],
-  preferences = [],
+  evaluationRecords = [],
+  qualityEvidence,
   eligibleModels: detectedModels = [],
-  availabilityState = {},
-  now = Date.now(),
+  now = new Date(),
 }) {
   const normalized = normalizeModelPolicy(policy);
-  const assignment = resolveModelCandidatePool(normalized, target, capabilities);
   const workspaceScope = target?.workspacePolicy ?? normalized.workspacePolicy;
   const disabledModels = effectiveDisabledModels(normalized, workspaceScope);
   const eligibleModels = resolveEffectiveEligibleModels({
@@ -1460,121 +1237,183 @@ function resolveExactEffectiveModelAssignment({
     workspacePolicy: workspaceScope,
     detectedModels,
   });
-  if (assignment.source !== "none") {
-    const configuredCandidates = normalizeModelCandidateList(assignment.candidates ?? assignment);
-    const candidatePool = configuredCandidates.filter((candidate) =>
-      isModelEnabled(candidate, disabledModels)
-      && eligibleModels.some((model) =>
-        model.id === candidate.id && model.vendor === candidate.vendor,
-      )
-      && !isModelQuarantined(availabilityState, candidate, now),
-    );
-    if (assignment.configured === true) {
-      const capabilityDeclaredCandidates = candidatePool.filter((candidate) =>
-        normalizeModelCapabilities(capabilities).some((entry) =>
-          entry.id === candidate.id
-          && entry.vendor === candidate.vendor
-          && entry.domain === target?.domain
-          && entry.difficulty === assignment.difficulty,
-        ),
-      );
-      if (!capabilityDeclaredCandidates.length) {
-        return {
-          source: "none",
-          difficulty: assignment.difficulty,
-          configured: true,
-          eligible: false,
-          candidates: [],
-          reason: "No eligible model is available for the current policy.",
-        };
-      }
-      return {
-        ...assignment,
-        ...capabilityDeclaredCandidates[0],
-        source: assignment.source,
-        configured: true,
-        eligible: true,
-        candidates: capabilityDeclaredCandidates,
-        rankBasis: "manual",
-      };
-    }
-    const adaptive = resolveAutoModelAssignment({
-      history,
-      judgeHistory,
-      eligibleModels: candidatePool,
-      capabilities,
-      capabilityRankings,
-      preferences,
-      domain: typeof target?.domain === "string" ? target.domain : "",
-      difficulty: assignment.difficulty,
-    });
-    const orderedCandidates = adaptive.candidates ?? [];
-    if (!orderedCandidates.length) {
-      return {
-        source: "none",
-        difficulty: assignment.difficulty,
-        configured: false,
-        eligible: false,
-        candidates: [],
-        reason: "No eligible model is available for the current policy.",
-      };
-    }
+  const domain = typeof target?.domain === "string" ? target.domain : "";
+  const candidateOrder = effectiveCandidateOrder(
+    normalized,
+    workspaceScope,
+    domain,
+  );
+  const ranking = orderRoutingCandidates({
+    models: eligibleModels.filter((model) => isModelEnabled(model, disabledModels)),
+    domain,
+    complexity: target?.complexity ?? null,
+    evaluationRecords,
+    qualityEvidence,
+    candidateOrder,
+    now,
+  });
+  if (!ranking.candidates.length) {
     return {
-      ...assignment,
-      ...orderedCandidates[0],
-      source: assignment.source,
-      configured: assignment.configured === true,
-      eligible: true,
-      candidates: orderedCandidates,
-      rankBasis: adaptive.rankBasis,
-      learningMode: adaptive.source,
-      exactSamples: adaptive.exactSamples ?? 0,
-      pooledSamples: adaptive.pooledSamples ?? 0,
-      learningScore: adaptive.score ?? null,
-      judgeExactSamples: adaptive.judgeExactSamples ?? 0,
-      judgePooledSamples: adaptive.judgePooledSamples ?? 0,
-      judgeLearningScore: adaptive.judgeScore ?? null,
+      source: "none",
+      configured: false,
+      eligible: false,
+      candidates: [],
+      excluded: ranking.excluded,
+      reason: "No eligible model is available for the current policy.",
     };
   }
+  const source = "auto";
   return {
-    source: "none",
-    difficulty: assignment.difficulty,
+    ...ranking.candidates[0],
+    source,
     configured: false,
-    eligible: false,
-    candidates: [],
-    reason: normalizeModelPolicy(
-      target?.workspacePolicy ?? normalized,
-    ).mode === "manual"
-      ? "No model candidates are configured for this task."
-      : "No models declare a capability for this task.",
+    eligible: true,
+    candidates: ranking.candidates,
+    excluded: ranking.excluded,
+    rankBasis: ranking.basis,
   };
 }
 
-function resolveEffectiveModelAssignment(options) {
-  const requestedDifficulty = ["easy", "standard", "complex"].includes(
-    options?.target?.difficulty,
-  ) ? options.target.difficulty : "standard";
-  const fallbackOrder = ["complex", "standard", "easy"];
-  const startIndex = fallbackOrder.indexOf(requestedDifficulty);
-  let resolved;
-
-  for (const difficulty of fallbackOrder.slice(startIndex)) {
-    const target = { ...options.target, difficulty };
-    resolved = resolveExactEffectiveModelAssignment({ ...options, target });
-    if (resolved?.eligible) {
-      return {
-        ...resolved,
-        requestedDifficulty,
-        ...(difficulty !== requestedDifficulty
-          ? { fallbackFromDifficulty: requestedDifficulty }
-          : {}),
-      };
+function modelRoutingPresentationState({
+  inventoryStatus = "unknown",
+  matrixEnabled = true,
+  candidateCount = 0,
+  eligibleCandidateCount = 0,
+  disabled = false,
+  liveDetected = false,
+  modelRoutable = false,
+  executionProven = false,
+} = {}) {
+  const inventory = inventoryStatus === "loaded" || inventoryStatus === "cached-fresh"
+    ? {
+      code: "live-verified",
+      label: "Live inventory accepted",
     }
+    : inventoryStatus === "pending"
+      ? { code: "pending", label: "Live inventory pending" }
+      : inventoryStatus === "error" || inventoryStatus === "rejected"
+        ? { code: "rejected", label: "Live inventory rejected" }
+        : inventoryStatus === "loading"
+          ? { code: "loading", label: "Loading live inventory" }
+        : { code: "unavailable", label: "Live inventory unavailable" };
+  let route;
+  if (!matrixEnabled) {
+    route = { code: "matrix-disabled", label: "Routing Matrix disabled" };
+  } else if (disabled) {
+    route = { code: "disabled", label: "Disabled by policy" };
+  } else if (candidateCount === 0) {
+    route = { code: "no-candidate", label: "No modeled candidate" };
+  } else if (eligibleCandidateCount === 0) {
+    route = { code: "no-eligible-candidate", label: "No eligible candidate" };
+  } else if (liveDetected) {
+    route = { code: "live-routable", label: "Live-inventory routable" };
+  } else if (modelRoutable) {
+    route = { code: "fallback-routable", label: "Configured fallback routable" };
+  } else {
+    route = { code: "unresolved", label: "Routing eligibility unresolved" };
   }
-
   return {
-    ...resolved,
-    requestedDifficulty,
+    inventory,
+    route,
+    identity: {
+      liveVerified: liveDetected && inventory.code === "live-verified",
+      executionProven,
+      label: executionProven
+        ? liveDetected && inventory.code === "live-verified"
+          ? "Execution-proven and live-detected"
+          : "Execution-proven; current live identity not established"
+        : liveDetected && inventory.code === "live-verified"
+          ? "Live-detected; execution not proven"
+          : "Current live identity not established",
+    },
+  };
+}
+
+function runtimeStatusPresentation(presentation = {}) {
+  const inventory = presentation.inventory ?? {};
+  const route = presentation.route ?? {};
+  const identity = presentation.identity ?? {};
+
+  if (route.code === "matrix-disabled" || route.code === "disabled") {
+    return { code: "disabled", tone: "disabled", label: route.code === "matrix-disabled" ? "Disabled · Routing Matrix disabled" : "Disabled · Disabled by policy" };
+  }
+  if (inventory.code === "loading" || inventory.code === "pending") {
+    return { code: "pending", tone: "pending", label: inventory.label };
+  }
+  if (inventory.code === "rejected") {
+    return { code: "error", tone: "error", label: "Error · Live inventory rejected" };
+  }
+  if (route.code === "live-routable" || identity.liveVerified) {
+    return { code: "live", tone: "live", label: "Live · Live-inventory routable" };
+  }
+  if (route.code === "fallback-routable") {
+    return { code: "degraded", tone: "degraded", label: "Degraded · Configured fallback routable" };
+  }
+  if (identity.executionProven) {
+    return { code: "live", tone: "live", label: "Live · Execution proven" };
+  }
+  if (route.code === "no-candidate" || route.code === "no-eligible-candidate" || route.code === "unresolved") {
+    return { code: "unknown", tone: "unknown", label: "Unknown · " + route.label };
+  }
+  return { code: "unknown", tone: "unknown", label: "Unknown · Live inventory unavailable" };
+}
+
+function resolveConfiguredMatrixAssignment({
+  policy,
+  target,
+  capabilities = [],
+  evaluationRecords = [],
+  qualityEvidence,
+  excludeModels = [],
+  now = new Date(),
+}) {
+  const excluded = new Set((Array.isArray(excludeModels) ? excludeModels : [])
+    .map((model) => `${model?.vendor}\u0000${model?.id}`));
+  const normalized = normalizeModelPolicy(policy);
+  // Without live inventory, only identities already known locally can be named.
+  const knownModels = normalizeModelCandidateList([
+    ...normalizeModelCapabilities(capabilities).map(({ id, vendor }) => ({ id, vendor })),
+  ]).filter((candidate) => !excluded.has(`${candidate.vendor}\u0000${candidate.id}`));
+  if (knownModels.length) {
+    const resolved = resolveEffectiveModelAssignment({
+      policy: normalized,
+      target,
+      evaluationRecords,
+      qualityEvidence,
+      eligibleModels: knownModels,
+      now,
+    });
+    if (resolved.eligible) return resolved;
+  }
+  return {
+    source: "none",
+    configured: false,
+    eligible: false,
+    candidates: [],
+    reason: "No fallback matrix candidate is eligible for this task.",
+  };
+}
+
+function resolveDispatchModelAttribution({ policy, modelArgument } = {}) {
+  if (typeof modelArgument !== "string" || !modelArgument
+    || typeof policy?.modelId !== "string" || !policy.modelId
+    || typeof policy?.vendor !== "string" || !policy.vendor) {
+    return {
+      requestedModelVerified: false,
+      resolvedModelVerified: false,
+    };
+  }
+  const requestedModelVerified = policy.requestedModelVerified !== false
+    && !["configured-matrix", "capability-matrix"].includes(policy.selectionMode);
+  return {
+    requestedModelId: policy.modelId,
+    requestedModelVendor: policy.vendor,
+    requestedModelArgument: modelArgument,
+    requestedModelVerified,
+    ...(requestedModelVerified
+      ? { requestedModelVerifiedId: policy.modelId }
+      : {}),
+    resolvedModelVerified: false,
   };
 }
 
@@ -2494,15 +2333,21 @@ function getMissingAgentRequestActions(status, existingIssue = null) {
 
 function normalizeRoutingRecord(record) {
   if (!record || typeof record !== "object") return null;
-  const difficulty = ["easy", "standard", "complex"].includes(record.difficulty)
-    ? record.difficulty
-    : "standard";
+  const complexity = normalizeComplexity(record.complexity);
+  const validatedOutcome = normalizeSignal(
+    record.validatedOutcomeScore, record.validatedOutcomeConfidence);
   const outcome = ["approved", "needs_revision", "rejected", "needs_input"].includes(record.outcome)
     ? record.outcome
     : "unknown";
   return {
     timestamp: typeof record.timestamp === "string" ? record.timestamp : new Date().toISOString(),
-    difficulty,
+    ...(complexity ? { complexity } : {}),
+    ...(validatedOutcome
+      ? {
+        validatedOutcomeScore: validatedOutcome.quality,
+        validatedOutcomeConfidence: validatedOutcome.confidence,
+      }
+      : {}),
     domain: typeof record.domain === "string" ? record.domain : "Unknown",
     agentId: typeof record.agentId === "string" ? record.agentId : "",
     workerName: typeof record.workerName === "string" ? record.workerName : "",
@@ -2510,9 +2355,17 @@ function normalizeRoutingRecord(record) {
     outcome,
     requestId: typeof record.requestId === "string" ? record.requestId : "",
     requestedModelId: typeof record.requestedModelId === "string" ? record.requestedModelId : "",
+    requestedModelVendor: typeof record.requestedModelVendor === "string"
+      ? record.requestedModelVendor
+      : "",
+    requestedModelArgument: typeof record.requestedModelArgument === "string"
+      ? record.requestedModelArgument
+      : "",
+    requestedModelVerified: record.requestedModelVerified === true,
     requestedModelVerifiedId: typeof record.requestedModelVerifiedId === "string"
       ? record.requestedModelVerifiedId
-      : typeof record.resolvedModelId === "string"
+      : record.requestedModelVerified !== false
+        && typeof record.resolvedModelId === "string"
         ? record.resolvedModelId
         : "",
     resolvedModelVerified: record.resolvedModelVerified === true,
@@ -2582,31 +2435,27 @@ function normalizeJudgeVerdictRecord(record, contextRecord) {
     : "";
   if (!JUDGE_VERDICTS.includes(verdict)) return null;
 
-  // Normalize and validate optional fields
-  const rawPhase = typeof record.reviewPhase === "string"
-    ? record.reviewPhase.trim().toLowerCase()
-    : typeof record.phase === "string"
-      ? record.phase.trim().toLowerCase()
-      : "";
-  const phase = JUDGE_PHASES.includes(rawPhase) ? rawPhase :
-    contextRecord?.reviewPhase && JUDGE_PHASES.includes(contextRecord.reviewPhase) ? contextRecord.reviewPhase : "unknown";
+  const phase = JUDGE_PHASES.includes(record.reviewPhase)
+    ? record.reviewPhase
+    : "";
+  if (!phase) return null;
 
   const agentId = typeof record.agentId === "string" && record.agentId.trim() ? record.agentId.trim() : "";
   const workerName = typeof record.workerName === "string" && record.workerName.trim() ? record.workerName.trim() : "";
   const domain = contextRecord?.domain || (typeof record.domain === "string" && record.domain.trim() ? record.domain.trim() : "Unknown");
-  const difficulty = contextRecord?.difficulty || (["easy", "standard", "complex"].includes(record.difficulty) ? record.difficulty : "standard");
+  const complexity = normalizeComplexity(contextRecord?.complexity ?? record.complexity)
+    ?? undefined;
+  const judgedQuality = normalizeSignal(record.quality, record.qualityConfidence);
   const confidence = JUDGE_CONFIDENCE_LEVELS.includes(record.confidence) ? record.confidence : undefined;
 
   // Validate numeric fields
   const timestamp = typeof record.timestamp === "string" ? record.timestamp : new Date().toISOString();
   const requestId = typeof record.requestId === "string" && record.requestId.trim() ? record.requestId.trim() : undefined;
   const judgeIdentityValues = new Set([
-    "PreflightJudge",
-    "QualityJudge",
-    "Aro · Preflight Judge",
-    "Aro · Quality Judge",
     record.judgeId,
     record.judgeName,
+    contextRecord?.judgeId,
+    contextRecord?.judgeName,
   ].filter((value) => typeof value === "string" && value.trim()));
 
   // Validate resolved model fields - Judge is a judge/agent creator, never a resolved model
@@ -2636,6 +2485,16 @@ function normalizeJudgeVerdictRecord(record, contextRecord) {
   let requestedModelVerifiedId = typeof record.requestedModelVerifiedId === "string" && record.requestedModelVerifiedId.trim()
     ? record.requestedModelVerifiedId.trim()
     : contextRecord?.requestedModelVerifiedId;
+  const requestedModelVendor = typeof record.requestedModelVendor === "string"
+    && record.requestedModelVendor.trim()
+    ? record.requestedModelVendor.trim()
+    : contextRecord?.requestedModelVendor;
+  const requestedModelArgument = typeof record.requestedModelArgument === "string"
+    && record.requestedModelArgument.trim()
+    ? record.requestedModelArgument.trim()
+    : contextRecord?.requestedModelArgument;
+  const requestedModelVerified = record.requestedModelVerified === true
+    || contextRecord?.requestedModelVerified === true;
 
   // Reject model fields if they equal Judge, any judge/agent ID, or "unknown"
   if (judgeIdentityValues.has(requestedModelId) || requestedModelId === "unknown" || requestedModelId === record.agentId) {
@@ -2645,36 +2504,12 @@ function normalizeJudgeVerdictRecord(record, contextRecord) {
     requestedModelVerifiedId = undefined;
   }
 
-  // Validate judge fields (who performed the judging)
-  // Use context or the phase-specific judge identity; never a generic legacy role
-  const reviewPhase = typeof record.reviewPhase === "string" && record.reviewPhase.trim()
-    ? record.reviewPhase.trim().toLowerCase()
-    : typeof contextRecord?.reviewPhase === "string"
-      ? contextRecord.reviewPhase.trim().toLowerCase()
-      : undefined;
-  const attributionPhase = phase !== "unknown" ? phase : reviewPhase;
-  const defaultPhaseJudge = attributionPhase === "preflight"
-    ? { id: "PreflightJudge", name: "Aro · Preflight Judge" }
-    : (attributionPhase === "final" || attributionPhase === "review")
-      ? { id: "QualityJudge", name: "Aro · Quality Judge" }
-      : { id: "QualityJudge", name: "Aro · Quality Judge" };
-  const judgeIdCandidate = typeof record.judgeId === "string" && record.judgeId.trim()
+  const judgeId = typeof record.judgeId === "string" && record.judgeId.trim()
     ? record.judgeId.trim()
-    : contextRecord?.judgeId || defaultPhaseJudge.id;
-  const judgeNameCandidate = typeof record.judgeName === "string" && record.judgeName.trim()
+    : contextRecord?.judgeId;
+  const judgeName = typeof record.judgeName === "string" && record.judgeName.trim()
     ? record.judgeName.trim()
-    : contextRecord?.judgeName || defaultPhaseJudge.name;
-  const judgeId = !judgeIdCandidate || judgeIdCandidate === "Judge" || judgeIdCandidate === "Unknown"
-    ? defaultPhaseJudge.id
-    : judgeIdCandidate;
-  const judgeName = !judgeNameCandidate || judgeNameCandidate === "Judge" || judgeNameCandidate === "Unknown"
-    ? defaultPhaseJudge.name
-    : judgeNameCandidate;
-
-  let normalizedAgentId = agentId;
-  if (["Judge", "Unknown", "PreflightJudge", "QualityJudge", "Aro · Preflight Judge", "Aro · Quality Judge"].includes(normalizedAgentId)) {
-    normalizedAgentId = defaultPhaseJudge.id;
-  }
+    : contextRecord?.judgeName;
 
   // Validate judged worker fields (who was being judged)
   // Never use record.agentId/workerName as fallback unless explicitly identified as judgedAgent
@@ -2736,11 +2571,51 @@ function normalizeJudgeVerdictRecord(record, contextRecord) {
 
   // Validate acceptanceCriteriaMet (must be boolean)
   const acceptanceCriteriaMet = typeof record.acceptanceCriteriaMet === "boolean" ? record.acceptanceCriteriaMet : undefined;
+  const causeClasses = normalizeCauseClasses(record.causeClasses ?? []);
+  const modelCapabilityEvidence = normalizeModelCapabilityEvidence(
+    record.modelCapabilityEvidence,
+  );
+  if (causeClasses === null || modelCapabilityEvidence === null) return null;
+
+  const workerCompletionRequestId = record.workerCompletionRequestId === undefined
+    ? undefined
+    : normalizeDispatchText(record.workerCompletionRequestId);
+  const workerResultHash = record.workerResultHash === undefined
+    ? undefined
+    : normalizeWorkerResultHash(record.workerResultHash);
+  const planId = record.planId === undefined
+    ? undefined
+    : normalizePlanId(record.planId);
+  const planFingerprint = record.planFingerprint === undefined
+    ? undefined
+    : normalizePlanFingerprint(record.planFingerprint);
+  const workerAgentId = record.workerAgentId === undefined
+    ? undefined
+    : normalizeDispatchText(record.workerAgentId);
+  const workerAgentName = record.workerAgentName === undefined
+    ? undefined
+    : normalizeDispatchText(record.workerAgentName);
+  const workerRouteFingerprint = record.workerRouteFingerprint === undefined
+    ? undefined
+    : normalizePlanFingerprint(record.workerRouteFingerprint);
+  const preflightApprovalRequestId = record.preflightApprovalRequestId === undefined
+    ? undefined
+    : normalizeDispatchText(record.preflightApprovalRequestId);
+  if ([
+    workerCompletionRequestId,
+    workerResultHash,
+    planId,
+    planFingerprint,
+    workerAgentId,
+    workerAgentName,
+    workerRouteFingerprint,
+    preflightApprovalRequestId,
+  ].some((value) => value === null)) return null;
 
   return {
     timestamp,
     requestId,
-    agentId: normalizedAgentId,
+    agentId,
     workerName,
     judgeId,
     judgeName,
@@ -2749,10 +2624,19 @@ function normalizeJudgeVerdictRecord(record, contextRecord) {
     resolvedModelVerified,
     requestedModelId,
     requestedModelVerifiedId,
+    requestedModelVendor,
+    requestedModelArgument,
+    requestedModelVerified,
     judgedAgentId,
     judgedAgentName,
     domain,
-    difficulty,
+    complexity,
+    ...(judgedQuality
+      ? {
+        quality: judgedQuality.quality,
+        qualityConfidence: judgedQuality.confidence,
+      }
+      : {}),
     reviewPhase: phase,
     verdict,
     confidence,
@@ -2764,6 +2648,16 @@ function normalizeJudgeVerdictRecord(record, contextRecord) {
     scopeViolations,
     consistencyScore,
     acceptanceCriteriaMet,
+    causeClasses,
+    modelCapabilityEvidence,
+    workerCompletionRequestId,
+    workerResultHash,
+    planId,
+    planFingerprint,
+    preflightApprovalRequestId,
+    workerAgentId,
+    workerAgentName,
+    workerRouteFingerprint,
   };
 }
 
@@ -2805,6 +2699,15 @@ function normalizeJudgeContextRecord(record) {
   let requestedModelVerifiedId = typeof record.requestedModelVerifiedId === "string" && record.requestedModelVerifiedId.trim()
     ? record.requestedModelVerifiedId.trim()
     : undefined;
+  const requestedModelVendor = typeof record.requestedModelVendor === "string"
+    && record.requestedModelVendor.trim()
+    ? record.requestedModelVendor.trim()
+    : undefined;
+  const requestedModelArgument = typeof record.requestedModelArgument === "string"
+    && record.requestedModelArgument.trim()
+    ? record.requestedModelArgument.trim()
+    : undefined;
+  const requestedModelVerified = record.requestedModelVerified === true;
 
   const judgedAgentId = typeof record.judgedAgentId === "string" && record.judgedAgentId.trim()
     ? record.judgedAgentId.trim()
@@ -2826,9 +2729,7 @@ function normalizeJudgeContextRecord(record) {
     ? record.domain.trim()
     : undefined;
 
-  const difficulty = ["easy", "standard", "complex"].includes(record.difficulty)
-    ? record.difficulty
-    : undefined;
+  const complexity = normalizeComplexity(record.complexity) ?? undefined;
 
   return {
     requestId,
@@ -2838,12 +2739,15 @@ function normalizeJudgeContextRecord(record) {
     resolvedModelVerified,
     requestedModelId,
     requestedModelVerifiedId,
+    requestedModelVendor,
+    requestedModelArgument,
+    requestedModelVerified,
     judgedAgentId,
     judgedAgentName,
     judgeId,
     judgeName,
     domain,
-    difficulty,
+    complexity,
   };
 }
 
@@ -3023,13 +2927,12 @@ function summarizeJudgeMetrics(verdicts) {
   };
 }
 
-function summarizeModelJudgeEvidence(verdicts, { vendor, id, domain, difficulty } = {}) {
+function summarizeModelJudgeEvidence(verdicts, { vendor, id, domain } = {}) {
   const records = normalizeJudgeVerdictHistory(verdicts).filter((record) =>
     record.resolvedModelVerified === true
     && (!vendor || record.resolvedModelVendor === vendor)
     && (!id || record.resolvedModelId === id)
-    && (!domain || record.domain === domain)
-    && (!difficulty || record.difficulty === difficulty),
+    && (!domain || record.domain === domain),
   );
   if (!records.length) {
     return { sampleCount: 0, approvalRate: null, evidenceAverage: null, consistencyAverage: null, scopeViolationCount: 0 };
@@ -3061,8 +2964,7 @@ function verifiedRoutingHistory(value) {
 function routingInsightsEvidence(history, domain) {
   return verifiedRoutingHistory(history).filter((record) =>
     (record.requestedModelVerifiedId || record.requestedModelId)
-    && record.domain === domain
-    && record.difficulty,
+    && record.domain === domain,
   );
 }
 
@@ -3085,16 +2987,16 @@ function summarizeRoutingHistory(history) {
 }
 
 const ALWAYS_ENABLED_AGENT_IDS = ["Aro"];
-const ORCHESTRATOR_DOMAIN = "Orchestrator";
+const ORCHESTRATOR_DOMAIN = "Coordination";
 const MISCELLANEOUS_DOMAIN = "Miscellaneous";
 
 const SPECIAL_DOMAINS = {
-  Aro: "Orchestrator",
-  PreflightJudge: "Orchestrator",
-  QualityJudge: "Orchestrator",
-  AgentOptimizer: "Orchestrator",
-  ContextSummarizer: "Orchestrator",
-  BrainstormingPartner: "General",
+  Aro: "Coordination",
+  PreflightJudge: "Coordination",
+  QualityJudge: "Coordination",
+  AgentOptimizer: "Coordination",
+  ContextSummarizer: "Coordination",
+  BrainstormingPartner: "Research",
   DiagramSpecialist: "Architecture",
 };
 
@@ -3103,9 +3005,13 @@ function isAlwaysEnabled(agentId) {
 }
 
 function getAgentDomain(agentId, source = "", name = "") {
-  if (SPECIAL_DOMAINS[agentId]) return SPECIAL_DOMAINS[agentId];
-  if (isAlwaysEnabled(agentId)) return ORCHESTRATOR_DOMAIN;
-  return MISCELLANEOUS_DOMAIN;
+  if (typeof source !== "string") return null;
+  const frontmatter = source.match(
+    /^---\s*\r?\n([\s\S]*?)\r?\n---(?:\s*\r?\n|$)/,
+  )?.[1] ?? "";
+  const declared = frontmatter
+    .match(/^modelPolicyDomain:\s*(\S+)\s*$/m)?.[1];
+  return resolveModelPolicyDomain(declared);
 }
 
 function groupAgentsByDomain(agents) {
@@ -3113,7 +3019,11 @@ function groupAgentsByDomain(agents) {
   const domainNames = [...new Set(
     agents
       .filter((agent) => !isAlwaysEnabled(agent.id))
-      .map((agent) => agent.domain || MISCELLANEOUS_DOMAIN),
+      .map((agent) => resolveModelPolicyDomain(
+        agent.modelPolicyDomain
+        ?? agent.classification?.domain,
+      ))
+      .filter(Boolean),
   )].sort((left, right) => left.localeCompare(right));
   const domains = domainNames.map((domainName) => {
     const members = agents
@@ -3360,33 +3270,34 @@ function discoverInstalledCopilotPlugins(
   copilotHome = path.join(os.homedir(), ".copilot"),
 ) {
   const installedPluginsDirectory = path.join(copilotHome, "installed-plugins");
+  return discoverCopilotPluginPackages(installedPluginsDirectory, 2);
+}
+
+function discoverCopilotPluginPackages(directory, marketplaceDepth = 2) {
   const plugins = [];
   let unexpectedLayout = false;
-
-  for (const marketplaceEntry of fs.readdirSync(installedPluginsDirectory, {
-    withFileTypes: true,
-  })) {
-    if (!marketplaceEntry.isDirectory()) {
-      unexpectedLayout = true;
-      continue;
+  const visit = (currentDirectory, depth) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(currentDirectory, { withFileTypes: true });
+    } catch (error) {
+      if (error?.code === "ENOENT" || error?.code === "ENOTDIR") return;
+      throw error;
     }
-    const marketplaceDirectory = path.join(
-      installedPluginsDirectory,
-      marketplaceEntry.name,
-    );
-    for (const pluginEntry of fs.readdirSync(marketplaceDirectory, {
-      withFileTypes: true,
-    })) {
-      if (!pluginEntry.isDirectory()) {
+    for (const entry of entries) {
+      if (entry.isDirectory()) {
+        visit(path.join(currentDirectory, entry.name), depth + 1);
+        continue;
+      }
+      if (entry.name !== "plugin.json" || depth > marketplaceDepth + 1) {
         unexpectedLayout = true;
         continue;
       }
-      const directory = path.join(marketplaceDirectory, pluginEntry.name);
       let manifest;
       let manifestReadable = false;
       try {
         manifest = JSON.parse(
-          fs.readFileSync(path.join(directory, "plugin.json"), "utf8"),
+          fs.readFileSync(path.join(currentDirectory, entry.name), "utf8"),
         );
         manifestReadable = typeof manifest?.name === "string"
           && manifest.name.trim().length > 0
@@ -3397,26 +3308,159 @@ function discoverInstalledCopilotPlugins(
         }
       }
       if (!manifestReadable) unexpectedLayout = true;
+      const relative = path.relative(directory, currentDirectory);
+      const segments = relative ? relative.split(path.sep) : [];
       plugins.push({
-        directory,
-        marketplace: marketplaceEntry.name,
-        name: manifestReadable ? manifest.name.trim() : pluginEntry.name,
+        directory: currentDirectory,
+        marketplace: segments.length > 1 ? segments[0] : "_direct",
+        name: manifestReadable
+          ? manifest.name.trim()
+          : path.basename(currentDirectory),
         manifest,
         manifestReadable,
       });
     }
-  }
+  };
+  visit(directory, 0);
 
   return {
-    directory: installedPluginsDirectory,
+    directory,
     plugins,
     unexpectedLayout,
   };
 }
 
-function getCopilotPluginInstallationStates(
-  pluginNames = ["aro-agents", "aro-skills"],
+function discoverSyncedCopilotPluginPackages(directory) {
+  const plugins = [];
+  const readDirectories = (candidate) => {
+    try {
+      return fs.readdirSync(candidate, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory());
+    } catch (error) {
+      if (error?.code === "ENOENT" || error?.code === "ENOTDIR") return [];
+      throw error;
+    }
+  };
+  for (const sync of readDirectories(directory)) {
+    for (const nonce of readDirectories(path.join(directory, sync.name))) {
+      const pluginDirectory = path.join(directory, sync.name, nonce.name);
+      const manifestPath = path.join(pluginDirectory, ".plugin", "plugin.json");
+      let manifest;
+      try {
+        manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+      } catch (error) {
+        if (error?.code === "ENOENT" || error instanceof SyntaxError) continue;
+        throw error;
+      }
+      plugins.push({
+        directory: pluginDirectory,
+        marketplace: sync.name,
+        name: typeof manifest?.name === "string" && manifest.name.trim()
+          ? manifest.name.trim()
+          : nonce.name,
+        manifest,
+        manifestReadable: true,
+        synced: true,
+      });
+    }
+  }
+  return plugins;
+}
+
+function copilotPluginMatchesName(plugin, name) {
+  if (!plugin || typeof plugin !== "object") return false;
+  const normalizedName = name.trim().toLowerCase();
+  if (plugin.manifestReadable && typeof plugin.name === "string"
+    && plugin.name.trim().toLowerCase() === normalizedName) return true;
+  const manifest = plugin.manifest;
+  if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) return false;
+  return ["name", "id", "slug"].some((field) =>
+    typeof manifest[field] === "string"
+    && manifest[field].trim().toLowerCase() === normalizedName);
+}
+
+function getCopilotPluginInstallationDetails(
+  pluginNames = getAroMarketplacePluginNames(),
   copilotHome = path.join(os.homedir(), ".copilot"),
+  options = {},
+) {
+  let discovery;
+  try {
+    discovery = discoverInstalledCopilotPlugins(copilotHome);
+  } catch {
+    return Object.fromEntries(pluginNames.map((name) => [name, {
+      state: "Unknown",
+      version: null,
+      versions: [],
+      reason: "discovery-failed",
+    }]));
+  }
+
+  let syncedPlugins = [];
+  const syncedRoots = Array.isArray(options?.syncedPluginRoots)
+    ? options.syncedPluginRoots
+    : [];
+  try {
+    for (const root of syncedRoots) {
+      const directory = typeof root === "string" ? root : root?.directory;
+      if (typeof directory === "string") {
+        syncedPlugins.push(...discoverSyncedCopilotPluginPackages(directory));
+      }
+    }
+  } catch {
+    return Object.fromEntries(pluginNames.map((name) => [name, {
+      state: "Unknown",
+      version: null,
+      versions: [],
+      reason: "discovery-failed",
+    }]));
+  }
+
+  return Object.fromEntries(pluginNames.map((name) => {
+    const matches = [...discovery.plugins, ...syncedPlugins]
+      .filter((plugin) => copilotPluginMatchesName(plugin, name));
+    if (matches.length === 0) {
+      return [name, {
+        state: discovery.unexpectedLayout ? "Unknown" : "Missing",
+        version: null,
+        versions: [],
+        reason: discovery.unexpectedLayout
+          ? "unverified-layout"
+          : "not-installed",
+      }];
+    }
+
+    const detectedVersions = matches.map((plugin) => {
+      const version = plugin.manifest?.version;
+      return typeof version === "string" && version.trim()
+        ? version.trim()
+        : null;
+    });
+    const versions = [...new Set(detectedVersions.filter(Boolean))].sort();
+    if (versions.length === 1 && detectedVersions.every(Boolean)) {
+      return [name, {
+        state: "Installed",
+        version: versions[0],
+        versions,
+        reason: null,
+      }];
+    }
+
+    return [name, {
+      state: "Unknown",
+      version: null,
+      versions,
+      reason: versions.length > 1
+        ? "conflicting-versions"
+        : "unreadable-version",
+    }];
+  }));
+}
+
+function getCopilotPluginInstallationStates(
+  pluginNames = getAroMarketplacePluginNames(),
+  copilotHome = path.join(os.homedir(), ".copilot"),
+  options = {},
 ) {
   let discovery;
   try {
@@ -3425,10 +3469,20 @@ function getCopilotPluginInstallationStates(
     return Object.fromEntries(pluginNames.map((name) => [name, "Unknown"]));
   }
 
+  let syncedPlugins = [];
+  const syncedRoots = Array.isArray(options?.syncedPluginRoots)
+    ? options.syncedPluginRoots
+    : [];
+  for (const root of syncedRoots) {
+    const directory = typeof root === "string" ? root : root?.directory;
+    if (typeof directory === "string") {
+      syncedPlugins.push(...discoverSyncedCopilotPluginPackages(directory));
+    }
+  }
+
   return Object.fromEntries(pluginNames.map((name) => {
-    const installed = discovery.plugins.some((plugin) => (
-      plugin.manifestReadable && plugin.name === name
-    ));
+    const installed = [...discovery.plugins, ...syncedPlugins]
+      .some((plugin) => copilotPluginMatchesName(plugin, name));
     return [
       name,
       installed ? "Installed"
@@ -3443,17 +3497,50 @@ function getCopilotPluginStateReason(state) {
   return null;
 }
 
-function discoverCopilotPluginAgents(agentsById, disabledAgentIds, copilotHome) {
-  const disabled = new Set(disabledAgentIds);
-  try {
-    for (const plugin of discoverInstalledCopilotPlugins(copilotHome).plugins) {
-      const agentsDirectory = path.join(
-        plugin.directory,
-        "com.github.copilot",
-        "agents",
-      );
-      const provider = plugin.name;
-      const sourceType = "Copilot plugin";
+function recordDiscoveredAgent(collection, agent) {
+  const sameIdentity = (existing) => (
+    existing.runtimeId === agent.runtimeId
+    && existing.filePath === agent.filePath
+  );
+  if (Array.isArray(collection)) {
+    if (!collection.some(sameIdentity)) collection.push(agent);
+    return;
+  }
+  if (typeof collection?.set !== "function") return;
+  if ([...collection.values()].some(sameIdentity)) return;
+  const key = collection.has(agent.id) ? (agent.runtimeId || agent.filePath) : agent.id;
+  collection.set(key, agent);
+}
+
+function discoverCopilotPluginAgents(
+  agentsById,
+  pluginRoots,
+) {
+  const roots = typeof pluginRoots === "string"
+    ? [{
+      directory: path.join(pluginRoots, "installed-plugins"),
+      marketplaceDepth: 2,
+    }]
+    : pluginRoots ?? [];
+  for (const pluginRoot of roots) {
+    const standardDiscovery = discoverCopilotPluginPackages(
+      pluginRoot.directory,
+      pluginRoot.marketplaceDepth ?? 2,
+    );
+    const plugins = [
+      ...standardDiscovery.plugins,
+      ...(pluginRoot.layout === "synced"
+        ? discoverSyncedCopilotPluginPackages(pluginRoot.directory)
+        : []),
+    ];
+    for (const plugin of plugins) {
+      const agentsDirectory = plugin.synced
+        ? path.join(plugin.directory, "agents")
+        : path.join(plugin.directory, "com.github.copilot", "agents");
+      const provider = plugin.synced ? "VS Code Synced Data" : plugin.name;
+      const sourceType = plugin.synced
+        ? "VS Code Synced Data"
+        : "Copilot plugin";
       try {
         for (const entry of fs.readdirSync(agentsDirectory, {
           withFileTypes: true,
@@ -3462,7 +3549,7 @@ function discoverCopilotPluginAgents(agentsById, disabledAgentIds, copilotHome) 
           const filePath = path.join(agentsDirectory, entry.name);
           const source = fs.readFileSync(filePath, "utf8");
           const id = getAgentId(entry.name);
-          if (!id || agentsById.has(id)) continue;
+          if (!id) continue;
           const name = getAgentDisplayName(parseAgentName(source, id), id);
 
           const providerString = plugin.marketplace === "_direct"
@@ -3470,38 +3557,125 @@ function discoverCopilotPluginAgents(agentsById, disabledAgentIds, copilotHome) 
             : plugin.marketplace;
           const pluginDescription = provider;
 
-          agentsById.set(id, {
+          const runtimeId = plugin.synced ? null : `${provider}:${id}`;
+          const providerQualifiedId = plugin.synced ? null : runtimeId;
+          const slashAlias = plugin.synced
+            ? `VS Code Synced Data/${id}`
+            : `${provider}/${id}`;
+          recordDiscoveredAgent(agentsById, createDiscoveredAgentIdentity({
             id,
             name,
             domain: getAgentDomain(id, source, name),
-            enabled: isAlwaysEnabled(id) || !disabled.has(id),
+            enabled: true,
             filePath,
             source,
             provider,
             manageable: false,
-            provenance: `${sourceType} (${plugin.marketplace})`,
+            provenance: plugin.synced
+              ? "VS Code Synced Data"
+              : `${sourceType} (${plugin.marketplace})`,
             marketplace: plugin.marketplace,
             plugin: provider,
             sourceType,
-            runtimeStatus: "Installed",
+            runtimeStatus: plugin.synced
+              ? "Discovered on disk"
+              : "Installed",
             providerDisplay: providerString,
             description: pluginDescription,
-          });
+          }, {
+            runtimeId,
+            providerQualifiedId,
+            filePath,
+            aliases: [
+              slashAlias,
+              ...(plugin.synced ? [`VS Code Synced Data:${id}`] : []),
+            ],
+          }));
         }
       } catch (error) {
         if (error?.code !== "ENOENT") throw error;
-      }
+        }
     }
-  } catch (error) {
-    if (error?.code !== "ENOENT") throw error;
   }
+}
+
+function getHostAgentDiscoveryRoots(vscode, copilotHome, options = {}) {
+  const pluginRoots = [{
+    directory: path.join(copilotHome, "installed-plugins"),
+    marketplaceDepth: 2,
+    source: "Copilot installed plugins",
+  }];
+  const syncedAgentDirectories = [];
+  const extensionStoragePath = typeof options.extensionGlobalStoragePath === "string"
+    ? options.extensionGlobalStoragePath
+    : typeof options.globalStorageUri?.fsPath === "string"
+      ? options.globalStorageUri.fsPath
+      : null;
+  if (extensionStoragePath) {
+    const globalStorageDirectory = path.dirname(extensionStoragePath);
+    const copilotStorageDirectory = path.join(
+        globalStorageDirectory,
+        "github.copilot-chat",
+    );
+    const userDataDirectory = path.dirname(globalStorageDirectory);
+    pluginRoots.push({
+        directory: path.join(copilotStorageDirectory, "agentPlugins"),
+        marketplaceDepth: 2,
+        layout: "synced",
+        source: "VS Code agent plugin sync cache",
+    });
+    syncedAgentDirectories.push(
+        {
+          directory: path.join(copilotStorageDirectory, "agents"),
+          source: "VS Code Synced Data",
+        },
+        {
+          directory: path.join(userDataDirectory, "sync", "agents"),
+          source: "VS Code Synced Data",
+        },
+        {
+          directory: path.join(userDataDirectory, "prompts"),
+          source: "VS Code Synced Data",
+        },
+    );
+  }
+  for (const root of options.agentPluginRoots ?? []) {
+    if (typeof root === "string") {
+        pluginRoots.push({ directory: root, marketplaceDepth: 2, source: root });
+    } else if (typeof root?.directory === "string") {
+        pluginRoots.push({ ...root });
+    }
+  }
+  for (const root of options.syncedAgentRoots ?? []) {
+    if (typeof root === "string") {
+        syncedAgentDirectories.push({ directory: root, source: "VS Code Synced Data" });
+    } else if (typeof root?.directory === "string") {
+        syncedAgentDirectories.push({ ...root });
+    }
+  }
+  return {
+    pluginRoots: pluginRoots.filter(
+        (root, index, roots) => roots.findIndex(
+          (candidate) => path.resolve(candidate.directory) === path.resolve(root.directory),
+        ) === index,
+    ),
+    syncedAgentDirectories: syncedAgentDirectories.filter(
+        (root, index, roots) => roots.findIndex(
+          (candidate) => path.resolve(candidate.directory) === path.resolve(root.directory),
+        ) === index,
+    ),
+  };
 }
 
 function getAgents(
   vscode,
-  disabledAgentIds = [],
   copilotHome = path.join(os.homedir(), ".copilot"),
+  options = {},
 ) {
+  if (copilotHome && typeof copilotHome === "object") {
+    options = copilotHome;
+    copilotHome = path.join(os.homedir(), ".copilot");
+  }
   const knownSources = [
     {
       extensionId: MANAGEMENT_EXTENSION_ID,
@@ -3524,43 +3698,80 @@ function getAgents(
     sourcesById.set(source.extensionId, source);
   }
   const sources = [...sourcesById.values()];
-  const disabled = new Set(disabledAgentIds);
-  const agentsById = new Map();
+  const discoveredAgents = [];
 
   for (const { extension, extensionId, providerName } of sources) {
     const provider = providerName || getExtensionProviderName(extension, extensionId);
     const contributions = extension.packageJSON?.contributes?.chatAgents ?? [];
     for (const { path: agentPath } of contributions) {
       const id = getAgentId(agentPath);
-      if (agentsById.has(id)) continue;
+      if (!id) continue;
       const filePath = path.join(extension.extensionPath, agentPath);
       const source = fs.readFileSync(filePath, "utf8");
       const name = getAgentDisplayName(parseAgentName(source, id), id);
-      agentsById.set(id, {
+      const manifestName = typeof extension.packageJSON?.name === "string"
+        && extension.packageJSON.name.trim()
+        ? extension.packageJSON.name.trim()
+        : extensionId.split(".").slice(1).join(".") || extensionId;
+      const runtimeId = `${manifestName}:${id}`;
+      const slashAlias = `${extensionId}/${id}`;
+      recordDiscoveredAgent(discoveredAgents, createDiscoveredAgentIdentity({
         id,
         name,
         domain: getAgentDomain(id, source, name),
-        enabled: isAlwaysEnabled(id) || !disabled.has(id),
+        enabled: true,
         filePath,
         source,
         provider,
         manageable: true,
         provenance: `${provider} extension`,
         runtimeStatus: "Configured",
-      });
+        sourceType: "Extension",
+        extensionId,
+      }, {
+        runtimeId,
+        providerQualifiedId: runtimeId,
+        filePath,
+        aliases: [slashAlias, `${manifestName}/${id}`],
+      }));
     }
   }
 
   const userAgentsDirectory = path.join(copilotHome, "agents");
   const externalDirectories = [];
-  for (const folder of vscode.workspace?.workspaceFolders ?? []) {
-    externalDirectories.push(path.join(folder.uri.fsPath, ".github", "agents"));
+  const workspaceFolders = Array.isArray(vscode.workspace?.workspaceFolders)
+    ? vscode.workspace.workspaceFolders
+    : [];
+  for (const folder of workspaceFolders) {
+    const fsPath = folder?.uri?.fsPath;
+    if (typeof fsPath === "string" && fsPath.length > 0) {
+      externalDirectories.push(path.join(fsPath, ".github", "agents"));
+    }
   }
   externalDirectories.push(userAgentsDirectory);
 
-  discoverCopilotPluginAgents(agentsById, disabledAgentIds, copilotHome);
+  const hostRoots = getHostAgentDiscoveryRoots(vscode, copilotHome, options);
+  discoverCopilotPluginAgents(
+    discoveredAgents,
+    hostRoots.pluginRoots,
+  );
 
-  for (const directory of externalDirectories) {
+  const standaloneAgentDirectories = [
+    ...externalDirectories.map((directory, index) => ({
+      directory,
+      provider: index < externalDirectories.length - 1 ? "Workspace" : "User",
+      sourceType: index < externalDirectories.length - 1
+        ? "Workspace agent"
+        : "User agent",
+    })),
+    ...hostRoots.syncedAgentDirectories.map((root) => ({
+      ...root,
+      provider: "VS Code Synced Data",
+      sourceType: "VS Code Synced Data",
+    })),
+  ];
+  for (const root of standaloneAgentDirectories) {
+    const { directory } = root;
     try {
       for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
         if (!entry.isFile() || !/\.(?:agent\.)?md$/i.test(entry.name)) continue;
@@ -3568,54 +3779,94 @@ function getAgents(
         const source = fs.readFileSync(filePath, "utf8");
         const id = getAgentId(entry.name);
         if (!id) continue;
-        if (agentsById.has(id)) continue;
-        const workspaceAgent = externalDirectories.indexOf(directory)
-          < externalDirectories.length - 1;
         const name = getAgentDisplayName(parseAgentName(source, id), id);
-        agentsById.set(id, {
+        const provider = root.provider;
+        const runtimeId = null;
+        const slashAlias = `${provider}/${id}`;
+        recordDiscoveredAgent(discoveredAgents, createDiscoveredAgentIdentity({
           id,
           name,
           domain: getAgentDomain(id, source, name),
-          enabled: isAlwaysEnabled(id) || !disabled.has(id),
+          enabled: true,
           filePath,
           source,
           manageable: false,
-          provenance: workspaceAgent ? "Workspace agent" : "User agent",
+          provenance: root.sourceType,
+          provider,
+          sourceType: root.sourceType,
           runtimeStatus: "Discovered on disk",
-        });
+          discoveryRoot: directory,
+        }, {
+          runtimeId,
+          providerQualifiedId: null,
+          filePath,
+          aliases: [
+            slashAlias,
+            `VS Code Synced Data/${id}`,
+            `VS Code Synced Data:${id}`,
+            `${provider}:${id}`,
+          ],
+        }));
       }
     } catch (error) {
       if (error?.code !== "ENOENT") throw error;
     }
   }
 
-  return [...agentsById.values()].sort((left, right) => {
-    if (left.domain !== right.domain) return left.domain.localeCompare(right.domain);
-    return left.name.localeCompare(right.name);
+  const agentsByCanonicalId = new Map();
+  for (const agent of discoveredAgents) {
+    const group = agentsByCanonicalId.get(agent.canonicalId) ?? [];
+    group.push(agent);
+    agentsByCanonicalId.set(agent.canonicalId, group);
+  }
+  for (const group of agentsByCanonicalId.values()) {
+    const versions = [...new Set(group.map((agent) => (
+      crypto.createHash("sha256").update(agent.source ?? "").digest("hex")
+    )))];
+    const skewed = group.length > 1 && versions.length > 1;
+    for (const agent of group) {
+      agent.runtimeIdentityAvailable = false;
+      agent.runtimeExposed = false;
+      agent.runtimeExposureEvidence = null;
+      agent.canonicalSourceAvailable = group.some(
+        (candidate) => candidate.sourceType === "Extension"
+          && candidate.canonicalId === agent.canonicalId,
+      );
+      agent.deploymentSkew = skewed;
+      agent.sourceVersion = crypto.createHash("sha256")
+        .update(agent.source ?? "")
+        .digest("hex")
+        .slice(0, 12);
+    }
+  }
+
+  return discoveredAgents.sort((left, right) => {
+    if (left.domain !== right.domain) return String(left?.domain ?? "").localeCompare(
+      String(right?.domain ?? ""),
+    );
+    return String(left?.name ?? "").localeCompare(String(right?.name ?? ""));
   });
 }
 
 module.exports = {
   MANAGEMENT_EXTENSION_ID,
-  MARKETPLACE_REGISTERED_KEY,
-  RENAMED_AGENT_IDS,
-  DISABLED_AGENTS_KEY,
-  DISABLED_AGENT_GROUPS_KEY,
   MODEL_POLICY_KEY,
   MODEL_POLICY_MODE_KEY,
   MODEL_POLICY_MODES,
-  MODEL_PREFERENCES_KEY,
   AGENT_CATALOG_KEY,
   AGENT_CATALOG_CLASSIFIER_MODEL_KEY,
   AGENT_CATALOG_CLASSIFIER_PROMPT_KEY,
   AGENT_CATALOG_SHOW_ARO_KEY,
+  AGENT_CLASSIFICATION_SCHEMA_VERSION,
+  AGENT_CLASSIFICATION_STATUSES,
+  AGENT_CLASSIFICATION_VERIFIED_STATUSES,
+  AGENT_CLASSIFICATION_METHODS,
+  AGENT_CLASSIFICATION_MIN_CONFIDENCE,
+  AGENT_CLASSIFICATION_MIN_MARGIN,
   MODEL_CAPABILITIES_KEY,
-  MODEL_CAPABILITY_RANKINGS_KEY,
+  LEGACY_MODEL_CAPABILITIES_KEY,
+  LEGACY_MODEL_POLICY_KEY,
   MODEL_CAPABILITY_RESEARCH_PROGRESS_KEY,
-  MODEL_AVAILABILITY_KEY,
-  AVAILABILITY_FAILURE_WINDOW_MS,
-  AVAILABILITY_QUARANTINE_MS,
-  AVAILABILITY_FAILURE_THRESHOLD,
   ROUTING_HISTORY_KEY,
   USER_FEEDBACK_KEY,
   JUDGE_VERDICTS_KEY,
@@ -3624,6 +3875,15 @@ module.exports = {
   DEFECT_CATEGORIES,
   SCOPE_VIOLATION_TYPES,
   DEFECT_SEVERITIES,
+  JUDGE_VERDICTS,
+  JUDGE_PHASES,
+  JUDGE_CAUSE_CLASSES,
+  PLAN_ID_MAX_LENGTH,
+  PLAN_FINGERPRINT_HEX_LENGTH,
+  PLAN_LIFECYCLE_PURPOSES,
+  DISPATCH_PURPOSES,
+  PLANNING_MODES,
+  INVOCATION_RETURN_ATTESTATIONS,
   USER_FEEDBACK_CATEGORIES,
   FEEDBACK_ATTRIBUTION_STATES,
   MISSING_AGENT_REQUESTS_KEY,
@@ -3632,44 +3892,53 @@ module.exports = {
   NO_RIGHT_FIT_TARGET_REPOSITORY,
   MISSING_AGENT_REQUEST_STATES,
   DIFFICULTIES,
+  DISPATCH_COORDINATOR_KEY,
+  DISPATCH_COMPLETION_TYPES,
   getAgentId,
-  migrateAgentIds,
-  migrateAgentCatalog,
+  getExactAgentIdentityMatches,
+  resolveExactAgentIdentity,
+  evaluateAgentRouteTools,
+  normalizeDispatchPrepareInput,
+  normalizePlanId,
+  normalizePlanFingerprint,
+  normalizeWorkerResultHash,
+  normalizePlanReference,
+  normalizeDispatchPurpose,
+  normalizePlanningMode,
+  normalizeInvocationReturnAttestation,
+  normalizeCauseClasses,
+  normalizeModelCapabilityEvidence,
+  stableJsonFingerprint,
+  createDispatchRequestId,
+  normalizeDispatchCoordinatorStore,
+  normalizeAgentClassificationRecord,
+  isVerifiedAgentClassification,
+  resolveAgentClassification,
   getAgents,
-  getDisabledContextKey,
   getAgentDisplayName,
   getAgentDomain,
   groupAgentsByDomain,
   groupAgentsByProvider,
   getExtensionProviderName,
+  getHostAgentDiscoveryRoots,
   discoverInstalledCopilotPlugins,
+  getCopilotPluginInstallationDetails,
   getCopilotPluginInstallationStates,
   getCopilotPluginStateReason,
   isAlwaysEnabled,
   normalizeModelCandidate,
   normalizeModelCandidateList,
-  normalizeModelAvailabilityState,
-  applyAvailabilityObservation,
-  isModelQuarantined,
-  claimExpiredQuarantineProbe,
-  hasExpiredQuarantineProbeClaim,
   normalizeDisabledModels,
+  normalizeCandidateOrders,
   isModelEnabled,
   groupModelsByProvider,
   effectiveDisabledModels,
+  effectiveCandidateOrder,
   resolveEffectiveEligibleModels,
-  normalizeDifficultyMap,
-  normalizeDomainAssignments,
   normalizeModelCapabilities,
-  normalizeModelCapabilityRankings,
   normalizeModelCapabilityResearchProgress,
-  defaultModelCapabilities,
-  DEFAULT_MODEL_RECOMMENDATIONS,
   validateModelCapability,
-  isCapabilityReferencedByMatrix,
   normalizeWorkspaceModelPolicy,
-  setModelAssignment,
-  updateModelCandidatePool,
   normalizeModelPolicy,
   isModelPolicyEnabled,
   resolveModelCandidatePool,
@@ -3677,14 +3946,22 @@ module.exports = {
   normalizeModelPolicyMode,
   normalizeModelPolicyModes,
   resolveModelPolicyMode,
-  resolveAutoModelAssignment,
   resolveEffectiveModelAssignment,
-  adaptiveModelRecommendation,
-  getModelInputCost,
+  modelRoutingPresentationState,
+  runtimeStatusPresentation,
+  resolveConfiguredMatrixAssignment,
+  resolveDispatchModelAttribution,
+  recommendDomainModel,
+  orderRoutingCandidates,
+  modelCredits,
+  PREVIOUS_MODEL_POLICY_KEY,
+  parseCapabilityCreditBounds,
+  matchesCapabilityCreditBounds,
+  normalizeCapabilityFilterSelections,
+  matchesCapabilityFacets,
   resolveModelCostProfile,
   MODEL_POLICY_DOMAINS,
   resolveModelPolicyDomain,
-  cleanModelPolicyDomainState,
   normalizeRoutingRecord,
   normalizeRoutingHistory,
   normalizeUserFeedbackRecord,
@@ -3750,10 +4027,6 @@ module.exports = {
   calculateDefectCategoryMetrics,
   calculateScopeViolationMetrics,
   calculateConsistencyMetrics,
-  normalizeModelPreferences,
-  updateModelPreference,
-  isModelDownranked,
-  rankCandidatesByPreference,
   verifiedRoutingHistory,
   routingInsightsEvidence,
   summarizeRoutingHistory,

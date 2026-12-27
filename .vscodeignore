@@ -3,5 +3,11 @@
 node_modules/**
 test/**
 scripts/**
+src/regressionRunner.js
+src/regressionChatHandoff.js
+src/regressionSchema.js
+src/regressionView.js
+!src/regressionStatusView.js
+scripts/dev-host/**
 docs/**
 .vscode/**

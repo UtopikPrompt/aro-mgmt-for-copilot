@@ -1,0 +1,84 @@
+{
+  "activationEvents": [
+    "onCommand:aro-mgmt.openRegressionRunner",
+    "onCommand:aro-mgmt.runRegression",
+    "onLanguageModelTool:aroCompleteRegressionAttempt"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "aro-mgmt.openRegressionRunner",
+        "title": "Aro Management: Open Regression Runner",
+        "icon": "$(beaker)"
+      },
+      {
+        "command": "aro-mgmt.runRegression",
+        "title": "Aro Management: Start Automated Regression Batch",
+        "icon": "$(play)"
+      }
+    ],
+    "languageModelTools": [
+      {
+        "name": "aroCompleteRegressionAttempt",
+        "displayName": "Complete Aro regression attempt",
+        "toolReferenceName": "aroCompleteRegressionAttempt",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Record the exact result of a completed Aro development regression attempt.",
+        "modelDescription": "Invoke exactly once, only after the actual Aro regression work and every required worker invocation have returned. Pass the exact Run ID, Correlation ID, and Request ID from the regression prompt. For outcome completed, pass reason=null and exactly the seven result fields with observed allowed enum values. For outcome not-executable, pass result=null and a concise actionable reason naming the concrete unavailable prerequisite or blocker. Never call before execution completes, hide a permission blocker, or use as evidence for work not actually performed.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "runId": { "type": "string" },
+            "correlationId": { "type": "string" },
+            "requestId": { "type": "string" },
+            "outcome": {
+              "type": "string",
+              "enum": ["completed", "not-executable"]
+            },
+            "reason": {
+              "type": ["string", "null"],
+              "maxLength": 500
+            },
+            "result": {
+              "type": ["object", "null"],
+              "properties": {
+                "route": {
+                  "type": "string",
+                  "enum": ["single", "competitive", "live", "configured", "capability", "selected-host", "selected-host-ssh", "reroute", "no-right-fit", "blocked", "stop"]
+                },
+                "mode": {
+                  "type": "string",
+                  "enum": ["single", "competitive", "fallback", "blocked", "not-applicable"]
+                },
+                "review_status": {
+                  "type": "string",
+                  "enum": ["Approved", "Needs revision", "Needs input", "Rejected", "APPROVED", "NEEDS_REVISION", "NEEDS_INPUT", "REJECTED", "not-required"]
+                },
+                "execution_evidence": {
+                  "type": "string",
+                  "enum": ["actual", "partial-retained", "none", "no-execution", "not-required"]
+                },
+                "completion_ordering": {
+                  "type": "string",
+                  "enum": ["after-invocation-return", "not-started", "not-completed", "not-applicable"]
+                },
+                "worktree_preservation": {
+                  "type": "string",
+                  "enum": ["preserved", "no-mutation", "stop-and-report", "not-applicable"]
+                },
+                "model_verification": {
+                  "type": "string",
+                  "enum": ["live-exact", "configured-unverified", "capability-unverified", "selected-chat-unverified", "not-applicable"]
+                }
+              },
+              "required": ["route", "mode", "review_status", "execution_evidence", "completion_ordering", "worktree_preservation", "model_verification"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["runId", "correlationId", "requestId", "outcome", "result", "reason"],
+          "additionalProperties": false
+        }
+      }
+    ]
+  }
+}

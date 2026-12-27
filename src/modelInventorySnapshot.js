@@ -97,6 +97,7 @@ function readModelInventorySnapshot(value, now = Date.now(), ttlMs =
     inventoryStatus: ageMs >= ttlMs ? "cached-stale" : "cached-fresh",
     inventoryCheckedAt: value.checkedAt,
     inventoryAgeMs: ageMs,
+    modelsSource: "identity-snapshot",
     models: normalized.identities,
     ...(ageMs >= ttlMs
       ? { reason: "The saved VS Code Chat model inventory snapshot is stale." }
@@ -117,6 +118,12 @@ function readFreshModelInventorySnapshot(value, now = Date.now(), ttlMs =
   };
 }
 
+function isLiveModelInventory(inventory) {
+  return inventory?.inventoryStatus === "cached-fresh"
+    && inventory?.modelsSource === "live"
+    && Array.isArray(inventory?.models);
+}
+
 module.exports = {
   MODEL_INVENTORY_SNAPSHOT_KEY,
   MODEL_INVENTORY_SNAPSHOT_SCHEMA,
@@ -125,4 +132,5 @@ module.exports = {
   createModelInventorySnapshot,
   readModelInventorySnapshot,
   readFreshModelInventorySnapshot,
+  isLiveModelInventory,
 };

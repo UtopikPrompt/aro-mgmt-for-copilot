@@ -1,8 +1,7 @@
-# Canonical Source and Backward Compatibility
+# Canonical Source
 
 ## Marketplace References
 
 - **Canonical Source**: `UtopikPrompt/aro-marketplace`
-- **Legacy Alias**: `UtopikPrompt/aro-marketplace` (for backward compatibility)
 
-The extension normalizes both string and object-form marketplace references to ensure compatibility with the canonical source.
+The extension normalizes canonical string and object-form marketplace references.
