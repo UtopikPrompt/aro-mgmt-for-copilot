@@ -166,7 +166,7 @@ Keep the existing runtime and management responsibilities:
 - Specialist and agent inventory.
 - Agent enablement and catalog metadata.
 - Routing Matrix and model policy.
-- Model capabilities and capability research.
+- Model capabilities and capability transfer.
 - Routing Health and Routing Insights.
 - Optional user feedback.
 - Missing-agent requests.

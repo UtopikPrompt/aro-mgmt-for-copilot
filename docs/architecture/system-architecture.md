@@ -9,9 +9,9 @@
 ## Current boundaries
 
 **Current:** Aro Management owns VS Code configuration UI, agent catalog
-discovery, model policy, capability research, dispatch coordination, local
+discovery, model policy, capability declarations and transfer, dispatch coordination, local
 evidence stores, missing-agent review, marketplace entry points, diagnostics,
-and contributed Aro/Judge/research agents.
+and contributed Aro/Judge agents.
 
 **Current:** Copilot Chat provides the active model inventory and runtime agent
 surface. Aro Agents, Aro Skills, and Aro Agent Monitor are independently

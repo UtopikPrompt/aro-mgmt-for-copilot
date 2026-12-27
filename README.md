@@ -47,7 +47,7 @@ focused request for the smallest needed decision.
 
 - **Agent inventory** — Browse configured and discovered agents, review their capabilities, and manage supported visibility settings.
 - **Model routing** — Organize model candidates for different kinds of work.
-- **Model capabilities** — Declare model strengths or research all providers or one selected provider with the Model Capability Researcher.
+- **Model capabilities** — Declare model strengths and transfer capability declarations by provider.
 - **Routing Insights** — Review routing outcomes and optional user feedback under Operations.
 - **Regression status** — Production exposes an Operations status page with development setup instructions. The development-only runner opens real Copilot Chat in the contributed Aro mode and advances a selected batch only after Aro's validated completion callback. Reload never resumes it. See [the runner guide](docs/testing/regression-runner.md).
 - **Requests** — Review privacy-safe `NO_RIGHT_FIT` and missing-agent requests. GitHub actions are click-gated, and nothing is created, submitted, or commented on automatically. See [Missing-agent requests](docs/technical-overview.md#missing-agent-requests).

@@ -235,7 +235,7 @@ test("Agent page merges domain classification and routing preference controls", 
     "utf8",
   );
   const start = source.indexOf("async function openAgentCatalog");
-  const end = source.indexOf("async function openModelCapabilityResearcherSettings", start);
+  const end = source.indexOf("async function openMissingAgentRequests", start);
   assert.ok(start >= 0 && end > start);
   const agent = source.slice(start, end);
 
@@ -267,7 +267,7 @@ test("Agent names open definitions independently of edit status and no separate 
     "utf8",
   );
   const start = source.indexOf("async function openAgentCatalog");
-  const end = source.indexOf("async function openModelCapabilityResearcherSettings", start);
+  const end = source.indexOf("async function openMissingAgentRequests", start);
   assert.ok(start >= 0 && end > start);
   const agentPage = source.slice(start, end);
 
@@ -294,7 +294,7 @@ test("Agent table prioritizes agent names while keeping domain and adjacent acti
     "utf8",
   );
   const start = source.indexOf("async function openAgentCatalog");
-  const end = source.indexOf("async function openModelCapabilityResearcherSettings", start);
+  const end = source.indexOf("async function openMissingAgentRequests", start);
   assert.ok(start >= 0 && end > start);
   const agentPage = source.slice(start, end);
 
@@ -340,7 +340,7 @@ test("Agent page uses frontmatter modelPolicyDomain as the only read-only rule",
     "utf8",
   );
   const start = source.indexOf("async function openAgentCatalog");
-  const end = source.indexOf("async function openModelCapabilityResearcherSettings", start);
+  const end = source.indexOf("async function openMissingAgentRequests", start);
   assert.ok(start >= 0 && end > start);
   const classification = source.slice(start, end);
 
@@ -1560,18 +1560,12 @@ test("Capability cards place assignment chips below title metadata and use align
   assert.match(source, /@media \(max-width: 440px\)[\s\S]*?\.capability-card-metrics \{ grid-template-columns: minmax\(0, 1fr\); \}/);
 });
 
-test("Capabilities prototype and transfer preview use assignment terminology without clear controls", () => {
-  const prototype = readFileSync(
-    fileURLToPath(new URL("../mockups/model-policy-prototype.html", import.meta.url)),
-    "utf8",
-  );
+test("Capability transfer preview uses assignment terminology without clear controls", () => {
   const transfer = readFileSync(
     fileURLToPath(new URL("../src/capabilityTransfer.js", import.meta.url)),
     "utf8",
   );
 
-  assert.doesNotMatch(prototype, /Remove all|remove-all-capabilities|capability declarations/);
-  assert.match(prototype, /Domain assignments|domain assignments/);
   assert.doesNotMatch(transfer, /duplicate (?:capability|domain) declaration|declaration for model/i);
   assert.match(transfer, /domain capability assignment|domain assignment/i);
 });

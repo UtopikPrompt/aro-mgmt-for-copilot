@@ -32,7 +32,7 @@ Labels used by the documentation:
 
 - [Agent inventory and classification](agents/agent-inventory-and-classification.md)
 - [Model routing](models/model-routing.md)
-- [Model capability research](models/model-capability-research.md)
+- [Model capabilities and domain evidence](models/model-capability-research.md)
 
 ## Operations
 

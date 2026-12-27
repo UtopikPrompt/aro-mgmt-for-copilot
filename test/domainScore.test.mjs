@@ -227,10 +227,8 @@ test("tool contracts require dispatch complexity and carry no difficulty routing
   const policy = tools.get("aroGetModelPolicy").inputSchema;
   assert.deepEqual(policy.required, ["domain"]);
   assert.equal(policy.properties.difficulty, undefined);
-  const research = tools.get("aroApplyModelCapabilityResearch").inputSchema.properties;
-  assert.equal(research.rankingAssessments, undefined);
-  assert.doesNotMatch(JSON.stringify(research), /difficulty|rankingReviewed/);
-  assert.equal(research.evaluationRecords.items.properties.results.maxItems, TASKS_PER_SUITE);
+  assert.equal(tools.get("aroGetModelCapabilityResearchContext"), undefined);
+  assert.equal(tools.get("aroApplyModelCapabilityResearch"), undefined);
   assert.doesNotMatch(
     JSON.stringify(tools.get("aroCompleteDispatch").inputSchema), /difficulty/);
   const prepare = tools.get("aroPrepareDispatch").inputSchema;

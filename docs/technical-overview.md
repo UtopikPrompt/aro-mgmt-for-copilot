@@ -20,7 +20,7 @@ invocation, completion, and Judge gates, use the
 | State formats and runtime contracts | **Current / Contract** | [Runtime contracts and state](architecture/runtime-contracts-and-state.md) |
 | Agent discovery and classification | **Current** | [Agent inventory and classification](agents/agent-inventory-and-classification.md) |
 | Model selection and dispatch | **Current / Contract** | [Model routing](models/model-routing.md) and [Approved execution flow](approved-execution-flow.md#4-model-and-worker-routing) |
-| Capability research and transfer | **Current** | [Model capability research](models/model-capability-research.md) |
+| Capability declarations and transfer | **Current** | [Model capabilities and domain evidence](models/model-capability-research.md) |
 | Outcome evidence and feedback | **Current / Proposed** | [Routing observability and feedback](operations/routing-observability-and-feedback.md) |
 | Diagnostics, health, and repair | **Current** | [Diagnostics and health](operations/diagnostics-and-health.md) and [Troubleshooting](operations/troubleshooting.md) |
 | Missing-agent requests | **Current** | [Missing-agent requests](requests/missing-agent-requests.md) |
@@ -32,10 +32,9 @@ invocation, completion, and Judge gates, use the
 
 **Current:** Aro Management is a VS Code extension with host-aware agent
 discovery, inventory and classification controls, a Routing Matrix, model
-capabilities and research, deterministic dispatch preparation, routing and
+capabilities, deterministic dispatch preparation, routing and
 Judge evidence, privacy-bounded feedback and missing-agent requests, and
-diagnostics. Contributed Aro, Preflight Judge, Quality Judge, and Model
-Capability Researcher agents live beside the extension; Aro Agents and Aro
+diagnostics. Contributed Aro, Preflight Judge, and Quality Judge agents live beside the extension; Aro Agents and Aro
 Skills native plugins remain separate and optional.
 
 **Contract:** Aro is a coordinator. Workers own bounded execution, only runtime-
@@ -75,7 +74,7 @@ Operations. Details and state keys are owned by the focused documents:
 
 - [Agent inventory and classification](agents/agent-inventory-and-classification.md)
 - [Model routing](models/model-routing.md)
-- [Model capability research](models/model-capability-research.md)
+- [Model capabilities and domain evidence](models/model-capability-research.md)
 - [Routing observability and feedback](operations/routing-observability-and-feedback.md)
 - [Diagnostics and health](operations/diagnostics-and-health.md)
 

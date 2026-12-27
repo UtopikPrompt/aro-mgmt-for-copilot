@@ -32,7 +32,7 @@ Feedback omits prompts, responses, and free-text reasons. Missing-agent
 records redact secret, person, path, and source/content patterns, retain a
 redaction summary, and assert that raw sensitive values are excluded.
 
-**Current:** research and preview prompts receive only their documented
+**Current:** preview prompts receive only their documented
 allowlisted context. GitHub preview/search/link operations use bounded saved
 fields and explicit user actions.
 

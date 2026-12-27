@@ -26,7 +26,6 @@ const {
   MODEL_DOMAIN_SUITABILITY_KEY,
   readDomainSuitability,
   domainSuitabilityState,
-  applyDomainEvaluations,
   summarizeDomainSuitability,
   renderDomainSuitability,
   renderModelSuitability,
@@ -78,7 +77,6 @@ const {
   LEGACY_MODEL_POLICY_KEY,
   PREVIOUS_MODEL_POLICY_KEY,
   orderRoutingCandidates,
-  MODEL_CAPABILITY_RESEARCH_PROGRESS_KEY,
   MODEL_POLICY_DOMAINS,
   getCopilotPluginInstallationDetails,
   getCopilotPluginInstallationStates,
@@ -142,7 +140,6 @@ const {
   resolveEffectiveEligibleModels,
   normalizeModelCandidate,
   normalizeModelCapabilities,
-  normalizeModelCapabilityResearchProgress,
   validateModelCapability,
   normalizeModelPolicyMode,
   normalizeModelPolicyModes,
@@ -166,7 +163,6 @@ const {
   BENCHMARK_SUITES,
   EVALUATION_STATE_KEY,
   QUALITY_RUBRIC,
-  applyEvaluationRecords,
   describeDomainEvidence,
   readDomainScoreState,
   summarizeModelEvidence,
@@ -199,21 +195,7 @@ const {
   renderQualityEvidenceSection,
 } = require("./qualityEvidenceView");
 
-const MODEL_CAPABILITY_RESEARCH_PROMPT_KEY = "aro-mgmt.modelCapabilityResearchPrompt.v2";
-const MODEL_CAPABILITY_RESEARCH_RUN_KEY = "aro-mgmt.modelCapabilityResearchRun.v2";
-const MODEL_CAPABILITY_RESEARCH_BATCH_SIZE = 10;
-const MODEL_CAPABILITY_RESEARCH_MAX_BATCH_ATTEMPTS = 3;
-const MODEL_CAPABILITY_RESEARCH_ADVANCE_DELAY_MS = 1000;
 const MODEL_POLICY_INVENTORY_TIMEOUT_MS = 10_000;
-const DEFAULT_MODEL_CAPABILITY_RESEARCH_PROMPT = [
-  "Use reputable model and benchmark registries as discovery sources, then verify exact model versions and task relevance against fetched official and independent public sources.",
-  "Add only positive domain capability assignments supported by fetched official and independent public sources for the exact model; never remove existing assignments.",
-  "Do not run candidate models or benchmarks. Submit domain quality evaluation records only when a user supplies actual completed results with provenance; never invent, estimate, or convert external scores.",
-  "Process only the exact tuple batch provided by the research controller, persist every examined tuple, and do not claim completion until progress.complete is true.",
-  "Mark blocked tuples resumable, never call an unsearched tuple unsupported, and report completed/blocked/unexamined counts.",
-  "Routing order comes from comparable domain quality evaluations when at least two eligible models have current results, otherwise from the configured order; external benchmarks, routing outcomes, Judge outcomes, and feedback never affect rank.",
-].join("\n");
-const MAX_MODEL_CAPABILITY_RESEARCH_PROMPT_LENGTH = 8000;
 const AGENT_CLASSIFICATION_CLASSIFIER_VERSION = 1;
 const AGENT_CLASSIFICATION_MIN_CONFIDENCE = 0.85;
 const AGENT_CLASSIFICATION_MIN_MARGIN = 0.15;
@@ -258,53 +240,7 @@ async function waitForModelPolicyInventory(operation, token) {
   });
 }
 
-function validatePublicResearchSources(sources) {
-  if (!Array.isArray(sources) || sources.length < 2 || sources.length > 4) {
-    return { valid: false };
-  }
-  const sourceHosts = new Set();
-  let hasOfficial = false;
-  let hasIndependent = false;
-  const normalizedSources = [];
-  for (const source of sources) {
-    if (!source || typeof source.title !== "string" || !source.title.trim()
-      || source.title.trim().length > 300
-      || !["official", "independent"].includes(source.type)
-      || typeof source.url !== "string" || source.url.length > 2048) {
-      return { valid: false };
-    }
-    let url;
-    try {
-      url = new URL(source.url);
-    } catch {
-      return { valid: false };
-    }
-    const hostname = url.hostname.toLowerCase();
-    if (url.protocol !== "https:" || !hostname.includes(".")
-      || hostname === "localhost" || hostname.endsWith(".localhost")
-      || hostname.endsWith(".local") || hostname.includes(":")
-      || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostname)
-      || url.username || url.password) {
-      return { valid: false };
-    }
-    sourceHosts.add(hostname);
-    hasOfficial ||= source.type === "official";
-    hasIndependent ||= source.type === "independent";
-    normalizedSources.push({
-      title: source.title.trim(),
-      url: source.url,
-      type: source.type,
-    });
-  }
-  return sourceHosts.size >= 2 && hasOfficial && hasIndependent
-    ? { valid: true, sources: normalizedSources }
-    : { valid: false };
-}
-
-async function activate(context, {
-  scheduleModelCapabilityResearchContinuation =
-    (callback, delayMs) => setTimeout(callback, delayMs),
-} = {}) {
+async function activate(context) {
   let agentCatalogMutationQueue = Promise.resolve();
 
   function withAgentCatalogMutation(mutation) {
@@ -341,15 +277,6 @@ async function activate(context, {
   void showMarketplaceNotification(vscode, context);
   async function selectModelsForDisplay() {
     return vscode.lm.selectChatModels();
-  }
-  async function selectModelsForCapabilityResearch() {
-    const { models } = await refreshModelInventorySnapshot();
-    if (!Array.isArray(models)) {
-      throw new Error("The VS Code Chat model inventory response was not a list.");
-    }
-    return models.filter((model) =>
-      typeof model?.id === "string" && model.id
-      && typeof model?.vendor === "string" && model.vendor.trim());
   }
   let modelInventoryGenerationSequence = 0;
   let modelInventorySnapshotWriteQueue = Promise.resolve();
@@ -628,7 +555,6 @@ async function activate(context, {
     );
   }
   let modelSettingsOpenSequence = 0;
-  const scheduledResearchContinuations = new Set();
   function logModelSettingsTiming(openId, label, openStartedAt) {
     if (!timingEnabled) return;
     try {
@@ -659,7 +585,6 @@ async function activate(context, {
   const treeChanges = new vscode.EventEmitter();
   let modelSettingsState = null;
   let agentCatalogState = null;
-  let modelCapabilityResearcherSettingsState = null;
   let routingHealthState = null;
   let routingInsightsState = null;
   let missingAgentRequestsState = null;
@@ -952,263 +877,6 @@ async function activate(context, {
 
   function getDomainSuitability() {
     return readDomainSuitability(context.globalState.get(MODEL_DOMAIN_SUITABILITY_KEY));
-  }
-
-  function getModelCapabilityResearchProgress() {
-    return normalizeModelCapabilityResearchProgress(
-      context.globalState.get(MODEL_CAPABILITY_RESEARCH_PROGRESS_KEY, []),
-    );
-  }
-
-  function getModelCapabilityResearchRun() {
-    const run = context.globalState.get(MODEL_CAPABILITY_RESEARCH_RUN_KEY, null);
-    if (!run || typeof run !== "object"
-      || !["running", "completed", "incomplete", "cancelled", "error"].includes(run.status)) {
-      return null;
-    }
-    return run;
-  }
-
-  function researchTupleKey(tuple) {
-    return `${tuple.vendor}/${tuple.id}|${tuple.domain}`;
-  }
-
-  function isResearchTupleComplete(tuple, progressByKey) {
-    const status = progressByKey.get(researchTupleKey(tuple))?.status;
-    return status === "supported" || status === "unsupported";
-  }
-
-  async function getPendingModelCapabilityResearchTuples(
-    excludedKeys = [],
-    modelInventory,
-    scopedVendor,
-  ) {
-    const models = modelInventory ?? (await refreshModelInventorySnapshot()).models;
-    const validModels = models.filter((model) =>
-      typeof model?.id === "string" && model.id
-      && typeof model?.vendor === "string" && model.vendor.trim(),
-    ).filter((model) => !scopedVendor || model.vendor.trim() === scopedVendor);
-    const progressByKey = new Map(getModelCapabilityResearchProgress().map((entry) => [
-      researchTupleKey(entry),
-      entry,
-    ]));
-    const excluded = new Set(excludedKeys);
-    const pending = [];
-    const seen = new Set();
-    for (const model of validModels) {
-      const identity = `${model.vendor.trim()}/${model.id}`;
-      if (seen.has(identity)) continue;
-      seen.add(identity);
-      for (const domain of MODEL_POLICY_DOMAINS) {
-        const tuple = { id: model.id, vendor: model.vendor.trim(), domain };
-        if (!isResearchTupleComplete(tuple, progressByKey)
-          && !excluded.has(researchTupleKey(tuple))) {
-          pending.push(tuple);
-        }
-      }
-    }
-    return pending;
-  }
-
-  async function openModelCapabilityResearchBatch(run, batch) {
-    const prompt = context.globalState.get(
-      MODEL_CAPABILITY_RESEARCH_PROMPT_KEY,
-      DEFAULT_MODEL_CAPABILITY_RESEARCH_PROMPT,
-    );
-    const tupleList = batch.tuples.map((tuple) =>
-      `- ${tuple.vendor}/${tuple.id} | ${tuple.domain}`,
-    ).join("\n");
-    const contextInput = JSON.stringify({
-      offset: 0,
-      limit: 100,
-      ...(run.vendor ? { vendor: run.vendor } : {}),
-    });
-    const query = [
-      "Research only this bounded batch of exact model capability tuples.",
-      `Run ID: ${run.id}`,
-      `Batch ID: ${batch.id}`,
-      `Attempt: ${batch.attempt} of ${MODEL_CAPABILITY_RESEARCH_MAX_BATCH_ATTEMPTS}`,
-      `Read aroGetModelCapabilityResearchContext with ${contextInput} for the scoped inventory, domain assignments, benchmark suites, and coverageProgress ledger.`,
-      "For every listed model and domain, save a supported/unsupported coverage assessment based on fetched official and independent public sources; if evidence cannot be completed, mark it blocked with a concrete reason. Never run candidate models or benchmarks, and never estimate a quality score.",
-      "Use the researchBatchId field in aroApplyModelCapabilityResearch and persist all completed assessments before finishing. Do not start additional batches yourself; the extension controller starts the next fresh chat after it verifies this batch.",
-      "Never claim the whole inventory is complete unless the context tool reports progress.complete=true.",
-      "Exact batch:",
-      tupleList,
-      run.vendor
-        ? `Provider scope: ${run.providerName} (vendor ID ${run.vendor}). Research only this provider; other providers are outside this run.`
-        : "Provider scope: all detected providers.",
-      prompt.trim() ? `\nAdditional research scope:\n${prompt.trim()}` : "",
-    ].filter(Boolean).join("\n");
-    await vscode.commands.executeCommand("workbench.action.chat.newChat");
-    await vscode.commands.executeCommand("workbench.action.chat.open", {
-      mode: "Model Capability Researcher",
-      query,
-      isPartialQuery: false,
-    });
-  }
-
-  async function startNextModelCapabilityResearchBatch(run) {
-    const { models } = await refreshModelInventorySnapshot();
-    const scopedModels = models.filter((model) =>
-      typeof model?.id === "string" && model.id
-      && typeof model?.vendor === "string" && model.vendor.trim()
-      && (!run.vendor || model.vendor.trim() === run.vendor),
-    );
-    const pending = await getPendingModelCapabilityResearchTuples(
-      run.exhaustedKeys,
-      scopedModels,
-      run.vendor,
-    );
-    if (pending.length === 0) {
-      if (scopedModels.length === 0) {
-        await context.globalState.update(MODEL_CAPABILITY_RESEARCH_RUN_KEY, {
-          ...run,
-          status: "error",
-          activeBatch: null,
-          error: run.vendor
-            ? `No detected Chat models remain for provider ${run.vendor}.`
-            : "No detected chat models are available to research.",
-        });
-        void vscode.window.showErrorMessage(
-          run.vendor
-            ? `Model capability research cannot continue because provider ${run.providerName} (${run.vendor}) has no detected Chat models.`
-            : "Model capability research cannot start because no detected Chat models are available.",
-        );
-        return;
-      }
-      const status = run.exhaustedKeys.length > 0 ? "incomplete" : "completed";
-      await context.globalState.update(MODEL_CAPABILITY_RESEARCH_RUN_KEY, {
-        ...run,
-        status,
-        activeBatch: null,
-        finishedAt: new Date().toISOString(),
-      });
-      if (status === "completed") {
-        void vscode.window.showInformationMessage(
-          run.vendor
-            ? `Model capability research completed for ${run.providerName}: every provider model and domain was reviewed.`
-            : "Model capability research completed: every detected model and domain was reviewed.",
-        );
-      } else {
-        void vscode.window.showErrorMessage(
-          `Model capability research stopped with ${run.exhaustedKeys.length} unresolved ${run.vendor ? `${run.providerName} ` : ""}tuples after bounded retries. Resume the research to retry them.`,
-        );
-      }
-      return;
-    }
-
-    const batch = {
-      id: crypto.randomUUID(),
-      number: run.nextBatchNumber,
-      attempt: 1,
-      tuples: pending.slice(0, MODEL_CAPABILITY_RESEARCH_BATCH_SIZE),
-    };
-    const nextRun = {
-      ...run,
-      status: "running",
-      nextBatchNumber: run.nextBatchNumber + 1,
-      activeBatch: batch,
-    };
-    await context.globalState.update(MODEL_CAPABILITY_RESEARCH_RUN_KEY, nextRun);
-    await openModelCapabilityResearchBatch(nextRun, batch);
-  }
-
-  async function resumeModelCapabilityResearchRun(run) {
-    const resumedRun = {
-      ...run,
-      status: "running",
-      exhaustedKeys: [],
-      error: undefined,
-    };
-    if (resumedRun.activeBatch) {
-      const progressByKey = new Map(getModelCapabilityResearchProgress().map((entry) => [
-        researchTupleKey(entry),
-        entry,
-      ]));
-      const unfinished = resumedRun.activeBatch.tuples.filter((tuple) =>
-        !isResearchTupleComplete(tuple, progressByKey),
-      );
-      if (unfinished.length === 0) {
-        resumedRun.activeBatch = null;
-        await context.globalState.update(MODEL_CAPABILITY_RESEARCH_RUN_KEY, resumedRun);
-        await startNextModelCapabilityResearchBatch(resumedRun);
-        return;
-      }
-      resumedRun.activeBatch = {
-        ...resumedRun.activeBatch,
-        id: crypto.randomUUID(),
-        attempt: 1,
-        tuples: unfinished,
-      };
-      await context.globalState.update(MODEL_CAPABILITY_RESEARCH_RUN_KEY, resumedRun);
-      await openModelCapabilityResearchBatch(resumedRun, resumedRun.activeBatch);
-      return;
-    }
-    await context.globalState.update(MODEL_CAPABILITY_RESEARCH_RUN_KEY, resumedRun);
-    await startNextModelCapabilityResearchBatch(resumedRun);
-  }
-
-  async function advanceModelCapabilityResearchRun(runId, batchId) {
-    const run = getModelCapabilityResearchRun();
-    if (!run || run.status !== "running" || run.id !== runId
-      || run.activeBatch?.id !== batchId) return;
-
-    const progressByKey = new Map(getModelCapabilityResearchProgress().map((entry) => [
-      researchTupleKey(entry),
-      entry,
-    ]));
-    const unfinished = run.activeBatch.tuples.filter((tuple) =>
-      !isResearchTupleComplete(tuple, progressByKey),
-    );
-    if (unfinished.length > 0
-      && run.activeBatch.attempt < MODEL_CAPABILITY_RESEARCH_MAX_BATCH_ATTEMPTS) {
-      const retryBatch = {
-        ...run.activeBatch,
-        id: crypto.randomUUID(),
-        attempt: run.activeBatch.attempt + 1,
-        tuples: unfinished,
-      };
-      const retryRun = { ...run, activeBatch: retryBatch };
-      await context.globalState.update(MODEL_CAPABILITY_RESEARCH_RUN_KEY, retryRun);
-      await openModelCapabilityResearchBatch(retryRun, retryBatch);
-      return;
-    }
-
-    const exhaustedKeys = unfinished.length > 0
-      ? [...new Set([
-        ...run.exhaustedKeys,
-        ...unfinished.map(researchTupleKey),
-      ])]
-      : run.exhaustedKeys;
-    const nextRun = {
-      ...run,
-      exhaustedKeys,
-      activeBatch: null,
-    };
-    await context.globalState.update(MODEL_CAPABILITY_RESEARCH_RUN_KEY, nextRun);
-    await startNextModelCapabilityResearchBatch(nextRun);
-  }
-
-  function scheduleModelCapabilityResearchAdvance(runId, batchId) {
-    if (scheduledResearchContinuations.has(batchId)) return;
-    scheduledResearchContinuations.add(batchId);
-    scheduleModelCapabilityResearchContinuation(() =>
-      advanceModelCapabilityResearchRun(runId, batchId)
-        .catch(async (error) => {
-          const run = getModelCapabilityResearchRun();
-          if (run?.id === runId && run.status === "running") {
-            await context.globalState.update(MODEL_CAPABILITY_RESEARCH_RUN_KEY, {
-              ...run,
-              status: "error",
-              error: error.message,
-            });
-          }
-          void vscode.window.showErrorMessage(
-            `Could not continue Model Capability Research: ${error.message}`,
-          );
-        })
-        .finally(() => scheduledResearchContinuations.delete(batchId)),
-    MODEL_CAPABILITY_RESEARCH_ADVANCE_DELAY_MS);
   }
 
   function getModelPolicyFromWorkspaceDocument(workspaceDocument) {
@@ -3630,344 +3298,6 @@ async function activate(context, {
     return vscode.lm.registerTool("aroGetModelPolicy", provider);
   }
 
-  function registerModelCapabilityResearchTools() {
-    const readContext = vscode.lm.registerTool("aroGetModelCapabilityResearchContext", {
-      async invoke({ input } = {}) {
-        const detectedModels = await selectModelsForCapabilityResearch();
-        const allValidModels = detectedModels
-          .filter((model) => typeof model?.id === "string" && model.id
-            && typeof model?.vendor === "string" && model.vendor.trim())
-          .map((model) => ({
-            id: model.id,
-            vendor: model.vendor.trim(),
-            name: typeof model.name === "string" && model.name.trim()
-              ? model.name.trim()
-              : model.id,
-          }));
-        const activeRun = getModelCapabilityResearchRun();
-        const requestedVendor = typeof input?.vendor === "string" && input.vendor.trim()
-          ? input.vendor.trim()
-          : activeRun?.status === "running" ? activeRun.vendor : null;
-        if (requestedVendor && !allValidModels.some((model) =>
-          model.vendor === requestedVendor)) {
-          throw new Error(`No detected Chat models match provider vendor ID "${requestedVendor}".`);
-        }
-        const validModels = requestedVendor
-          ? allValidModels.filter((model) => model.vendor === requestedVendor)
-          : allValidModels;
-        const tupleCount = validModels.length * MODEL_POLICY_DOMAINS.length;
-        const requestedOffset = Number.isInteger(input?.offset) && input.offset >= 0
-          ? input.offset
-          : 0;
-        const requestedLimit = Number.isInteger(input?.limit) && input.limit > 0
-          ? Math.min(input.limit, 100)
-          : 100;
-        const offset = Math.min(requestedOffset, tupleCount);
-        const existingCapabilities = getModelCapabilities().filter((entry) =>
-          !requestedVendor || entry.vendor === requestedVendor,
-        );
-        const progressEntries = getModelCapabilityResearchProgress();
-        const researchRun = activeRun;
-        const progressByKey = new Map(progressEntries.map((entry) => [
-          researchTupleKey(entry),
-          entry,
-        ]));
-        const scoreRecords = getDomainScoreRecords();
-        const tuples = [];
-        for (const model of validModels) {
-          for (const domain of MODEL_POLICY_DOMAINS) {
-            const tuple = { id: model.id, vendor: model.vendor, domain };
-            tuples.push({
-              ...tuple,
-              declared: existingCapabilities.some((entry) =>
-                researchTupleKey(entry) === researchTupleKey(tuple)),
-              progress: progressByKey.get(researchTupleKey(tuple)) ?? null,
-            });
-          }
-        }
-        const currentProgress = progressEntries.filter((entry) =>
-          !requestedVendor || entry.vendor === requestedVendor,
-        );
-        const completed = tuples.filter((tuple) =>
-          isResearchTupleComplete(tuple, progressByKey)).length;
-        const counts = {
-          total: tupleCount,
-          completed,
-          supported: currentProgress.filter((entry) => entry.status === "supported").length,
-          unsupported: currentProgress.filter((entry) => entry.status === "unsupported").length,
-          blocked: currentProgress.filter((entry) => entry.status === "blocked").length,
-          unexamined: tupleCount - completed,
-        };
-        const page = tuples.slice(offset, offset + requestedLimit);
-        const pageDomains = [...new Set(page.map((tuple) => tuple.domain))];
-        return createLanguageModelToolResult({
-          domains: [...MODEL_POLICY_DOMAINS],
-          models: validModels,
-          existingCapabilities,
-          benchmarkSuites: pageDomains.map((domain) => BENCHMARK_SUITES[domain]),
-          qualityRubric: QUALITY_RUBRIC,
-          qualityScores: page.map(({ id, vendor, domain }) => ({
-            id,
-            vendor,
-            domain,
-            ...summarizeModelEvidence({ id, vendor }, domain, scoreRecords),
-          })),
-          existingDomainEvaluations: getDomainSuitability().evaluations.filter((entry) =>
-            page.some((tuple) => tuple.id === entry.id && tuple.vendor === entry.vendor
-              && tuple.domain === entry.domain),
-          ),
-          progress: {
-            ...counts,
-            offset,
-            limit: requestedLimit,
-            nextOffset: offset + page.length < tupleCount ? offset + page.length : null,
-            complete: completed === tupleCount,
-          },
-          researchRun: researchRun
-            ? {
-              status: researchRun.status,
-              vendor: researchRun.vendor ?? null,
-              providerName: researchRun.providerName ?? null,
-              batchSize: MODEL_CAPABILITY_RESEARCH_BATCH_SIZE,
-              batchAttempt: researchRun.activeBatch?.attempt ?? null,
-              exhausted: researchRun.exhaustedKeys.length,
-            }
-            : null,
-          coverageProgress: currentProgress,
-          inventory: {
-            totalModels: allValidModels.length,
-            scopedModels: validModels.length,
-            vendor: requestedVendor,
-          },
-          tuples: page,
-        });
-      },
-    });
-    const applyResearch = vscode.lm.registerTool("aroApplyModelCapabilityResearch", {
-      async invoke({ input }) {
-        const proposals = input?.proposals;
-        const coverageAssessments = input?.coverageAssessments ?? [];
-        const domainEvaluations = input?.domainEvaluations ?? [];
-        const evaluationRecords = input?.evaluationRecords ?? [];
-        if (!Array.isArray(proposals) || proposals.length > 100
-          || !Array.isArray(domainEvaluations) || domainEvaluations.length > 100
-          || !Array.isArray(evaluationRecords) || evaluationRecords.length > 100
-          || !Array.isArray(coverageAssessments) || coverageAssessments.length > 100
-          || (proposals.length === 0 && evaluationRecords.length === 0
-            && coverageAssessments.length === 0 && domainEvaluations.length === 0)) {
-          throw new Error(
-            "Provide up to 100 capability proposals, coverage assessments, domain evaluations, or quality evaluation records per batch.",
-          );
-        }
-        const activeRun = getModelCapabilityResearchRun();
-        if (activeRun?.status === "running" && activeRun.activeBatch
-          && input.researchBatchId !== activeRun.activeBatch.id) {
-          throw new Error(
-            "This automatic research run requires the researchBatchId for its active batch.",
-          );
-        }
-        if (activeRun?.status === "running" && activeRun.activeBatch) {
-          const batchKeys = new Set(activeRun.activeBatch.tuples.map(researchTupleKey));
-          const outOfBatch = [
-            ...proposals,
-            ...coverageAssessments,
-            ...domainEvaluations,
-            ...evaluationRecords,
-          ].some((entry) => !entry || !batchKeys.has(researchTupleKey(entry)));
-          if (outOfBatch) {
-            throw new Error(
-              "Research updates must be limited to tuples in the active batch.",
-            );
-          }
-        }
-        const models = await selectModelsForCapabilityResearch();
-        const current = getModelCapabilities();
-        const next = [...current];
-        const nextProgress = [...getModelCapabilityResearchProgress()];
-        const known = new Set(current.map(researchTupleKey));
-        const additions = [];
-        const alreadyPresent = [];
-        const progressUpdated = [];
-        const invalid = [];
-
-        for (const proposal of proposals) {
-          const validation = validateModelCapability(proposal, {
-            models,
-            domains: MODEL_POLICY_DOMAINS,
-            existing: next,
-          });
-          if (!validation.valid) {
-            if (validation.reason === "This model capability already exists.") {
-              alreadyPresent.push({
-                id: proposal?.id,
-                vendor: proposal?.vendor,
-                domain: proposal?.domain,
-              });
-              continue;
-            }
-            invalid.push(validation.reason);
-            continue;
-          }
-
-          if (typeof proposal.evidence !== "string"
-            || proposal.evidence.trim().length < 40
-            || proposal.evidence.trim().length > 1000
-          ) {
-            invalid.push("Each capability proposal needs a concise evidence summary.");
-            continue;
-          }
-          const validatedSources = validatePublicResearchSources(proposal.sources);
-          if (!validatedSources.valid) {
-            invalid.push("Each proposal needs attested official and independent HTTPS sources from distinct public hosts; the extension checks source shape and hosts, not source content.");
-            continue;
-          }
-
-          const key = researchTupleKey(validation.capability);
-          if (known.has(key)) {
-            alreadyPresent.push(validation.capability);
-            continue;
-          }
-          known.add(key);
-          next.push(validation.capability);
-          additions.push({
-            ...validation.capability,
-            evidence: proposal.evidence.trim(),
-            sources: validatedSources.sources,
-          });
-        }
-
-        const seenCoverage = new Set();
-        for (const assessment of coverageAssessments) {
-          if (!assessment || typeof assessment.id !== "string"
-            || typeof assessment.vendor !== "string"
-            || !models.some((model) =>
-              model?.id === assessment.id && model?.vendor === assessment.vendor,
-            )
-            || !MODEL_POLICY_DOMAINS.includes(assessment.domain)
-            || !["supported", "unsupported", "blocked"].includes(assessment.status)) {
-            invalid.push("Each coverage assessment must identify an exact detected tuple and supported/unsupported/blocked status.");
-            continue;
-          }
-          const tuple = {
-            id: assessment.id,
-            vendor: assessment.vendor,
-            domain: assessment.domain,
-          };
-          const key = researchTupleKey(tuple);
-          if (seenCoverage.has(key)) {
-            invalid.push("A coverage batch cannot repeat a model/domain tuple.");
-            continue;
-          }
-          seenCoverage.add(key);
-          if (typeof assessment.evidence !== "string"
-            || assessment.evidence.trim().length < 40
-            || assessment.evidence.trim().length > 1000) {
-            invalid.push("Each coverage assessment needs a concise research summary.");
-            continue;
-          }
-          const validatedSources = assessment.status === "blocked"
-            && (!Array.isArray(assessment.sources) || assessment.sources.length === 0)
-            ? { valid: true, sources: [] }
-            : validatePublicResearchSources(assessment.sources);
-          if (!validatedSources.valid) {
-            invalid.push("Supported or unsupported coverage needs fetched official and independent HTTPS sources from distinct public hosts.");
-            continue;
-          }
-          if (assessment.status === "supported" && !next.some((capability) =>
-            researchTupleKey(capability) === key)) {
-            invalid.push("A supported coverage assessment requires an existing or proposed domain assignment for the same tuple.");
-            continue;
-          }
-          const progress = {
-            ...tuple,
-            status: assessment.status,
-            evidence: assessment.evidence.trim(),
-            sources: validatedSources.sources,
-          };
-          const existingIndex = nextProgress.findIndex((entry) =>
-            researchTupleKey(entry) === key);
-          if (existingIndex >= 0) nextProgress.splice(existingIndex, 1);
-          nextProgress.push(progress);
-          progressUpdated.push(progress);
-        }
-
-        const suitability = getDomainSuitability();
-        if (domainEvaluations.length > 0 && !suitability.writable) {
-          invalid.push("Saved domain suitability data uses an unsupported schema and will not be overwritten.");
-        }
-        const domainResult = applyDomainEvaluations({
-          evaluations: suitability.evaluations,
-          submissions: domainEvaluations,
-          models,
-          domains: MODEL_POLICY_DOMAINS,
-          capabilities: next,
-          validateSources: validatePublicResearchSources,
-        });
-        invalid.push(...domainResult.invalid);
-
-        const scoreResult = applyEvaluationRecords(
-          context.globalState.get(EVALUATION_STATE_KEY),
-          evaluationRecords,
-        );
-        for (const { index, error } of scoreResult.rejected) {
-          invalid.push(index < 0
-            ? "Saved quality evaluation data uses an unsupported schema and will not be overwritten."
-            : `Evaluation record ${index + 1}: ${error}.`);
-        }
-        if (evaluationRecords.some((record) => !models.some((model) =>
-          model?.id === record?.id && model?.vendor === record?.vendor))) {
-          invalid.push("Each evaluation record must identify an exact detected model.");
-        }
-
-        if (invalid.length > 0) {
-          throw new Error(`No capability, coverage, or evaluation data were changed. ${[...new Set(invalid)].join(" ")}`);
-        }
-        if (domainResult.recorded.length > 0) {
-          await context.globalState.update(
-            MODEL_DOMAIN_SUITABILITY_KEY,
-            domainSuitabilityState(domainResult.evaluations),
-          );
-        }
-        if (scoreResult.accepted > 0) {
-          await context.globalState.update(EVALUATION_STATE_KEY, scoreResult.state);
-        }
-        if (additions.length > 0) {
-          await context.globalState.update(MODEL_CAPABILITIES_KEY, next);
-        }
-        if (coverageAssessments.length > 0) {
-          await context.globalState.update(
-            MODEL_CAPABILITY_RESEARCH_PROGRESS_KEY,
-            normalizeModelCapabilityResearchProgress(nextProgress),
-          );
-        }
-        if (additions.length > 0 || scoreResult.accepted > 0
-          || coverageAssessments.length > 0 || domainResult.recorded.length > 0) {
-          treeChanges.fire();
-          modelSettingsState?.refresh?.();
-        }
-        if (activeRun?.status === "running" && activeRun.activeBatch
-          && input.researchBatchId === activeRun.activeBatch.id) {
-          scheduleModelCapabilityResearchAdvance(activeRun.id, activeRun.activeBatch.id);
-        }
-        return createLanguageModelToolResult({
-          added: additions,
-          alreadyPresent,
-          progressUpdated,
-          domainEvaluated: domainResult.recorded,
-          evaluationRecordsAccepted: scoreResult.accepted,
-          total: next.length,
-          progressTotal: normalizeModelCapabilityResearchProgress(nextProgress).length,
-        });
-      },
-    });
-    return vscode.Disposable ? vscode.Disposable.from(readContext, applyResearch) : {
-      dispose() {
-        readContext.dispose?.();
-        applyResearch.dispose?.();
-      },
-    };
-  }
-
   function escapeHtml(value) {
     return String(value)
       .replaceAll("&", "&amp;")
@@ -4286,170 +3616,6 @@ async function activate(context, {
     agentCatalogState = { panel, filter: "", focusAgentId: null, refresh: render };
     panel.onDidDispose(() => {
       if (agentCatalogState?.panel === panel) agentCatalogState = null;
-    });
-  }
-
-  async function openModelCapabilityResearcherSettings() {
-    if (modelCapabilityResearcherSettingsState?.panel) {
-      modelCapabilityResearcherSettingsState.panel.reveal(vscode.ViewColumn.Active);
-      return;
-    }
-    const panel = vscode.window.createWebviewPanel(
-      "aro-mgmt.modelCapabilityResearcherSettings",
-      "Aro Model Capability Researcher Settings",
-      vscode.ViewColumn.Active,
-      { enableScripts: true, retainContextWhenHidden: true },
-    );
-    let researchPrompt = context.globalState.get(
-      MODEL_CAPABILITY_RESEARCH_PROMPT_KEY,
-      DEFAULT_MODEL_CAPABILITY_RESEARCH_PROMPT,
-    );
-
-    function render() {
-      panel.webview.html = `<!doctype html>
-        <html>
-          <head>
-            <style>
-              ${ARO_OPERATIONS_CSS}
-              :root { color-scheme: light dark; }
-              body {
-                margin: 0;
-                padding: 20px;
-                font-family: var(--vscode-font-family);
-                color: var(--vscode-foreground);
-                background: var(--vscode-editor-background);
-                font-size: 13px;
-              }
-              .page { max-width: 980px; margin: 0 auto; }
-              .page-header { margin-bottom: 16px; }
-              .page-header h1 { margin: 0 0 4px; }
-              .page-header p, .setting-note { color: var(--vscode-descriptionForeground); }
-              .settings {
-                display: grid;
-                grid-template-columns: 1fr;
-                gap: 10px;
-                padding: 12px;
-                border: 1px solid var(--vscode-widget-border);
-                border-radius: 6px;
-                margin-bottom: 16px;
-              }
-              label { display: grid; gap: 5px; color: var(--vscode-descriptionForeground); font-size: 12px; font-weight: 600; }
-              textarea {
-                box-sizing: border-box;
-                width: 100%;
-                min-height: 260px;
-                resize: vertical;
-                border: 1px solid var(--vscode-input-border, var(--vscode-widget-border));
-                border-radius: 4px;
-                background: var(--vscode-input-background);
-                color: var(--vscode-input-foreground);
-                padding: 8px;
-                font-family: var(--vscode-editor-font-family);
-                line-height: 1.45;
-              }
-              .setting-value {
-                padding: 8px;
-                border: 1px solid var(--vscode-input-border, var(--vscode-widget-border));
-                border-radius: 4px;
-                color: var(--vscode-foreground);
-              }
-              .action {
-                border: 0;
-                border-radius: 5px;
-                min-height: 30px;
-                padding: 6px 12px;
-                cursor: pointer;
-                background: var(--vscode-button-secondaryBackground);
-                color: var(--vscode-button-secondaryForeground);
-              }
-              .action.primary { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
-              .settings-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
-              @media (max-width: 760px) {
-                .settings { grid-template-columns: 1fr; }
-              }
-            </style>
-          </head>
-          <body>
-            <main class="page">
-              <header class="page-header">
-                <h1>Model Capability Research Status</h1>
-                <p>Read-only saved research information.</p>
-              </header>
-              <section class="settings">
-                <label>
-                  Chat model (not a per-agent model setting)
-                  <span class="setting-value">Uses the currently selected VS Code Chat model</span>
-                </label>
-                <label>
-                  Additional research instructions (applies to any run)
-                  <textarea id="research-prompt" maxlength="${MAX_MODEL_CAPABILITY_RESEARCH_PROMPT_LENGTH}">${escapeHtml(researchPrompt)}</textarea>
-                </label>
-                <p class="setting-note">These instructions set the research focus; they do not replace the agent's source, evidence, or capability-validation requirements. Existing domain assignments are rechecked but never removed or overwritten.</p>
-              </section>
-              <div class="settings-actions">
-                <button class="action primary" id="save-settings">Save settings</button>
-                <button class="action" id="reset-prompt">Reset prompt</button>
-              </div>
-            </main>
-            <script>
-              const vscode = acquireVsCodeApi();
-              const currentPrompt = () => document.getElementById("research-prompt").value;
-              document.getElementById("save-settings").addEventListener("click", () => {
-                vscode.postMessage({ type: "saveSettings", prompt: currentPrompt() });
-              });
-              document.getElementById("reset-prompt").addEventListener("click", () => {
-                vscode.postMessage({ type: "resetPrompt" });
-              });
-              document.getElementById("research").addEventListener("click", () => {
-                vscode.postMessage({ type: "research", prompt: currentPrompt() });
-              });
-            </script>
-          </body>
-        </html>`;
-    }
-
-    panel.webview.onDidReceiveMessage(async (message) => {
-      if (message?.type === "resetPrompt") {
-        researchPrompt = DEFAULT_MODEL_CAPABILITY_RESEARCH_PROMPT;
-        await context.globalState.update(
-          MODEL_CAPABILITY_RESEARCH_PROMPT_KEY,
-          researchPrompt,
-        );
-        render();
-        return;
-      }
-      if (message?.type !== "saveSettings" && message?.type !== "research") return;
-      if (typeof message.prompt !== "string"
-        || message.prompt.length > MAX_MODEL_CAPABILITY_RESEARCH_PROMPT_LENGTH) {
-        void vscode.window.showErrorMessage(
-          `Research instructions must be text no longer than ${MAX_MODEL_CAPABILITY_RESEARCH_PROMPT_LENGTH} characters.`,
-        );
-        return;
-      }
-      researchPrompt = message.prompt;
-      await context.globalState.update(
-        MODEL_CAPABILITY_RESEARCH_PROMPT_KEY,
-        researchPrompt,
-      );
-      if (message.type === "research") {
-        await vscode.commands.executeCommand(
-          "aro-mgmt.researchModelCapabilities",
-          researchPrompt,
-        );
-      } else {
-        render();
-        void vscode.window.showInformationMessage(
-          "Saved Model Capability Researcher settings.",
-        );
-      }
-    });
-
-    render();
-    modelCapabilityResearcherSettingsState = { panel };
-    panel.onDidDispose(() => {
-      if (modelCapabilityResearcherSettingsState?.panel === panel) {
-        modelCapabilityResearcherSettingsState = null;
-      }
     });
   }
 
@@ -8207,7 +7373,7 @@ async function activate(context, {
         : "";
       const capabilityPage = `<section class="view-page">
         <div class="page-head"><div><h1>Capabilities</h1></div>
-          <div class="capability-research">
+          <div class="capability-toolbar">
           ${inventoryMessage}
           <button class="action" id="refresh-models" ${modelInventoryStatus === "loading" ? "disabled" : ""}>Refresh inventory</button>
           </div>
@@ -8313,7 +7479,7 @@ async function activate(context, {
           .page-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin: 0; }
           .subtle { max-width: 760px; } .status-line { display: flex; align-items: center; gap: 7px; color: var(--muted); white-space: nowrap; }
           .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--vscode-editorWarning-foreground); }
-          .toolbar, .actions, .capability-research { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 16px 0; }
+          .toolbar, .actions, .capability-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 16px 0; }
           .capability-filter-toolbar { display: grid; gap: 8px 12px; margin: 0 0 8px; padding-top: 0; }
           .page-head + .capability-filter-toolbar { margin-top: 0; }
           .capability-search-row { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(150px, 0.6fr) auto 112px 112px auto; align-items: end; gap: 12px; }
@@ -8414,8 +7580,6 @@ async function activate(context, {
           .exclude-icon::before, .exclude-icon::after { position: absolute; top: 50%; left: 50%; width: 12px; height: 1.5px; background: currentColor; content: ""; }
           .exclude-icon::before { transform: translate(-50%, -50%) rotate(45deg); } .exclude-icon::after { transform: translate(-50%, -50%) rotate(-45deg); }
           .empty-pool, .empty-list { padding: 9px 0; color: var(--muted); font-size: 12px; }
-          .research-icon { position: relative; display: inline-block; width: 11px; height: 11px; margin-right: 7px; border: 1.5px solid currentColor; border-radius: 50%; vertical-align: -1px; }
-          .research-icon::after { position: absolute; right: -4px; bottom: -2px; width: 5px; height: 1.5px; background: currentColor; content: ""; transform: rotate(45deg); }
           .pill { display: inline-block; margin: 2px 3px 2px 0; padding: 2px 7px; border: 1px solid var(--border); border-radius: 10px; color: var(--muted); font-size: 11px; }
           .pill.capability { display: inline-flex; align-items: center; gap: 5px; color: var(--vscode-foreground); }
           .pill.capability::before { width: 6px; height: 6px; flex: 0 0 6px; border-radius: 50%; background: var(--accent); content: ""; }
@@ -10142,7 +9306,6 @@ async function activate(context, {
     treeChanges,
     agentTreeView,
     registerModelPolicyTool(),
-    registerModelCapabilityResearchTools(),
     registerRoutingTools(),
     ...registerAgentCatalogTools(),
     registerDispatchCoordinatorTools(),

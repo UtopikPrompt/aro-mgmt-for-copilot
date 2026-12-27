@@ -31,7 +31,7 @@ worker or Judge actually returns. See the
 | Model policy | Workspace/global configuration and Memento | Routing Matrix enablement and model enable/disable policy; Aro resolves candidates dynamically |
 | Model capabilities | Global/workspace state as implemented by settings flow | Exact model/domain declarations |
 | Domain quality evaluations | Global state, key `aro-mgmt.modelDomainScores.v1` | Schema 1 supplied records per model/domain/suite version; unknown schemas are not overwritten |
-| Domain benchmark suitability | Global state, key `aro-mgmt.modelDomainSuitability.v1` | Schema 1 attested external evidence, reference only, never a routing input; unknown schemas are not overwritten. See [Model capability research](../models/model-capability-research.md#domain-benchmark-suitability) |
+| Domain benchmark suitability | Global state, key `aro-mgmt.modelDomainSuitability.v1` | Schema 1 attested external evidence, reference only, never a routing input; unknown schemas are not overwritten. See [Model capabilities and domain evidence](../models/model-capability-research.md#domain-benchmark-suitability) |
 | Model inventory snapshot | Workspace state, key `aro-mgmt.modelInventorySnapshot.v1` | Schema 1, ISO `checkedAt`, identity-only models, 60-second freshness |
 | Dispatch coordinator | Workspace state, key `aro-mgmt.dispatchCoordinator.v1` | Stable prepared records and completion deduplication |
 | Routing/Judge/feedback | Workspace/global Memento | Separate histories; attribution is not runtime verification |

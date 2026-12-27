@@ -96,8 +96,8 @@ function migrateLegacyWorkspacePolicy(raw) {
   };
 }
 
-// Migrated capabilities are unreviewed: research progress is not carried over
-// and difficulty-specific benchmark ranks are not promoted.
+// Migrated capabilities are unreviewed and difficulty-specific benchmark ranks
+// are not promoted.
 function migrateLegacyCapabilities(legacy) {
   const seen = new Set();
   const migrated = [];

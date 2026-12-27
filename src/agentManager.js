@@ -39,7 +39,6 @@ const MODEL_POLICY_DOMAINS = Object.freeze([
 const DIFFICULTIES = ["easy", "standard", "complex"];
 const MODEL_CAPABILITIES_KEY = "aro-mgmt.modelCapabilities.v2";
 const LEGACY_MODEL_CAPABILITIES_KEY = "aro-mgmt.modelCapabilities.v1";
-const MODEL_CAPABILITY_RESEARCH_PROGRESS_KEY = "aro-mgmt.modelCapabilityResearchProgress.v2";
 const AGENT_CATALOG_KEY = "aro-mgmt.agentCatalog.v1";
 const AGENT_CATALOG_CLASSIFIER_MODEL_KEY = "aro-mgmt.agentCatalogClassifierModel";
 const AGENT_CATALOG_CLASSIFIER_PROMPT_KEY = "aro-mgmt.agentCatalogClassifierPrompt";
@@ -828,49 +827,6 @@ function normalizeModelCapabilities(value) {
     if (seen.has(key)) continue;
     seen.add(key);
     normalized.push(capability);
-  }
-  return normalized;
-}
-
-function modelCapabilityResearchKey(entry) {
-  return `${entry.vendor}/${entry.id}|${entry.domain}`;
-}
-
-function normalizeModelCapabilityResearchProgress(value) {
-  if (!Array.isArray(value)) return [];
-  const normalized = [];
-  const seen = new Set();
-  for (const entry of value) {
-    if (!entry || typeof entry !== "object"
-      || typeof entry.id !== "string" || !entry.id.trim()
-      || typeof entry.vendor !== "string" || !entry.vendor.trim()
-      || !MODEL_POLICY_DOMAINS.includes(entry.domain)
-      || !["supported", "unsupported", "blocked"].includes(entry.status)
-      || typeof entry.evidence !== "string" || !entry.evidence.trim()
-      || entry.evidence.trim().length > 1000
-      || !Array.isArray(entry.sources)) continue;
-    const sources = entry.sources
-      .filter((source) => source && typeof source.title === "string"
-        && typeof source.url === "string"
-        && ["official", "independent"].includes(source.type))
-      .map((source) => ({
-        title: source.title.trim(),
-        url: source.url,
-        type: source.type,
-      }));
-    if (entry.status !== "blocked" && sources.length < 2) continue;
-    const progress = {
-      id: entry.id.trim(),
-      vendor: entry.vendor.trim(),
-      domain: entry.domain,
-      status: entry.status,
-      evidence: entry.evidence.trim(),
-      sources,
-    };
-    const key = modelCapabilityResearchKey(progress);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    normalized.push(progress);
   }
   return normalized;
 }
@@ -3866,7 +3822,6 @@ module.exports = {
   MODEL_CAPABILITIES_KEY,
   LEGACY_MODEL_CAPABILITIES_KEY,
   LEGACY_MODEL_POLICY_KEY,
-  MODEL_CAPABILITY_RESEARCH_PROGRESS_KEY,
   ROUTING_HISTORY_KEY,
   USER_FEEDBACK_KEY,
   JUDGE_VERDICTS_KEY,
@@ -3936,7 +3891,6 @@ module.exports = {
   effectiveCandidateOrder,
   resolveEffectiveEligibleModels,
   normalizeModelCapabilities,
-  normalizeModelCapabilityResearchProgress,
   validateModelCapability,
   normalizeWorkspaceModelPolicy,
   normalizeModelPolicy,

@@ -51,8 +51,6 @@ const requiredTools = [
   "aroUpdateAgentCatalog",
   "aroRecordUserFeedback",
   "aroRecordMissingAgentRequest",
-  "aroGetModelCapabilityResearchContext",
-  "aroApplyModelCapabilityResearch",
   "aroPrepareDispatch",
   "aroCompleteDispatch",
   "aroHashPayload",
@@ -62,17 +60,12 @@ const requiredAgents = [
   { path: "./agents/Generalist.agent.md", when: undefined },
   { path: "./agents/PreflightJudge.agent.md", when: undefined },
   { path: "./agents/QualityJudge.agent.md", when: undefined },
-  {
-    path: "./agents/ModelCapabilityResearcher.agent.md",
-    when: undefined,
-  },
 ];
 const requiredAgentDomains = {
   "./agents/Aro.agent.md": "Coordination",
   "./agents/Generalist.agent.md": "Coordination",
   "./agents/PreflightJudge.agent.md": "Coordination",
   "./agents/QualityJudge.agent.md": "Coordination",
-  "./agents/ModelCapabilityResearcher.agent.md": "Research",
 };
 const tools = manifest.contributes?.languageModelTools ?? [];
 const agents = manifest.contributes?.chatAgents ?? [];
@@ -192,12 +185,9 @@ if (
 const catalogDomainEnum = tools.find((entry) => entry.name === "aroUpdateAgentCatalog")
   ?.inputSchema?.properties?.entries?.items?.properties?.modelPolicyDomain?.enum;
 const policyDomainEnum = modelPolicyTool?.inputSchema?.properties?.domain?.enum;
-const researchDomainEnum = tools.find((entry) => entry.name === "aroApplyModelCapabilityResearch")
-  ?.inputSchema?.properties?.proposals?.items?.properties?.domain?.enum;
 if (
   JSON.stringify(catalogDomainEnum) !== JSON.stringify(MODEL_POLICY_DOMAINS)
   || JSON.stringify(policyDomainEnum) !== JSON.stringify(MODEL_POLICY_DOMAINS)
-  || JSON.stringify(researchDomainEnum) !== JSON.stringify(MODEL_POLICY_DOMAINS)
   || JSON.stringify(modelPolicyTool?.inputSchema?.required) !== JSON.stringify(["domain"])
   || Object.hasOwn(modelPolicyTool?.inputSchema?.properties ?? {}, "difficulty")
   || !modelPolicyTool?.modelDescription?.includes(
@@ -495,8 +485,6 @@ for (const activationEvent of [
   "onLanguageModelTool:aroPrepareDispatch",
   "onLanguageModelTool:aroCompleteDispatch",
   "onLanguageModelTool:aroRecordUserFeedback",
-  "onLanguageModelTool:aroGetModelCapabilityResearchContext",
-  "onLanguageModelTool:aroApplyModelCapabilityResearch",
 ]) {
   if (!manifest.activationEvents?.includes(activationEvent)) {
     console.error(`Missing activation event: ${activationEvent}`);
@@ -534,7 +522,6 @@ for (const path of [
   "agents/Generalist.agent.md",
   "agents/PreflightJudge.agent.md",
   "agents/QualityJudge.agent.md",
-  "agents/ModelCapabilityResearcher.agent.md",
   "resources/aro-wireframe.svg",
 ]) {
   if (path === "main") {

@@ -114,8 +114,8 @@ provenance and `evaluatedAt`. A model is scored only when all five tasks are
 present for the current suite and protocol. Otherwise the score is shown as
 unavailable; nothing is estimated or converted from external benchmarks. The
 extension does not run models. No evaluation records ship with it, so every
-score is unavailable until records are supplied through
-`aroApplyModelCapabilityResearch` `evaluationRecords`.
+score is unavailable until records are supplied through the persisted domain
+score state.
 
 Ordering rules:
 
