@@ -13,8 +13,9 @@ not redefine a conflicting workflow.
 - **The specialist owns the bounded plan and execution.** It checks prior art
   and the worktree, works only inside the assigned scope, and returns real
   changes, evidence, checks, side effects, and unresolved gaps.
-- **The Preflight Judge is read-only.** It reviews proposals and competitive
-  plans before execution and selects at most one exact plan.
+- **The Preflight Judge is read-only.** It reviews consequential or
+  correctness-sensitive execution-bound proposals and competitive plans, and
+  selects at most one exact plan.
 - **The Quality Judge is read-only.** It reviews the actual returned result
   against the request, acceptance criteria, and approved plan; it does not
   accept the specialist's description as proof.
@@ -25,6 +26,11 @@ not redefine a conflicting workflow.
 flowchart TD
     Request["User request"]
     Classify["Aro: classify bounded task, canonical domain, task complexity, consequential risk, authorization, required tools, and observable acceptance criteria"]
+    SimpleReadOnly{"Trivially bounded read-only document task?"}
+    SimpleCandidate["Aro selects the narrowest exposed documentation/read specialist"]
+    SimplePrepare["Aro prepares one purpose=planning, planningMode=single dispatch"]
+    SimpleReady{"aroPrepareDispatch status"}
+    SimpleInvoke["Aro immediately invokes the exact ready route; no intervening read, search, or inspection"]
     Competitive{"Competitive read-only planning trigger?"}
     SingleCandidate["Aro selects one currently exposed specialist"]
     SinglePlan["Selected specialist owns one exact bounded plan"]
@@ -81,7 +87,14 @@ flowchart TD
     FinalReport["Aro final report: actual worker status, verified evidence, side effects, checks, uncertainty, and unresolved limitations"]
 
     Request --> Classify
-    Classify --> Competitive
+    Classify --> SimpleReadOnly
+    SimpleReadOnly -->|Yes| SimpleCandidate
+    SimpleCandidate --> SimplePrepare
+    SimplePrepare --> SimpleReady
+    SimpleReady -->|ready, hard transition| SimpleInvoke
+    SimpleReady -->|blocked| PrepareBlocked
+    SimpleInvoke --> ActualResult
+    SimpleReadOnly -->|No| Competitive
     Competitive -->|No| SingleCandidate
     SingleCandidate --> SinglePlan
     SinglePlan --> PlanPackage
@@ -180,9 +193,13 @@ unknown work without specific authorization.
 
 ## 2. Planning strategy
 
-A trivially bounded, low-risk task may have one specialist own its plan and
-execution directly. Trigger competitive **read-only** planning when any of
-these is true:
+A trivially bounded, low-risk read-only document task, such as reading and
+summarizing one README, uses the narrowest currently exposed documentation/read
+specialist directly. Aro prepares one `purpose: planning`,
+`planningMode: single` dispatch. This invocation performs the requested read and
+summary; it is not an execution proposal, and it does not require Preflight.
+
+Trigger competitive **read-only** planning when any of these is true:
 
 - the task is not trivially bounded;
 - it spans multiple domains;
@@ -199,10 +216,11 @@ owns proposal quality; Aro does not write a composite implementation plan.
 
 ## 3. Preflight verdict
 
-Aro sends single or competing plans to `Aro · Preflight Judge` in the same
-evidence package. The Judge reviews authorization, scope, safety, feasibility,
-repository constraints, acceptance criteria, and observable evidence. It must
-not invent missing facts or merge competitive plans.
+Plans intended for consequential or correctness-sensitive execution go to
+`Aro · Preflight Judge` in the same evidence package. Simple read-only planning
+does not go to Preflight. The Judge reviews authorization, scope, safety,
+feasibility, repository constraints, acceptance criteria, and observable
+evidence. It must not invent missing facts or merge competitive plans.
 
 The Judge emits exactly one verdict:
 
@@ -268,11 +286,14 @@ has no assigned `modelPolicyDomain`:
 
 `status: ready` is a hard transition. The immediate next action is the exact
 prepared worker or Judge invocation. Between preparation and invocation Aro
-must not inspect files, reinterpret routing, validate a mode, emit
-`NO_RIGHT_FIT`, invoke a substitute, complete the dispatch, or perform the
-worker's work. Provenance, configured/capability matrix mode, and degraded
-labels are reporting context, not stop conditions. A Judge destination or
-`reviewPhase` is likewise only route metadata.
+must not read or search, inspect files, inspect or reinterpret the preparation
+payload, validate a mode, emit `NO_RIGHT_FIT`, invoke a substitute, complete the
+dispatch, or perform the worker's work. A large or summarized result is not
+evidence that Routing Matrix selection failed. Invoke the exact runtime ID/name
+and model route returned by the preparation; never synthesize an opaque or
+alternate Judge ID. Provenance, configured/capability matrix mode, and
+degraded labels are reporting context, not stop conditions. A Judge
+destination or `reviewPhase` is likewise only route metadata.
 
 If a typed host pre-start failure proves that no worker tool executed, the next
 candidate may be prepared with the exact prior vendor/id excluded. Ambiguity,

@@ -670,6 +670,26 @@ function normalizeDisabledModels(value) {
   return [...models.values()];
 }
 
+function normalizeCandidateOrders(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const orders = {};
+  for (const domain of MODEL_POLICY_DOMAINS) {
+    const candidates = [];
+    const seen = new Set();
+    for (const entry of Array.isArray(value[domain]) ? value[domain] : []) {
+      if (typeof entry?.vendor !== "string" || !entry.vendor.trim()
+        || typeof entry?.id !== "string" || !entry.id.trim()) continue;
+      const candidate = { vendor: entry.vendor.trim(), id: entry.id.trim() };
+      const key = `${candidate.vendor}\u0000${candidate.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      candidates.push(candidate);
+    }
+    if (candidates.length) orders[domain] = candidates;
+  }
+  return orders;
+}
+
 function isModelEnabled(model, disabledModels = []) {
   if (!Array.isArray(disabledModels)) return true;
   return !disabledModels.some((candidate) =>
@@ -725,6 +745,7 @@ function normalizeWorkspaceModelPolicy(value) {
     disabledModels: policy.disabledModels === undefined || policy.disabledModels === null
       ? null
       : normalizeDisabledModels(policy.disabledModels),
+    candidateOrder: normalizeCandidateOrders(policy.candidateOrder),
   };
 }
 
@@ -735,6 +756,7 @@ function normalizeModelPolicy(value) {
     mode: normalizeModelPolicyMode(policy.mode),
     disabledModels: normalizeDisabledModels(policy.disabledModels),
     modes: normalizeModelPolicyModes(policy.modes),
+    candidateOrder: normalizeCandidateOrders(policy.candidateOrder),
     workspacePolicy: policy.workspacePolicy
       ? normalizeWorkspaceModelPolicy(policy.workspacePolicy)
       : null,
@@ -759,6 +781,24 @@ function effectiveDisabledModels(policy, workspacePolicy) {
   const workspace = workspacePolicy ?? normalizeModelPolicy(policy).workspacePolicy;
   if (!workspace || !Array.isArray(workspace.disabledModels)) return global;
   return normalizeDisabledModels([...global, ...workspace.disabledModels]);
+}
+
+function effectiveCandidateOrder(policy, workspacePolicy, domain) {
+  const normalized = normalizeModelPolicy(policy);
+  const workspace = workspacePolicy ?? normalized.workspacePolicy;
+  if (workspace) {
+    const normalizedWorkspace = normalizeWorkspaceModelPolicy(workspace);
+    if (Object.hasOwn(normalizedWorkspace.candidateOrder, domain)) {
+      return normalizedWorkspace.candidateOrder[domain].map(({ vendor, id }) => ({
+        vendor,
+        id,
+      }));
+    }
+  }
+  return (normalized.candidateOrder[domain] ?? []).map(({ vendor, id }) => ({
+    vendor,
+    id,
+  }));
 }
 
 function resolveEffectiveEligibleModels({ policy, workspacePolicy, detectedModels = [] }) {
@@ -1063,12 +1103,36 @@ function orderRoutingCandidates({
   complexity = null,
   evaluationRecords = [],
   qualityEvidence,
+  candidateOrder = [],
   now = new Date(),
 }) {
   const store = normalizeEvidenceStore(qualityEvidence);
   const keyOf = (model) => `${model.vendor}\u0000${model.id}`;
+  const configuredPositions = new Map(
+    normalizeModelCandidateList(candidateOrder).map((candidate, index) => [
+      keyOf(candidate),
+      index,
+    ]),
+  );
+  const configuredOrder = (left, right) => {
+    const leftPosition = configuredPositions.get(keyOf(left));
+    const rightPosition = configuredPositions.get(keyOf(right));
+    if (leftPosition !== undefined && rightPosition !== undefined) {
+      return leftPosition - rightPosition;
+    }
+    if (leftPosition !== undefined) return -1;
+    if (rightPosition !== undefined) return 1;
+    return 0;
+  };
+  const configuredThenCredits = (left, right) =>
+    configuredOrder(left, right) || compareByCredits(left, right);
+  const configuredModels = models
+    .map((model, index) => ({ model, index }))
+    .sort((left, right) => configuredOrder(left.model, right.model)
+      || left.index - right.index)
+    .map(({ model }) => model);
   const benchmark = rankDomainCandidates({
-    candidates: models, domain, records: evaluationRecords, now,
+    candidates: configuredModels, domain, records: evaluationRecords, now,
   });
   const excluded = [];
   const available = new Map();
@@ -1095,11 +1159,11 @@ function orderRoutingCandidates({
   [...available.values()]
     .filter((candidate) => candidate.learnedQuality.support)
     .sort((left, right) => right.learnedQuality.quality - left.learnedQuality.quality
-      || compareByCredits(left, right))
+      || configuredThenCredits(left, right))
     .forEach((candidate) =>
       take(keyOf(candidate), `learned-${candidate.learnedQuality.support}`));
   const supplemental = rankDomainCandidates({
-    candidates: [...available.values()].sort(compareByCredits),
+    candidates: [...available.values()].sort(configuredThenCredits),
     domain,
     records: evaluationRecords,
     now,
@@ -1109,8 +1173,11 @@ function orderRoutingCandidates({
       if (candidate.evidenceState === "current") take(keyOf(candidate), "evidence");
     }
   }
-  [...available.values()].sort(compareByCredits)
-    .forEach((candidate) => take(keyOf(candidate), "credits"));
+  [...available.values()].sort(configuredThenCredits)
+    .forEach((candidate) => take(
+      keyOf(candidate),
+      configuredPositions.has(keyOf(candidate)) ? "configured" : "credits",
+    ));
   const candidates = ordered.map((candidate, index) => ({
     ...candidate,
     rank: index + 1,
@@ -1131,6 +1198,7 @@ function recommendDomainModel({
   domain = "",
   complexity = null,
   qualityEvidence,
+  candidateOrder = [],
   now = new Date(),
 }) {
   const ranking = orderRoutingCandidates({
@@ -1139,6 +1207,7 @@ function recommendDomainModel({
     complexity,
     evaluationRecords,
     qualityEvidence,
+    candidateOrder,
     now,
   });
   const recommended = ranking.candidates[0] ?? null;
@@ -1169,12 +1238,18 @@ function resolveEffectiveModelAssignment({
     detectedModels,
   });
   const domain = typeof target?.domain === "string" ? target.domain : "";
+  const candidateOrder = effectiveCandidateOrder(
+    normalized,
+    workspaceScope,
+    domain,
+  );
   const ranking = orderRoutingCandidates({
     models: eligibleModels.filter((model) => isModelEnabled(model, disabledModels)),
     domain,
     complexity: target?.complexity ?? null,
     evaluationRecords,
     qualityEvidence,
+    candidateOrder,
     now,
   });
   if (!ranking.candidates.length) {
@@ -3292,6 +3367,96 @@ function discoverSyncedCopilotPluginPackages(directory) {
   return plugins;
 }
 
+function copilotPluginMatchesName(plugin, name) {
+  if (!plugin || typeof plugin !== "object") return false;
+  const normalizedName = name.trim().toLowerCase();
+  if (plugin.manifestReadable && typeof plugin.name === "string"
+    && plugin.name.trim().toLowerCase() === normalizedName) return true;
+  const manifest = plugin.manifest;
+  if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) return false;
+  return ["name", "id", "slug"].some((field) =>
+    typeof manifest[field] === "string"
+    && manifest[field].trim().toLowerCase() === normalizedName);
+}
+
+function getCopilotPluginInstallationDetails(
+  pluginNames = getAroMarketplacePluginNames(),
+  copilotHome = path.join(os.homedir(), ".copilot"),
+  options = {},
+) {
+  let discovery;
+  try {
+    discovery = discoverInstalledCopilotPlugins(copilotHome);
+  } catch {
+    return Object.fromEntries(pluginNames.map((name) => [name, {
+      state: "Unknown",
+      version: null,
+      versions: [],
+      reason: "discovery-failed",
+    }]));
+  }
+
+  let syncedPlugins = [];
+  const syncedRoots = Array.isArray(options?.syncedPluginRoots)
+    ? options.syncedPluginRoots
+    : [];
+  try {
+    for (const root of syncedRoots) {
+      const directory = typeof root === "string" ? root : root?.directory;
+      if (typeof directory === "string") {
+        syncedPlugins.push(...discoverSyncedCopilotPluginPackages(directory));
+      }
+    }
+  } catch {
+    return Object.fromEntries(pluginNames.map((name) => [name, {
+      state: "Unknown",
+      version: null,
+      versions: [],
+      reason: "discovery-failed",
+    }]));
+  }
+
+  return Object.fromEntries(pluginNames.map((name) => {
+    const matches = [...discovery.plugins, ...syncedPlugins]
+      .filter((plugin) => copilotPluginMatchesName(plugin, name));
+    if (matches.length === 0) {
+      return [name, {
+        state: discovery.unexpectedLayout ? "Unknown" : "Missing",
+        version: null,
+        versions: [],
+        reason: discovery.unexpectedLayout
+          ? "unverified-layout"
+          : "not-installed",
+      }];
+    }
+
+    const detectedVersions = matches.map((plugin) => {
+      const version = plugin.manifest?.version;
+      return typeof version === "string" && version.trim()
+        ? version.trim()
+        : null;
+    });
+    const versions = [...new Set(detectedVersions.filter(Boolean))].sort();
+    if (versions.length === 1 && detectedVersions.every(Boolean)) {
+      return [name, {
+        state: "Installed",
+        version: versions[0],
+        versions,
+        reason: null,
+      }];
+    }
+
+    return [name, {
+      state: "Unknown",
+      version: null,
+      versions,
+      reason: versions.length > 1
+        ? "conflicting-versions"
+        : "unreadable-version",
+    }];
+  }));
+}
+
 function getCopilotPluginInstallationStates(
   pluginNames = getAroMarketplacePluginNames(),
   copilotHome = path.join(os.homedir(), ".copilot"),
@@ -3316,18 +3481,8 @@ function getCopilotPluginInstallationStates(
   }
 
   return Object.fromEntries(pluginNames.map((name) => {
-    const normalizedName = name.trim().toLowerCase();
-    const matchesName = (plugin) => {
-      if (!plugin || typeof plugin !== "object") return false;
-      if (plugin.manifestReadable && typeof plugin.name === "string"
-        && plugin.name.trim().toLowerCase() === normalizedName) return true;
-      const manifest = plugin.manifest;
-      if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) return false;
-      return ["name", "id", "slug"].some((field) =>
-        typeof manifest[field] === "string"
-        && manifest[field].trim().toLowerCase() === normalizedName);
-    };
-    const installed = [...discovery.plugins, ...syncedPlugins].some(matchesName);
+    const installed = [...discovery.plugins, ...syncedPlugins]
+      .some((plugin) => copilotPluginMatchesName(plugin, name));
     return [
       name,
       installed ? "Installed"
@@ -3767,15 +3922,18 @@ module.exports = {
   getExtensionProviderName,
   getHostAgentDiscoveryRoots,
   discoverInstalledCopilotPlugins,
+  getCopilotPluginInstallationDetails,
   getCopilotPluginInstallationStates,
   getCopilotPluginStateReason,
   isAlwaysEnabled,
   normalizeModelCandidate,
   normalizeModelCandidateList,
   normalizeDisabledModels,
+  normalizeCandidateOrders,
   isModelEnabled,
   groupModelsByProvider,
   effectiveDisabledModels,
+  effectiveCandidateOrder,
   resolveEffectiveEligibleModels,
   normalizeModelCapabilities,
   normalizeModelCapabilityResearchProgress,

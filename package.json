@@ -529,6 +529,23 @@
             {
               "if": {
                 "properties": {
+                  "type": {
+                    "const": "routing"
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              "then": {
+                "required": [
+                  "outcome"
+                ]
+              }
+            },
+            {
+              "if": {
+                "properties": {
                   "purpose": {
                     "const": "preflight"
                   }
@@ -583,7 +600,7 @@
         "toolReferenceName": "aroCompleteDispatch",
         "canBeReferencedInPrompt": true,
         "userDescription": "Record one routing outcome or Judge verdict for a prepared dispatch without caller-supplied model identity.",
-        "modelDescription": "Complete a ready dispatch only after the corresponding invocation has returned and Aro explicitly supplies invocationReturnAttestation=coordinator-attested plus a SHA-256 workerResultHash of the returned payload. This attestation is coordinator input and is not host-observed proof. The coordinator enriches canonical records from preparation and accepts no caller-supplied model identity. Judge causeClasses use the canonical verdict-cause enum; only bounded modelCapabilityEvidence may influence later capability ranking. Preflight approval stores its exact plan and approved worker/model route. Routing completions persist lifecycle purpose, plan references, approved preflight linkage, worker identity, and route fingerprint. Final preparation accepts only an execution completion whose approved plan, worker, route, and result hash match. Final canonical history and completion storage retain that immutable linkage plus normalized causes and bounded capability evidence; deduplication includes all retained fields, and conflicting repeats are blocked. Optional numeric evidence: quality (0-100) with qualityConfidence (0-1) on final Judge completion, and validatedOutcomeScore with validatedOutcomeConfidence on execution routing completion only when checks actually ran; never derive either from a verdict or outcome label.",
+        "modelDescription": "Complete a ready dispatch only after the corresponding invocation has returned and Aro explicitly supplies invocationReturnAttestation=coordinator-attested plus a SHA-256 workerResultHash of the returned payload. This attestation is coordinator input and is not host-observed proof. The coordinator enriches canonical records from preparation and accepts no caller-supplied model identity. Planning completions use type=routing with only routing outcome fields. Execution completions use type=routing. Preflight completions use type=judge with reviewPhase=preflight. Final completions use type=judge with reviewPhase=final. Routing completions must not add Preflight/Judge fields; Judge completions must use reviewPhase and verdict. Judge causeClasses use the canonical verdict-cause enum; only bounded modelCapabilityEvidence may influence later capability ranking. Preflight approval stores its exact plan and approved worker/model route. Routing completions persist lifecycle purpose, plan references, approved preflight linkage, worker identity, and route fingerprint. Final preparation accepts only an execution completion whose approved plan, worker, route, and result hash match. Final canonical history and completion storage retain that immutable linkage plus normalized causes and bounded capability evidence; deduplication includes all retained fields, and conflicting repeats are blocked. Optional numeric evidence: quality (0-100) with qualityConfidence (0-1) on final Judge completion, and validatedOutcomeScore with validatedOutcomeConfidence on execution routing completion only when checks actually ran; never derive either from a verdict or outcome label.",
         "inputSchema": {
           "type": "object",
           "properties": {

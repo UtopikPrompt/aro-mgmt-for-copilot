@@ -126,6 +126,7 @@ const RANK_REASON_LABELS = Object.freeze({
   "learned-complexity": "Learned quality for similar complexity",
   "learned-domain": "Learned domain quality",
   evidence: "Benchmark evidence",
+  configured: "Configured candidate order",
   credits: "Credits (lowest first)",
 });
 

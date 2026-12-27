@@ -11,6 +11,10 @@ const {
   runtimeStatusPresentation,
 } = require("../src/agentManager.js");
 const {
+  BENCHMARK_SUITES,
+  QUALITY_RUBRIC,
+} = require("../src/domainScore.js");
+const {
   createModelInventorySnapshot,
   readFreshModelInventorySnapshot,
   isLiveModelInventory,
@@ -37,6 +41,41 @@ const liveModels = [
     outputCost: 3,
   },
 ];
+
+const now = new Date("2026-06-01T00:00:00Z");
+function evaluationRecord(model, quality) {
+  const suite = BENCHMARK_SUITES.Code;
+  let remaining = quality;
+  const criteria = Object.fromEntries(QUALITY_RUBRIC.criteria.map(({ id, max }) => {
+    const score = Math.min(max, remaining);
+    remaining -= score;
+    return [id, score];
+  }));
+  return {
+    vendor: model.vendor,
+    id: model.id,
+    domain: "Code",
+    suiteId: suite.suiteId,
+    suiteVersion: suite.suiteVersion,
+    protocol: suite.protocol,
+    results: suite.tasks.map((task) => ({
+      taskId: task.taskId,
+      result: "Synthetic test result.",
+      criteria,
+      quality,
+      inputTokens: 10,
+      outputTokens: 20,
+      costUsd: 0.01,
+      latencyMs: 100,
+    })),
+    provenance: {
+      source: "unit-test",
+      evaluator: "test",
+      reference: "synthetic",
+    },
+    evaluatedAt: "2026-05-20T00:00:00.000Z",
+  };
+}
 
 test("auto-managed candidates without evaluation evidence order by credits", () => {
   const result = recommendDomainModel({
@@ -76,6 +115,76 @@ test("Aro dynamically ranks eligible candidates", () => {
   assert.deepEqual(result.candidates.map(({ id }) => id), ["beta", "alpha"]);
   assert.equal(result.rankBasis, "credits");
   assert.equal(result.id, "beta");
+});
+
+test("persisted candidate order controls the fallback tie-break after evidence routing", () => {
+  const ordered = recommendDomainModel({
+    eligibleModels: liveModels,
+    domain: "Code",
+    candidateOrder: [
+      { vendor: "provider", id: "alpha" },
+      { vendor: "provider", id: "beta" },
+    ],
+  });
+  assert.deepEqual(ordered.candidates.map(({ id }) => id), ["alpha", "beta"]);
+  assert.equal(ordered.rankBasis, "configured");
+
+  const evidenced = recommendDomainModel({
+    eligibleModels: liveModels,
+    domain: "Code",
+    candidateOrder: [
+      { vendor: "provider", id: "alpha" },
+      { vendor: "provider", id: "beta" },
+    ],
+    evaluationRecords: [
+      evaluationRecord(liveModels[0], 40),
+      evaluationRecord(liveModels[1], 90),
+    ],
+    now,
+  });
+  assert.deepEqual(evidenced.candidates.map(({ id }) => id), ["beta", "alpha"]);
+  assert.equal(evidenced.rankBasis, "evidence");
+});
+
+test("workspace candidate order overrides Global per domain without mutating inheritance", () => {
+  const policy = {
+    candidateOrder: {
+      Code: [
+        { vendor: "provider", id: "beta" },
+        { vendor: "provider", id: "alpha" },
+      ],
+      Data: [
+        { vendor: "provider", id: "beta" },
+        { vendor: "provider", id: "alpha" },
+      ],
+    },
+    workspacePolicy: {
+      version: 3,
+      candidateOrder: {
+        Code: [
+          { vendor: "provider", id: "alpha" },
+          { vendor: "provider", id: "beta" },
+        ],
+      },
+    },
+  };
+  const workspaceCode = resolveEffectiveModelAssignment({
+    policy,
+    target: { domain: "Code" },
+    eligibleModels: liveModels,
+  });
+  assert.deepEqual(workspaceCode.candidates.map(({ id }) => id), ["alpha", "beta"]);
+
+  const inheritedData = resolveEffectiveModelAssignment({
+    policy,
+    target: { domain: "Data" },
+    eligibleModels: liveModels,
+  });
+  assert.deepEqual(inheritedData.candidates.map(({ id }) => id), ["beta", "alpha"]);
+  assert.deepEqual(policy.workspacePolicy.candidateOrder.Code, [
+    { vendor: "provider", id: "alpha" },
+    { vendor: "provider", id: "beta" },
+  ]);
 });
 
 test("identity-only snapshots order unknown credits by name until live prices return", () => {

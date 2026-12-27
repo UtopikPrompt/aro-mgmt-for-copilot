@@ -59,6 +59,9 @@ This is a single complete implementation plan. It does not mean:
 Delivery work may be parallelized across workstreams. Safety remains
 coordinated through shared interfaces and the final promotion gates.
 
+See [Recursive Self-Improvement](ecosystem-services.md#recursive-self-improvement)
+for the controlled stage split and non-mutation boundaries.
+
 ## Core architecture
 
 The platform is divided into two authoritative domains:

@@ -98,6 +98,27 @@ for (const [path, phrases] of [
     "workerResultHash",
     "preflightApprovalRequestId",
     "workerCompletionRequestId",
+    "## Dispatch gate",
+    "Never invoke an agent or Generalist before `aroPrepareDispatch` succeeds",
+    "A `blocked` result stops that candidate",
+    "reroute or narrow scope only by its returned reason",
+    "A `ready` result invokes",
+    "the exact candidate and model route immediately",
+    "never read or search",
+    "Call `aroCompleteDispatch` only after the invocation has returned",
+    "trivially bounded read-only document task",
+    "documentation/read specialist directly",
+    "`planningMode: single`",
+    "do not invoke a Preflight Judge for that simple work",
+    "never synthesize an opaque",
+    "Never select Aro itself as a worker.",
+    "Aro · Project Assessment Expert",
+    "`requiredTools: []`",
+    "Aro · Context and Schema Auditor",
+    "`read` and `search`",
+    "do not invent",
+    "Aro · Generalist` only as the last resort",
+    "Before any unapproved execution",
     "Aro dynamically ranks candidates",
     "Model routing uses domain plus task complexity",
     "no older than 180 days",
@@ -122,6 +143,51 @@ for (const [path, phrases] of [
       process.exit(1);
     }
   }
+}
+const dispatchGatePosition = aroAgent.indexOf("## Dispatch gate");
+const aroTitlePosition = aroAgent.indexOf("# Aro");
+const aroRolePosition = aroAgent.indexOf("Aro is a thin coordinator.");
+if (
+  dispatchGatePosition < 0
+  || aroTitlePosition < 0
+  || aroRolePosition < 0
+  || dispatchGatePosition > aroTitlePosition
+  || dispatchGatePosition > aroRolePosition
+) {
+  console.error("Aro dispatch gate must precede the Aro title and role introduction.");
+  process.exit(1);
+}
+const dispatchExtensionSource = fs.readFileSync("./src/extension.js", "utf8");
+const prepareRegistration = dispatchExtensionSource.indexOf(
+  'const prepareTool = vscode.lm.registerTool("aroPrepareDispatch"',
+);
+const canonicalSelfBlock = dispatchExtensionSource.indexOf(
+  'normalized.candidateAgentId === "Aro"',
+  prepareRegistration,
+);
+const opaqueSelfBlock = dispatchExtensionSource.indexOf(
+  "/^vscode-agent-/i.test(normalized.candidateAgentId)",
+  prepareRegistration,
+);
+const prepareCatalogWork = dispatchExtensionSource.indexOf(
+  "const candidateResult = normalizePrepareCatalogResult(normalized);",
+  prepareRegistration,
+);
+const preparePolicyWork = dispatchExtensionSource.indexOf(
+  "invokeRegisteredModelPolicy",
+  prepareRegistration,
+);
+if (
+  prepareRegistration < 0
+  || canonicalSelfBlock < prepareRegistration
+  || opaqueSelfBlock < canonicalSelfBlock
+  || prepareCatalogWork < canonicalSelfBlock
+  || preparePolicyWork < canonicalSelfBlock
+  || !dispatchExtensionSource.includes("coordinator-self-dispatch-not-allowed")
+  || !dispatchExtensionSource.includes("opaque-runtime-id-attestation-required")
+) {
+  console.error("aroPrepareDispatch must reject canonical and opaque Aro self-dispatch before catalog or policy work.");
+  process.exit(1);
 }
 const catalogDomainEnum = tools.find((entry) => entry.name === "aroUpdateAgentCatalog")
   ?.inputSchema?.properties?.entries?.items?.properties?.modelPolicyDomain?.enum;

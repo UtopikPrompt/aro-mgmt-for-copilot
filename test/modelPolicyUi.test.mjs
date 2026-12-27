@@ -320,6 +320,10 @@ test("Routing Matrix stages routing enablement and scopes reset drafts explicitl
   assert.match(source, /draftForScope\(targetType\)/);
   assert.match(source, /enabled: policy\.enabled !== false/);
   assert.match(source, /enabled: workspaceFileState\.document\.enabled/);
+  assert.match(source, /candidateOrder: normalizeCandidateOrders\(policy\.candidateOrder\)/);
+  assert.match(source, /candidateOrder: normalizeCandidateOrders\(workspace\.candidateOrder\)/);
+  assert.match(source, /JSON\.stringify\(draft\.candidateOrder\)[\s\S]*JSON\.stringify\(saved\.candidateOrder\)/);
+  assert.match(source, /effectiveDraftCandidateOrder/);
   assert.match(source, /scopeDrafts\.delete\(currentScopeKey\(\)\)/);
   assert.match(source, /<button class="action" id="reset">Reset<\/button>/);
   assert.match(source, /<button class="action primary" id="save"/);
@@ -500,6 +504,33 @@ test("Routing Matrix navigation refreshes absent or stale inventory once and pre
   assert.match(
     source,
     /message\.type === "refreshModels"[\s\S]*?refreshModelInventory\(\{ force: true, explicitRefresh: true \}\)/,
+  );
+});
+
+test("Unavailable model inventory uses Warning presentation and preserves Refresh inventory behavior", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+  const start = source.indexOf("const inventoryMessage =");
+  const end = source.indexOf("const capabilityDomainOptions", start);
+  assert.ok(start >= 0 && end > start);
+  const inventoryMessage = source.slice(start, end);
+
+  assert.match(inventoryMessage, /modelInventoryStatus === "error"/);
+  assert.match(
+    inventoryMessage,
+    /compact-status compact-status-warning" role="alert" aria-label="Model inventory unavailable"[\s\S]*<\/span>Warning<\/span>/,
+  );
+  assert.doesNotMatch(inventoryMessage, /compact-status-error|<\/span>Error<\/span>/);
+  assert.match(source, /\.compact-status-warning \{ color: var\(--vscode-editorWarning-foreground\); \}/);
+  assert.doesNotMatch(source, /\.compact-status-error/);
+  assert.match(source, /id="refresh-routing-models"[\s\S]*?>Refresh inventory<\/button>/);
+  assert.match(source, /id="refresh-models"[\s\S]*?>Refresh inventory<\/button>/);
+  assert.match(source, /Live provider inventory rejected:[\s\S]*"Refresh inventory"/);
+  assert.match(
+    source,
+    /if \(action === "Refresh inventory" && modelSettingsState\?\.panel === panel\) \{\s+return refreshModelInventory\(\{ force: true, explicitRefresh: true \}\);/,
   );
 });
 
@@ -684,14 +715,38 @@ test("Routing Matrix uses one Save and Reset action model", () => {
   assert.doesNotMatch(matrix, /id="discard"|Routing changes stay in the active|Unsaved changes|No unsaved changes/);
 });
 
-test("Candidate list uses dynamic candidate status only", () => {
+test("Candidate list uses dynamic candidate status with a native drag handle", () => {
   const source = readFileSync(
     fileURLToPath(new URL("../src/extension.js", import.meta.url)),
     "utf8",
   );
-  assert.doesNotMatch(source, /candidate-move|candidate-remove|domain-add-button|updateCandidatePool|qualityExclusion|draggable=|data-pool-index/);
+  assert.doesNotMatch(source, /candidate-move|candidate-remove|domain-add-button|updateCandidatePool|qualityExclusion|data-pool-index/);
+  assert.match(source, /class="candidate-drag-handle" draggable="true" data-candidate-drag-handle/);
   assert.match(source, /Aro automatic candidate ranking/);
   assert.match(source, /Candidate status/);
+  assert.match(source, /addEventListener\("dragstart"/);
+  assert.match(source, /addEventListener\("dragover"/);
+  assert.match(source, /addEventListener\("drop"/);
+  assert.match(source, /addEventListener\("dragend"/);
+  assert.match(
+    source,
+    /type: "reorderCandidate",\s+domain,\s+vendor,\s+id,\s+toIndex,\s+candidateOrder/,
+  );
+  const reorderStart = source.indexOf('if (message.type === "reorderCandidate")');
+  const reorderEnd = source.indexOf('if (message.type === "save")', reorderStart);
+  const reorderHandler = source.slice(reorderStart, reorderEnd);
+  assert.match(reorderHandler, /MODEL_POLICY_DOMAINS\.includes\(domain\)/);
+  assert.match(reorderHandler, /Number\.isInteger\(message\.toIndex\)/);
+  assert.match(reorderHandler, /Object\.keys\(candidate\)\.every/);
+  assert.match(reorderHandler, /identities\.size !== message\.candidateOrder\.length/);
+  assert.match(reorderHandler, /allowed\.has\(identity\)/);
+  assert.match(reorderHandler, /candidateOrder\[(?:message\.)?toIndex\]\?\.vendor !== vendor/);
+  const qualityEvidenceView = readFileSync(
+    fileURLToPath(new URL("../src/qualityEvidenceView.js", import.meta.url)),
+    "utf8",
+  );
+  assert.match(qualityEvidenceView, /configured: "Configured candidate order"/);
+  assert.match(source, /\.candidate-status-item \{[^}]*border: 1px solid var\(--border\);[^}]*border-radius: 4px;/);
 });
 
 test("Setting UI uses neutral change copy instead of review terminology", () => {
@@ -851,11 +906,117 @@ test("Domain assignment rows collapse unranked detail into a warning tooltip and
 
   const entry = { ...model, rank: 1, rankOf: 2, qualityScore: null, evidenceState: '<"stale">' };
   const ranked = renderRow(new Map([["Code", [entry]]]));
-  assert.ok(ranked.includes(`class="fact-chip capability-rank-chip tone-good" title="Rank #1 of 2"`));
+  assert.ok(ranked.includes(
+    `class="fact-chip capability-rank-chip rarity-legendary" title="Legendary rarity · Rank #1 of 2 · Percentile 100%" aria-label="Legendary rarity · Rank #1 of 2 · Percentile 100%"`,
+  ));
   assert.ok(ranked.includes(`class="fact-chip-icon fact-chip-icon-rank" aria-hidden="true">#</span>#1 of 2`));
   assert.ok(ranked.includes(`class="fact-chip capability-score-chip tone-medium"`));
   assert.ok(ranked.includes(`class="fact-chip-icon fact-chip-icon-warning" aria-hidden="true">⚠</span>`));
   assert.doesNotMatch(ranked, /capability-rank-warning|<"stale">/);
+
+  const rarityFor = (qualityScore, rank, rankOf) => {
+    const output = renderRow(new Map([["Code", [{
+      ...model,
+      rank,
+      rankOf,
+      qualityScore,
+      confidence: 0.9,
+      evidenceState: "stale",
+      evaluatedAt: "2026-12-20",
+      ageDays: 1,
+      costUsd: null,
+      latencyMs: null,
+      provenance: { source: "test" },
+    }]]]));
+    const match = output.match(
+      /class="fact-chip capability-rank-chip rarity-(poor|common|uncommon|rare|epic|legendary)"/,
+    );
+    assert.ok(match, `expected a rarity class for rank ${rank} of ${rankOf}`);
+    const rarity = match[1];
+    const label = `${rarity[0].toUpperCase()}${rarity.slice(1)}`;
+    const qualityScoreIsValid = typeof qualityScore === "number"
+      && Number.isFinite(qualityScore)
+      && qualityScore >= 0
+      && qualityScore <= 100;
+    const activeBasis = qualityScoreIsValid
+      ? `Quality score ${qualityScore}/100`
+      : `Percentile ${((rankOf - rank + 1) / rankOf) * 100}%`;
+    const accessibleLabel = `${label} rarity · Rank #${rank} of ${rankOf} · ${activeBasis}`;
+    assert.ok(output.includes(
+      `title="${accessibleLabel}" aria-label="${accessibleLabel}"`,
+    ));
+    assert.ok(output.includes(`</span>#${rank} of ${rankOf}</span>`));
+    return rarity;
+  };
+
+  for (const [qualityScore, rarity] of [
+    [0, "poor"],
+    [19.999, "poor"],
+    [20, "common"],
+    [39.999, "common"],
+    [40, "uncommon"],
+    [59.999, "uncommon"],
+    [60, "rare"],
+    [79.999, "rare"],
+    [80, "epic"],
+    [99.999, "epic"],
+    [100, "legendary"],
+  ]) {
+    assert.equal(rarityFor(qualityScore, 1, 2), rarity);
+  }
+
+  for (const qualityScore of [
+    undefined,
+    null,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+    -0.001,
+    100.001,
+    "80",
+  ]) {
+    assert.equal(rarityFor(qualityScore, 1, 2), "legendary");
+  }
+
+  assert.deepEqual([
+    rarityFor(null, 1, 1),
+    rarityFor(null, 2, 100),
+    rarityFor(null, 21, 100),
+    rarityFor(null, 41, 100),
+    rarityFor(null, 61, 100),
+    rarityFor(null, 81, 100),
+    rarityFor(null, 82, 100),
+  ], [
+    "legendary",
+    "epic",
+    "epic",
+    "rare",
+    "uncommon",
+    "common",
+    "poor",
+  ]);
+
+  for (const [rank, rankOf] of [
+    [0, 6],
+    [7, 6],
+    [1.5, 6],
+    [1, 0],
+    [1, 1.5],
+    ["1", 6],
+  ]) {
+    const invalid = renderRow(new Map([["Code", [{
+      ...model,
+      rank,
+      rankOf,
+      qualityScore: null,
+      evidenceState: "stale",
+    }]]]));
+    assert.ok(invalid.includes(
+      `class="fact-chip capability-rank-chip tone-none"`,
+    ));
+    assert.doesNotMatch(invalid, /rarity-(?:poor|common|uncommon|rare|epic|legendary)/);
+    assert.ok(invalid.includes(`>—</span>Not ranked`));
+  }
 
   const scoredEntry = {
     ...model,
@@ -871,10 +1032,14 @@ test("Domain assignment rows collapse unranked detail into a warning tooltip and
     provenance: { source: "test" },
   };
   const scored = renderRow(new Map([["Code", [scoredEntry]]]));
+  assert.ok(scored.includes(
+    `class="fact-chip capability-rank-chip rarity-epic" title="Epic rarity · Rank #1 of 2 · Quality score 90/100" aria-label="Epic rarity · Rank #1 of 2 · Quality score 90/100"`,
+  ));
   assert.ok(scored.includes(`class="fact-chip capability-score-chip tone-good"`));
   assert.ok(scored.includes(`class="fact-chip-icon fact-chip-icon-check" aria-hidden="true">✓</span>`));
   assert.ok(scored.includes(`class="fact-chip capability-confidence-chip tone-good"`));
   assert.doesNotMatch(scored, /aria-label="User set it last|<span aria-hidden="true">✎/);
+  assert.doesNotMatch(source, /rarity-mythic|Mythic rarity/i);
 });
 
 test("Capability page renders visible domain chips below Search on initial load", () => {
@@ -981,6 +1146,35 @@ test("Routing Matrix renders one responsive candidate pool under each domain", (
   assert.doesNotMatch(source, /data-domain-add|domain-add-button|candidate-move|candidate-remove|updateCandidatePool|qualityExclusion/);
 });
 
+test("Routing Matrix candidate rows separate status, rank, and pricing without a status icon", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+  const rowStart = source.indexOf('return `<li class="candidate-status-item');
+  const rowEnd = source.indexOf("`;", rowStart);
+  const row = source.slice(rowStart, rowEnd);
+
+  assert.ok(rowStart >= 0 && rowEnd > rowStart);
+  assert.match(row, /class="candidate-info">[\s\S]*candidate-provider/);
+  assert.match(row, /class="candidate-info">[\s\S]*candidateDetails/);
+  assert.match(row, /class="candidate-rail"><span class="candidate-rank">[\s\S]*\$\{matrixPricing\}/);
+  assert.doesNotMatch(row, /<b>Cost<\/b>|candidate-status-icon|candidate-evidence|candidate-reason|Rank reason:/);
+  assert.match(row, /\$\{candidateDetails\}/);
+  assert.match(row, /data-original-rank="\$\{isRanked \? eligibleRank : ""\}"/);
+  assert.match(row, /data-credit-input="\$\{matrixInputCredit\}" data-credit-output="\$\{matrixOutputCredit\}"/);
+  assert.match(source, /\.candidate-status-item \{ display: grid; grid-template-columns: 24px minmax\(0, 1fr\) minmax\(148px, max-content\); align-items: start;/);
+  assert.doesNotMatch(source, /candidate-status-icon/);
+  assert.match(source, /\.candidate-info \{ display: grid; gap: 2px; min-width: 0;/);
+  assert.match(source, /\.candidate-rail \{ display: grid; justify-items: end; align-content: start;/);
+  assert.match(source, /@media \(max-width: 620px\) \{ \.candidate-status-item \{ grid-template-columns: 24px minmax\(0, 1fr\); \} \.candidate-rail \{ grid-column: 2; justify-items: start; width: 100%;/);
+  assert.match(source, /\.candidate-pricing \{ display: grid; justify-items: end;/);
+  assert.match(source, /\.candidate-details \{ margin-top: 6px; color: var\(--muted\); font-size: 11px; \}/);
+  assert.match(source, /\.candidate-details > summary \{ width: fit-content; cursor: pointer; color: var\(--muted\); \}/);
+  assert.match(source, /\.candidate-details-content \{ display: grid; gap: 3px; margin-top: 5px; \}/);
+  assert.match(source, /\.candidate-details-content b \{ color: var\(--muted\); font-weight: 600; \}/);
+});
+
 test("Routing Matrix domain groups start folded and use persisted native disclosures", () => {
   const source = readFileSync(
     fileURLToPath(new URL("../src/extension.js", import.meta.url)),
@@ -1063,7 +1257,7 @@ test("Routing Matrix filtering only hides rows and preserves original ranks and 
   assert.match(source, /capabilityFilterDomains:/);
   assert.doesNotMatch(source, /matrixFilterDomains: domains,\s+capabilityFilterDomains: domains/);
   assert.match(source, /group\.hidden = activeCount > 0 && !groupVisible/);
-  assert.doesNotMatch(source, /querySelectorAll\("\.domain-add-button"\)|candidate-remove|candidate-move|updateCandidatePool|qualityExclusion|draggable=|data-pool-index/);
+  assert.doesNotMatch(source, /querySelectorAll\("\.domain-add-button"\)|candidate-remove|candidate-move|updateCandidatePool|qualityExclusion|data-pool-index/);
 });
 
 test("Capability domain chips support cumulative selection and grouped reset", () => {
@@ -1219,7 +1413,8 @@ test("Latest compact UX removes legacy labels and provenance clutter", () => {
   assert.doesNotMatch(source, /\.candidate-move|\.candidate-list|\.candidate-remove|gap:\s*18px/);
   assert.match(source, /class="action reset-filter-button" id="reset-capability-filters"/);
   assert.match(source, /class="action reset-filter-button" id="reset-matrix-filters"/);
-  assert.match(source, /\.capability-chip-group \{ display: grid; grid-template-columns: minmax\(0, 1fr\)/);
+  assert.match(source, /\.capability-chip-group \{ display: flex; flex-flow: row wrap; gap: 5px; max-width: 100%; \}/);
+  assert.doesNotMatch(source, /\.capability-chip-group \{[^}]*grid-template-columns:\s*minmax/);
   assert.match(source, /<div class="page-head"><div><h1>Capabilities<\/h1><\/div>[\s\S]*id="refresh-models"/);
   assert.doesNotMatch(source, /data-domain-add|domain-add-button|candidate-move|candidate-remove|updateCandidatePool|qualityExclusion/);
   assert.match(source, /id="refresh-routing-models"/);
@@ -1233,6 +1428,22 @@ test("Latest compact UX removes legacy labels and provenance clutter", () => {
   assert.match(judge, /<header class="metrics-header">[\s\S]*complexity-heading-description[\s\S]*id="refresh-metrics"/);
   const health = source.slice(healthStart, source.indexOf("async function openJudgeMetrics()", healthStart));
   assert.doesNotMatch(health, /renderAroProvenanceIcon|aro-provenance-icon/);
+});
+
+test("Models and Routing Matrix collapse title-to-content spacing and adjacent borders", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+
+  assert.match(source, /h1 \{ margin: 0;/);
+  assert.match(source, /\.page-head \{[^}]*margin: 0; \}/);
+  assert.match(source, /\.capability-filter-toolbar \{[^}]*margin: 0 0 8px; padding-top: 0;/);
+  assert.match(source, /\.page-head \+ \.capability-filter-toolbar \{ margin-top: 0; \}/);
+  assert.match(source, /\.matrix-head \{[^}]*margin: 0; \}/);
+  assert.match(source, /\.matrix-domain-group\[open\] > \.matrix-domain-heading \{ margin-bottom: 0; border-bottom-color: transparent;/);
+  assert.match(source, /\.matrix-domain-group > \.domain-pool \{ margin-top: 0; \}/);
+  assert.match(source, /\.matrix-domain-group\[open\] > \.domain-pool \{ border-top: 0;/);
 });
 
 test("Capability cards preserve accessible stable sorting and model controls", () => {
@@ -1250,7 +1461,8 @@ test("Capability cards preserve accessible stable sorting and model controls", (
   assert.match(source, /data-runtime-status="\$\{runtimeStatus\.code\}"/);
   assert.match(source, /class="capability-runtime-status status-\$\{runtimeStatus\.tone\}"/);
   assert.match(source, /const assignmentChips = assigned\.length[\s\S]*?<div class="capability-card-chips">\$\{assignmentSummary\}/);
-  assert.match(source, /\.capability-card-chips \{ display: flex; flex-flow: row wrap;/);
+  assert.match(source, /\.capability-card-chips \{ display: grid; grid-template-columns: minmax\(0, 1fr\);[^}]*width: 100%; \}/);
+  assert.match(source, /\.capability-card-chips \.domain-score \{ display: grid; grid-template-columns: minmax\(86px, 1fr\) 78px 26px 26px 26px 26px;[^}]*align-items: center; gap: 6px; width: 100%;/);
   assert.match(source, /\.fact-chip \{ display: inline-grid;/);
   assert.match(source, /\.fact-chip-icon \{ display: inline-grid;/);
   assert.match(source, /height: 26px/);
@@ -1265,13 +1477,41 @@ test("Capability cards preserve accessible stable sorting and model controls", (
   assert.match(source, /capability-latency-chip/);
   assert.match(source, /fact-chip-icon-clock/);
   assert.match(source, /fact-chip-icon-star/);
-  assert.match(source, /\.fact-chip\.tone-good \{[^}]*background: color-mix[^}]*vscode-charts-green/);
+  assert.match(source, /--chip-green: var\(--vscode-testing-iconPassed, #168821\);/);
+  assert.match(source, /\.capability-cost-chip \{ color: var\(--chip-green\); \}/);
+  assert.match(source, /\.fact-chip\.tone-good \{ background: color-mix\(in srgb, var\(--chip-green\) 18%, var\(--vscode-editor-background\)\); color: var\(--chip-green\); border-color: var\(--chip-green\); \}/);
+  assert.match(source, /\.capability-runtime-status\.status-live \{ color: var\(--chip-green\); \}/);
+  assert.match(source, /\.capability-runtime-status\.status-live \.status-dot \{ background: var\(--chip-green\); \}/);
+  assert.doesNotMatch(source, /\.candidate-status-icon/);
+  assert.match(source, /\.runtime-live \{ background: var\(--chip-green\); box-shadow: 0 0 0 2px color-mix\(in srgb, var\(--chip-green\) 18%, transparent\); \}/);
+  assert.doesNotMatch(source, /\.fact-chip\.tone-good[^}]*vscode-charts-green|\.capability-cost-chip[^}]*vscode-charts-green|\.runtime-live[^}]*vscode-charts-green/);
+  assert.match(source, /\.approved \{ background: var\(--vscode-charts-green\); \}/);
+  assert.match(source, /\.verdict-counts \.approved \{ color: var\(--vscode-charts-green\); \}/);
   assert.match(source, /\.fact-chip\.tone-medium \{[^}]*background: color-mix[^}]*vscode-charts-yellow/);
   assert.match(source, /\.fact-chip\.tone-low \{[^}]*background: color-mix[^}]*vscode-errorForeground/);
   assert.match(source, /\.fact-chip\.tone-none \{[^}]*background: var\(--vscode-editorWidget-background\)/);
+  for (const [rarity, color] of [
+    ["poor", "#9d9d9d"],
+    ["common", "#ffffff"],
+    ["uncommon", "#168821"],
+    ["rare", "#0070dd"],
+    ["epic", "#a335ee"],
+    ["legendary", "#ff8000"],
+  ]) {
+    assert.match(source, new RegExp(
+      `\\.fact-chip\\.rarity-${rarity} \\{ background: color-mix\\(in srgb, ${color} 18%, var\\(--vscode-editor-background\\)\\); color: ${color}; border-color: ${color}; \\}`,
+    ));
+  }
+  assert.doesNotMatch(source, /rarity-mythic|Mythic rarity/i);
   assert.doesNotMatch(source, /fact-chip-icon[^}]*border-radius:\s*50%|fact-chip-icon[^}]*background:/);
   assert.doesNotMatch(source, /fact-chip\.tone-(?:good|medium|low|none)[^}]*\.fact-chip-icon/);
-  assert.match(source, /@media \(max-width: 440px\).*capability-card-chips \.domain-score/);
+  assert.match(source, /@media \(max-width: 440px\)[\s\S]*?\.capability-card-chips \.domain-score \{ grid-template-columns: repeat\(6, minmax\(26px, 1fr\)\); row-gap: 5px; \}/);
+  assert.match(source, /@media \(max-width: 440px\)[\s\S]*?\.capability-card-chips \.domain-score > :nth-child\(1\) \{ grid-column: 1 \/ 5; grid-row: 1; \}/);
+  assert.match(source, /@media \(max-width: 440px\)[\s\S]*?\.capability-card-chips \.domain-score > :nth-child\(2\) \{ grid-column: 5 \/ 7; grid-row: 1; \}/);
+  assert.match(source, /@media \(max-width: 440px\)[\s\S]*?\.capability-card-chips \.domain-score > \.capability-score-chip:nth-child\(3\) \{ grid-column: 1; grid-row: 2; \}/);
+  assert.match(source, /@media \(max-width: 440px\)[\s\S]*?\.capability-card-chips \.domain-score > \.capability-confidence-chip:nth-child\(4\) \{ grid-column: 2; grid-row: 2; \}/);
+  assert.match(source, /@media \(max-width: 440px\)[\s\S]*?\.capability-card-chips \.domain-score > \.capability-cost-chip:nth-child\(5\) \{ grid-column: 3; grid-row: 2; \}/);
+  assert.match(source, /@media \(max-width: 440px\)[\s\S]*?\.capability-card-chips \.domain-score > \.capability-latency-chip:nth-child\(6\) \{ grid-column: 4; grid-row: 2; \}/);
   assert.doesNotMatch(source, /fact-chip-dot/);
   assert.match(source, /refreshedCostLabel/);
   assert.doesNotMatch(source, /Edit declarations|Remove declarations|remove-all-capabilities|"addCapability"|"updateCapability"|"deleteCapability"|No declarations|No capabilities declared/);
@@ -1290,6 +1530,34 @@ test("Capability cards preserve accessible stable sorting and model controls", (
   assert.match(source, /leftValue\.localeCompare\(rightValue/);
   assert.match(source, /leftNumber - rightNumber/);
   assert.match(source, /leftNumber === null && rightNumber !== null/);
+});
+
+test("Capability cards place assignment chips below title metadata and use aligned metric rails", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+  const headerStart = source.indexOf('<header class="capability-card-header">');
+  const headerEnd = source.indexOf("</header>", headerStart);
+  const header = source.slice(headerStart, headerEnd);
+  const assignmentStart = source.indexOf('<div class="capability-card-assignment">', headerEnd);
+  const assignmentEnd = source.indexOf("</div>", assignmentStart);
+  const assignment = source.slice(assignmentStart, assignmentEnd);
+
+  assert.ok(headerStart >= 0 && headerEnd > headerStart && assignmentStart > headerEnd);
+  assert.ok(assignmentEnd > assignmentStart);
+  assert.match(
+    header,
+    /capability-card-identity[\s\S]*model-name[\s\S]*model-meta[\s\S]*capability-card-state/,
+  );
+  assert.match(header, /capability-card-state[\s\S]*data-enabled-model[\s\S]*capability-runtime-status/);
+  assert.doesNotMatch(header, /assignmentChips|capability-rank-chip|capability-score-chip|domain-score/);
+  assert.match(assignment, /\$\{assignmentChips\}[\s\S]*renderModelSuitability/);
+  assert.match(source, /\.capability-card-assignment \{ display: grid; gap: 7px;[^}]*margin-top: 9px; \}/);
+  assert.match(source, /\.capability-card-metrics \{ display: grid; grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/);
+  assert.match(source, /\.capability-card-metric \{ display: grid; grid-template-columns: minmax\(0, 1fr\) auto;/);
+  assert.match(source, /\.capability-card-metrics dd \{[^}]*text-align: right;/);
+  assert.match(source, /@media \(max-width: 440px\)[\s\S]*?\.capability-card-metrics \{ grid-template-columns: minmax\(0, 1fr\); \}/);
 });
 
 test("Capabilities prototype and transfer preview use assignment terminology without clear controls", () => {

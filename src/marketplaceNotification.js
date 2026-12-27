@@ -12,10 +12,14 @@ const {
 const MARKETPLACE_WEB_URL = "https://github.com/UtopikPrompt/aro-marketplace";
 const LOCAL_PLUGIN_LINK_MESSAGE =
   "This plugin link can only be opened in a local VS Code desktop window. Open this command in your local VS Code instance.";
+const REMOTE_OR_WEB_PLUGIN_MESSAGE =
+  "Plugin installation is available through VS Code plugin management in this session.";
 
 function isLocalDesktopEnvironment(vscode) {
   const uiKind = vscode?.env?.uiKind;
   const appName = vscode?.env?.appName;
+  const remoteName = vscode?.env?.remoteName;
+  if (remoteName) return false;
   if (uiKind === 2 || uiKind === "web") return false;
   if (
     typeof appName === "string"
@@ -38,17 +42,18 @@ async function openPluginInstallLink(vscode, pluginName) {
 
   if (!isLocalDesktopEnvironment(vscode)) {
     const choice = await vscode.window.showWarningMessage(
-      LOCAL_PLUGIN_LINK_MESSAGE,
-      "Copy Plugin Link",
-      "Open Marketplace",
+      REMOTE_OR_WEB_PLUGIN_MESSAGE,
+      "Manage Plugins",
+      "Install from Source",
     );
-    if (choice === "Copy Plugin Link") {
-      await vscode.env.clipboard.writeText(item.installPath);
-      await vscode.window.showInformationMessage(
-        "Plugin link copied. Paste it into the address bar of a local VS Code desktop window.",
+    if (choice === "Manage Plugins") {
+      await vscode.commands.executeCommand(
+        "workbench.action.chat.managePlugins",
       );
-    } else if (choice === "Open Marketplace") {
-      await tryOpenExternal(vscode, vscode.Uri.parse(MARKETPLACE_WEB_URL));
+    } else if (choice === "Install from Source") {
+      await vscode.commands.executeCommand(
+        "workbench.action.chat.installPluginFromSource",
+      );
     }
     return { opened: false, reason: "remote-or-web" };
   }

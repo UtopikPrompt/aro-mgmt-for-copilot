@@ -10,7 +10,10 @@ const {
   getAroProvenanceIcon,
   renderAroProvenanceIcon,
 } = require("./webviewTheme");
-const { getAroMarketplacePluginNames } = require("./marketplaceCatalog");
+const {
+  getAroMarketplaceCatalogItem,
+  getAroMarketplacePluginNames,
+} = require("./marketplaceCatalog");
 const { ensureMarketplaceRegistered, checkMarketplaceRegistered: checkMarketplaceRegisteredImpl } = require("./marketplaceDetection");
 const { showMarketplaceNotification, installAroAgents, installAroSkills, installAroAgentMonitor } = require("./marketplaceNotification");
 const { runPhase2Stage3Cleanup } = require("./phase2Cleanup");
@@ -77,6 +80,7 @@ const {
   orderRoutingCandidates,
   MODEL_CAPABILITY_RESEARCH_PROGRESS_KEY,
   MODEL_POLICY_DOMAINS,
+  getCopilotPluginInstallationDetails,
   getCopilotPluginInstallationStates,
   getCopilotPluginStateReason,
   resolveModelPolicyDomain,
@@ -130,9 +134,11 @@ const {
   normalizeModelPolicy,
   isModelPolicyEnabled,
   normalizeWorkspaceModelPolicy,
+  normalizeCandidateOrders,
   isModelEnabled,
   groupModelsByProvider,
   effectiveDisabledModels,
+  effectiveCandidateOrder,
   resolveEffectiveEligibleModels,
   normalizeModelCandidate,
   normalizeModelCapabilities,
@@ -1216,6 +1222,7 @@ async function activate(context, {
       mode: globalModes.system ?? "auto",
       modes: globalModes,
       disabledModels: globalPolicy.disabledModels,
+      candidateOrder: globalPolicy.candidateOrder,
       workspacePolicy: workspaceDocument && workspaceKey
         ? normalizeWorkspaceModelPolicy(workspaceDocument)
         : null,
@@ -1262,7 +1269,7 @@ async function activate(context, {
     };
   }
 
-  function workspaceModelPolicyError(value, allowNoncanonicalDomains = false) {
+  function workspaceModelPolicyError(value) {
     const isObject = (item) => item && typeof item === "object" && !Array.isArray(item);
     if (!isObject(value)
       || ![1, PREVIOUS_POLICY_SCHEMA_VERSION, POLICY_SCHEMA_VERSION].includes(value.version)) {
@@ -1278,6 +1285,29 @@ async function activate(context, {
     if (value.disabledModels !== undefined && value.disabledModels !== null
       && (!Array.isArray(value.disabledModels) || !value.disabledModels.every(validCandidate))) {
       return "disabledModels must be null or an array of model identities.";
+    }
+    if (value.candidateOrder !== undefined) {
+      if (!isObject(value.candidateOrder)) {
+        return "candidateOrder must be an object keyed by canonical domain.";
+      }
+      for (const [domain, candidates] of Object.entries(value.candidateOrder)) {
+        if (!MODEL_POLICY_DOMAINS.includes(domain)) {
+          return `candidateOrder.${domain} must use a canonical routing domain.`;
+        }
+        if (!Array.isArray(candidates) || candidates.length > 1000
+          || !candidates.every((candidate) =>
+            validCandidate(candidate)
+            && candidate.vendor === candidate.vendor.trim()
+            && candidate.id === candidate.id.trim()
+            && Object.keys(candidate).every((key) => ["vendor", "id"].includes(key)))) {
+          return `candidateOrder.${domain} must contain at most 1000 exact vendor/id pairs.`;
+        }
+        const identities = candidates.map((candidate) =>
+          `${candidate.vendor}\u0000${candidate.id}`);
+        if (new Set(identities).size !== identities.length) {
+          return `candidateOrder.${domain} must not contain duplicate vendor/id pairs.`;
+        }
+      }
     }
     return null;
   }
@@ -2545,6 +2575,20 @@ async function activate(context, {
             reason: "invalid-input",
           });
         }
+        if (
+          normalized.candidateAgentId === "Aro"
+          && normalized.candidateAgentName === "Aro"
+        ) {
+          return createLanguageModelToolResult({
+            status: "blocked",
+            requestId: createDispatchRequestId(normalized),
+            dispatchKey: normalized.dispatchKey,
+            reason: "coordinator-self-dispatch-not-allowed",
+            candidateAgentId: normalized.candidateAgentId,
+            candidateAgentName: normalized.candidateAgentName,
+            catalog: { agents: [], ambiguous: false, exact: false },
+          });
+        }
         if (/^vscode-agent-/i.test(normalized.candidateAgentId)) {
           return createLanguageModelToolResult({
             status: "blocked",
@@ -2834,7 +2878,8 @@ async function activate(context, {
           const prepared = preparation.input;
           const preparedResult = preparation.result;
           const allowedRouting = new Set([
-            "requestId", "type", "outcome", "reviewPhase",
+            "requestId", "type", "outcome",
+            "confidence", "causeClasses",
             "invocationReturnAttestation", "workerResultHash",
             "validatedOutcomeScore", "validatedOutcomeConfidence",
           ]);
@@ -2855,6 +2900,40 @@ async function activate(context, {
               status: "blocked",
               reason: "unsupported-completion-field",
               requestId: input.requestId,
+              unsupportedFields: Object.keys(input).filter((key) => !allowed.has(key)),
+              completionType: allowed === allowedRouting ? "routing" : "judge",
+            });
+          }
+          const expectedCompletionType = prepared.purpose === "preflight"
+            || prepared.purpose === "final"
+            ? "judge"
+            : "routing";
+          if (input.type !== expectedCompletionType) {
+            return createLanguageModelToolResult({
+              status: "blocked",
+              reason: "completion-purpose-conflict",
+              requestId: input.requestId,
+              preparedPurpose: prepared.purpose,
+              expectedCompletionType,
+              actualCompletionType: input.type,
+            });
+          }
+          if (prepared.purpose === "planning"
+            && (input.reviewPhase !== undefined
+              || input.planId !== undefined
+              || input.planFingerprint !== undefined
+              || input.approvedWorkerAgentId !== undefined
+              || input.approvedWorkerAgentName !== undefined
+              || input.approvedModelRouteFingerprint !== undefined)) {
+            return createLanguageModelToolResult({
+              status: "blocked",
+              reason: "unsupported-planning-completion-field",
+              requestId: input.requestId,
+              preparedPurpose: prepared.purpose,
+              unsupportedFields: Object.keys(input).filter((key) =>
+                ["reviewPhase", "planId", "planFingerprint",
+                  "approvedWorkerAgentId", "approvedWorkerAgentName",
+                  "approvedModelRouteFingerprint"].includes(key)),
             });
           }
           if (!INVOCATION_RETURN_ATTESTATIONS.includes(input.invocationReturnAttestation)
@@ -2865,6 +2944,15 @@ async function activate(context, {
               reason: "invocation-return-attestation-required",
               requestId: input.requestId,
               attestationSource: "Aro coordinator input; not host-observed invocation proof",
+            });
+          }
+          if (input.type === "routing"
+            && input.confidence !== undefined
+            && !["low", "medium", "high"].includes(input.confidence)) {
+            return createLanguageModelToolResult({
+              status: "blocked",
+              reason: "invalid-confidence",
+              requestId: input.requestId,
             });
           }
           const reviewPhase = input.reviewPhase === undefined
@@ -7293,6 +7381,9 @@ async function activate(context, {
       ];
       for (const currentPolicy of policies) {
         for (const candidate of currentPolicy.disabledModels ?? []) add(candidate);
+        for (const candidates of Object.values(currentPolicy.candidateOrder ?? {})) {
+          for (const candidate of candidates) add(candidate);
+        }
       }
       return [...models.values()];
     }
@@ -7464,6 +7555,7 @@ async function activate(context, {
           mode: policy.mode ?? "auto",
           disabledModels: policy.disabledModels,
           enabled: policy.enabled !== false,
+          candidateOrder: normalizeCandidateOrders(policy.candidateOrder),
         };
       }
       const workspace = normalizeWorkspaceModelPolicy(workspaceFileState.document);
@@ -7471,6 +7563,7 @@ async function activate(context, {
         mode: workspace.mode,
         disabledModels: workspace.disabledModels,
         enabled: workspaceFileState.document.enabled,
+        candidateOrder: normalizeCandidateOrders(workspace.candidateOrder),
       };
     }
 
@@ -7479,6 +7572,21 @@ async function activate(context, {
       return effectiveDisabledModels(
         { disabledModels: globalDraft.disabledModels },
         targetType === "workspace" ? { disabledModels: draft.disabledModels } : null,
+      );
+    }
+
+    function effectiveDraftCandidateOrder(
+      domain,
+      targetType = activeTargetType,
+      draft = draftForScope(targetType),
+    ) {
+      const globalDraft = targetType === "global" ? draft : savedScopeDraft("global");
+      return effectiveCandidateOrder(
+        { candidateOrder: globalDraft.candidateOrder },
+        targetType === "workspace"
+          ? { candidateOrder: draft.candidateOrder }
+          : null,
+        domain,
       );
     }
 
@@ -7497,7 +7605,9 @@ async function activate(context, {
       const saved = savedScopeDraft(targetType);
       return draft.mode !== saved.mode
         || JSON.stringify(draft.disabledModels) !== JSON.stringify(saved.disabledModels)
-        || draft.enabled !== saved.enabled;
+        || draft.enabled !== saved.enabled
+        || JSON.stringify(draft.candidateOrder)
+          !== JSON.stringify(saved.candidateOrder);
     }
 
     function renderWithTiming(stage) {
@@ -7546,6 +7656,7 @@ async function activate(context, {
       const globalDraft = isWorkspace ? savedScopeDraft("global") : activeDraft;
       const effectivePolicy = {
         disabledModels: globalDraft.disabledModels,
+        candidateOrder: globalDraft.candidateOrder,
         mode: isWorkspace ? policy.mode : mode,
         modes: {
           ...policyModes,
@@ -7555,6 +7666,7 @@ async function activate(context, {
           version: POLICY_SCHEMA_VERSION,
           mode,
           disabledModels: activeDraft.disabledModels,
+          candidateOrder: activeDraft.candidateOrder,
         } : null,
       };
       const scopeOptions = tabs.map((tab) => {
@@ -7600,6 +7712,7 @@ async function activate(context, {
             domain,
             evaluationRecords: domainScoreRecords,
             qualityEvidence,
+            candidateOrder: effectiveDraftCandidateOrder(domain),
           });
           domainRankings.set(domain, ranking.candidates);
           const rankedCandidates = ranking.candidates;
@@ -7648,9 +7761,6 @@ async function activate(context, {
                     ? "Not eligible for fallback"
                     : "Not in accepted live inventory";
               const rankLabel = isRanked ? `#${stats.rank} of ${stats.rankOf}` : "Not ranked";
-              const evidence = describeDomainEvidence(
-                stats ?? summarizeModelEvidence(candidate, domain, domainScoreRecords),
-              );
               const learnedText = describeLearnedQuality(
                 stats?.learnedQuality
                   ?? summarizeModelQuality(qualityEvidence, candidate, domain),
@@ -7683,8 +7793,11 @@ async function activate(context, {
                 : "";
               const matrixInputLabel = formatModelCredit(matrixInputCredit === "" ? null : matrixInputCredit);
               const matrixOutputLabel = formatModelCredit(matrixOutputCredit === "" ? null : matrixOutputCredit);
+              const rankingLabelMap = { "Credits (lowest first)": "Automatic · Credits lowest first" };
+              const rankingLabel = stats?.rankReason ? rankingLabelMap[stats.rankReason] ?? stats.rankReason : "—";
               const matrixPricing = `<span class="candidate-pricing" aria-label="Model credits per 1 million tokens"><span title="${matrixInputLabel === null ? "Input credit value unavailable" : "Input credits per 1M tokens"}"><b>Input</b> ${matrixInputLabel === null ? `<span class="cost-unavailable" role="img" aria-label="Input credits unavailable">—</span>` : `${escapeHtml(matrixInputLabel)} / 1M`}</span><span title="${matrixOutputLabel === null ? "Output credit value unavailable" : "Output credits per 1M tokens"}"><b>Output</b> ${matrixOutputLabel === null ? `<span class="cost-unavailable" role="img" aria-label="Output credits unavailable">—</span>` : `${escapeHtml(matrixOutputLabel)} / 1M`}</span></span>`;
-              return `<li class="candidate-status-item ${isRanked ? "" : "ineligible"}" data-matrix-candidate data-task-domain="${escapeHtml(domain)}" data-provider-id="${escapeHtml(candidate.vendor)}" data-provider-name="${escapeHtml(getProviderDisplayName(candidate.vendor, context.globalState.get(PROVIDER_DISPLAY_NAMES_KEY, {})))}" data-model-name="${displayName}" data-model-id="${escapeHtml(candidate.id)}" data-credit-input="${matrixInputCredit}" data-credit-output="${matrixOutputCredit}" data-original-rank="${isRanked ? eligibleRank : ""}" data-domain="${escapeHtml(domain)}" data-model="${identity}"><span class="candidate-info"><strong>${displayName}</strong>${matrixPricing}<span>${escapeHtml(candidate.vendor)} · ${candidateProvenanceIcons}${escapeHtml(status)}</span><span class="domain-score">Rank ${escapeHtml(rankLabel)} · ${escapeHtml(evidence)}</span><span class="domain-score">Rank reason: ${escapeHtml(reasonText)} · ${escapeHtml(learnedText)}</span></span></li>`;
+              const candidateDetails = `<details class="candidate-details"><summary>Details</summary><div class="candidate-details-content"><span><b>Confidence</b> —</span><span><b>Latency</b> —</span><span><b>Ranking</b> ${escapeHtml(rankingLabel)}</span></div></details>`;
+              return `<li class="candidate-status-item ${isRanked ? "" : "ineligible"}" data-matrix-candidate data-task-domain="${escapeHtml(domain)}" data-provider-id="${escapeHtml(candidate.vendor)}" data-provider-name="${escapeHtml(getProviderDisplayName(candidate.vendor, context.globalState.get(PROVIDER_DISPLAY_NAMES_KEY, {})))}" data-model-name="${displayName}" data-model-id="${escapeHtml(candidate.id)}" data-model-vendor="${escapeHtml(candidate.vendor)}" data-credit-input="${matrixInputCredit}" data-credit-output="${matrixOutputCredit}" data-original-rank="${isRanked ? eligibleRank : ""}" data-domain="${escapeHtml(domain)}" data-model="${identity}"><span class="candidate-drag-handle" draggable="true" data-candidate-drag-handle role="img" aria-label="Drag ${displayName} to reorder candidates for ${escapeHtml(domain)}" title="Drag to reorder"><span aria-hidden="true">⠿</span></span><span class="candidate-info"><strong>${displayName}</strong><span class="candidate-provider">${escapeHtml(candidate.vendor)} · ${candidateProvenanceIcons}${escapeHtml(status)}</span>${candidateDetails}</span><span class="candidate-rail"><span class="candidate-rank">${isRanked ? "Rank " : ""}${escapeHtml(rankLabel)}</span>${matrixPricing}</span></li>`;
             }).join("");
           const excludedRows = excludedCandidates.map((candidate) => {
             const displayName = escapeHtml(candidate.name ?? candidate.id);
@@ -7708,7 +7821,7 @@ async function activate(context, {
               <div class="section">
                 <div class="section-head"><h3>Candidate status</h3><span class="muted small">${poolProvenanceIcon}${escapeHtml(poolSource)} · ${escapeHtml(learningLabel)}</span></div>
                 ${emptyPoolMessage}
-                ${candidateRows ? `<ol class="candidate-status-list">${candidateRows}</ol>` : ""}
+                ${candidateRows ? `<ol class="candidate-status-list" data-candidate-order-domain="${escapeHtml(domain)}">${candidateRows}</ol>` : ""}
                 ${excludedRows ? `<h4>Excluded from this domain</h4><ul class="excluded-list">${excludedRows}</ul>` : ""}
               </div>
             </section>`;
@@ -7741,7 +7854,7 @@ async function activate(context, {
         : modelInventoryStatus === "pending"
           ? `<span class="compact-status compact-status-info" role="status" aria-label="Checking model availability" title="Checking model availability. Wait for completion or use Refresh inventory."><span class="status-dot" aria-hidden="true"></span>Checking</span>`
         : modelInventoryStatus === "error"
-          ? `<span class="compact-status compact-status-error" role="alert" aria-label="Model inventory unavailable" title="${escapeHtml(`${modelInventoryError ?? "Model inventory unavailable"}. Use Refresh inventory to retry.`)}"><span class="status-dot" aria-hidden="true"></span>Error</span>`
+          ? `<span class="compact-status compact-status-warning" role="alert" aria-label="Model inventory unavailable" title="${escapeHtml(`${modelInventoryError ?? "Model inventory unavailable"}. Use Refresh inventory to retry.`)}"><span class="status-dot" aria-hidden="true"></span>Warning</span>`
           : modelInventorySource === "stale" && hasInventory
             ? `<span class="compact-status compact-status-info" role="status" aria-label="Showing saved model inventory" title="Showing saved model inventory. Use Refresh inventory to check live availability."><span class="status-dot" aria-hidden="true"></span>Saved</span>`
           : allModelOptions.length === 0
@@ -7844,10 +7957,47 @@ async function activate(context, {
                 entry.id === model.id && entry.vendor === model.vendor);
               const summary = ranked
                 ?? summarizeModelEvidence(model, capability.domain, domainScoreRecords);
-              const rankLabel = ranked ? `#${ranked.rank} of ${ranked.rankOf}` : "Not ranked";
-              const detail = `Rank ${rankLabel} · ${describeDomainEvidence(summary)}`;
-                const scoreUnavailable = summary.qualityScore === null
-                  || summary.qualityScore === undefined;
+              const rankIsValid = Number.isInteger(ranked?.rank)
+                && ranked.rank > 0
+                && Number.isInteger(ranked?.rankOf)
+                && ranked.rankOf > 0
+                && ranked.rank <= ranked.rankOf;
+              const qualityScoreIsValid = typeof summary.qualityScore === "number"
+                && Number.isFinite(summary.qualityScore)
+                && summary.qualityScore >= 0
+                && summary.qualityScore <= 100;
+              const rankPercentile = rankIsValid
+                ? ((ranked.rankOf - ranked.rank + 1) / ranked.rankOf) * 100
+                : null;
+              const rankRarityValue = !rankIsValid
+                ? null
+                : qualityScoreIsValid
+                  ? summary.qualityScore
+                  : rankPercentile;
+              const rankRarity = rankRarityValue === null
+                ? null
+                : rankRarityValue < 20
+                  ? "poor"
+                  : rankRarityValue < 40
+                    ? "common"
+                    : rankRarityValue < 60
+                      ? "uncommon"
+                      : rankRarityValue < 80
+                        ? "rare"
+                        : rankRarityValue < 100
+                          ? "epic"
+                          : "legendary";
+              const rankRarityLabel = rankRarity
+                ? `${rankRarity[0].toUpperCase()}${rankRarity.slice(1)}`
+                : null;
+              const rankRarityBasisLabel = qualityScoreIsValid
+                ? `Quality score ${summary.qualityScore}/100`
+                : `Percentile ${rankPercentile}%`;
+              const rankLabel = rankIsValid ? `#${ranked.rank} of ${ranked.rankOf}` : "Not ranked";
+              const detail = `Rank ${rankLabel} · ${describeDomainEvidence(
+                qualityScoreIsValid ? summary : { ...summary, qualityScore: null },
+              )}`;
+                const scoreUnavailable = !qualityScoreIsValid;
                 const scoreLabel = scoreUnavailable
                   ? `Score unavailable (evidence ${summary.evidenceState ?? "unavailable"}). Refresh inventory or add quality evidence.`
                   : `Score ${summary.qualityScore}/100`;
@@ -7879,19 +8029,12 @@ async function activate(context, {
                 const refreshedCostLabel = inputCredits !== null || outputCredits !== null
                   ? `Credits${inputCredits !== null ? ` · input ${inputCredits}` : ""}${outputCredits !== null ? ` · output ${outputCredits}` : ""}`
                   : costLabel;
-                const scoreValue = Number.isFinite(summary.qualityScore)
+                const scoreValue = qualityScoreIsValid
                   ? summary.qualityScore
                   : null;
                 const confidenceValue = Number.isFinite(summary.confidence)
                   ? summary.confidence
                   : null;
-                const rankTone = ranked
-                  ? ranked.rank <= Math.max(1, Math.ceil(ranked.rankOf * 0.33))
-                    ? "good"
-                    : ranked.rank <= Math.ceil(ranked.rankOf * 0.66)
-                      ? "medium"
-                      : "low"
-                  : "none";
                 const scoreTone = scoreValue === null
                   ? "none"
                   : scoreValue >= 80
@@ -7906,10 +8049,10 @@ async function activate(context, {
                     : confidenceValue >= 0.7
                       ? "medium"
                       : "low";
-                const rankChip = ranked
-                    ? `<span class="fact-chip capability-rank-chip tone-${rankTone}" title="${escapeHtml(`Rank ${rankLabel}`)}" aria-label="${escapeHtml(`Rank ${rankLabel}`)}"><span class="fact-chip-icon fact-chip-icon-rank" aria-hidden="true">#</span>${escapeHtml(rankLabel)}</span>`
+                const rankChip = rankIsValid
+                    ? `<span class="fact-chip capability-rank-chip rarity-${rankRarity}" title="${escapeHtml(`${rankRarityLabel} rarity · Rank ${rankLabel} · ${rankRarityBasisLabel}`)}" aria-label="${escapeHtml(`${rankRarityLabel} rarity · Rank ${rankLabel} · ${rankRarityBasisLabel}`)}"><span class="fact-chip-icon fact-chip-icon-rank" aria-hidden="true">#</span>${escapeHtml(rankLabel)}</span>`
                     : `<span class="fact-chip capability-rank-chip tone-none" title="${escapeHtml(detail)}" aria-label="${escapeHtml(detail)}"><span class="fact-chip-icon fact-chip-icon-rank" aria-hidden="true">—</span>Not ranked</span>`;
-                const status = ranked || !scoreUnavailable
+                const status = rankIsValid || !scoreUnavailable
                     ? `<span class="fact-chip capability-score-chip tone-${scoreUnavailable ? "medium" : scoreTone}" title="${escapeHtml(scoreLabel)}" aria-label="${escapeHtml(scoreLabel)}"><span class="fact-chip-icon ${scoreUnavailable ? "fact-chip-icon-warning" : "fact-chip-icon-check"}" aria-hidden="true">${scoreUnavailable ? "⚠" : "✓"}</span></span>`
                     : `<span class="fact-chip capability-score-chip capability-rank-warning tone-medium" tabindex="0" role="img" aria-label="${escapeHtml(scoreLabel)}" title="${escapeHtml(scoreLabel)}"><span class="fact-chip-icon fact-chip-icon-warning" aria-hidden="true">⚠</span></span>`;
                   const confidenceChip = `<span class="fact-chip capability-confidence-chip tone-${confidenceTone}" title="${escapeHtml(confidenceLabel)}" aria-label="${escapeHtml(confidenceLabel)}"><span class="fact-chip-icon fact-chip-icon-confidence" aria-hidden="true">◉</span></span>`;
@@ -8008,22 +8151,24 @@ async function activate(context, {
                     ? `${escapeHtml(model.vendor)} · ${escapeHtml(model.id)}${modelInventorySource === "configured" ? " · Configured/saved" : ""}`
                     : `Provider metadata unavailable · ${escapeHtml(model.id)}`}</p>
                 </div>
-                <label class="model-enabled"><input type="checkbox" data-enabled-model data-model-id="${escapeHtml(model.id)}" data-model-vendor="${escapeHtml(model.vendor ?? "")}" aria-label="Enable ${escapeHtml(model.name)} in Chat policy" ${enabled ? "checked" : ""} ${canEditEnabled ? "" : "disabled"} ${isWorkspace && inheritsGlobalEligibility ? 'title="Inherited from Global. Choose Restrict further to stage model changes." data-inherited-control="true"' : isWorkspace && !isModelEnabled(model, savedScopeDraft("global").disabledModels) ? 'title="Globally disabled and cannot be re-enabled in Workspace." data-globally-disabled-control="true"' : ""}>Enabled</label>
-                <span class="capability-runtime-status status-${runtimeStatus.tone}" data-runtime-status="${runtimeStatus.code}" role="img" aria-label="${escapeHtml(runtimeStatus.label)}" title="${escapeHtml(runtimeStatusDetail)}"><span class="status-dot" aria-hidden="true"></span><span>${escapeHtml(runtimeStatusLabel)}</span></span>
+                <div class="capability-card-state">
+                  <label class="model-enabled"><input type="checkbox" data-enabled-model data-model-id="${escapeHtml(model.id)}" data-model-vendor="${escapeHtml(model.vendor ?? "")}" aria-label="Enable ${escapeHtml(model.name)} in Chat policy" ${enabled ? "checked" : ""} ${canEditEnabled ? "" : "disabled"} ${isWorkspace && inheritsGlobalEligibility ? 'title="Inherited from Global. Choose Restrict further to stage model changes." data-inherited-control="true"' : isWorkspace && !isModelEnabled(model, savedScopeDraft("global").disabledModels) ? 'title="Globally disabled and cannot be re-enabled in Workspace." data-globally-disabled-control="true"' : ""}>Enabled</label>
+                  <span class="capability-runtime-status status-${runtimeStatus.tone}" data-runtime-status="${runtimeStatus.code}" role="img" aria-label="${escapeHtml(runtimeStatus.label)}" title="${escapeHtml(runtimeStatusDetail)}"><span class="status-dot" aria-hidden="true"></span><span>${escapeHtml(runtimeStatusLabel)}</span></span>
+                </div>
               </header>
               <div class="capability-card-assignment">
                 ${assignmentChips}
                 ${renderModelSuitability(externalEvaluations, model, { escapeHtml })}
               </div>
               <dl class="capability-card-metrics">
-                <div><dt>Input / 1M</dt><dd><span class="cost-value cost-input">${formatModelCredit(inputCredit) ?? "—"}</span></dd></div>
-                <div><dt>Output / 1M</dt><dd><span class="cost-value cost-output">${formatModelCredit(outputCredit) ?? "—"}</span></dd></div>
+                <div class="capability-card-metric"><dt>Input / 1M</dt><dd><span class="cost-value cost-input">${formatModelCredit(inputCredit) ?? "—"}</span></dd></div>
+                <div class="capability-card-metric"><dt>Output / 1M</dt><dd><span class="cost-value cost-output">${formatModelCredit(outputCredit) ?? "—"}</span></dd></div>
               ${showCacheColumns
-                ? `<div><dt>Cache read / 1M</dt><dd><span class="cost-value cost-cache-read">${costProfile.cacheRead === null ? "—" : costProfile.cacheRead.toLocaleString(undefined, { maximumFractionDigits: 6 })}</span></dd></div>
-                   <div><dt>Cache write / 1M</dt><dd><span class="cost-value cost-cache-write">${costProfile.cacheWrite === null ? "—" : costProfile.cacheWrite.toLocaleString(undefined, { maximumFractionDigits: 6 })}</span></dd></div>`
+                ? `<div class="capability-card-metric"><dt>Cache read / 1M</dt><dd><span class="cost-value cost-cache-read">${costProfile.cacheRead === null ? "—" : costProfile.cacheRead.toLocaleString(undefined, { maximumFractionDigits: 6 })}</span></dd></div>
+                   <div class="capability-card-metric"><dt>Cache write / 1M</dt><dd><span class="cost-value cost-cache-write">${costProfile.cacheWrite === null ? "—" : costProfile.cacheWrite.toLocaleString(undefined, { maximumFractionDigits: 6 })}</span></dd></div>`
                 : ""}
               ${showLongContextColumn
-                ? `<div><dt>Long context / 1M</dt><dd><span class="cost-value cost-long-context">${costProfile.longContext === null ? "—" : costProfile.longContext.toLocaleString(undefined, { maximumFractionDigits: 6 })}</span></dd></div>`
+                ? `<div class="capability-card-metric"><dt>Long context / 1M</dt><dd><span class="cost-value cost-long-context">${costProfile.longContext === null ? "—" : costProfile.longContext.toLocaleString(undefined, { maximumFractionDigits: 6 })}</span></dd></div>`
                 : ""}
               </dl>
             </article>`;
@@ -8152,7 +8297,7 @@ async function activate(context, {
       </section>`;
       panel.webview.html = `<!doctype html>
         <html><head><style>
-          :root { color-scheme: light dark; --surface: var(--vscode-editor-background); --raised: var(--vscode-editorWidget-background); --border: var(--vscode-panel-border); --muted: var(--vscode-descriptionForeground); --accent: var(--vscode-focusBorder); --button: var(--vscode-button-background); --button-text: var(--vscode-button-foreground); --secondary: var(--vscode-button-secondaryBackground); --secondary-text: var(--vscode-button-secondaryForeground); }
+          :root { color-scheme: light dark; --surface: var(--vscode-editor-background); --raised: var(--vscode-editorWidget-background); --border: var(--vscode-panel-border); --muted: var(--vscode-descriptionForeground); --accent: var(--vscode-focusBorder); --button: var(--vscode-button-background); --button-text: var(--vscode-button-foreground); --secondary: var(--vscode-button-secondaryBackground); --secondary-text: var(--vscode-button-secondaryForeground); --chip-green: var(--vscode-testing-iconPassed, #168821); }
           * { box-sizing: border-box; }
           body { margin: 0; color: var(--vscode-foreground); background: var(--surface); font: 13px/1.45 var(--vscode-font-family); }
           button, select, input { font: inherit; }
@@ -8163,13 +8308,14 @@ async function activate(context, {
           .crumb, .muted, .subtle, .field-label, .file-path, .scope-note, .inventory-state, .evidence-mode, .policy-status { color: var(--muted); }
           .scope { display: flex; align-items: center; gap: 8px; } .scope select { min-width: 130px; }
           .page { width: min(1120px, 100%); margin: 0 auto; padding: 24px; }
-          h1 { margin: 0 0 4px; font-size: 21px; font-weight: 600; } h2 { margin: 0; font-size: 15px; } h3 { margin: 0; font-size: 13px; }
+          h1 { margin: 0; font-size: 21px; font-weight: 600; } h2 { margin: 0; font-size: 15px; } h3 { margin: 0; font-size: 13px; }
           p { margin: 5px 0; } .small, .provider-count, .policy-status { font-size: 11px; }
-          .page-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
+          .page-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin: 0; }
           .subtle { max-width: 760px; } .status-line { display: flex; align-items: center; gap: 7px; color: var(--muted); white-space: nowrap; }
           .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--vscode-editorWarning-foreground); }
           .toolbar, .actions, .capability-research { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 16px 0; }
-          .capability-filter-toolbar { display: grid; gap: 8px 12px; margin: 16px 0 8px; }
+          .capability-filter-toolbar { display: grid; gap: 8px 12px; margin: 0 0 8px; padding-top: 0; }
+          .page-head + .capability-filter-toolbar { margin-top: 0; }
           .capability-search-row { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(150px, 0.6fr) auto 112px 112px auto; align-items: end; gap: 12px; }
           .capability-search { display: grid; gap: 4px; min-width: 0; }
           .capability-provider-filter, .capability-credit-filter { display: grid; gap: 4px; min-width: 0; }
@@ -8189,7 +8335,7 @@ async function activate(context, {
           .capability-filter-fields select { max-width: 180px; }
           .capability-chip-filter { min-width: 0; margin: 0; padding: 0; border: 0; }
           .capability-chip-filter legend { margin-bottom: 4px; font-size: 12px; }
-          .capability-chip-group { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; width: min(260px, 100%); }
+          .capability-chip-group { display: flex; flex-flow: row wrap; gap: 5px; max-width: 100%; }
           .reset-filter-button { border: 1px solid var(--border) !important; background: var(--raised) !important; color: var(--vscode-foreground) !important; }
           .capability-chip { min-height: 28px; padding: 4px 9px; border: 1px solid var(--border); border-radius: 14px; color: var(--vscode-foreground); background: var(--raised); cursor: pointer; }
           .capability-chip:hover { border-color: var(--accent); }
@@ -8204,7 +8350,7 @@ async function activate(context, {
           .filter-chip span { color: var(--muted); font-size: 14px; line-height: 1; }
           .result-count { flex: 0 0 auto; color: var(--muted); font-size: 12px; }
           .active-filter-count { display: inline-grid; place-items: center; min-width: 18px; height: 18px; margin-left: 4px; border-radius: 9px; color: var(--button-text); background: var(--button); font-size: 11px; }
-          .matrix-head { align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+          .matrix-head { align-items: center; flex-wrap: wrap; margin: 0; }
           .routing-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-left: auto; max-width: 100%; }
           .routing-status { display: flex; flex-wrap: wrap; gap: 8px; }
           .policy-status-line { display: flex; flex-wrap: wrap; gap: 6px 10px; margin-top: 8px; padding: 8px 10px; border: 1px solid var(--border); border-left: 3px solid var(--vscode-charts-green); border-radius: 4px; background: var(--raised); color: var(--muted); font-size: 12px; }
@@ -8225,10 +8371,11 @@ async function activate(context, {
           .matrix-domain-heading h2 { font-size: 16px; }
           .matrix-domain-heading:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
           .matrix-domain-disclosure-icon { width: 10px; color: var(--muted); text-align: center; transform-origin: center; transition: transform 120ms ease; }
-          .matrix-domain-group[open] > .matrix-domain-heading { margin-bottom: 8px; }
+          .matrix-domain-group[open] > .matrix-domain-heading { margin-bottom: 0; border-bottom-color: transparent; border-radius: 4px 4px 0 0; }
           .matrix-domain-group[open] > .matrix-domain-heading .matrix-domain-disclosure-icon { transform: rotate(90deg); }
-          .matrix-domain-group > .domain-pool { margin-top: 8px; }
-          .domain-pool { min-width: 0; padding: 14px; border: 1px solid var(--border); border-radius: 4px; background: var(--raised); }
+          .matrix-domain-group > .domain-pool { margin-top: 0; }
+          .matrix-domain-group[open] > .domain-pool { border-top: 0; border-radius: 0 0 4px 4px; }
+          .domain-pool { min-width: 0; margin: 0; padding: 14px; border: 1px solid var(--border); border-radius: 4px; background: var(--raised); }
           .domain-score { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
           .capability-rank-warning { color: var(--vscode-editorWarning-foreground); font-size: 15px; line-height: 1; cursor: help; }
           .capability-rank-warning:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
@@ -8240,14 +8387,26 @@ async function activate(context, {
           .suitability-result summary span { margin-left: 8px; color: var(--muted); font-size: 11px; }
           .section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
           .section { margin-top: 16px; } .section-head { margin-bottom: 8px; }
-          .candidate-status-list { margin: 0; padding: 0; list-style: none; }
-          .candidate-status-item { display: grid; grid-template-columns: minmax(0, 1fr); align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--border); }
-          .candidate-status-item:last-child { border-bottom: 0; } .candidate-status-item.ineligible { opacity: .78; }
+          .candidate-status-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+          .candidate-status-item { display: grid; grid-template-columns: 24px minmax(0, 1fr) minmax(148px, max-content); align-items: start; gap: 10px 12px; min-width: 0; padding: 10px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); }
+          .candidate-status-item.ineligible { opacity: .78; }
+          .candidate-drag-handle { display: inline-grid; place-items: center; width: 24px; height: 24px; margin-top: 2px; border-radius: 3px; color: var(--muted); cursor: grab; font-size: 17px; line-height: 1; user-select: none; }
+          .candidate-drag-handle:hover { color: var(--vscode-foreground); background: var(--raised); }
+          .candidate-drag-handle:active { cursor: grabbing; }
+          .candidate-status-item.is-dragging { opacity: .5; }
+          .candidate-status-item.drag-before { box-shadow: 0 -2px 0 var(--accent); }
+          .candidate-status-item.drag-after { box-shadow: 0 2px 0 var(--accent); }
           .candidate-info { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
           .candidate-info span { color: var(--muted); font-size: 11px; }
-          .candidate-pricing { display: flex; flex-wrap: wrap; gap: 6px 12px; color: var(--secondary-text); font-size: 11px; }
+          .candidate-rail { display: grid; justify-items: end; align-content: start; gap: 5px; min-width: 0; }
+          .candidate-rank { color: var(--vscode-foreground); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+          .candidate-pricing { display: grid; justify-items: end; gap: 2px; color: var(--secondary-text); font-size: 11px; }
           .candidate-pricing > span { color: inherit; white-space: nowrap; }
           .candidate-pricing b { color: var(--muted); font-weight: 600; }
+          .candidate-details { margin-top: 6px; color: var(--muted); font-size: 11px; }
+          .candidate-details > summary { width: fit-content; cursor: pointer; color: var(--muted); }
+          .candidate-details-content { display: grid; gap: 3px; margin-top: 5px; }
+          .candidate-details-content b { color: var(--muted); font-weight: 600; }
           .cost-unavailable { color: var(--muted); }
           .exclude-button { display: grid; place-items: center; width: 28px; min-height: 28px; padding: 0; border-color: transparent; color: var(--muted); background: transparent; }
           .exclude-button:hover { border-color: var(--border); color: var(--vscode-errorForeground); background: var(--surface); }
@@ -8269,7 +8428,7 @@ async function activate(context, {
           .provider-title-controls { position: absolute; top: 2px; right: 4px; display: inline-flex; align-items: center; gap: 8px; }
           .compact-status { display: inline-flex; align-items: center; gap: 5px; min-height: 22px; color: var(--muted); background: transparent; font-size: 12px; line-height: 1; }
           .compact-status-info { color: var(--vscode-charts-blue); }
-          .compact-status-error { color: var(--vscode-errorForeground); }
+          .compact-status-warning { color: var(--vscode-editorWarning-foreground); }
           .provider-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; width: 100%; margin-top: 8px; padding: 0; }
           .eligibility-mode legend { padding: 0 5px; font-weight: 600; }
           .provider-disclosure { display: inline-flex; align-items: center; gap: 5px; padding: 4px; color: inherit; font: inherit; cursor: pointer; list-style: none; }
@@ -8289,19 +8448,21 @@ async function activate(context, {
           .capability-card-identity { min-width: 0; flex: 1 1 180px; }
           .capability-card-header .model-name { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
           .capability-card-identity .model-meta { margin: 3px 0 0; overflow-wrap: anywhere; }
+          .capability-card-state { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px 10px; margin-left: auto; }
           .capability-card-header .model-enabled { flex: 0 0 auto; }
-          .capability-runtime-status { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; color: var(--muted); font-size: 11px; white-space: nowrap; }
-          .capability-runtime-status.status-live { color: var(--vscode-testing-iconPassed, var(--vscode-charts-green)); }
+          .capability-runtime-status { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 11px; white-space: nowrap; }
+          .capability-runtime-status.status-live { color: var(--chip-green); }
           .capability-runtime-status.status-degraded { color: var(--vscode-testing-iconQueued, var(--vscode-editorWarning-foreground)); }
           .capability-runtime-status.status-error { color: var(--vscode-testing-iconFailed, var(--vscode-errorForeground)); }
           .capability-runtime-status.status-pending, .capability-runtime-status.status-unknown { color: var(--vscode-progressBar-background, var(--muted)); }
-          .capability-runtime-status.status-live .status-dot { background: var(--vscode-testing-iconPassed, var(--vscode-charts-green)); }
+          .capability-runtime-status.status-live .status-dot { background: var(--chip-green); }
           .capability-runtime-status.status-degraded .status-dot { background: var(--vscode-testing-iconQueued, var(--vscode-editorWarning-foreground)); }
           .capability-runtime-status.status-error .status-dot { background: var(--vscode-testing-iconFailed, var(--vscode-errorForeground)); }
           .capability-model-card > .model-enabled-status { display: block; margin-top: 8px; overflow-wrap: anywhere; }
-          .capability-card-assignment { min-width: 0; margin-top: 9px; }
-          .capability-card-chips { display: flex; flex-flow: row wrap; align-items: center; gap: 6px; }
-          .capability-card-chips .domain-score { display: inline-flex; flex: 0 1 auto; align-items: center; gap: 5px; min-width: 0; }
+          .capability-card-assignment { display: grid; gap: 7px; min-width: 0; margin-top: 9px; }
+          .capability-card-chips { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; width: 100%; }
+          .capability-card-chips .domain-score { display: grid; grid-template-columns: minmax(86px, 1fr) 78px 26px 26px 26px 26px; align-items: center; gap: 6px; width: 100%; min-width: 0; }
+          .capability-card-chips .domain-score > .capability-rank-tooltip { grid-column: 1 / -1; }
           .capability-card-chips .pill { margin: 0; }
           .fact-chip { display: inline-grid; grid-auto-flow: column; place-items: center; gap: 4px; min-width: 26px; height: 26px; box-sizing: border-box; padding: 0 7px 0 4px; border: 1px solid var(--border); border-radius: 13px; color: var(--muted); background: var(--raised); font-size: 11px; line-height: 1; white-space: nowrap; }
           .fact-chip[aria-label], .fact-chip[title] { cursor: help; }
@@ -8313,22 +8474,28 @@ async function activate(context, {
           .capability-score-chip, .capability-confidence-chip, .capability-cost-chip, .capability-latency-chip { width: 26px; min-width: 26px; padding: 0; }
           .capability-score-chip { color: var(--vscode-editorWarning-foreground); }
           .capability-confidence-chip { color: var(--vscode-charts-blue); }
-          .capability-cost-chip { color: var(--vscode-charts-green); }
+          .capability-cost-chip { color: var(--chip-green); }
           .capability-latency-chip { color: var(--vscode-charts-purple); }
-          .fact-chip.tone-good { background: color-mix(in srgb, var(--vscode-charts-green) 18%, var(--vscode-editor-background)); color: var(--vscode-testing-iconPassed, var(--vscode-charts-green)); border-color: var(--vscode-charts-green); }
+          .fact-chip.tone-good { background: color-mix(in srgb, var(--chip-green) 18%, var(--vscode-editor-background)); color: var(--chip-green); border-color: var(--chip-green); }
           .fact-chip.tone-medium { background: color-mix(in srgb, var(--vscode-charts-yellow, var(--vscode-editorWarning-foreground)) 18%, var(--vscode-editor-background)); color: var(--vscode-testing-iconQueued, var(--vscode-editorWarning-foreground)); border-color: var(--vscode-charts-yellow, var(--vscode-editorWarning-foreground)); }
           .fact-chip.tone-low { background: color-mix(in srgb, var(--vscode-errorForeground) 18%, var(--vscode-editor-background)); color: var(--vscode-testing-iconFailed, var(--vscode-errorForeground)); border-color: var(--vscode-errorForeground); }
           .fact-chip.tone-none { background: var(--vscode-editorWidget-background); color: var(--vscode-descriptionForeground); border-color: var(--border); }
+          .fact-chip.rarity-poor { background: color-mix(in srgb, #9d9d9d 18%, var(--vscode-editor-background)); color: #9d9d9d; border-color: #9d9d9d; }
+          .fact-chip.rarity-common { background: color-mix(in srgb, #ffffff 18%, var(--vscode-editor-background)); color: #ffffff; border-color: #ffffff; }
+          .fact-chip.rarity-uncommon { background: color-mix(in srgb, #168821 18%, var(--vscode-editor-background)); color: #168821; border-color: #168821; }
+          .fact-chip.rarity-rare { background: color-mix(in srgb, #0070dd 18%, var(--vscode-editor-background)); color: #0070dd; border-color: #0070dd; }
+          .fact-chip.rarity-epic { background: color-mix(in srgb, #a335ee 18%, var(--vscode-editor-background)); color: #a335ee; border-color: #a335ee; }
+          .fact-chip.rarity-legendary { background: color-mix(in srgb, #ff8000 18%, var(--vscode-editor-background)); color: #ff8000; border-color: #ff8000; }
           .capability-rank-known { display: inline-flex; align-items: center; gap: 3px; }
-          .capability-card-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: 10px 12px; margin: 12px 0 0; padding-top: 10px; border-top: 1px solid var(--border); }
-          .capability-card-metrics > div { min-width: 0; }
+          .capability-card-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px 14px; margin: 12px 0 0; padding-top: 10px; border-top: 1px solid var(--border); }
+          .capability-card-metric { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 8px; min-width: 0; }
           .capability-card-metrics dt { color: var(--muted); font-size: 10px; }
-          .capability-card-metrics dd { margin: 3px 0 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+          .capability-card-metrics dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; text-align: right; }
           .runtime-status-label { color: var(--muted); font-size: 11px; }
           .model-name { font-weight: 600; } .model-meta, .model-enabled-status, .unknown-capability { color: var(--muted); font-size: 11px; }
           .badge { color: var(--vscode-editorWarning-foreground); font-size: 11px; white-space: nowrap; }
           .runtime-status { display: inline-block; width: 10px; height: 10px; border-radius: 50%; border: 1px solid transparent; vertical-align: middle; }
-          .runtime-live { background: var(--vscode-charts-green); box-shadow: 0 0 0 2px color-mix(in srgb, var(--vscode-charts-green) 18%, transparent); }
+          .runtime-live { background: var(--chip-green); box-shadow: 0 0 0 2px color-mix(in srgb, var(--chip-green) 18%, transparent); }
           .runtime-pending { background: var(--vscode-charts-blue); box-shadow: 0 0 0 2px color-mix(in srgb, var(--vscode-charts-blue) 18%, transparent); }
           .runtime-degraded { background: var(--vscode-charts-orange); box-shadow: 0 0 0 2px color-mix(in srgb, var(--vscode-charts-orange) 18%, transparent); }
           .runtime-error { background: var(--vscode-errorForeground); box-shadow: 0 0 0 2px color-mix(in srgb, var(--vscode-errorForeground) 18%, transparent); }
@@ -8347,7 +8514,8 @@ async function activate(context, {
           select { min-height: 30px; background: var(--vscode-dropdown-background); color: var(--vscode-dropdown-foreground); border: 1px solid var(--vscode-dropdown-border); border-radius: 3px; }
           .file-path { overflow-wrap: anywhere; } .error { padding: 10px; color: var(--vscode-errorForeground); }
           @media (max-width: 760px) { .page { padding: 17px 14px; } .page-head { display: block; } .page-head.matrix-head { display: flex; } .status-line { margin-top: 10px; } .capability-search-row { grid-template-columns: repeat(2, minmax(0, 1fr)); } .capability-search { grid-column: 1 / -1; } .capability-provider-filter { grid-column: 1 / -1; } .capability-provider-filter select { min-width: 0; } .capability-credit-basis { grid-column: 1 / -1; } .capability-credit-filter input { width: 100%; } .capability-search-row .result-count { justify-self: end; } .capability-filter-details { width: 100%; } .capability-filter-details > summary { display: none; } .capability-filter-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; margin-top: 8px; } .capability-filter-fields label { min-width: 0; } .capability-filter-fields select, .capability-filter-fields input[type="number"] { width: 100%; max-width: none; } .capability-chip-filter { grid-column: 1 / -1; } .capability-credit-filter-error { grid-column: 1 / -1; } .capability-filter-summary { align-items: flex-start; } }
-          @media (max-width: 440px) { .capability-sort-bar, .capability-sort-field { align-items: stretch; flex-direction: column; } .capability-sort-field select { width: 100%; max-width: none; } .capability-card-chips .domain-score { width: 100%; } }
+          @media (max-width: 620px) { .candidate-status-item { grid-template-columns: 24px minmax(0, 1fr); } .candidate-rail { grid-column: 2; justify-items: start; width: 100%; } .candidate-pricing { justify-items: start; } }
+          @media (max-width: 440px) { .capability-sort-bar, .capability-sort-field { align-items: stretch; flex-direction: column; } .capability-sort-field select { width: 100%; max-width: none; } .capability-card-chips .domain-score { grid-template-columns: repeat(6, minmax(26px, 1fr)); row-gap: 5px; } .capability-card-chips .domain-score > :nth-child(1) { grid-column: 1 / 5; grid-row: 1; } .capability-card-chips .domain-score > :nth-child(2) { grid-column: 5 / 7; grid-row: 1; } .capability-card-chips .domain-score > .capability-score-chip:nth-child(3) { grid-column: 1; grid-row: 2; } .capability-card-chips .domain-score > .capability-confidence-chip:nth-child(4) { grid-column: 2; grid-row: 2; } .capability-card-chips .domain-score > .capability-cost-chip:nth-child(5) { grid-column: 3; grid-row: 2; } .capability-card-chips .domain-score > .capability-latency-chip:nth-child(6) { grid-column: 4; grid-row: 2; } .capability-card-metrics { grid-template-columns: minmax(0, 1fr); } }
         </style></head>
         <body>
           <header class="topbar"><span class="crumb">Aro Management / ${activeSection === "capabilities" ? "Capabilities" : "Routing Matrix"}</span><label class="scope"><span class="field-label">Scope</span><select id="target-type" aria-label="Model policy scope">${scopeOptions}</select></label></header>
@@ -8419,6 +8587,86 @@ async function activate(context, {
           });
           document.querySelectorAll("[data-eligibility-mode]").forEach((input) => input.addEventListener("change", () =>
             vscode.postMessage({ type: "setEnablementMode", mode: input.dataset.eligibilityMode })));
+          let draggedMatrixCandidate = null;
+          function clearMatrixDragState() {
+            document.querySelectorAll(".candidate-status-item.is-dragging")
+              .forEach((candidate) => candidate.classList.remove("is-dragging"));
+            document.querySelectorAll(".candidate-status-item.drag-before, .candidate-status-item.drag-after")
+              .forEach((candidate) =>
+                candidate.classList.remove("drag-before", "drag-after"));
+          }
+          document.querySelectorAll("[data-candidate-drag-handle]").forEach((handle) => {
+            handle.addEventListener("dragstart", (event) => {
+              const candidate = handle.closest("[data-matrix-candidate]");
+              if (!candidate) return;
+              draggedMatrixCandidate = candidate;
+              candidate.classList.add("is-dragging");
+              if (event.dataTransfer) {
+                event.dataTransfer.effectAllowed = "move";
+                event.dataTransfer.setData(
+                  "text/plain",
+                  candidate.dataset.modelVendor + "/" + candidate.dataset.modelId,
+                );
+              }
+            });
+          });
+          document.querySelectorAll("[data-candidate-order-domain]").forEach((list) => {
+            list.addEventListener("dragover", (event) => {
+              if (!draggedMatrixCandidate) return;
+              const target = event.target.closest("[data-matrix-candidate]");
+              if (!target || target.parentElement !== list) return;
+              event.preventDefault();
+              if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+              list.querySelectorAll(".drag-before, .drag-after").forEach((candidate) =>
+                candidate.classList.remove("drag-before", "drag-after"));
+              if (target !== draggedMatrixCandidate) {
+                const bounds = target.getBoundingClientRect();
+                target.classList.add(
+                  event.clientY < bounds.top + bounds.height / 2
+                    ? "drag-before"
+                    : "drag-after",
+                );
+              }
+            });
+            list.addEventListener("drop", (event) => {
+              if (!draggedMatrixCandidate) return;
+              const target = event.target.closest("[data-matrix-candidate]");
+              if (!target || target.parentElement !== list
+                || draggedMatrixCandidate.parentElement !== list) return;
+              event.preventDefault();
+              const bounds = target.getBoundingClientRect();
+              const after = event.clientY >= bounds.top + bounds.height / 2;
+              if (target !== draggedMatrixCandidate) {
+                list.insertBefore(
+                  draggedMatrixCandidate,
+                  after ? target.nextSibling : target,
+                );
+              }
+              const candidates = [...list.querySelectorAll("[data-matrix-candidate]")];
+              const domain = draggedMatrixCandidate.dataset.taskDomain;
+              const vendor = draggedMatrixCandidate.dataset.modelVendor;
+              const id = draggedMatrixCandidate.dataset.modelId;
+              const toIndex = candidates.indexOf(draggedMatrixCandidate);
+              const candidateOrder = candidates.map((candidate) => ({
+                vendor: candidate.dataset.modelVendor,
+                id: candidate.dataset.modelId,
+              }));
+              clearMatrixDragState();
+              vscode.postMessage({
+                type: "reorderCandidate",
+                domain,
+                vendor,
+                id,
+                toIndex,
+                candidateOrder,
+              });
+              draggedMatrixCandidate = null;
+            });
+            list.addEventListener("dragend", () => {
+              clearMatrixDragState();
+              draggedMatrixCandidate = null;
+            });
+          });
           document.getElementById("save")?.addEventListener("click", () => vscode.postMessage({ type: "save" }));
           document.getElementById("reset")?.addEventListener("click", () => vscode.postMessage({ type: "reset" }));
           document.getElementById("refresh-models")?.addEventListener("click", () => vscode.postMessage({ type: "refreshModels" }));
@@ -9208,6 +9456,53 @@ async function activate(context, {
         render();
         return;
       }
+      if (message.type === "reorderCandidate") {
+        const domain = typeof message.domain === "string" ? message.domain : "";
+        const vendor = typeof message.vendor === "string" ? message.vendor : "";
+        const id = typeof message.id === "string" ? message.id : "";
+        if (!MODEL_POLICY_DOMAINS.includes(domain)
+          || !vendor || !id
+          || !Array.isArray(message.candidateOrder)
+          || message.candidateOrder.length === 0
+          || message.candidateOrder.length > 1000
+          || !Number.isInteger(message.toIndex)
+          || message.toIndex < 0
+          || message.toIndex >= message.candidateOrder.length
+          || !message.candidateOrder.every((candidate) =>
+            candidate && typeof candidate === "object"
+            && !Array.isArray(candidate)
+            && typeof candidate.vendor === "string"
+            && candidate.vendor === candidate.vendor.trim()
+            && candidate.vendor.length > 0
+            && typeof candidate.id === "string"
+            && candidate.id === candidate.id.trim()
+            && candidate.id.length > 0
+            && Object.keys(candidate).every((key) =>
+              ["vendor", "id"].includes(key)))) {
+          return;
+        }
+        const candidateOrder = normalizeCandidateOrders({
+          [domain]: message.candidateOrder,
+        })[domain];
+        const identities = new Set((candidateOrder ?? []).map((candidate) =>
+          `${candidate.vendor}\u0000${candidate.id}`));
+        const allowed = new Set(modelOptions.map((candidate) =>
+          `${candidate.vendor}\u0000${candidate.id}`));
+        if (!candidateOrder
+          || identities.size !== message.candidateOrder.length
+          || ![...identities].every((identity) => allowed.has(identity))
+          || candidateOrder[message.toIndex]?.vendor !== vendor
+          || candidateOrder[message.toIndex]?.id !== id) {
+          return;
+        }
+        const draft = currentDraft();
+        draft.candidateOrder = {
+          ...normalizeCandidateOrders(draft.candidateOrder),
+          [domain]: candidateOrder.map(({ vendor, id }) => ({ vendor, id })),
+        };
+        render();
+        return;
+      }
       if (message.type === "save") {
         const draft = currentDraft();
         try {
@@ -9226,6 +9521,7 @@ async function activate(context, {
                 disabledModels: Array.isArray(draft.disabledModels)
                   ? draft.disabledModels
                   : null,
+                candidateOrder: normalizeCandidateOrders(draft.candidateOrder),
               }),
             };
             if (draft.enabled === undefined) delete document.enabled;
@@ -9245,6 +9541,7 @@ async function activate(context, {
               ...rawStored,
               disabledModels: draft.disabledModels ?? [],
               enabled: draft.enabled !== false,
+              candidateOrder: normalizeCandidateOrders(draft.candidateOrder),
             });
             await context.globalState.update(MODEL_POLICY_KEY, {
               ...rawStored,
@@ -9467,6 +9764,7 @@ async function activate(context, {
   let pluginSupportCache = null;
   let marketplaceRegisteredCache = null;
   let pluginInstallationStatesCache = null;
+  let pluginInstallationDetailsCache = null;
 
   async function refreshPluginDetection() {
     const detectionStartedAt = startTiming("Plugin support and marketplace detection");
@@ -9487,6 +9785,11 @@ async function activate(context, {
         );
       }
       pluginInstallationStatesCache = getCopilotPluginInstallationStates(
+        getAroMarketplacePluginNames(),
+        undefined,
+        { syncedPluginRoots },
+      );
+      pluginInstallationDetailsCache = getCopilotPluginInstallationDetails(
         getAroMarketplacePluginNames(),
         undefined,
         { syncedPluginRoots },
@@ -9672,39 +9975,76 @@ async function activate(context, {
           return node;
         })(),
         (() => {
-          const states = pluginInstallationStatesCache ?? getCopilotPluginInstallationStates();
-          const state = states["aro-agent-monitor"];
-          const reason = getCopilotPluginStateReason(state);
+          const details = pluginInstallationDetailsCache
+            ?? getCopilotPluginInstallationDetails();
+          const monitor = details["aro-agent-monitor"] ?? {
+            state: "Unknown",
+            version: null,
+          };
+          const catalogVersion = getAroMarketplaceCatalogItem(
+            "aro-agent-monitor",
+          )?.version;
+          const state = monitor.state;
+          const installedVersion = typeof monitor.version === "string"
+            ? monitor.version
+            : null;
           const supportEnabled = pluginSupportCache?.status === "enabled";
           const installSupported = supportEnabled
             && pluginSupportCache.supportCommands?.includes("workbench.action.chat.installPluginFromSource");
           const checkingSupport = pluginSupportCache === null;
+          const monitorAction = state === "Missing"
+            ? {
+              label: "Install Aro Agent Monitor",
+              command: "aro-mgmt.installAroAgentMonitor",
+              title: "Install Aro Agent Monitor",
+            }
+            : state === "Installed" && installedVersion
+              && installedVersion !== catalogVersion
+              ? {
+                label: "Update Aro Agent Monitor",
+                command: "aro-mgmt.updateAroAgentMonitor",
+                title: "Update Aro Agent Monitor",
+              }
+              : state === "Installed" && installedVersion
+                && installedVersion === catalogVersion
+                ? {
+                  label: "Aro Agent Monitor Installed",
+                  command: null,
+                  title: "Aro Agent Monitor is current",
+                }
+                : {
+                  label: "Check Aro Agent Monitor",
+                  command: "aro-mgmt.refreshMarketplaceStatus",
+                  title: "Refresh Aro Agent Monitor status",
+                };
           const description = checkingSupport
             ? "Checking plugin support"
             : state === "Unknown"
-              ? reason ?? "Plugin state could not be verified"
+              ? "Refresh plugin status"
+              : monitorAction.command === null
+                ? `Installed ${catalogVersion}`
               : !installSupported
                 ? "Use Browse Marketplace"
                 : state === "Installed"
-                  ? "Installed"
-                  : reason ?? "Not installed";
-          const node = statusNode("Update Aro Agent Monitor", description, "extensions");
+                  ? `Installed ${installedVersion}`
+                  : "Not installed";
+          const node = statusNode(monitorAction.label, description, "extensions");
           node.tooltip = checkingSupport
             ? "Checking whether Copilot Chat plugin support is available."
             : state === "Unknown"
               ? "Refresh plugin status detection. Plugin support availability does not prevent refresh."
+              : monitorAction.command === null
+                ? `Aro Agent Monitor ${catalogVersion} is installed and current.`
               : !installSupported
                 ? "Copilot Chat plugin installation support is unavailable. Use Browse Marketplace for available guidance."
-              : state === "Installed"
+              : monitorAction.command === "aro-mgmt.updateAroAgentMonitor"
                 ? "Update the Aro Agent Monitor canvas from the canonical Marketplace."
-                : "Update or install the Aro Agent Monitor canvas from the canonical Marketplace.";
+                : "Install the Aro Agent Monitor canvas from the canonical Marketplace.";
           node.accessibilityInformation = { label: `${node.label}. ${node.description}` };
-          if (!checkingSupport && installSupported) {
+          if (monitorAction.command) {
             node.command = {
-              command: state === "Installed"
-                ? "aro-mgmt.updateAroAgentMonitor"
-                : "aro-mgmt.installAroAgentMonitor",
-              title: "Update Aro Agent Monitor canvas",
+              command: monitorAction.command,
+              title: monitorAction.title,
             };
           }
           return node;

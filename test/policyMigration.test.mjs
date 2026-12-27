@@ -11,6 +11,7 @@ const {
   migratePreviousPolicy,
 } = require("../src/policyMigration.js");
 const {
+  normalizeCandidateOrders,
   normalizeWorkspaceModelPolicy,
 } = require("../src/agentManager.js");
 
@@ -67,7 +68,7 @@ test("workspace migration removes obsolete candidate pool state", () => {
   assert.deepEqual(migrateLegacyWorkspacePolicy(migrated), migrated);
 });
 
-test("released v1 and v2 migrate once while current and unknown schemas are preserved", () => {
+test("v2 domain lists migrate into exact candidate orders and v3 orders are preserved", () => {
   const previous = { version: 2, domains: { Code: [a], Data: [] },
     disabledModels: [b], conflicts: [{ domain: "Debug" }],
     migrationSource: { version: 1, domains: {} }, mode: "auto", enabled: false };
@@ -77,6 +78,9 @@ test("released v1 and v2 migrate once while current and unknown schemas are pres
     disabledModels: previous.disabledModels,
     mode: previous.mode,
     enabled: previous.enabled,
+    candidateOrder: {
+      Code: [{ vendor: a.vendor, id: a.id }],
+    },
   });
   assert.deepEqual(migrateLegacyWorkspacePolicy(migrated), migrated);
   assert.deepEqual(
@@ -86,7 +90,12 @@ test("released v1 and v2 migrate once while current and unknown schemas are pres
       conflicts: [{ domain: "Code" }],
       migrationSource: { version: 1 },
     }),
-    { schemaVersion: POLICY_SCHEMA_VERSION },
+    {
+      schemaVersion: POLICY_SCHEMA_VERSION,
+      candidateOrder: {
+        Code: [{ vendor: a.vendor, id: a.id }],
+      },
+    },
   );
   assert.deepEqual(
     migratePreviousPolicy({
@@ -94,8 +103,19 @@ test("released v1 and v2 migrate once while current and unknown schemas are pres
       domains: { Code: [a] },
       conflicts: [{ domain: "Code" }],
       migrationSource: { version: 1 },
+      candidateOrder: {
+        Code: [a, b, a, { vendor: " provider ", id: " a " }],
+      },
     }),
-    { schemaVersion: POLICY_SCHEMA_VERSION },
+    {
+      schemaVersion: POLICY_SCHEMA_VERSION,
+      candidateOrder: {
+        Code: [
+          { vendor: a.vendor, id: a.id },
+          { vendor: b.vendor, id: b.id },
+        ],
+      },
+    },
   );
   const unknown = { schemaVersion: 9, custom: true };
   assert.equal(migratePreviousPolicy(unknown), unknown);
@@ -104,16 +124,48 @@ test("released v1 and v2 migrate once while current and unknown schemas are pres
     domains: { Code: [a] },
     conflicts: [{ domain: "Code" }],
     migrationSource: { version: 1 },
+    candidateOrder: {
+      Code: [{ vendor: "provider", id: "b" }],
+    },
   };
   assert.deepEqual(
     migrateLegacyWorkspacePolicy(staleCurrent),
-    { version: POLICY_SCHEMA_VERSION },
+    {
+      version: POLICY_SCHEMA_VERSION,
+      candidateOrder: {
+        Code: [{ vendor: "provider", id: "b" }],
+      },
+    },
   );
   const future = { version: 9, custom: true };
   assert.equal(migrateLegacyWorkspacePolicy(future), future);
   const normalized = normalizeWorkspaceModelPolicy(staleCurrent);
   assert.equal(normalized.disabledModels, null);
   assert.equal(Object.hasOwn(normalized, "conflicts"), false);
+  assert.deepEqual(normalized.candidateOrder.Code, [
+    { vendor: "provider", id: "b" },
+  ]);
+});
+
+test("candidate orders normalize exact vendor/id pairs per canonical domain", () => {
+  const orders = normalizeCandidateOrders({
+    Code: [
+      a,
+      { vendor: "provider", id: "a", name: "ignored" },
+      b,
+      { vendor: "", id: "bad" },
+      null,
+    ],
+    Data: "not-an-array",
+    Unknown: [a],
+  });
+  assert.deepEqual(orders, {
+    Code: [
+      { vendor: "provider", id: "a" },
+      { vendor: "provider", id: "b" },
+    ],
+  });
+  assert.deepEqual(normalizeCandidateOrders(null), {});
 });
 
 test("migrated capabilities are deduplicated by model and domain without ranks", () => {

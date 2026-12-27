@@ -85,3 +85,110 @@ test("hash tool is activated, contributed, allowlisted, and documented", () => {
   assert.match(executionFlow, /For a\s+`planFingerprint`/);
   assert.match(tool.modelDescription, /does not prove an invocation occurred/);
 });
+
+test("Aro agent requires preparation before its first agent invocation", () => {
+  const gatePosition = aroAgent.indexOf("## Dispatch gate");
+  const titlePosition = aroAgent.indexOf("# Aro");
+  const rolePosition = aroAgent.indexOf("Aro is a thin coordinator.");
+
+  assert.ok(gatePosition >= 0);
+  assert.ok(titlePosition > gatePosition);
+  assert.ok(rolePosition > gatePosition);
+  assert.match(
+    aroAgent,
+    /Never invoke an agent or Generalist before `aroPrepareDispatch` succeeds/,
+  );
+  assert.match(
+    aroAgent,
+    /A `blocked` result stops that candidate/,
+  );
+  assert.match(
+    aroAgent,
+    /reroute or narrow scope only by its returned reason/,
+  );
+  assert.match(
+    aroAgent,
+    /A `ready` result invokes[\s\S]*the exact candidate and model route immediately/,
+  );
+  assert.match(
+    aroAgent,
+    /Call `aroCompleteDispatch` only after the invocation has returned/,
+  );
+});
+
+test("Aro sends simple read-only document work directly without Preflight", () => {
+  assert.match(
+    aroAgent,
+    /trivially bounded read-only document task[\s\S]*documentation\/read specialist directly/,
+  );
+  assert.match(aroAgent, /`purpose: planning`.*`planningMode: single`|`planning` with `planningMode: single`/);
+  assert.match(aroAgent, /do not\s+invoke a Preflight Judge for that simple work/i);
+  assert.match(
+    aroAgent,
+    /next action[\s\S]*never read or search/i,
+  );
+  assert.match(aroAgent, /never synthesize an opaque\s+or alternate Judge ID/);
+
+  assert.match(
+    executionFlow,
+    /simple read-only planning\s+does not go to Preflight/i,
+  );
+  assert.match(
+    executionFlow,
+    /immediate next action is the exact[\s\S]*must not read or search/,
+  );
+  assert.match(
+    executionFlow,
+    /large or summarized result is not[\s\S]*Routing Matrix selection failed/,
+  );
+  assert.match(
+    executionFlow,
+    /never synthesize an opaque or\s+alternate Judge ID/,
+  );
+});
+
+test("Aro routes project assessment by evidence ownership and never dispatches itself", () => {
+  assert.match(aroAgent, /Never select Aro itself as a worker/);
+  assert.match(
+    aroAgent,
+    /assessment evidence is already[\s\S]*Aro · Project Assessment Expert[\s\S]*`requiredTools: \[\]`/,
+  );
+  assert.match(
+    aroAgent,
+    /technical evidence collection[\s\S]*Aro · Context and Schema Auditor[\s\S]*`read` and `search`/,
+  );
+  assert.match(aroAgent, /do not invent\s+tools/);
+  assert.match(aroAgent, /Aro · Generalist` only as the last resort/);
+  assert.match(
+    aroAgent,
+    /Before any unapproved execution,[\s\S]*`planning` invocation[\s\S]*Approved[\s\S]*Preflight/,
+  );
+
+  const prepareStart = extensionSource.indexOf(
+    'const prepareTool = vscode.lm.registerTool("aroPrepareDispatch"',
+  );
+  const selfBlock = extensionSource.indexOf(
+    'normalized.candidateAgentId === "Aro"',
+    prepareStart,
+  );
+  const opaqueBlock = extensionSource.indexOf(
+    "/^vscode-agent-/i.test(normalized.candidateAgentId)",
+    prepareStart,
+  );
+  const catalogWork = extensionSource.indexOf(
+    "const candidateResult = normalizePrepareCatalogResult(normalized);",
+    prepareStart,
+  );
+  const policyWork = extensionSource.indexOf(
+    "invokeRegisteredModelPolicy",
+    prepareStart,
+  );
+
+  assert.ok(prepareStart >= 0);
+  assert.ok(selfBlock > prepareStart);
+  assert.ok(opaqueBlock > selfBlock);
+  assert.ok(catalogWork > selfBlock);
+  assert.ok(policyWork > selfBlock);
+  assert.match(extensionSource, /coordinator-self-dispatch-not-allowed/);
+  assert.match(extensionSource, /opaque-runtime-id-attestation-required/);
+});

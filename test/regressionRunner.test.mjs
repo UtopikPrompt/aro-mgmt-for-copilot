@@ -19,6 +19,7 @@ const {
   REGRESSION_STORE_KEY,
   createRegressionRunner,
 } = require("../src/regressionRunner.js");
+const { createRegressionChatHandoff } = require("../src/regressionChatHandoff.js");
 const {
   parseRegressionCatalog,
   REGRESSION_EVIDENCE_ONLY_POLICY,
@@ -70,16 +71,20 @@ function createStore() {
 
 function createHarness({
   executeOverride,
-  signalHandoff = true,
+  executeChatCommand,
   start = "2026-01-01T00:00:00.000Z",
   stateStore = createStore(),
 } = {}) {
   const executions = [];
   let now = new Date(start);
   let runner;
+  const openChat = executeChatCommand
+    ? createRegressionChatHandoff({ commands: { executeCommand: executeChatCommand } })
+    : null;
   const execute = async (request) => {
     executions.push({ ...request });
-    if (signalHandoff) request.onHandoff?.();
+    if (openChat) return openChat(request);
+    request.onHandoff?.();
     if (executeOverride) {
       const override = await executeOverride(request, {
         complete: (input) => runner.complete(input),
@@ -465,42 +470,156 @@ test("one confirmation advances the batch only after each callback reaches a ter
   );
 });
 
-test("a later Chat handoff is not opened while the prior callback is outstanding", async () => {
-  const requests = [];
+test("the Chat handoff waits for the exact RP-02 callback before opening RP-03", async () => {
+  const commands = [];
   const harness = createHarness({
-    executeOverride: async (request) => {
-      requests.push(request);
-      return undefined;
+    async executeChatCommand(...args) {
+      commands.push(args);
     },
   });
-  const batch = await harness.runner.createBatch({ catalogIds: ["RP-01", "RP-02"] });
-  await harness.runner.startBatchAutomation(batch.id, preflight());
-  await new Promise((resolve) => setTimeout(resolve, 150));
-  assert.equal(harness.executions.length, 1);
-
-  const first = requests[0];
-  const completed = await harness.runner.complete({
-    runId: first.runId,
-    correlationId: first.correlationId,
-    requestId: first.requestId,
+  const { runner, executions, stateStore } = harness;
+  const batch = await runner.createBatch({ catalogIds: ["RP-02", "RP-03"] });
+  const started = await runner.startBatchAutomation(batch.id, preflight());
+  assert.equal(started.outcome, "AWAITING_CALLBACK");
+  assert.equal(started.accepted, true);
+  const [first] = executions;
+  assert.deepEqual(commands, [
+    ["workbench.action.chat.newChat"],
+    ["workbench.action.chat.open", { mode: "Aro", query: first.query, isPartialQuery: false }],
+  ]);
+  const { query } = commands[1][1];
+  assert.match(query, /^Catalog ID: RP-02$/m);
+  const completion = {
+    runId: query.match(/^Run ID: (run-\S+)$/m)?.[1],
+    correlationId: query.match(/^Correlation ID: (correlation-\S+)$/m)?.[1],
+    requestId: query.match(/^Request ID: (request-\S+)$/m)?.[1],
     outcome: "completed",
     reason: null,
-    result: representativeExpectedResult(catalog.entries[0].expected),
-  });
-  assert.equal(completed.outcome, "PASS");
-  await waitFor(() => harness.executions.length === 2);
-  assert.equal(requests[1].query.match(/^Catalog ID: (RP-\d{2})$/m)?.[1], "RP-02");
+    result: representativeExpectedResult(catalog.entries.find(({ id }) => id === "RP-02").expected),
+  };
+  const pendingState = stateStore.get(REGRESSION_STORE_KEY);
+  const [run] = pendingState.runs;
+  assert.equal(run.id, completion.runId);
+  assert.equal(run.attempts[0].correlationId, completion.correlationId);
+  assert.equal(run.attempts[0].requestId, completion.requestId);
+  assert.equal(run.attempts[0].state, "EXECUTING");
+  assert.equal(started.correlationId, completion.correlationId);
 
-  const second = requests[1];
-  await harness.runner.complete({
+  const rejected = await runner.complete({ ...completion, requestId: "request-wrong" });
+  assert.equal(rejected.accepted, false);
+  assert.equal(rejected.reason, "active-correlation-not-found");
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(commands.length, 2);
+  assert.deepEqual(stateStore.get(REGRESSION_STORE_KEY), pendingState);
+
+  const completed = await runner.complete(completion);
+  assert.equal(completed.accepted, true);
+  assert.equal(completed.outcome, "PASS");
+  const persisted = stateStore.get(REGRESSION_STORE_KEY).runs.find(({ id }) =>
+    id === completion.runId);
+  assert.equal(persisted.attempts[0].terminalOutcome, "PASS");
+  assert.deepEqual(persisted.events.at(-1).result, completion.result);
+  assert.equal(persisted.events.at(-1).correlationId, completion.correlationId);
+  await waitFor(() => commands.length >= 4);
+  const second = executions[1];
+  assert.match(second.query, /^Catalog ID: RP-03$/m);
+  assert.deepEqual(commands.slice(2), [
+    ["workbench.action.chat.newChat"],
+    ["workbench.action.chat.open", { mode: "Aro", query: second.query, isPartialQuery: false }],
+  ]);
+
+  const duplicate = await runner.complete(completion);
+  assert.equal(duplicate.accepted, false);
+  assert.equal(duplicate.reason, "attempt-already-finalized");
+  assert.deepEqual(
+    stateStore.get(REGRESSION_STORE_KEY).runs.find(({ id }) => id === completion.runId),
+    persisted,
+  );
+  const next = await runner.complete({
     runId: second.runId,
     correlationId: second.correlationId,
     requestId: second.requestId,
     outcome: "completed",
     reason: null,
-    result: representativeExpectedResult(catalog.entries[1].expected),
+    result: representativeExpectedResult(catalog.entries.find(({ id }) => id === "RP-03").expected),
   });
-  await waitFor(() => harness.runner.automationStatus() === null);
+  assert.equal(next.outcome, "PASS");
+  await waitFor(() => runner.automationStatus() === null);
+  assert.equal(commands.length, 4);
+  assert.deepEqual((await runner.getBatch(batch.id)).progress.outcomes, [
+    { catalogId: "RP-02", outcome: "PASS" },
+    { catalogId: "RP-03", outcome: "PASS" },
+  ]);
+});
+
+test("the composed Chat handoff settles RP-02 NOT_EXECUTABLE at scenario scope and stops before RP-03", async () => {
+  const commands = [];
+  const harness = createHarness({
+    async executeChatCommand(...args) {
+      commands.push(args);
+    },
+  });
+  const { runner, executions, stateStore } = harness;
+  const batch = await runner.createBatch({ catalogIds: ["RP-02", "RP-03"] });
+  const started = await runner.startBatchAutomation(batch.id, preflight());
+
+  assert.equal(started.outcome, "AWAITING_CALLBACK");
+  assert.equal(started.accepted, true);
+  assert.equal(harness.executions.length, 1);
+  assert.deepEqual(commands, [
+    ["workbench.action.chat.newChat"],
+    ["workbench.action.chat.open", {
+      mode: "Aro",
+      query: executions[0].query,
+      isPartialQuery: false,
+    }],
+  ]);
+  assert.match(executions[0].query, /^Catalog ID: RP-02$/m);
+
+  const pendingState = stateStore.get(REGRESSION_STORE_KEY);
+  const [run] = pendingState.runs;
+  const attempt = run.attempts[0];
+  assert.equal(attempt.state, "EXECUTING");
+  assert.equal(attempt.correlationId, started.correlationId);
+  assert.equal(attempt.requestId, executions[0].requestId);
+
+  const settled = await runner.complete({
+    runId: executions[0].runId,
+    correlationId: executions[0].correlationId,
+    requestId: executions[0].requestId,
+    outcome: "not-executable",
+    reason: "RP-02 could not be executed in the Chat session.",
+    result: null,
+  });
+
+  assert.equal(settled.accepted, true);
+  assert.equal(settled.outcome, "NOT_EXECUTABLE");
+  assert.equal(settled.recorded, true);
+  assert.equal(settled.reason, "RP-02 could not be executed in the Chat session.");
+  await waitFor(() => runner.automationStatus() === null);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+
+  const persisted = await runner.get(executions[0].runId);
+  const settledAttempt = persisted.attempts[0];
+  assert.equal(settledAttempt.terminalOutcome, "NOT_EXECUTABLE");
+  assert.equal(settledAttempt.outcomeScope, "scenario");
+  assert.equal(settledAttempt.outcomeReason, "RP-02 could not be executed in the Chat session.");
+  assert.equal(persisted.events.at(-1).type, "completion");
+  assert.equal(persisted.events.at(-1).scope, "scenario");
+  assert.equal(persisted.events.at(-1).outcome, "NOT_EXECUTABLE");
+  assert.equal(commands.length, 2);
+  assert.equal(executions.length, 1);
+
+  const progress = (await runner.getBatch(batch.id)).progress;
+  assert.deepEqual(progress.outcomes, [
+    { catalogId: "RP-02", outcome: "NOT_EXECUTABLE", scope: "scenario" },
+    { catalogId: "RP-03", outcome: "NOT_STARTED" },
+  ]);
+  assert.equal(progress.nextCatalogId, null);
+  assert.equal(progress.executionEligibility.eligible, false);
+  assert.equal(progress.completed, 1);
+  assert.equal(progress.total, 2);
+  assert.doesNotMatch(JSON.stringify(progress.outcomes), /"outcome":"PASS"|"outcome": "PASS"/);
 });
 
 test("Aro callback outcome not-executable stops the batch before later scenarios", async () => {
@@ -537,18 +656,20 @@ test("Aro callback outcome not-executable stops the batch before later scenarios
 });
 
 test("a Chat start failure before Aro handoff persists global NOT_EXECUTABLE and never scores PASS", async () => {
+  const commands = [];
   const harness = createHarness({
-    signalHandoff: false,
-    executeOverride: async () => {
-      throw new Error("Chat command unavailable");
+    async executeChatCommand(command) {
+      commands.push(command);
+      if (command === "workbench.action.chat.open") throw new Error("Chat command unavailable");
     },
   });
-  const batch = await harness.runner.createBatch({ catalogIds: ["RP-01", "RP-02"] });
+  const batch = await harness.runner.createBatch({ catalogIds: ["RP-02", "RP-03"] });
   const result = await harness.runner.startBatchAutomation(batch.id, preflight());
 
   assert.equal(result.outcome, "NOT_EXECUTABLE");
   assert.equal(result.scope, "global");
   assert.match(result.reason, /Copilot Chat did not start the Aro request/);
+  assert.deepEqual(commands, ["workbench.action.chat.newChat", "workbench.action.chat.open"]);
   assert.equal(harness.executions.length, 1);
   const [run] = await harness.runner.list();
   assert.equal(run.attempts[0].terminalOutcome, "NOT_EXECUTABLE");
@@ -557,6 +678,16 @@ test("a Chat start failure before Aro handoff persists global NOT_EXECUTABLE and
   assert.equal(run.events.at(-1).hostObserved, false);
   assert.equal((await harness.runner.getBatch(batch.id)).progress.nextCatalogId, null);
   assert.equal(harness.runner.automationStatus(), null);
+  const late = await harness.runner.complete({
+    runId: result.runId,
+    correlationId: result.correlationId,
+    requestId: result.requestId,
+    outcome: "completed",
+    reason: null,
+    result: representativeExpectedResult(catalog.entries.find(({ id }) => id === "RP-02").expected),
+  });
+  assert.equal(late.accepted, false);
+  assert.equal(late.reason, "attempt-already-finalized");
 });
 
 test("callback expiry settles UNKNOWN and preserves the prior run without auto-advancing", async () => {

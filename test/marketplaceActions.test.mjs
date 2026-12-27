@@ -2,7 +2,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
 import { createRequire } from "node:module";
-import { readFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
@@ -12,6 +19,7 @@ const {
   MARKETPLACE_TARGET,
 } = require("../src/marketplaceDetection.js");
 const {
+  getCopilotPluginInstallationDetails,
   getCopilotPluginInstallationStates,
 } = require("../src/agentManager.js");
 const {
@@ -115,8 +123,200 @@ test("Missing plugin directories report Missing instead of Unknown", () => {
   });
 });
 
+test("Plugin installation details verify monitor versions and conflicts", () => {
+  const copilotHome = mkdtempSync(
+    path.join(tmpdir(), "aro-mgmt-plugin-details-"),
+  );
+  const pluginDirectory = path.join(
+    copilotHome,
+    "installed-plugins",
+    "aro-marketplace",
+    "aro-agent-monitor",
+  );
+  const manifestPath = path.join(pluginDirectory, "plugin.json");
+  const syncedRoot = path.join(copilotHome, "synced-plugins");
+  const syncedManifestPath = path.join(
+    syncedRoot,
+    "aro-marketplace",
+    "nonce",
+    ".plugin",
+    "plugin.json",
+  );
+
+  try {
+    assert.deepEqual(
+      getCopilotPluginInstallationDetails(["aro-agent-monitor"], copilotHome),
+      {
+        "aro-agent-monitor": {
+          state: "Missing",
+          version: null,
+          versions: [],
+          reason: "not-installed",
+        },
+      },
+    );
+
+    mkdirSync(pluginDirectory, { recursive: true });
+    writeFileSync(manifestPath, JSON.stringify({
+      name: "aro-agent-monitor",
+      version: "0.1.2",
+    }));
+    assert.deepEqual(
+      getCopilotPluginInstallationDetails(["aro-agent-monitor"], copilotHome),
+      {
+        "aro-agent-monitor": {
+          state: "Installed",
+          version: "0.1.2",
+          versions: ["0.1.2"],
+          reason: null,
+        },
+      },
+    );
+
+    writeFileSync(manifestPath, JSON.stringify({
+      name: "aro-agent-monitor",
+      version: "0.1.3",
+    }));
+    assert.equal(
+      getCopilotPluginInstallationDetails(
+        ["aro-agent-monitor"],
+        copilotHome,
+      )["aro-agent-monitor"].version,
+      "0.1.3",
+    );
+
+    writeFileSync(manifestPath, JSON.stringify({
+      name: "aro-agent-monitor",
+    }));
+    const unreadableVersion = getCopilotPluginInstallationDetails(
+      ["aro-agent-monitor"],
+      copilotHome,
+    )["aro-agent-monitor"];
+    assert.deepEqual(unreadableVersion, {
+      state: "Unknown",
+      version: null,
+      versions: [],
+      reason: "unreadable-version",
+    });
+    assert.equal(
+      getCopilotPluginInstallationStates(
+        ["aro-agent-monitor"],
+        copilotHome,
+      )["aro-agent-monitor"],
+      "Installed",
+    );
+
+    writeFileSync(manifestPath, JSON.stringify({
+      name: "aro-agent-monitor",
+      version: "0.1.3",
+    }));
+    mkdirSync(path.dirname(syncedManifestPath), { recursive: true });
+    writeFileSync(syncedManifestPath, JSON.stringify({
+      name: "aro-agent-monitor",
+      version: "0.1.2",
+    }));
+    assert.deepEqual(
+      getCopilotPluginInstallationDetails(
+        ["aro-agent-monitor"],
+        copilotHome,
+        { syncedPluginRoots: [syncedRoot] },
+      )["aro-agent-monitor"],
+      {
+        state: "Unknown",
+        version: null,
+        versions: ["0.1.2", "0.1.3"],
+        reason: "conflicting-versions",
+      },
+    );
+  } finally {
+    rmSync(copilotHome, { recursive: true, force: true });
+  }
+});
+
 test("Marketplace notification uses canonical plugin installed state", () => {
   assert.equal(typeof isAroAgentsPluginInstalled, "function");
+});
+
+test("Remote plugin install blocks deep links and uses native source install with no arguments", async () => {
+  const openedUris = [];
+  const parsedUris = [];
+  const commandCalls = [];
+  let warningMessage;
+  let warningActions;
+  const vscode = {
+    env: {
+      remoteName: "ssh-remote",
+      appName: "Visual Studio Code",
+      uiKind: 1,
+      openExternal: async (uri) => {
+        openedUris.push(uri);
+        return true;
+      },
+    },
+    Uri: {
+      parse: (value) => {
+        parsedUris.push(value);
+        return { value };
+      },
+    },
+    commands: {
+      executeCommand: async (...args) => commandCalls.push(args),
+    },
+    window: {
+      showWarningMessage: async (message, ...actions) => {
+        warningMessage = message;
+        warningActions = actions;
+        return "Install from Source";
+      },
+    },
+  };
+
+  assert.equal(isLocalDesktopEnvironment(vscode), false);
+  const result = await openPluginInstallLink(vscode, "aro-agents");
+  assert.deepEqual(result, { opened: false, reason: "remote-or-web" });
+  assert.equal(
+    warningMessage,
+    "Plugin installation is available through VS Code plugin management in this session.",
+  );
+  assert.deepEqual(warningActions, ["Manage Plugins", "Install from Source"]);
+  assert.deepEqual(commandCalls, [
+    ["workbench.action.chat.installPluginFromSource"],
+  ]);
+  assert.deepEqual(parsedUris, []);
+  assert.deepEqual(openedUris, []);
+});
+
+test("Remote plugin install routes Manage Plugins to the native command", async () => {
+  const commandCalls = [];
+  const vscode = {
+    env: {
+      remoteName: "dev-container",
+      appName: "Visual Studio Code",
+      uiKind: 1,
+      openExternal: async () => {
+        assert.fail("remote installs must not open external URLs");
+      },
+    },
+    commands: {
+      executeCommand: async (...args) => commandCalls.push(args),
+    },
+    window: {
+      showWarningMessage: async (message, ...actions) => {
+        assert.equal(
+          message,
+          "Plugin installation is available through VS Code plugin management in this session.",
+        );
+        assert.deepEqual(actions, ["Manage Plugins", "Install from Source"]);
+        return "Manage Plugins";
+      },
+    },
+  };
+
+  const result = await openPluginInstallLink(vscode, "aro-skills");
+  assert.deepEqual(result, { opened: false, reason: "remote-or-web" });
+  assert.deepEqual(commandCalls, [
+    ["workbench.action.chat.managePlugins"],
+  ]);
 });
 
 test("Plugin install links block affirmative web contexts only", async () => {
@@ -124,53 +324,46 @@ test("Plugin install links block affirmative web contexts only", async () => {
     { remoteName: null, appName: "Visual Studio Code", uiKind: 2 },
     { remoteName: null, appName: "Visual Studio Code", uiKind: "web" },
     { remoteName: null, appName: "Visual Studio Code for vscode.dev", uiKind: 1 },
-    { remoteName: "ssh-remote", appName: "GitHub.dev Web", uiKind: 1 },
+    { remoteName: null, appName: "GitHub.dev Web", uiKind: 1 },
   ]) {
-    const openedUris = [];
-    let warning;
-    let copied;
     const vscode = {
       env: {
         ...env,
-        openExternal: async (uri) => {
-          openedUris.push(uri);
-          return true;
-        },
-        clipboard: {
-          writeText: async (value) => {
-            copied = value;
-          },
+        openExternal: async () => {
+          assert.fail("web installs must not open external URLs");
         },
       },
-      Uri: { parse: (value) => ({ value }) },
-      window: {
-        showWarningMessage: async (message) => {
-          warning = message;
-          return "Copy Plugin Link";
+      Uri: {
+        parse: () => {
+          assert.fail("web installs must not generate plugin deep links");
         },
-        showInformationMessage: async () => {},
+      },
+      window: {
+        showWarningMessage: async (message, ...actions) => {
+          assert.equal(
+            message,
+            "Plugin installation is available through VS Code plugin management in this session.",
+          );
+          assert.deepEqual(actions, ["Manage Plugins", "Install from Source"]);
+        },
       },
     };
 
     assert.equal(isLocalDesktopEnvironment(vscode), false);
     const result = await openPluginInstallLink(vscode, "aro-agents");
     assert.deepEqual(result, { opened: false, reason: "remote-or-web" });
-    assert.match(warning, /local VS Code desktop window/i);
-    assert.equal(
-      copied,
-      "vscode://chat-plugin/install?source=UtopikPrompt%2Faro-marketplace&plugin=aro-agents&harness=copilot",
-    );
-    assert.deepEqual(openedUris, []);
   }
 
-  for (const env of [
-    { remoteName: "ssh-remote", appName: "Visual Studio Code", uiKind: 1 },
-    { remoteName: "dev-container", appName: "Unknown Code Host", uiKind: 1 },
-    { remoteName: "ssh-remote", appName: "Visual Studio Code" },
-    { remoteName: null, appName: "Unknown Code Host" },
-  ]) {
-    assert.equal(isLocalDesktopEnvironment({ env }), true);
-  }
+  assert.equal(
+    isLocalDesktopEnvironment({
+      env: {
+        remoteName: null,
+        appName: "Unknown Code Host",
+        uiKind: 1,
+      },
+    }),
+    true,
+  );
 });
 
 test("Desktop plugin install offers copy and marketplace fallback when external opening fails", async () => {
@@ -208,11 +401,11 @@ test("Desktop plugin install offers copy and marketplace fallback when external 
   assert.deepEqual(result, { opened: false, reason: "desktop-open-failed" });
 });
 
-test("Remote desktop with uiKind 1 opens plugin install link successfully", async () => {
+test("Local desktop opens plugin install link successfully", async () => {
   const openedUris = [];
   const vscode = {
     env: {
-      remoteName: "ssh-remote",
+      remoteName: null,
       appName: "Visual Studio Code",
       uiKind: 1,
       openExternal: async (uri) => {
@@ -434,7 +627,14 @@ test("Marketplace tree keeps plugin cards and exactly one Marketplace refresh", 
   assert.match(extensionSource, /let pluginInstallationStatesCache = null/);
   assert.match(extensionSource, /statusNode\("Install Aro Agents",/);
   assert.match(extensionSource, /statusNode\("Install Aro Skills",/);
-  assert.match(extensionSource, /statusNode\("Update Aro Agent Monitor",/);
+  assert.match(extensionSource, /statusNode\(monitorAction\.label,/);
+  assert.match(extensionSource, /"Install Aro Agent Monitor"/);
+  assert.match(extensionSource, /"Update Aro Agent Monitor"/);
+  assert.match(extensionSource, /"Aro Agent Monitor Installed"/);
+  assert.match(extensionSource, /"Check Aro Agent Monitor"/);
+  assert.match(extensionSource, /"aro-mgmt\.refreshMarketplaceStatus"/);
+  assert.match(extensionSource, /monitorAction\.command === null/);
+  assert.match(extensionSource, /getCopilotPluginInstallationDetails/);
   assert.doesNotMatch(extensionSource, /statusNode\("Install",|statusNode\("Update",/);
   assert.match(extensionSource, /contextValue = "marketplace"/);
   assert.doesNotMatch(extensionSource, /statusNode\("Refresh"/);
