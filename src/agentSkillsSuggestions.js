@@ -5,10 +5,11 @@ const {
   buildUpstreamIssuePreview,
   findProposalForRequest,
 } = require("./agentSkillsProposals");
+const { ARO_OPERATIONS_CSS } = require("./webviewTheme");
 
 const TAB_CATEGORY = Object.freeze({ Agents: "Agent", Skills: "Skill" });
 
-const EVOLUTION_STYLE = `
+const EVOLUTION_STYLE = `${ARO_OPERATIONS_CSS}
   :root { color-scheme: light dark; }
   body { margin: 0; font-family: var(--vscode-font-family); color: var(--vscode-foreground); background: var(--vscode-editor-background); }
   .page { max-width: 1120px; margin: 0 auto; padding: 20px; }
@@ -74,6 +75,11 @@ const EVOLUTION_STYLE = `
 const EVOLUTION_SCRIPT = `
   const vscode = acquireVsCodeApi();
   const editorForm = document.getElementById("proposal-form");
+  const dialog = document.querySelector('[role="dialog"][aria-modal="true"]');
+  if (dialog) {
+    const preferred = dialog.querySelector("[autofocus], input:not([type='hidden']), textarea, select, button");
+    preferred?.focus();
+  }
   if (editorForm) {
     const markDirty = () => { editorForm.dataset.dirty = "true"; };
     editorForm.addEventListener("input", markDirty);
@@ -97,10 +103,43 @@ const EVOLUTION_SCRIPT = `
     vscode.postMessage({ type: "saveProposal", values: Object.fromEntries(new FormData(form).entries()) });
   });
   document.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape") return;
-    const panel = document.querySelector("[data-escape-msg]");
-    if (panel) vscode.postMessage(dismissal(panel.dataset.escapeMsg));
+    if (event.key === "Escape") {
+      const panel = document.querySelector("[data-escape-msg]");
+      if (panel) vscode.postMessage(dismissal(panel.dataset.escapeMsg));
+      return;
+    }
+    if (event.key === "Tab" && dialog) {
+      const controls = [...dialog.querySelectorAll("button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex='-1'])")]
+        .filter((element) => !element.hidden);
+      if (!controls.length) return;
+      const first = controls[0];
+      const last = controls[controls.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
   });
+  if (typeof document.querySelectorAll === "function") {
+    const tabs = [...document.querySelectorAll('[role="tab"]')];
+    tabs.forEach((tab, index) => {
+      tab.setAttribute("tabindex", tab.getAttribute("aria-selected") === "true" ? "0" : "-1");
+      tab.addEventListener("keydown", (event) => {
+        if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+        event.preventDefault();
+        let nextIndex = index;
+        if (event.key === "ArrowLeft") nextIndex = (index - 1 + tabs.length) % tabs.length;
+        if (event.key === "ArrowRight") nextIndex = (index + 1) % tabs.length;
+        if (event.key === "Home") nextIndex = 0;
+        if (event.key === "End") nextIndex = tabs.length - 1;
+        tabs[nextIndex].focus();
+        tabs[nextIndex].click();
+      });
+    });
+  }
 `;
 
 function escapeHtml(value) {
@@ -407,6 +446,8 @@ function buildAgentSkillsSuggestionsHtml({
   return `<!doctype html>
     <html>
       <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
         <style>${EVOLUTION_STYLE}</style>
       </head>
       <body>

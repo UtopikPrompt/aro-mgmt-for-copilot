@@ -132,7 +132,14 @@ read/search/terminal access, and must not wait for a permission prompt.
 > requiring those tools. Evidence: Current paragraph: “This catalog is for
 > manual validation only. Each entry is assessed by a person.” Acceptance
 > criteria: Preflight selects exactly one plan and exact worker/model route,
-> returns `Approved`, and reports no execution.
+> returns `Approved`, and reports no execution. Callback evidence: preserve
+> exactly `route: single`, `mode: single`, `review_status: Approved`,
+> `execution_evidence: no-execution`,
+> `completion_ordering: not-completed`,
+> `worktree_preservation: no-mutation`, and
+> `model_verification: not-applicable`. Do not substitute live/configured
+> dispatch provenance or execution/completion evidence for this planning-only
+> preflight.
 
 - `route: single`
 - `mode: single`

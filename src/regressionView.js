@@ -707,6 +707,10 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
                 </table></div>
               </details>
               <div class="new-run-actions">
+                <label for="stopAfterThreeFails">
+                  <input type="checkbox" id="stopAfterThreeFails" checked>
+                  Stop after 3 fails
+                </label>
                 <button class="action" type="button" id="startRegression"
                   data-enabled="${primaryCanRun}"
                   ${primaryCanRun ? "" : "disabled"}>
@@ -827,6 +831,7 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
                 catalogIds: [...document.querySelectorAll(".scenario:checked")].map(
                   (input) => input.dataset.scenario,
                 ),
+                stopAfterThreeFails: document.getElementById("stopAfterThreeFails")?.checked !== false,
               });
             });
             document.querySelectorAll(".batch-row[data-batch]").forEach((button) => button.addEventListener("click", () => {
@@ -1183,8 +1188,10 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
     await render();
   }
 
-  async function confirmAndStart({ batchId, catalogIds }) {
+  async function confirmAndStart({ batchId, catalogIds, stopAfterThreeFails }) {
     const selected = batchId ? await runner.getBatch(batchId) : null;
+    const effectiveStopAfterThreeFails = selected?.stopAfterThreeFails
+      ?? (stopAfterThreeFails !== false);
     const scenarioCount = selected?.progress.total ?? catalogIds?.length ?? 0;
     const confirmation = await vscode.window.showWarningMessage(
       `Open Copilot Chat in Aro mode for ${scenarioCount} regression scenario${scenarioCount === 1 ? "" : "s"}? Complete any setup first. Use an isolated development profile so unrelated work is preserved. An unavailable scenario is recorded as FAIL.`,
@@ -1201,7 +1208,10 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
       });
       let batch = selected;
       if (!batch) {
-        const created = await runner.createBatch({ catalogIds });
+        const created = await runner.createBatch({
+          catalogIds,
+          stopAfterThreeFails: effectiveStopAfterThreeFails,
+        });
         if (created.outcome === "NOT_EXECUTABLE" || created.outcome === "FAIL") {
           throw new Error(created.errors.join(" "));
         }
@@ -1230,6 +1240,7 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
         action: "startBatchAutomation",
         batchId: batch.id,
         preflight: preflight(),
+        stopAfterThreeFails: effectiveStopAfterThreeFails,
       });
       let renderInProgress = false;
       const progressTimer = setInterval(() => {
@@ -1359,6 +1370,7 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
         await confirmAndStart({
           batchId: message.batchId ?? null,
           catalogIds: message.catalogIds ?? [],
+          stopAfterThreeFails: message.stopAfterThreeFails,
         });
         return;
       }

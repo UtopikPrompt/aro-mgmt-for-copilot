@@ -6504,6 +6504,7 @@ async function activate(context) {
         { enableScripts: true, retainContextWhenHidden: false },
       );
       panel.webview.html = `<!doctype html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><style>
+        ${ARO_OPERATIONS_CSS}
         body { padding: 18px; color: var(--vscode-foreground); font-family: var(--vscode-font-family); }
         h1 { font-size: 20px; } .note { color: var(--vscode-descriptionForeground); }
         .model { border: 1px solid var(--vscode-widget-border); border-radius: 6px; padding: 10px; margin: 10px 0; }
@@ -9357,6 +9358,7 @@ async function activate(context) {
             ? await regressionRunner.startBatchAutomation(
               options.batchId,
               options.preflight,
+              { stopAfterThreeFails: options.stopAfterThreeFails },
             )
             : ["continueBatchAutomation", "continueBatch"].includes(options?.action)
               ? await regressionRunner.continueBatchAutomation(

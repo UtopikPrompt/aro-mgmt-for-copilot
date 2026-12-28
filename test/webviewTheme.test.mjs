@@ -30,6 +30,8 @@ test("Aro Operations webviews share a VS Code theme and accessibility foundation
   assert.match(themeSource, /\.table-wrap/);
   assert.match(themeSource, /\.status-ready/);
   assert.match(themeSource, /\.empty/);
+  assert.match(themeSource, /@media \(forced-colors: active\)/);
+  assert.match(themeSource, /2px solid Highlight/);
 });
 
 test("Regression setup status has plain next steps and accessible live status", () => {
@@ -76,8 +78,8 @@ test("Operations webviews consume the shared theme without changing Routing Matr
   assert.match(regressionSource, /require\("\.\/webviewTheme"\)/);
   assert.match(regressionSource, /\$\{ARO_OPERATIONS_CSS\}/);
 
-  const matrixStart = extensionSource.indexOf("async function openModelSettings");
-  const matrixEnd = extensionSource.indexOf("  async function", matrixStart + 1);
+  const matrixStart = extensionSource.indexOf(":root { color-scheme: light dark; --surface:");
+  const matrixEnd = extensionSource.indexOf("</style></head>", matrixStart);
   const matrixSource = extensionSource.slice(matrixStart, matrixEnd);
-  assert.doesNotMatch(matrixSource, /\$\{ARO_OPERATIONS_CSS\}/);
+  assert.doesNotMatch(matrixSource, /ARO_OPERATIONS_CSS/);
 });

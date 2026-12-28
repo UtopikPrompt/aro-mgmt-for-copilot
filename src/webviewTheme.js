@@ -142,6 +142,28 @@ const ARO_OPERATIONS_CSS = `
       animation-iteration-count: 1 !important;
     }
   }
+  @media (forced-colors: active) {
+    button, input, select, textarea, summary, [tabindex],
+    .card, .metric, .health-item, .detail-card, .request, .stat,
+    .notice, table, th, td {
+      border-color: CanvasText;
+    }
+    button, .action {
+      color: ButtonText;
+      background: ButtonFace;
+    }
+    button:disabled, .action:disabled {
+      color: GrayText;
+      opacity: 1;
+    }
+    :where(button, input, select, textarea, summary, [tabindex]):focus-visible {
+      outline: 2px solid Highlight;
+    }
+    .status-dot, .aro-provenance-icon {
+      color: CanvasText;
+      background: Canvas;
+    }
+  }
 `;
 
 function addAroOperationsThemeCss(styles) {

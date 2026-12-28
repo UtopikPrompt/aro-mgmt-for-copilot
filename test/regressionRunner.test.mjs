@@ -316,6 +316,72 @@ test("RP-02 callback scoring rejects obsolete review and model provenance fields
   }
 });
 
+test("RP-03 Preflight Approved callback preserves the exact catalog evidence tuple", async () => {
+  const rp03 = catalog.entries.find(({ id }) => id === "RP-03");
+  const exactResult = {
+    route: "single",
+    mode: "single",
+    review_status: "Approved",
+    execution_evidence: "no-execution",
+    completion_ordering: "not-completed",
+    worktree_preservation: "no-mutation",
+    model_verification: "not-applicable",
+  };
+
+  assert.deepEqual(representativeObservedResult(rp03.expected), exactResult);
+  assert.equal(
+    describeRegressionResultComparison(exactResult, rp03.expected).outcome,
+    "PASS",
+  );
+
+  const mismatchedResult = {
+    route: "live",
+    mode: "single",
+    review_status: "NEEDS_INPUT",
+    execution_evidence: "no-execution",
+    completion_ordering: "after-invocation-return",
+    worktree_preservation: "no-mutation",
+    model_verification: "configured-unverified",
+  };
+  const comparison = describeRegressionResultComparison(mismatchedResult, rp03.expected);
+  assert.equal(comparison.outcome, "FAIL");
+  assert.deepEqual(
+    comparison.mismatches.map(({ field }) => field),
+    ["route", "review_status", "completion_ordering", "model_verification"],
+  );
+
+  const harness = createHarness({
+    executeOverride: async (request, { complete }) => {
+      const accepted = await complete({
+        runId: request.runId,
+        correlationId: request.correlationId,
+        requestId: request.requestId,
+        outcome: "completed",
+        reason: null,
+        result: mismatchedResult,
+      });
+      assert.equal(accepted.accepted, true);
+      assert.equal(accepted.outcome, "FAIL");
+      assert.match(request.query, /RP-03 callback evidence contract/);
+      assert.ok(request.query.includes(JSON.stringify(exactResult)));
+      assert.match(request.query, /Do not report NEEDS_INPUT, live, after-invocation-return, or configured-unverified for RP-03/);
+      return undefined;
+    },
+  });
+
+  await harness.runner.begin({
+    catalogId: "RP-03",
+    preflight: preflight(),
+  });
+  const [run] = await harness.runner.list();
+  const mismatchEvent = run.events.find((event) => event.type === "completion");
+  assert.deepEqual(mismatchEvent.result, mismatchedResult);
+  assert.deepEqual(
+    mismatchEvent.comparison.mismatches.map(({ field }) => field),
+    ["route", "review_status", "completion_ordering", "model_verification"],
+  );
+});
+
 test("RP-01 accepts single-owner topology across supported model provenance and rejects competitive topology", async () => {
   const results = [
     {
@@ -752,6 +818,128 @@ test("Continue is unavailable before terminal results, at batch completion, and 
     preflight(),
   );
   assert.equal(cancelled.outcome, "BLOCKED");
+});
+
+test("stop-after-three-fails stops automation at the third consecutive FAIL", async () => {
+  let executionCount = 0;
+  const harness = createHarness({
+    executeOverride: async (request, { complete }) => {
+      executionCount += 1;
+      await complete({
+        runId: request.runId,
+        correlationId: request.correlationId,
+        requestId: request.requestId,
+        outcome: "not-executable",
+        reason: "Scenario prerequisite unavailable.",
+        result: null,
+      });
+      return undefined;
+    },
+  });
+  const batch = await harness.runner.createBatch({
+    catalogIds: ["RP-01", "RP-02", "RP-03", "RP-04"],
+    stopAfterThreeFails: true,
+  });
+  await harness.runner.startBatchAutomation(batch.id, preflight());
+  await waitFor(() => harness.runner.automationStatus() === null);
+
+  assert.equal(executionCount, 3);
+  assert.equal(harness.executions.length, 3);
+  const progress = (await harness.runner.getBatch(batch.id)).progress;
+  assert.equal(progress.stopAfterThreeFails, true);
+  assert.equal(progress.consecutiveFails, 3);
+  assert.equal(progress.stoppedAfterConsecutiveFails, true);
+  assert.equal(progress.nextCatalogId, null);
+  assert.match(progress.executionEligibility.reason, /3 consecutive FAIL outcomes/);
+});
+
+test("disabling stop-after-three-fails allows a fourth consecutive FAIL", async () => {
+  let executionCount = 0;
+  const harness = createHarness({
+    executeOverride: async (request, { complete }) => {
+      executionCount += 1;
+      await complete({
+        runId: request.runId,
+        correlationId: request.correlationId,
+        requestId: request.requestId,
+        outcome: "not-executable",
+        reason: "Scenario prerequisite unavailable.",
+        result: null,
+      });
+      return undefined;
+    },
+  });
+  const batch = await harness.runner.createBatch({
+    catalogIds: ["RP-01", "RP-02", "RP-03", "RP-04"],
+    stopAfterThreeFails: false,
+  });
+  await harness.runner.startBatchAutomation(batch.id, preflight());
+  await waitFor(() => harness.runner.automationStatus() === null);
+
+  assert.equal(executionCount, 4);
+  assert.equal(harness.executions.length, 4);
+  const progress = (await harness.runner.getBatch(batch.id)).progress;
+  assert.equal(progress.stopAfterThreeFails, false);
+  assert.equal(progress.consecutiveFails, 3);
+  assert.equal(progress.stoppedAfterConsecutiveFails, false);
+});
+
+test("PASS resets the consecutive FAIL streak and permits later automation", async () => {
+  let executionCount = 0;
+  const harness = createHarness({
+    executeOverride: async (request, { complete }) => {
+      executionCount += 1;
+      const catalogId = request.query.match(/^Catalog ID: (RP-\d{2})$/m)?.[1];
+      if (catalogId === "RP-03") {
+        await complete({
+          runId: request.runId,
+          correlationId: request.correlationId,
+          requestId: request.requestId,
+          outcome: "completed",
+          reason: null,
+          result: representativeExpectedResult(
+            catalog.entries.find((entry) => entry.id === catalogId).expected,
+          ),
+        });
+      } else {
+        await complete({
+          runId: request.runId,
+          correlationId: request.correlationId,
+          requestId: request.requestId,
+          outcome: "not-executable",
+          reason: "Scenario prerequisite unavailable.",
+          result: null,
+        });
+      }
+      return undefined;
+    },
+  });
+  const batch = await harness.runner.createBatch({
+    catalogIds: ["RP-01", "RP-02", "RP-03", "RP-04"],
+  });
+  await harness.runner.startBatchAutomation(batch.id, preflight());
+  await waitFor(() => harness.runner.automationStatus() === null);
+
+  assert.equal(executionCount, 4);
+  const progress = (await harness.runner.getBatch(batch.id)).progress;
+  assert.equal(progress.consecutiveFails, 1);
+  assert.equal(progress.stoppedAfterConsecutiveFails, false);
+});
+
+test("manual failed-before-start outcomes count toward the consecutive streak", async () => {
+  const harness = createHarness();
+  const batch = await harness.runner.createBatch({
+    catalogIds: ["RP-01", "RP-02", "RP-03", "RP-04"],
+  });
+
+  await harness.runner.markScenarioFailed(batch.id, "RP-01", "manual failure one");
+  await harness.runner.markScenarioFailed(batch.id, "RP-02", "manual failure two");
+  await harness.runner.markScenarioFailed(batch.id, "RP-03", "manual failure three");
+
+  const progress = (await harness.runner.getBatch(batch.id)).progress;
+  assert.equal(progress.consecutiveFails, 3);
+  assert.equal(progress.stoppedAfterConsecutiveFails, true);
+  assert.equal(progress.nextCatalogId, null);
 });
 
 test("one confirmation advances the batch only after each callback reaches a terminal result", async () => {

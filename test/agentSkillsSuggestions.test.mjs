@@ -200,6 +200,22 @@ test("Update detail shows current versus proposed behaviour", () => {
   assert.match(html, /Security and performance review/);
 });
 
+test("Evolution uses the shared operations theme and dialog keyboard behavior", () => {
+  const html = buildAgentSkillsSuggestionsHtml({
+    editor: {
+      mode: "create",
+      category: "Agent",
+      values: { name: "", purpose: "", proposedBehavior: "" },
+    },
+  });
+
+  assert.match(html, /:where\(button, input, select, textarea, summary, \[tabindex\]\):focus-visible/);
+  assert.match(html, /<meta name="viewport"/);
+  assert.match(html, /event\.key === "Tab" && dialog/);
+  assert.match(html, /event\.preventDefault\(\)[\s\S]*first\.focus\(\)/);
+  assert.match(html, /ArrowLeft[\s\S]*ArrowRight[\s\S]*Home[\s\S]*End/);
+});
+
 test("editor renders editable fields, escapes values, and shows validation errors", () => {
   const html = buildAgentSkillsSuggestionsHtml({
     editor: {

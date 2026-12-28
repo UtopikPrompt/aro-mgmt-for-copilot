@@ -159,9 +159,11 @@ async function renderHarness({
     }),
     automationStatus: () => runnerAutomationStatus,
     settleExpiredExecutions: async () => {},
-    createBatch: async ({ catalogIds }) => {
+    createBatch: async ({ catalogIds, stopAfterThreeFails = true }) => {
       const created = batch({ completed: 0 });
       created.id = `batch-created-${batches.length + 1}`;
+      created.stopAfterThreeFails = stopAfterThreeFails;
+      created.consecutiveFails = 0;
       created.progress.total = catalogIds.length;
       created.progress.outcomes = catalogIds.map((catalogId) => ({
         catalogId,
@@ -235,6 +237,8 @@ async function renderHarness({
     webview,
     webviewState,
     view,
+    runner,
+    batches,
     postedMessages,
     copiedTexts,
     informationMessages,
@@ -273,9 +277,13 @@ function renderWebviewScript(harness) {
       this.textContent += node.textContent;
     },
   };
+  const stopAfterThreeFails = {
+    checked: true,
+  };
   const nodes = new Map([
     ["startRegression", startButton],
     ["execution-status", status],
+    ["stopAfterThreeFails", stopAfterThreeFails],
   ]);
   const scenarioInputs = [...harness.webview.html.matchAll(
     /class="scenario" data-scenario="([^"]+)" checked/g,
@@ -1503,6 +1511,36 @@ test("tab selection persists across refresh and webview reopen", async () => {
       ["aria-selected"],
     "true",
   );
+});
+
+test("New run includes a checked Stop after 3 fails checkbox", async () => {
+  const harness = await renderHarness({ batches: [batch()] });
+  const panel = newRunPanel(harness.webview.html);
+  assert.match(
+    panel,
+    /<input type="checkbox" id="stopAfterThreeFails" checked>\s*Stop after 3 fails/,
+  );
+});
+
+test("New run wires Stop after 3 fails through batch creation and automation", async () => {
+  let commandOptions = null;
+  const harness = await renderHarness({
+    executeCommand: async (_commandId, options) => {
+      commandOptions = options;
+      return { accepted: true, outcome: "AWAITING_CALLBACK" };
+    },
+  });
+
+  await harness.send({
+    type: "startBatch",
+    catalogIds: ["RP-01"],
+    stopAfterThreeFails: false,
+  });
+
+  assert.equal(harness.batches.length, 1);
+  assert.equal(harness.batches[0].stopAfterThreeFails, false);
+  assert.equal(commandOptions.action, "startBatchAutomation");
+  assert.equal(commandOptions.stopAfterThreeFails, false);
 });
 
 test("new-run controls and catalog selection occur only in the New run tab", async () => {
