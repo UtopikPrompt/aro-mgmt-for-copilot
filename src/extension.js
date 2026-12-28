@@ -6638,7 +6638,7 @@ async function activate(context) {
       }
 
       const verdictRows = allVerdicts.length === 0
-        ? `<tr><td colspan="11" class="muted" role="status">No Judge results yet. Start an Aro task and have its work reviewed to see results here.</td></tr>`
+        ? `<tr><td colspan="6" class="muted" role="status">No Judge results yet. Start an Aro task and have its work reviewed to see results here.</td></tr>`
         : allVerdicts.map((record) => {
           const judge = getJudgeDisplay(record);
           const agentJudged = getAgentJudgedDisplay(record);
@@ -6667,7 +6667,14 @@ async function activate(context) {
               `Route: ${record.workerRouteFingerprint}`,
             ].map(escapeHtml).join("<br>")
             : "—";
-          return `<tr><td>${timestamp}</td><td>${verdict}</td><td>${judge}</td><td>${agentJudged}</td><td>${model}</td><td>${domain}</td><td>${complexity}</td><td>${request}</td><td>${causeClasses}</td><td>${capabilityEvidence}</td><td>${audit}</td></tr>`;
+          const details = [
+            `<div><strong>Task</strong><br>Domain: ${domain}<br>Complexity: ${complexity}</div>`,
+            `<div><strong>Request</strong><br>${request}</div>`,
+            `<div><strong>Cause classes</strong><br>${causeClasses}</div>`,
+            `<div><strong>Capability evidence</strong><br>${capabilityEvidence}</div>`,
+            `<div><strong>Final linkage</strong><br>${audit}</div>`,
+          ].join("");
+          return `<tr><td>${timestamp}</td><td>${verdict}</td><td>${judge}</td><td>${agentJudged}</td><td>${model}</td><td><details class="result-details"><summary>Details</summary><div class="result-details-grid">${details}</div></details></td></tr>`;
         }).join("");
       const verdictLabels = [
         ["approved", "Approved"],
@@ -6694,7 +6701,7 @@ async function activate(context) {
             return `<span class="verdict-segment ${verdict}" style="width: ${widthPercent}%" title="${escapeHtml(`${label}: ${text}`)}">${barText}</span>`;
           }).join("");
           return `<div class="model-chart-row">
-            <div class="model-chart-label"><strong>${escapeHtml(model.label)}</strong><span>${model.sampleCount} sample${model.sampleCount === 1 ? "" : "s"} · ${sharePercent}%</span></div>
+            <div class="model-chart-label"><strong>${escapeHtml(model.label)}</strong><span>${model.sampleCount} sample${model.sampleCount === 1 ? "" : "s"} · ${sharePercent}% of shown samples</span></div>
             <div class="verdict-bar" role="img" aria-label="${escapeHtml(`${model.label}: ${counts}`)}">${segments}</div>
             <div class="verdict-counts">${verdictLabels.map(([verdict, label]) =>
               `<span class="${verdict}">${escapeHtml(label)} <strong>${model.byVerdict[verdict]}</strong> · ${verdictPercent(model.byVerdict[verdict])}%</span>`).join("")}</div>
@@ -6716,6 +6723,14 @@ async function activate(context) {
           .complexity-heading-description { max-width: 620px; }
           h2 { margin: 18px 0 8px; font-size: 14px; border-bottom: 1px solid var(--vscode-panel-border); padding-bottom: 4px; }
           .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+          .summary-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin: 12px 0 18px; }
+          .summary-card { border: 1px solid var(--vscode-panel-border); border-radius: 6px; padding: 11px 12px; background: var(--vscode-editorWidget-background); }
+          .summary-card span { display: block; color: var(--vscode-descriptionForeground); font-size: 11px; }
+          .summary-card strong { display: block; margin-top: 2px; font-size: 20px; line-height: 1.2; }
+          .summary-card-approved { border-top: 3px solid var(--vscode-charts-green); }
+          .summary-card-revision { border-top: 3px solid var(--vscode-charts-orange); }
+          .summary-card-rejected { border-top: 3px solid var(--vscode-charts-red); }
+          .summary-card-input { border-top: 3px solid var(--vscode-charts-blue); }
           .metric { border: 1px solid var(--vscode-panel-border); border-radius: 6px; padding: 10px; background: var(--vscode-editorWidget-background); }
           .metric span { display: block; font-size: 11px; color: var(--vscode-descriptionForeground); margin-bottom: 4px; }
           .metric strong { display: block; font-size: 22px; }
@@ -6748,11 +6763,16 @@ async function activate(context) {
           .recent-verdicts > summary { cursor: pointer; }
           .recent-verdicts > summary h2 { display: inline-block; margin: 0 0 8px; }
           .table-wrap { overflow-x: auto; }
+          .result-details { min-width: 360px; }
+          .result-details summary { color: var(--vscode-textLink-foreground); }
+          .result-details-grid { display: grid; grid-template-columns: repeat(2, minmax(180px, 1fr)); gap: 10px 16px; min-width: 420px; padding-top: 8px; }
+          .result-details-grid div { overflow-wrap: anywhere; }
           .actions { display: flex; gap: 8px; margin-top: 16px; }
           button { border: 0; border-radius: 4px; padding: 8px 14px; cursor: pointer; background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
           button:hover { background: var(--vscode-button-hoverBackground); }
           @media (max-width: 760px) {
             .page { padding: 17px 14px; }
+            .summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
             .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
             .metric { min-width: 0; }
             .model-chart-label { align-items: flex-start; flex-direction: column; gap: 2px; }
@@ -6763,6 +6783,7 @@ async function activate(context) {
           }
           @media (max-width: 440px) {
             .page { padding: 14px 10px; }
+            .summary-grid { grid-template-columns: 1fr; }
             .grid { grid-template-columns: 1fr; }
             .verdict-counts { grid-template-columns: 1fr; }
           }
@@ -6773,9 +6794,21 @@ async function activate(context) {
               <h1>Judge Metrics</h1>
               <p class="muted complexity-heading-description">Task complexity shows how demanding the work was, from easier to harder.</p>
             </div>
-            <button type="button" id="refresh-metrics">Refresh</button>
+            <div>
+              <button type="button" id="refresh-metrics">Refresh</button>
+              <div class="chart-note" id="last-updated">Updated ${escapeHtml(new Date().toLocaleTimeString())}</div>
+            </div>
           </header>
           <div class="notice" role="status" aria-live="polite">${allVerdicts.length} Judge result${allVerdicts.length === 1 ? "" : "s"} recorded.</div>
+          <section aria-label="Verdict summary">
+            <div class="summary-grid">
+              <div class="summary-card"><span>Total results</span><strong>${allVerdicts.length}</strong></div>
+              <div class="summary-card summary-card-approved"><span>Approved</span><strong>${summary.approved}</strong></div>
+              <div class="summary-card summary-card-revision"><span>Needs revision</span><strong>${summary.needs_revision}</strong></div>
+              <div class="summary-card summary-card-rejected"><span>Rejected</span><strong>${summary.rejected}</strong></div>
+              <div class="summary-card summary-card-input"><span>Needs input</span><strong>${summary.needs_input}</strong></div>
+            </div>
+          </section>
           <h2>Verdict Results by Top Models</h2>
           <p class="chart-note">Models are ranked by verdict sample count. Up to five models with available model attribution are shown.</p>
           <div class="model-chart" aria-label="Verdict results by top models">${topModelRows}</div>
@@ -6817,7 +6850,7 @@ async function activate(context) {
           </div>
           ${metrics.defectMetrics.categories && metrics.defectMetrics.categories.length > 0
           ? `<table><thead><tr><th>Issue type</th><th>Count</th></tr></thead><tbody>${metrics.defectMetrics.categories.map(([category, count]) => `<tr><td>${escapeHtml(category)}</td><td>${count}</td></tr>`).join("")}</tbody></table>`
-          : ""}
+          : `<p class="muted empty-state" role="status">No issues recorded.</p>`}
           <h2>Scope misses</h2>
           <p class="chart-note">Where reviewed work went outside or missed its assigned scope.</p>
           <details><summary>Technical scope violation details</summary><p>Scope Violations are grouped from the technical scope violation types recorded for each result.</p></details>
@@ -6826,12 +6859,12 @@ async function activate(context) {
           </div>
           ${metrics.scopeMetrics.violationTypes && metrics.scopeMetrics.violationTypes.length > 0
           ? `<table><thead><tr><th>Miss type</th><th>Count</th></tr></thead><tbody>${metrics.scopeMetrics.violationTypes.map(([violation, count]) => `<tr><td>${escapeHtml(violation)}</td><td>${count}</td></tr>`).join("")}</tbody></table>`
-          : ""}
+          : `<p class="muted empty-state" role="status">No scope misses recorded.</p>`}
           <h2>Agreement across judges</h2>
           <p class="chart-note">Consistency shows how closely Judge decisions agree across comparable reviews. Higher is more consistent.</p>
           <details><summary>Technical consistency details</summary><p>Consistency score is the recorded 0–100 evidence score from each Judge review.</p></details>
           <div class="grid">
-            <div class="metric"><span>Avg Consistency Score</span><strong>${metrics.consistencyMetrics.average == null ? "—" : `${metrics.consistencyMetrics.average.toFixed(2)}%`}</strong></div>
+            <div class="metric"><span>Average consistency score</span><strong>${metrics.consistencyMetrics.average == null ? "—" : `${metrics.consistencyMetrics.average.toFixed(2)}%`}</strong></div>
           </div>
           <h2>Model resolution details</h2>
           <p class="chart-note">Judge results that could be resolved to a specific model.</p>
@@ -6846,7 +6879,7 @@ async function activate(context) {
           <details class="recent-verdicts">
             <summary><h2>Recent results</h2></summary>
             <div class="table-wrap"><table>
-              <thead><tr><th>Timestamp</th><th>Verdict</th><th>Judge</th><th>Agent judged</th><th>Model</th><th>Task domain</th><th>Task complexity</th><th>Request</th><th>Cause classes</th><th>Capability evidence</th><th>Final linkage</th></tr></thead>
+              <thead><tr><th>Timestamp</th><th>Verdict</th><th>Judge</th><th>Agent judged</th><th>Model</th><th>Details</th></tr></thead>
               <tbody>${verdictRows}</tbody>
             </table></div>
           </details>

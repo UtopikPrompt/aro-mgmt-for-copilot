@@ -695,11 +695,13 @@ test("Judge Metrics places top-model verdict results before verdict distribution
   );
   const judge = source.slice(source.indexOf("async function openJudgeMetrics()"));
   const notice = judge.indexOf('class="notice" role="status"');
+  const summary = judge.indexOf('aria-label="Verdict summary"');
   const topModels = judge.indexOf("<h2>Verdict Results by Top Models</h2>");
   const verdictDistribution = judge.indexOf("<h2>Verdict distribution</h2>");
 
   assert.ok(notice >= 0);
-  assert.ok(topModels > notice);
+  assert.ok(summary > notice);
+  assert.ok(topModels > summary);
   assert.ok(verdictDistribution > topModels);
 });
 
@@ -745,6 +747,12 @@ test("Operations views use canonical Judge labels and plain next steps", () => {
   assert.match(judge, /Scope Violations/);
   assert.match(judge, /Verified Model Metrics/);
   assert.match(judge, /<header class="metrics-header">[\s\S]*<h1>Judge Metrics<\/h1>[\s\S]*Task complexity[\s\S]*<button type="button" id="refresh-metrics">Refresh<\/button>/);
+  assert.match(judge, /<section aria-label="Verdict summary">/);
+  assert.match(judge, /No issues recorded\./);
+  assert.match(judge, /No scope misses recorded\./);
+  assert.match(judge, /% of shown samples/);
+  assert.match(judge, /<th>Details<\/th>/);
+  assert.doesNotMatch(judge, /<th>Task domain<\/th>|<th>Capability evidence<\/th>|<th>Final linkage<\/th>/);
   assert.doesNotMatch(judge, /onclick="refresh"\(\)|<div class="actions">\s*<button type="button">Refresh/);
   assert.doesNotMatch(judge, /<h2>Evidence Completeness<\/h2>/);
   assert.doesNotMatch(judge, /<h2>Defect Categories<\/h2>/);
