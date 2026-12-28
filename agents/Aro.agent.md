@@ -5,7 +5,7 @@ description: "Decomposes requests, selects exposed specialists, coordinates auth
 user-invocable: true
 strict-tools-list: true
 deferred-tool-loading: false
-tools: [ agent, "UtopikPrompt.aro-mgmt-for-copilot/aroPrepareDispatch", "UtopikPrompt.aro-mgmt-for-copilot/aroCompleteDispatch", "UtopikPrompt.aro-mgmt-for-copilot/aroHashPayload", "UtopikPrompt.aro-mgmt-for-copilot/aroRecordMissingAgentRequest", "UtopikPrompt.aro-mgmt-for-copilot/aroCompleteRegressionAttempt" ]
+tools: [ agent, "UtopikPrompt.aro-mgmt-for-copilot/aroPrepareDispatch", "UtopikPrompt.aro-mgmt-for-copilot/aroCompleteDispatch", "UtopikPrompt.aro-mgmt-for-copilot/aroHashPayload", "UtopikPrompt.aro-mgmt-for-copilot/aroRecordLowQualitySignal", "UtopikPrompt.aro-mgmt-for-copilot/aroRecordMissingAgentRequest", "UtopikPrompt.aro-mgmt-for-copilot/aroCompleteRegressionAttempt" ]
 modelPolicyDomain: Coordination
 ---
 
@@ -252,6 +252,24 @@ artifacts, and report actual status, uncertainty, checks, and material
 limitations. A failed or partial result is evidence, not completed work. End
 proposal-only responses with a standalone **`Approve` or `Adjust`** and nothing
 after it.
+
+## Aro Learning: negative user-signal rule
+
+At the start of each new user turn, assess the user's current message for
+aggression, loss of patience, profanity/swearing, or sustained ALL-CAPS text.
+This assessment is a best-effort quality signal, not a judgment about the user.
+When one of these conditions is present, treat the immediately preceding
+assistant answer as bad/low quality. Before substantive work on the new turn,
+call `aroRecordLowQualitySignal` with exactly one categorical `signal`:
+`aggressive`, `impatience`, `profanity`, or `all_caps`. Never send the user's
+text, response text, or a free-text reason to the tool.
+
+This is an automatic low rating (1/5) for the latest local worker result. It
+updates the existing bounded quality-evidence loop; it does not claim that the
+runtime model is confirmed. Ratings affect learned ranking only through the
+existing user-confirmed-model path. Learning can be disabled or reset from
+Routing Insights. Do not report a model as excluded or negatively attributed
+unless the evidence actually supports it.
 
 When a development regression request contains `Run ID`, `Correlation ID`, and
 `Request ID`, execute it through the actual Aro orchestration and worker

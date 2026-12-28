@@ -20,6 +20,12 @@ const REINSTATE_QUALITY = 70;
 const MAX_OBSERVATIONS = 500;
 const MAX_EXCLUSIONS = 200;
 const DAY_MS = 86_400_000;
+const LOW_QUALITY_SIGNALS = Object.freeze([
+  "aggressive",
+  "impatience",
+  "profanity",
+  "all_caps",
+]);
 
 const isObject = (value) =>
   Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -100,6 +106,9 @@ function normalizeObservation(value) {
     specialist: normalizeSignal(value.specialist?.quality, value.specialist?.confidence),
     rating: Number.isInteger(value.rating) && value.rating >= 1 && value.rating <= 5
       ? value.rating
+      : null,
+    ratingSource: LOW_QUALITY_SIGNALS.includes(value.ratingSource)
+      ? value.ratingSource
       : null,
     createdAt,
   };
@@ -198,7 +207,56 @@ function setRating(store, binding, rating) {
   if (rating !== null && !(Number.isInteger(rating) && rating >= 1 && rating <= 5)) {
     return { error: "invalid-rating" };
   }
-  return updateObservation(store, binding, (entry) => ({ ...entry, rating }));
+  return updateObservation(store, binding, (entry) => ({
+    ...entry,
+    rating,
+    ratingSource: null,
+  }));
+}
+
+// Heuristic only: the original text is never retained. The caller supplies
+// the categorical signal, and it becomes the existing low user-rating signal.
+function detectLowQualityUserSignal(value) {
+  if (typeof value !== "string" || !value.trim()) return null;
+  const textValue = value.normalize("NFKC").trim();
+  const lower = textValue.toLowerCase();
+  const letters = textValue.match(/[A-Za-z]/g) ?? [];
+  const upper = textValue.match(/[A-Z]/g) ?? [];
+  if (letters.length >= 4 && upper.length / letters.length >= 0.8) {
+    return "all_caps";
+  }
+  const profanity = /\b(?:fuck(?:ing|ed)?|shit(?:ty)?|bullshit|bastard|bitch|asshole|damn(?:it)?|pissed)\b/i;
+  if (profanity.test(lower)) return "profanity";
+  const aggressive = /\b(?:useless|ridiculous|incompetent|garbage|pathetic|fix it (?:now|immediately)|do it (?:now|properly)|stop wasting)\b/i;
+  if (aggressive.test(lower)) return "aggressive";
+  const impatience = /\b(?:for the (?:last|nth) time|how many times|i(?:'|’)ve had enough|this is (?:taking|too) (?:forever|long)|i(?:'|’)m not waiting|immediately)\b/i;
+  if (impatience.test(lower)) return "impatience";
+  return null;
+}
+
+function recordLowQualitySignal(store, binding, signal) {
+  if (!LOW_QUALITY_SIGNALS.includes(signal)) return { error: "invalid-low-quality-signal" };
+  return updateObservation(store, binding, (entry) => ({
+    ...entry,
+    rating: 1,
+    ratingSource: signal,
+  }));
+}
+
+// The latest observation is the immediately preceding assistant/worker answer
+// in the bounded local evidence list. It is deliberately not keyed by text.
+function recordLatestLowQualitySignal(store, signal) {
+  if (!LOW_QUALITY_SIGNALS.includes(signal)) return { error: "invalid-low-quality-signal" };
+  if (!store?.writable || !store.learningEnabled) return { error: "evidence-read-only" };
+  if (!store.observations.length) return { error: "result-not-found" };
+  const latest = store.observations[store.observations.length - 1];
+  const observations = [...store.observations];
+  observations[observations.length - 1] = normalizeObservation({
+    ...latest,
+    rating: 1,
+    ratingSource: signal,
+  });
+  return { store: { ...store, observations } };
 }
 
 
@@ -312,17 +370,22 @@ function summarizeModelQuality(storeValue, model, domain, complexity = null, now
 module.exports = {
   COMPLEXITY_FACTORS,
   FRESHNESS_DAYS,
+  LOW_QUALITY_SIGNALS,
   MAX_OBSERVATIONS,
   QUALITY_EVIDENCE_KEY,
   QUALITY_EVIDENCE_SCHEMA_VERSION,
   complexityTotal,
   confirmModel,
+  detectLowQualityUserSignal,
+  detectNegativeUserFeedback: detectLowQualityUserSignal,
   normalizeComplexity,
   normalizeEvidenceStore,
   normalizeSignal,
   observationQuality,
   recordExecution,
   recordJudge,
+  recordLowQualitySignal,
+  recordLatestLowQualitySignal,
   revokeConfirmation,
   serializeEvidenceStore,
   setRating,

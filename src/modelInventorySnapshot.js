@@ -1,6 +1,8 @@
 const MODEL_INVENTORY_SNAPSHOT_KEY = "aro-mgmt.modelInventorySnapshot.v1";
 const MODEL_INVENTORY_SNAPSHOT_SCHEMA = 1;
 const MODEL_INVENTORY_SNAPSHOT_TTL_MS = 60_000;
+const ROUTING_MATRIX_CACHE_KEY = "aro-mgmt.routingMatrixCache.v1";
+const ROUTING_MATRIX_CACHE_SCHEMA = 1;
 
 function normalizeModelInventorySelection(models) {
   if (!Array.isArray(models)) {
@@ -124,13 +126,132 @@ function isLiveModelInventory(inventory) {
     && Array.isArray(inventory?.models);
 }
 
+function routingMatrixCacheScore(rank, rankOf) {
+  return Math.round(rank / rankOf * 100);
+}
+
+function routingMatrixCacheRarity(score) {
+  return score < 20
+    ? "poor"
+    : score < 40
+      ? "common"
+      : score < 60
+        ? "uncommon"
+        : score < 80
+          ? "rare"
+          : score < 100
+            ? "epic"
+            : "legendary";
+}
+
+function createRoutingMatrixCache(rankings, now = Date.now()) {
+  const rankingEntries = rankings instanceof Map
+    ? rankings.entries()
+    : Object.entries(rankings && typeof rankings === "object" ? rankings : {});
+  return {
+    schema: ROUTING_MATRIX_CACHE_SCHEMA,
+    checkedAt: new Date(now).toISOString(),
+    rankings: Object.fromEntries(
+      [...rankingEntries].map(([domain, candidates]) => [
+        domain,
+        (Array.isArray(candidates) ? candidates : []).map((candidate) => {
+          const score = routingMatrixCacheScore(candidate.rank, candidate.rankOf);
+          return {
+            vendor: candidate.vendor,
+            id: candidate.id,
+            rank: candidate.rank,
+            rankOf: candidate.rankOf,
+            score,
+            rarity: routingMatrixCacheRarity(score),
+            rankReason: typeof candidate.rankReason === "string"
+              ? candidate.rankReason
+              : "cached",
+          };
+        }),
+      ]),
+    ),
+  };
+}
+
+function readRoutingMatrixCache(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)
+    || value.schema !== ROUTING_MATRIX_CACHE_SCHEMA
+    || typeof value.checkedAt !== "string"
+    || !value.rankings || typeof value.rankings !== "object"
+    || Array.isArray(value.rankings)) {
+    return { cacheStatus: "unavailable", rankings: {} };
+  }
+  const checkedAtMs = Date.parse(value.checkedAt);
+  if (!Number.isFinite(checkedAtMs)
+    || value.checkedAt !== new Date(checkedAtMs).toISOString()) {
+    return { cacheStatus: "unavailable", rankings: {} };
+  }
+  const rankings = {};
+  for (const [domain, candidates] of Object.entries(value.rankings)) {
+    if (typeof domain !== "string" || !domain || !Array.isArray(candidates)) {
+      return { cacheStatus: "unavailable", rankings: {} };
+    }
+    const seen = new Set();
+    const normalized = [];
+    for (const candidate of candidates) {
+      if (!candidate || typeof candidate !== "object"
+        || typeof candidate.vendor !== "string"
+        || !candidate.vendor.trim()
+        || typeof candidate.id !== "string"
+        || !candidate.id.trim()
+        || !Number.isInteger(candidate.rank)
+        || candidate.rank < 1
+        || !Number.isInteger(candidate.rankOf)
+        || candidate.rankOf < 1
+        || candidate.rank > candidate.rankOf) {
+        return { cacheStatus: "unavailable", rankings: {} };
+      }
+      const score = routingMatrixCacheScore(candidate.rank, candidate.rankOf);
+      if (candidate.score !== undefined
+        && (candidate.score !== score || !Number.isInteger(candidate.score))) {
+        return { cacheStatus: "unavailable", rankings: {} };
+      }
+      if (candidate.rarity !== undefined
+        && candidate.rarity !== routingMatrixCacheRarity(score)) {
+        return { cacheStatus: "unavailable", rankings: {} };
+      }
+      const key = `${candidate.vendor}\u0000${candidate.id}`;
+      if (seen.has(key)) {
+        return { cacheStatus: "unavailable", rankings: {} };
+      }
+      seen.add(key);
+      normalized.push({
+        vendor: candidate.vendor,
+        id: candidate.id,
+        rank: candidate.rank,
+        rankOf: candidate.rankOf,
+        score,
+        rarity: routingMatrixCacheRarity(score),
+        rankReason: typeof candidate.rankReason === "string"
+          ? candidate.rankReason
+          : "cached",
+      });
+    }
+    rankings[domain] = normalized;
+  }
+  return {
+    cacheStatus: "available",
+    checkedAt: value.checkedAt,
+    rankings,
+  };
+}
+
 module.exports = {
   MODEL_INVENTORY_SNAPSHOT_KEY,
   MODEL_INVENTORY_SNAPSHOT_SCHEMA,
   MODEL_INVENTORY_SNAPSHOT_TTL_MS,
+  ROUTING_MATRIX_CACHE_KEY,
+  ROUTING_MATRIX_CACHE_SCHEMA,
   normalizeModelInventorySelection,
   createModelInventorySnapshot,
   readModelInventorySnapshot,
   readFreshModelInventorySnapshot,
   isLiveModelInventory,
+  createRoutingMatrixCache,
+  readRoutingMatrixCache,
 };

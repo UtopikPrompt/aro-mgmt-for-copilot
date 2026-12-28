@@ -207,6 +207,7 @@ if (!/^strict-tools-list:\s*true\s*$/m.test(aroAgent)
   "UtopikPrompt.aro-mgmt-for-copilot/aroPrepareDispatch",
   "UtopikPrompt.aro-mgmt-for-copilot/aroCompleteDispatch",
   "UtopikPrompt.aro-mgmt-for-copilot/aroHashPayload",
+  "UtopikPrompt.aro-mgmt-for-copilot/aroRecordLowQualitySignal",
   "UtopikPrompt.aro-mgmt-for-copilot/aroRecordMissingAgentRequest",
   "UtopikPrompt.aro-mgmt-for-copilot/aroCompleteRegressionAttempt",
 ]) || /memory|preference|vote/i.test(aroTools)) {
@@ -573,11 +574,11 @@ const overlayDevelopmentPath =
 const neutralWorkspaceUri =
   "--folder-uri=file://${userHome}/.cache/aro-mgmt-for-copilot/dev-workspace";
 if (
-  launch.configurations?.length !== 4
+  launch.configurations?.length !== 3
   || launch.configurations.some((configuration) =>
     configuration.type === "node-terminal")
 ) {
-  console.error("Launch configurations must contain the install configuration and three Extension Host configurations.");
+  console.error("Launch configurations must contain the install configuration and two Extension Host configurations.");
   process.exit(1);
 }
 const installConfiguration = launch.configurations.find(
@@ -595,33 +596,11 @@ if (
 const extensionHostConfigurations = launch.configurations.filter(
   (entry) => entry.type === "extensionHost",
 );
-if (extensionHostConfigurations.length !== 3) {
-  console.error("Launch configurations must contain exactly three Extension Host configurations.");
-  process.exit(1);
-}
-const installAndDebugConfiguration = launch.configurations.find(
-  (configuration) => configuration.name === "Install and Debug Aro Management Extension",
-);
-if (
-  installAndDebugConfiguration?.type !== "extensionHost"
-  || installAndDebugConfiguration.request !== "launch"
-  || installAndDebugConfiguration.preLaunchTask !== "Aro Management: Install"
-  || !installAndDebugConfiguration.args?.includes(`--disable-extension=${legacyExtension}`)
-  || installAndDebugConfiguration.args?.filter(
-    (argument) => argument.startsWith("--extensionDevelopmentPath="),
-  )[0] !== overlayDevelopmentPath
-  || installAndDebugConfiguration.args?.filter(
-    (argument) => argument.startsWith("--folder-uri="),
-  )[0] !== neutralWorkspaceUri
-  || JSON.stringify(installAndDebugConfiguration.outFiles) !== JSON.stringify(["${workspaceFolder}/src/**/*.js"])
-) {
-  console.error("The install-and-debug launch configuration must install first and use the neutral development host.");
+if (extensionHostConfigurations.length !== 2) {
+  console.error("Launch configurations must contain exactly two Extension Host configurations.");
   process.exit(1);
 }
 for (const configuration of extensionHostConfigurations) {
-  if (configuration.name === "Install and Debug Aro Management Extension") {
-    continue;
-  }
   const developmentPaths = configuration.args?.filter(
     (argument) => argument.startsWith("--extensionDevelopmentPath="),
   ) ?? [];

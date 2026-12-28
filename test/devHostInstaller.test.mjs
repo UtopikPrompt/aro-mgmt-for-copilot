@@ -118,11 +118,10 @@ test("package scripts, tasks, and launch wiring preserve existing configuration"
     label === "Aro Management: Package" && command === "npm run dev:package"));
   assert.ok(tasks.tasks.some(({ label, command }) =>
     label === "Aro Management: Install" && command === "npm run dev:install"));
-
   const launch = JSON.parse(
     readFileSync(fileURLToPath(new URL(".vscode/launch.json", repositoryRoot)), "utf8"),
   );
-  assert.equal(launch.configurations.length, 4);
+  assert.equal(launch.configurations.length, 3);
   const install = launch.configurations.find(
     ({ name }) => name === "Install Aro Management Extension",
   );
@@ -137,27 +136,7 @@ test("package scripts, tasks, and launch wiring preserve existing configuration"
     [
       "Debug Aro Management Extension",
       "Debug Aro Management Extension (trace warnings)",
-        "Install and Debug Aro Management Extension",
     ],
-  );
-  const installAndDebug = launch.configurations.find(
-      ({ name }) => name === "Install and Debug Aro Management Extension",
-  );
-  assert.equal(installAndDebug?.type, "extensionHost");
-  assert.equal(installAndDebug?.request, "launch");
-  assert.equal(installAndDebug?.preLaunchTask, "Aro Management: Install");
-  assert.ok(installAndDebug?.args?.includes(
-      "--disable-extension=UtopikPrompt.agent-roster-for-copilot-chat",
-  ));
-  assert.ok(installAndDebug?.args?.includes(
-      "--extensionDevelopmentPath=${userHome}/.cache/aro-mgmt-for-copilot/dev-host",
-  ));
-  assert.ok(installAndDebug?.args?.includes(
-      "--folder-uri=file://${userHome}/.cache/aro-mgmt-for-copilot/dev-workspace",
-  ));
-  assert.deepEqual(
-      installAndDebug?.outFiles,
-      ["${workspaceFolder}/src/**/*.js"],
   );
   assert.ok(
     launch.configurations

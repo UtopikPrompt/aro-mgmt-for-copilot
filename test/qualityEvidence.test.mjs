@@ -7,11 +7,13 @@ const {
   MAX_OBSERVATIONS,
   complexityTotal,
   confirmModel,
+  detectLowQualityUserSignal,
   normalizeComplexity,
   normalizeEvidenceStore,
   observationQuality,
   recordExecution,
   recordJudge,
+  recordLatestLowQualitySignal,
   revokeConfirmation,
   serializeEvidenceStore,
   setRating,
@@ -118,6 +120,23 @@ test("signals are weighted and a missing rating is neutral", () => {
   assert.equal(observationQuality({ ...observation, rating: 5 }).quality, 78);
   assert.equal(observationQuality({ ...observation, rating: 1 }).quality, 58);
   assert.equal(observationQuality({ judge: null, specialist: null, rating: null }), null);
+});
+
+test("Aro Learning detects frustration categories without retaining text", () => {
+  assert.equal(detectLowQualityUserSignal("This is FUCKING ridiculous"), "profanity");
+  assert.equal(detectLowQualityUserSignal("Stop wasting time"), "aggressive");
+  assert.equal(detectLowQualityUserSignal("FOR THE LAST TIME, DO IT NOW"), "all_caps");
+  assert.equal(detectLowQualityUserSignal("please keep the same file"), null);
+
+  const binding = bindingFor(8999);
+  let store = recordExecution(normalizeEvidenceStore(),
+    { ...binding, domain: "Code", requested: alpha }, now);
+  store = recordLatestLowQualitySignal(store, "impatience").store;
+  assert.equal(store.observations[0].rating, 1);
+  assert.equal(store.observations[0].ratingSource, "impatience");
+  assert.doesNotMatch(JSON.stringify(store), /please keep|FUCKING/i);
+  assert.equal(recordLatestLowQualitySignal(store, "unknown").error,
+    "invalid-low-quality-signal");
 });
 
 test("only a live, exactly bound user confirmation attributes evidence", () => {

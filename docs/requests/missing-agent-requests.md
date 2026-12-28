@@ -15,8 +15,10 @@ exposed candidates and the Generalist fallback. Users can also choose
 **Current:** records use canonical camel-case fields, the event
 `NO_RIGHT_FIT`, and target repository
 `UtopikPrompt/aro-agents-for-copilot`. A deduplication key is derived from the
-bounded task/role/reason content. Recording and opening/refocusing the panel
-are reported separately.
+bounded task/role/reason content. Identical normalized task/role/reason retries
+reuse the existing record and merge newer evidence and timestamps instead of
+creating an additional record. Unrelated requests that share a coarse key remain
+separate. Recording and opening/refocusing the panel are reported separately.
 
 ## Store contract
 
@@ -45,6 +47,10 @@ discard confirmation.
 **Current:** concurrency is controlled by one extension-scoped transaction
 queue. The state is reread inside the transaction, so competing records cannot
 overwrite the store or record the same dedup key.
+Normalized store reads and writes collapse already-existing duplicate records
+into one canonical record. Terminal review states and a correctly correlated
+GitHub issue are preserved; a retry never restores a dismissed, deferred,
+suppressed, reviewed, routed, or linked record to an active review state.
 
 ## Outbound boundaries
 

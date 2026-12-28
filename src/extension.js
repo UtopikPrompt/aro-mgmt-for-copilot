@@ -32,10 +32,13 @@ const {
 } = require("./domainSuitability");
 const {
   MODEL_INVENTORY_SNAPSHOT_KEY,
+  ROUTING_MATRIX_CACHE_KEY,
   normalizeModelInventorySelection,
   createModelInventorySnapshot,
   readFreshModelInventorySnapshot,
   isLiveModelInventory,
+  createRoutingMatrixCache,
+  readRoutingMatrixCache,
 } = require("./modelInventorySnapshot");
 const {
   PROVIDER_DISPLAY_NAMES_KEY,
@@ -184,6 +187,7 @@ const {
   normalizeSignal,
   recordExecution,
   recordJudge,
+  recordLatestLowQualitySignal,
   serializeEvidenceStore,
   summarizeModelQuality,
 } = require("./qualityEvidence");
@@ -359,6 +363,7 @@ async function activate(context) {
         state,
       });
     }
+    updateModelInventoryStatusBar();
     return true;
   }
 
@@ -374,6 +379,7 @@ async function activate(context) {
       models: [],
     };
     generation.resolve(generation.result);
+    updateModelInventoryStatusBar();
     generation.waitersReleased = true;
     return true;
   }
@@ -419,6 +425,7 @@ async function activate(context) {
     });
     void generation.operation.catch(() => {});
     activeModelInventoryGeneration = generation;
+    updateModelInventoryStatusBar();
     generation.timer = setTimeout(
       () => timeoutModelInventoryGeneration(generation),
       MODEL_POLICY_INVENTORY_TIMEOUT_MS,
@@ -449,6 +456,7 @@ async function activate(context) {
     force = false,
     explicitRefresh = false,
   } = {}) {
+    updateModelInventoryStatusBar();
     if (token?.isCancellationRequested) {
       return Promise.reject(createModelPolicyInventoryCancellationError());
     }
@@ -485,6 +493,59 @@ async function activate(context) {
     const generation = startModelInventoryGeneration();
     return waitForModelPolicyInventory(generation.operation, token);
   }
+  const modelInventoryStatusBar = vscode.window.createStatusBarItem(
+    vscode.StatusBarAlignment.Left,
+    10000,
+  );
+  const aroStatusIcon = "$(aro-logo)";
+  modelInventoryStatusBar.command = "aro-mgmt.openModelSettings";
+  context.subscriptions.push(modelInventoryStatusBar);
+
+  function updateModelInventoryStatusBar() {
+    const inventory = readCurrentModelInventorySnapshot(
+      context.workspaceState.get(MODEL_INVENTORY_SNAPSHOT_KEY),
+    );
+    if (activeModelInventoryGeneration?.state === "ACTIVE") {
+      modelInventoryStatusBar.text = `${aroStatusIcon} Checking`;
+      modelInventoryStatusBar.tooltip =
+        "Checking the VS Code live language-model inventory.";
+    } else if (activeModelInventoryGeneration?.state === "PENDING_LATE_ALLOWED"
+      || inventory.inventoryStatus === "pending") {
+      modelInventoryStatusBar.text = `${aroStatusIcon} Pending`;
+      modelInventoryStatusBar.tooltip =
+        "The live language-model inventory is still pending.";
+    } else if (inventory.inventoryStatus === "cached-fresh"
+      || terminalModelInventoryGeneration?.state === "SUCCEEDED") {
+      const count = Array.isArray(inventory.models) ? inventory.models.length : 0;
+      modelInventoryStatusBar.text = `${aroStatusIcon} Live${count ? ` (${count})` : ""}`;
+      modelInventoryStatusBar.tooltip =
+        "Live VS Code language-model inventory is available.";
+    } else if (terminalModelInventoryGeneration?.state === "REJECTED"
+      || inventory.inventoryStatus === "unavailable") {
+      modelInventoryStatusBar.text = `${aroStatusIcon} Unavailable`;
+      modelInventoryStatusBar.tooltip =
+        inventory.reason
+          ? `Live inventory unavailable: ${inventory.reason}`
+          : "Live VS Code language-model inventory is unavailable.";
+    } else {
+      modelInventoryStatusBar.text = `${aroStatusIcon} Not live`;
+      modelInventoryStatusBar.tooltip =
+        "The live language-model inventory has not been confirmed.";
+    }
+    modelInventoryStatusBar.show();
+  }
+
+  context.subscriptions.push(
+    modelInventorySettlementChanges.event(updateModelInventoryStatusBar),
+  );
+
+  updateModelInventoryStatusBar();
+  activationModelInventoryRefreshPromise = refreshModelInventorySnapshot()
+    .catch((error) => {
+      output.appendLine(
+        `[Aro Management] Startup model inventory refresh failed: ${error?.message ?? String(error)}`,
+      );
+    });
   const activationStartedAt = performance.now();
   const timingEnabled = Boolean(vscode.ExtensionMode)
     && context.extensionMode === vscode.ExtensionMode.Development;
@@ -1313,6 +1374,26 @@ async function activate(context) {
         return createLanguageModelToolResult({ recorded: true, total: next.length });
       },
     });
+    const lowQualitySignalTool = vscode.lm.registerTool("aroRecordLowQualitySignal", {
+      async invoke({ input }) {
+        const signal = typeof input?.signal === "string" ? input.signal : null;
+        const result = await updateQualityEvidence(
+          (store) => recordLatestLowQualitySignal(store, signal),
+        );
+        if (result.error) {
+          return createLanguageModelToolResult({
+            recorded: false,
+            reason: result.error,
+          });
+        }
+        routingInsightsState?.refresh?.();
+        return createLanguageModelToolResult({
+          recorded: true,
+          signal,
+          rating: 1,
+        });
+      },
+    });
     const missingAgentRequestTool = vscode.lm.registerTool("aroRecordMissingAgentRequest", {
       async invoke({ input }) {
         const inputFields = input && typeof input === "object" && !Array.isArray(input)
@@ -1347,10 +1428,10 @@ async function activate(context) {
         const mutation = await mutateMissingAgentRecords(async (current) => {
           const deduplication = deduplicateMissingAgentRequests(current, record);
           if (deduplication.duplicate) {
-            existingDuplicate = deduplication.existing;
+            existingDuplicate = deduplication.record ?? deduplication.existing;
             return current.map((entry) =>
               entry.id === existingDuplicate.id
-                ? { ...entry, updatedAt: now }
+                ? existingDuplicate
                 : entry,
             );
           }
@@ -1425,10 +1506,12 @@ async function activate(context) {
     });
     return vscode.Disposable ? vscode.Disposable.from(
       feedbackTool,
+      lowQualitySignalTool,
       missingAgentRequestTool,
     ) : {
       dispose() {
         feedbackTool.dispose?.();
+        lowQualitySignalTool.dispose?.();
         missingAgentRequestTool.dispose?.();
       },
     };
@@ -3353,6 +3436,26 @@ async function activate(context) {
       : null;
   }
 
+  function calculateScoreAndRarity(rank, rankOf) {
+    if (!Number.isInteger(rank) || !Number.isInteger(rankOf)
+      || rank < 1 || rankOf < 1 || rank > rankOf) {
+      return { score: null, rarity: null };
+    }
+    const score = Math.round(rank / rankOf * 100);
+    const rarity = score < 20
+      ? "poor"
+      : score < 40
+        ? "common"
+        : score < 60
+          ? "uncommon"
+          : score < 80
+            ? "rare"
+            : score < 100
+              ? "epic"
+              : "legendary";
+    return { score, rarity };
+  }
+
   async function openAgentCatalog(options = {}) {
     if (agentCatalogState?.panel) {
       agentCatalogState.filter = typeof options?.filter === "string" ? options.filter : "";
@@ -4096,6 +4199,7 @@ async function activate(context) {
               .topbar { min-height: 48px; display: flex; align-items: center; padding: 8px 20px; border-bottom: 1px solid var(--border); color: var(--muted); }
               .page { width: min(1120px, 100%); margin: 0 auto; padding: 24px; }
               h1 { margin: 0 0 4px; font-size: 21px; } h2 { margin: 0; font-size: 15px; }
+              .requests-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
               p { margin: 4px 0; } .muted { color: var(--muted); }
               .notice { padding: 10px 12px; border: 1px solid var(--border); border-left: 3px solid var(--vscode-focusBorder); border-radius: 4px; color: var(--muted); background: var(--raised); }
               .request { margin-top: 14px; border: 1px solid var(--border); border-radius: 5px; background: var(--raised); overflow: visible; }
@@ -4179,7 +4283,12 @@ async function activate(context) {
                       <button class="action" id="cancel-repair">Cancel</button>
                     </div>
                   </section>`
-                : `<h1>Requests</h1>
+                : `<div class="requests-heading">
+                    <h1>Requests</h1>
+                    <button class="action danger" id="delete-all-missing-agent-requests"${requestStore.readOnly || records.length === 0 ? " disabled" : ""}>
+                      Delete All
+                    </button>
+                  </div>
                   ${repairedNotice ? '<p class="notice">Repaired. Refresh the request.</p>' : ""}
                   ${requestStore.readOnly
                     ? `<p class="notice">${escapeHtml(requestStore.reason)} ${escapeHtml(requestStore.action)}</p>`
@@ -4227,6 +4336,10 @@ async function activate(context) {
               });
               document.getElementById("cancel-repair")?.addEventListener("click", () => {
                 vscode.postMessage({ type: "cancelMissingAgentRepair" });
+              });
+              document.getElementById("delete-all-missing-agent-requests")?.addEventListener("click", (event) => {
+                if (event.currentTarget.disabled) return;
+                vscode.postMessage({ type: "deleteAllMissingAgentRequests" });
               });
               function selectedFor(id) {
                 return [...document.querySelectorAll('[data-tool-checkbox="' + id + '"]:checked')]
@@ -4512,6 +4625,47 @@ async function activate(context) {
         repairedNotice = true;
         render();
         void vscode.window.showInformationMessage("Repaired. Refresh the request.");
+        return;
+      }
+      if (message?.type === "deleteAllMissingAgentRequests") {
+        if (typeof vscode.window?.showWarningMessage !== "function") return;
+        const requestStore = getRequestStore();
+        if (requestStore.readOnly || requestStore.records.length === 0) {
+          render();
+          return;
+        }
+        let confirmation;
+        try {
+          confirmation = await vscode.window.showWarningMessage(
+            "Delete all local missing-agent requests? This does not delete or change any GitHub issues.",
+            { modal: true },
+            "Delete All",
+            "Cancel",
+          );
+        } catch {
+          return;
+        }
+        if (confirmation !== "Delete All") return;
+        const mutation = await mutateMissingAgentRecords(() => [], {
+          warnReadOnly: true,
+        });
+        if (!mutation.applied) {
+          render();
+          void vscode.window.showWarningMessage(
+            mutation.readOnly
+              ? "Missing-agent requests could not be deleted because the saved data is read-only."
+              : "Missing-agent requests could not be deleted. Refresh Requests and try again.",
+          );
+          return;
+        }
+        focusId = null;
+        generatedDrafts.clear();
+        duplicateSearches.clear();
+        repairedNotice = false;
+        render();
+        void vscode.window.showInformationMessage(
+          "Deleted all local missing-agent requests. GitHub issues were not changed.",
+        );
         return;
       }
       const requestMessageTypes = new Set([
@@ -6349,6 +6503,9 @@ async function activate(context) {
             <button type="button" id="refresh-metrics">Refresh</button>
           </header>
           <div class="notice" role="status" aria-live="polite">${allVerdicts.length} Judge result${allVerdicts.length === 1 ? "" : "s"} recorded.</div>
+          <h2>Verdict Results by Top Models</h2>
+          <p class="chart-note">Models are ranked by verdict sample count. Up to five models with available model attribution are shown.</p>
+          <div class="model-chart" aria-label="Verdict results by top models">${topModelRows}</div>
           <h2>Verdict distribution</h2>
           <div class="grid">
             <div class="metric"><span>Total</span><strong>${allVerdicts.length}</strong></div>
@@ -6413,9 +6570,6 @@ async function activate(context) {
             <div class="metric"><span>Rejected</span><strong>${metrics.verifiedModelMetrics?.byVerdict?.rejected || 0}</strong></div>
             <div class="metric"><span>Needs input</span><strong>${metrics.verifiedModelMetrics?.byVerdict?.needs_input || 0}</strong></div>
           </div>
-          <h2>Verdict Results by Top Models</h2>
-          <p class="chart-note">Models are ranked by verdict sample count. Up to five models with available model attribution are shown.</p>
-          <div class="model-chart" aria-label="Verdict results by top models">${topModelRows}</div>
           <details class="recent-verdicts">
             <summary><h2>Recent results</h2></summary>
             <div class="table-wrap"><table>
@@ -6564,6 +6718,9 @@ async function activate(context) {
     let modelInventorySource = available.length
       ? (savedInventory.inventoryStatus === "cached-fresh" ? "saved" : "stale")
       : "live";
+    let routingMatrixCache = readRoutingMatrixCache(
+      context.workspaceState.get(ROUTING_MATRIX_CACHE_KEY),
+    );
     let modelInventoryRequest = 0;
     function configuredModelInventory() {
       const models = new Map();
@@ -6921,8 +7078,28 @@ async function activate(context) {
             qualityEvidence,
             candidateOrder: effectiveDraftCandidateOrder(domain),
           });
-          domainRankings.set(domain, ranking.candidates);
-          const rankedCandidates = ranking.candidates;
+          const cachedRanking = modelInventoryStatus !== "loaded"
+            && routingMatrixCache.cacheStatus === "available"
+            ? routingMatrixCache.rankings[domain]
+            : null;
+          const rankedCandidates = Array.isArray(cachedRanking)
+            ? cachedRanking.map((cached) => {
+              const candidate = universe.find((entry) =>
+                entry.vendor === cached.vendor && entry.id === cached.id);
+              return candidate
+                && isModelEnabled(candidate, effectiveDisabled)
+                ? {
+                  ...candidate,
+                  rank: cached.rank,
+                  rankOf: cached.rankOf,
+                  cachedScore: cached.score,
+                  cachedRarity: cached.rarity,
+                  rankReason: cached.rankReason,
+                }
+                : null;
+            }).filter(Boolean)
+            : ranking.candidates;
+          domainRankings.set(domain, rankedCandidates);
           const learningLabel = rankedCandidates.length
             ? rankReasonLabel(rankedCandidates[0].rankReason)
             : modelInventoryStatus === "loading"
@@ -6968,6 +7145,13 @@ async function activate(context) {
                     ? "Not eligible for fallback"
                     : "Not in accepted live inventory";
               const rankLabel = isRanked ? `#${stats.rank} of ${stats.rankOf}` : "Not ranked";
+              const { score: candidateScore, rarity: candidateRarity } = isRanked
+                ? calculateScoreAndRarity(stats.rank, stats.rankOf)
+                : { score: null, rarity: null };
+              const scoreLabel = candidateScore !== null ? `${candidateScore}/100` : "—";
+              const scoreTitle = candidateScore !== null
+                ? `${candidateRarity[0].toUpperCase()}${candidateRarity.slice(1)} rarity · Score ${candidateScore}/100`
+                : "Unranked";
               const learnedText = describeLearnedQuality(
                 stats?.learnedQuality
                   ?? summarizeModelQuality(qualityEvidence, candidate, domain),
@@ -7004,7 +7188,11 @@ async function activate(context) {
               const rankingLabel = stats?.rankReason ? rankingLabelMap[stats.rankReason] ?? stats.rankReason : "—";
               const matrixPricing = `<span class="candidate-pricing" aria-label="Model credits per 1 million tokens"><span title="${matrixInputLabel === null ? "Input credit value unavailable" : "Input credits per 1M tokens"}"><b>Input</b> ${matrixInputLabel === null ? `<span class="cost-unavailable" role="img" aria-label="Input credits unavailable">—</span>` : `${escapeHtml(matrixInputLabel)} / 1M`}</span><span title="${matrixOutputLabel === null ? "Output credit value unavailable" : "Output credits per 1M tokens"}"><b>Output</b> ${matrixOutputLabel === null ? `<span class="cost-unavailable" role="img" aria-label="Output credits unavailable">—</span>` : `${escapeHtml(matrixOutputLabel)} / 1M`}</span></span>`;
               const candidateDetails = `<details class="candidate-details"><summary>Details</summary><div class="candidate-details-content"><span><b>Confidence</b> —</span><span><b>Latency</b> —</span><span><b>Ranking</b> ${escapeHtml(rankingLabel)}</span></div></details>`;
-              return `<li class="candidate-status-item ${isRanked ? "" : "ineligible"}" data-matrix-candidate data-task-domain="${escapeHtml(domain)}" data-provider-id="${escapeHtml(candidate.vendor)}" data-provider-name="${escapeHtml(getProviderDisplayName(candidate.vendor, context.globalState.get(PROVIDER_DISPLAY_NAMES_KEY, {})))}" data-model-name="${displayName}" data-model-id="${escapeHtml(candidate.id)}" data-model-vendor="${escapeHtml(candidate.vendor)}" data-credit-input="${matrixInputCredit}" data-credit-output="${matrixOutputCredit}" data-original-rank="${isRanked ? eligibleRank : ""}" data-domain="${escapeHtml(domain)}" data-model="${identity}"><span class="candidate-drag-handle" draggable="true" data-candidate-drag-handle role="img" aria-label="Drag ${displayName} to reorder candidates for ${escapeHtml(domain)}" title="Drag to reorder"><span aria-hidden="true">⠿</span></span><span class="candidate-info"><strong>${displayName}</strong><span class="candidate-provider">${escapeHtml(candidate.vendor)} · ${candidateProvenanceIcons}${escapeHtml(status)}</span>${candidateDetails}</span><span class="candidate-rail"><span class="candidate-rank">${isRanked ? "Rank " : ""}${escapeHtml(rankLabel)}</span>${matrixPricing}</span></li>`;
+              const scoreChip = candidateScore !== null
+                ? `<span class="candidate-score-chip rarity-${candidateRarity}" title="${escapeHtml(scoreTitle)}" aria-label="${escapeHtml(scoreTitle)}">${escapeHtml(scoreLabel)}</span>`
+                : "";
+              const cardRarityClass = candidateScore !== null ? `rarity-${candidateRarity}` : "";
+              return `<li class="candidate-status-item ${cardRarityClass} ${isRanked ? "" : "ineligible"}" data-matrix-candidate data-task-domain="${escapeHtml(domain)}" data-provider-id="${escapeHtml(candidate.vendor)}" data-provider-name="${escapeHtml(getProviderDisplayName(candidate.vendor, context.globalState.get(PROVIDER_DISPLAY_NAMES_KEY, {})))}" data-model-name="${displayName}" data-model-id="${escapeHtml(candidate.id)}" data-model-vendor="${escapeHtml(candidate.vendor)}" data-credit-input="${matrixInputCredit}" data-credit-output="${matrixOutputCredit}" data-original-rank="${isRanked ? eligibleRank : ""}" data-domain="${escapeHtml(domain)}" data-model="${identity}"><span class="candidate-drag-handle" draggable="true" data-candidate-drag-handle role="img" aria-label="Drag ${displayName} to reorder candidates for ${escapeHtml(domain)}" title="Drag to reorder"><span aria-hidden="true">⠿</span></span><span class="candidate-info"><strong>${displayName}</strong><span class="candidate-provider">${escapeHtml(candidate.vendor)} · ${candidateProvenanceIcons}${escapeHtml(status)}</span>${candidateDetails}</span><span class="candidate-rail">${scoreChip}${matrixPricing}</span></li>`;
             }).join("");
           const excludedRows = excludedCandidates.map((candidate) => {
             const displayName = escapeHtml(candidate.name ?? candidate.id);
@@ -7048,6 +7236,11 @@ async function activate(context) {
           </details>`;
         }).join("")
         : `<p class="notice">No model-policy domains are available.</p>`;
+      if (modelInventoryStatus === "loaded" && modelInventorySource === "live") {
+        const nextCache = createRoutingMatrixCache(domainRankings);
+        routingMatrixCache = readRoutingMatrixCache(nextCache);
+        void context.workspaceState.update(ROUTING_MATRIX_CACHE_KEY, nextCache);
+      }
       const fileError = workspaceFileState.error
         ? `<p class="error" role="alert">${escapeHtml(workspaceFileState.error)} Resolve the workspace policy file issue, then retry Save or Refresh.</p>`
         : "";
@@ -7173,35 +7366,27 @@ async function activate(context) {
                 && Number.isFinite(summary.qualityScore)
                 && summary.qualityScore >= 0
                 && summary.qualityScore <= 100;
-              const rankPercentile = rankIsValid
-                ? ((ranked.rankOf - ranked.rank + 1) / ranked.rankOf) * 100
+              const capabilityScore = rankIsValid
+                ? Math.round(ranked.rank / ranked.rankOf * 100)
                 : null;
-              const rankRarityValue = !rankIsValid
+              const rankRarity = !rankIsValid
                 ? null
-                : qualityScoreIsValid
-                  ? summary.qualityScore
-                  : rankPercentile;
-              const rankRarity = rankRarityValue === null
-                ? null
-                : rankRarityValue < 20
+                : capabilityScore < 20
                   ? "poor"
-                  : rankRarityValue < 40
+                  : capabilityScore < 40
                     ? "common"
-                    : rankRarityValue < 60
+                    : capabilityScore < 60
                       ? "uncommon"
-                      : rankRarityValue < 80
+                      : capabilityScore < 80
                         ? "rare"
-                        : rankRarityValue < 100
+                        : capabilityScore < 100
                           ? "epic"
                           : "legendary";
               const rankRarityLabel = rankRarity
                 ? `${rankRarity[0].toUpperCase()}${rankRarity.slice(1)}`
                 : null;
-              const rankRarityBasisLabel = qualityScoreIsValid
-                ? `Quality score ${summary.qualityScore}/100`
-                : `Percentile ${rankPercentile}%`;
               const rankLabel = rankIsValid ? `#${ranked.rank} of ${ranked.rankOf}` : "Not ranked";
-              const detail = `Rank ${rankLabel} · ${describeDomainEvidence(
+              const detail = `${describeDomainEvidence(
                 qualityScoreIsValid ? summary : { ...summary, qualityScore: null },
               )}`;
                 const scoreUnavailable = !qualityScoreIsValid;
@@ -7257,7 +7442,7 @@ async function activate(context) {
                       ? "medium"
                       : "low";
                 const rankChip = rankIsValid
-                    ? `<span class="fact-chip capability-rank-chip rarity-${rankRarity}" title="${escapeHtml(`${rankRarityLabel} rarity · Rank ${rankLabel} · ${rankRarityBasisLabel}`)}" aria-label="${escapeHtml(`${rankRarityLabel} rarity · Rank ${rankLabel} · ${rankRarityBasisLabel}`)}"><span class="fact-chip-icon fact-chip-icon-rank" aria-hidden="true">#</span>${escapeHtml(rankLabel)}</span>`
+                    ? `<span class="fact-chip capability-rank-chip rarity-${rankRarity}" title="${escapeHtml(`${rankRarityLabel} rarity · Score ${capabilityScore}/100`)}" aria-label="${escapeHtml(`${rankRarityLabel} rarity · Score ${capabilityScore}/100`)}">${escapeHtml(capabilityScore + "/100")}</span>`
                     : `<span class="fact-chip capability-rank-chip tone-none" title="${escapeHtml(detail)}" aria-label="${escapeHtml(detail)}"><span class="fact-chip-icon fact-chip-icon-rank" aria-hidden="true">—</span>Not ranked</span>`;
                 const status = rankIsValid || !scoreUnavailable
                     ? `<span class="fact-chip capability-score-chip tone-${scoreUnavailable ? "medium" : scoreTone}" title="${escapeHtml(scoreLabel)}" aria-label="${escapeHtml(scoreLabel)}"><span class="fact-chip-icon ${scoreUnavailable ? "fact-chip-icon-warning" : "fact-chip-icon-check"}" aria-hidden="true">${scoreUnavailable ? "⚠" : "✓"}</span></span>`
@@ -7597,6 +7782,12 @@ async function activate(context) {
           .candidate-status-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
           .candidate-status-item { display: grid; grid-template-columns: 24px minmax(0, 1fr) minmax(148px, max-content); align-items: start; gap: 10px 12px; min-width: 0; padding: 10px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); }
           .candidate-status-item.ineligible { opacity: .78; }
+          .candidate-status-item.rarity-poor { border-color: #9d9d9d; background: color-mix(in srgb, #9d9d9d 4%, var(--surface)); }
+          .candidate-status-item.rarity-common { border-color: #ffffff; background: color-mix(in srgb, #ffffff 4%, var(--surface)); }
+          .candidate-status-item.rarity-uncommon { border-color: #168821; background: color-mix(in srgb, #168821 4%, var(--surface)); }
+          .candidate-status-item.rarity-rare { border-color: #0070dd; background: color-mix(in srgb, #0070dd 4%, var(--surface)); }
+          .candidate-status-item.rarity-epic { border-color: #a335ee; background: color-mix(in srgb, #a335ee 4%, var(--surface)); }
+          .candidate-status-item.rarity-legendary { border-color: #ff8000; background: color-mix(in srgb, #ff8000 4%, var(--surface)); }
           .candidate-drag-handle { display: inline-grid; place-items: center; width: 24px; height: 24px; margin-top: 2px; border-radius: 3px; color: var(--muted); cursor: grab; font-size: 17px; line-height: 1; user-select: none; }
           .candidate-drag-handle:hover { color: var(--vscode-foreground); background: var(--raised); }
           .candidate-drag-handle:active { cursor: grabbing; }
@@ -7606,6 +7797,13 @@ async function activate(context) {
           .candidate-info { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
           .candidate-info span { color: var(--muted); font-size: 11px; }
           .candidate-rail { display: grid; justify-items: end; align-content: start; gap: 5px; min-width: 0; }
+          .candidate-score-chip { display: inline-block; padding: 2px 6px; border-radius: 3px; font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+          .candidate-score-chip.rarity-poor { background: color-mix(in srgb, #9d9d9d 18%, var(--vscode-editor-background)); color: #9d9d9d; border: 1px solid #9d9d9d; }
+          .candidate-score-chip.rarity-common { background: color-mix(in srgb, #ffffff 18%, var(--vscode-editor-background)); color: #ffffff; border: 1px solid #ffffff; }
+          .candidate-score-chip.rarity-uncommon { background: color-mix(in srgb, #168821 18%, var(--vscode-editor-background)); color: #168821; border: 1px solid #168821; }
+          .candidate-score-chip.rarity-rare { background: color-mix(in srgb, #0070dd 18%, var(--vscode-editor-background)); color: #0070dd; border: 1px solid #0070dd; }
+          .candidate-score-chip.rarity-epic { background: color-mix(in srgb, #a335ee 18%, var(--vscode-editor-background)); color: #a335ee; border: 1px solid #a335ee; }
+          .candidate-score-chip.rarity-legendary { background: color-mix(in srgb, #ff8000 18%, var(--vscode-editor-background)); color: #ff8000; border: 1px solid #ff8000; }
           .candidate-rank { color: var(--vscode-foreground); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
           .candidate-pricing { display: grid; justify-items: end; gap: 2px; color: var(--secondary-text); font-size: 11px; }
           .candidate-pricing > span { color: inherit; white-space: nowrap; }

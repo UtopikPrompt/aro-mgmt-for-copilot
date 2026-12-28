@@ -19,6 +19,8 @@ const {
   createModelInventorySnapshot,
   readFreshModelInventorySnapshot,
   isLiveModelInventory,
+  createRoutingMatrixCache,
+  readRoutingMatrixCache,
 } = require("../src/modelInventorySnapshot.js");
 
 const capabilities = [
@@ -261,6 +263,42 @@ test("identity-only snapshots order unknown credits by name until live prices re
   });
   assert.deepEqual(reacquired.candidates.map(({ id }) => id), ["beta", "alpha"]);
   assert.equal(reacquired.rankBasis, "credits");
+});
+
+test("Routing Matrix rankings are cached and remain usable while inventory reloads", () => {
+  const liveRanking = new Map([
+    ["Code", [
+      { vendor: "provider", id: "beta", rank: 1, rankOf: 2, rankReason: "credits" },
+      { vendor: "provider", id: "alpha", rank: 2, rankOf: 2, rankReason: "credits" },
+    ]],
+  ]);
+  const cached = createRoutingMatrixCache(liveRanking, 2_000);
+  assert.equal(cached.schema, 1);
+  assert.equal(cached.rankings.Code[0].id, "beta");
+  assert.equal(cached.rankings.Code[1].rank, 2);
+  assert.equal(cached.rankings.Code[0].score, 50);
+  assert.equal(cached.rankings.Code[0].rarity, "uncommon");
+
+  const restarted = readRoutingMatrixCache(cached);
+  assert.equal(restarted.cacheStatus, "available");
+  assert.deepEqual(restarted.rankings.Code.map(({ id, rank, rankOf }) =>
+    ({ id, rank, rankOf })), [
+    { id: "beta", rank: 1, rankOf: 2 },
+    { id: "alpha", rank: 2, rankOf: 2 },
+  ]);
+
+  assert.equal(readRoutingMatrixCache({
+    schema: 1,
+    checkedAt: "invalid",
+    rankings: {},
+  }).cacheStatus, "unavailable");
+  assert.equal(readRoutingMatrixCache({
+    schema: 1,
+    checkedAt: "2026-01-01T00:00:00.000Z",
+    rankings: {
+      Code: [{ vendor: "provider", id: "alpha", rank: 2, rankOf: 1 }],
+    },
+  }).cacheStatus, "unavailable");
 });
 
 test("degraded fallback retains eligibility and exclusion without inferred cost", () => {

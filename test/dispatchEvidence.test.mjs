@@ -44,6 +44,7 @@ function memento() {
 
 async function activateCoordinator({ extraExtensions = [] } = {}) {
   const tools = new Map();
+  let modelInventorySelections = 0;
   const models = [["cheap", 1], ["costly", 9]].map(([id, price]) => ({
     vendor: "provider", id, name: id, family: id, inputCost: price, outputCost: price,
   }));
@@ -58,7 +59,10 @@ async function activateCoordinator({ extraExtensions = [] } = {}) {
         tools.set(name, provider);
         return { dispose() {} };
       },
-      selectChatModels: async () => models,
+      selectChatModels: async () => {
+        modelInventorySelections += 1;
+        return models;
+      },
     }),
     extensions: inert({
       all: [extension, ...extraExtensions],
@@ -97,8 +101,17 @@ async function activateCoordinator({ extraExtensions = [] } = {}) {
     const result = await tools.get(name).invoke({ input });
     return JSON.parse(result.content[0].value);
   };
-  return { context, invoke };
+  return {
+    context,
+    invoke,
+    getModelInventorySelections: () => modelInventorySelections,
+  };
 }
+
+test("activation refreshes the VS Code model inventory", async () => {
+  const coordinator = await activateCoordinator();
+  assert.equal(coordinator.getModelInventorySelections(), 1);
+});
 
 test("no-domain candidate routes ready and dispatch evidence uses task policy", async () => {
   const extensionPath = mkdtempSync(join(tmpdir(), "aro-no-domain-"));

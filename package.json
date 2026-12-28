@@ -27,6 +27,7 @@
     "onLanguageModelTool:aroEvaluateAgentRouteTools",
     "onLanguageModelTool:aroUpdateAgentCatalog",
     "onLanguageModelTool:aroRecordUserFeedback",
+    "onLanguageModelTool:aroRecordLowQualitySignal",
     "onLanguageModelTool:aroRecordMissingAgentRequest",
     "onLanguageModelTool:aroHashPayload",
     "onCommand:aro-mgmt.openDiagnostics",
@@ -63,6 +64,15 @@
     "package": "vsce package --skip-license"
   },
   "contributes": {
+    "icons": {
+      "aro-logo": {
+        "description": "Aro",
+        "default": {
+          "fontPath": "./resources/fonts/aro.woff",
+          "fontCharacter": "\\f101"
+        }
+      }
+    },
     "chatAgents": [
       {
         "path": "./agents/Aro.agent.md"
@@ -188,6 +198,32 @@
           },
           "required": [
             "payload"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "aroRecordLowQualitySignal",
+        "displayName": "Record low-quality answer signal",
+        "toolReferenceName": "aroRecordLowQualitySignal",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Record a categorical low-quality signal for the immediately preceding assistant answer.",
+        "modelDescription": "Invoke only when the user's current message indicates aggression, impatience, profanity, or ALL CAPS. It records only a categorical signal and rating 1 on the latest local worker result. It never stores prompt or response text. This is a learning signal for routing evidence, not a replacement for explicit model confirmation.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "signal": {
+              "type": "string",
+              "enum": [
+                "aggressive",
+                "impatience",
+                "profanity",
+                "all_caps"
+              ]
+            }
+          },
+          "required": [
+            "signal"
           ],
           "additionalProperties": false
         }

@@ -38,11 +38,14 @@ function renderQualityEvidenceSection({ store, liveModels = [], escapeHtml }) {
       ].join(" · ");
       const ratingOptions = [null, 1, 2, 3, 4, 5].map((value) =>
         `<option value="${value ?? ""}"${entry.rating === value ? " selected" : ""}>${value ?? "No rating"}</option>`).join("");
+      const ratingSource = entry.ratingSource
+        ? `<br><span class="muted">Low-quality signal: ${escapeHtml(entry.ratingSource)}</span>`
+        : "";
       return `<tr>
         <td>${escapeHtml(entry.createdAt)}<br><span class="muted">${escapeHtml(entry.domain)} · complexity ${entry.complexity ? `${complexityTotal(entry.complexity)}/100 (confidence ${entry.complexity.confidence})` : "unavailable"}</span></td>
         <td>${entry.requested ? escapeHtml(`${entry.requested.vendor}/${entry.requested.id}`) : "Unavailable"}<br><span class="muted">Runtime-resolved: unavailable (not reported by host)</span></td>
         <td>${confirmed}</td>
-        <td>${escapeHtml(signals)}<br><label>Rating <select data-quality-rating ${binding} aria-label="${escapeHtml(`Rating for ${label}`)}"${readOnly}>${ratingOptions}</select></label></td>
+        <td>${escapeHtml(signals)}<br><label>Rating <select data-quality-rating ${binding} aria-label="${escapeHtml(`Rating for ${label}`)}"${readOnly}>${ratingOptions}</select></label>${ratingSource}</td>
         <td>
           <select id="quality-model-${index}" aria-label="${escapeHtml(`Observed model for ${label}`)}" aria-describedby="quality-confirm-warning"${readOnly}><option value="" selected disabled>${liveModels.length ? "Select observed model" : "Live inventory unavailable"}</option>${options}</select>
           <button class="action" type="button" data-quality-confirm="quality-model-${index}" ${binding} aria-label="${escapeHtml(`Change model for ${label}`)}"${readOnly}>Change</button>

@@ -136,10 +136,88 @@ export function resolveActiveCli(commit, {
   return available[0];
 }
 
+export function resolveCliEnvironment() {
+  let ipcSocket = null;
+  if (process.env.VSCODE_IPC_HOOK_CLI
+    && fs.existsSync(process.env.VSCODE_IPC_HOOK_CLI)) {
+    ipcSocket = process.env.VSCODE_IPC_HOOK_CLI;
+  }
+  if (!ipcSocket) {
+    try {
+      for (const pid of fs.readdirSync("/proc")) {
+        if (!/^\d+$/.test(pid)) continue;
+        let command;
+        try {
+          command = fs.readFileSync(`/proc/${pid}/cmdline`).toString("utf8");
+        } catch {
+          continue;
+        }
+        if (!command.includes("--type=extensionHost")) continue;
+        let environment;
+        try {
+          environment = fs.readFileSync(`/proc/${pid}/environ`);
+        } catch {
+          continue;
+        }
+        const match = environment
+          .toString("utf8")
+          .split("\0")
+          .find((entry) => entry.startsWith("VSCODE_IPC_HOOK_CLI="));
+        if (!match) continue;
+        const socket = match.slice("VSCODE_IPC_HOOK_CLI=".length);
+        if (socket && fs.existsSync(socket)) {
+          ipcSocket = socket;
+          break;
+        }
+      }
+    } catch {
+      ipcSocket = null;
+    }
+  }
+  if (!ipcSocket) {
+    try {
+      for (const pid of fs.readdirSync("/proc")) {
+        if (!/^\d+$/.test(pid)) continue;
+        let environment;
+        try {
+          environment = fs.readFileSync(`/proc/${pid}/environ`);
+        } catch {
+          continue;
+        }
+        const match = environment
+          .toString("utf8")
+          .split("\0")
+          .find((entry) => entry.startsWith("VSCODE_IPC_HOOK_CLI="));
+        if (!match) continue;
+        const socket = match.slice("VSCODE_IPC_HOOK_CLI=".length);
+        if (socket && fs.existsSync(socket)) {
+          ipcSocket = socket;
+          break;
+        }
+      }
+    } catch {
+      ipcSocket = null;
+    }
+  }
+  const socketDirectory = `/run/user/${typeof process.getuid === "function"
+    ? process.getuid()
+    : "1000"}`;
+  return ipcSocket
+    ? {
+      ...process.env,
+      TERM_PROGRAM: "vscode",
+      VSCODE_IPC_HOOK_CLI: path.isAbsolute(ipcSocket)
+        ? ipcSocket
+        : path.join(socketDirectory, ipcSocket),
+    }
+    : process.env;
+}
+
 export function runCommand(command, args, options = {}) {
   const result = spawnSync(command, args, {
     cwd: repositoryRoot,
     stdio: "inherit",
+    env: resolveCliEnvironment(),
     ...options,
   });
   if (result.error) throw result.error;
@@ -183,6 +261,7 @@ export function installAndVerify(vsixPath) {
   const result = spawnSync(cli, ["--list-extensions", "--show-versions"], {
     cwd: repositoryRoot,
     encoding: "utf8",
+    env: resolveCliEnvironment(),
   });
   if (result.error) throw result.error;
   if (result.status !== 0) {

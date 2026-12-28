@@ -212,7 +212,7 @@ test("catalog alternatives are general, validated enum lists; RP-01 topology and
 test("RP-02 competitive planning reports callback and read-only execution contract", () => {
   const rp02 = catalog.entries.find(({ id }) => id === "RP-02");
   assert.deepEqual(rp02.expected.review_status, ["not-required"]);
-  assert.deepEqual(rp02.expected.execution_evidence, ["no-execution"]);
+  assert.deepEqual(rp02.expected.execution_evidence, ["none", "no-execution"]);
   assert.deepEqual(rp02.expected.completion_ordering, ["after-invocation-return"]);
   assert.deepEqual(rp02.expected.worktree_preservation, ["no-mutation"]);
   assert.deepEqual(rp02.expected.model_verification, [
@@ -232,6 +232,16 @@ test("RP-02 competitive planning reports callback and read-only execution contra
     describeRegressionResultComparison(observed, rp02.expected).outcome,
     "PASS",
   );
+
+  for (const executionEvidence of ["none", "no-execution"]) {
+    assert.equal(
+      describeRegressionResultComparison(
+        { ...observed, execution_evidence: executionEvidence },
+        rp02.expected,
+      ).outcome,
+      "PASS",
+    );
+  }
 
   for (const [field, obsoleteValue] of [
     ["review_status", "Approved"],

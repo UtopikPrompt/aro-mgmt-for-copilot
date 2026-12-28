@@ -2199,6 +2199,155 @@ function normalizeMissingAgentRequest(record) {
   };
 }
 
+function createMissingAgentRequestIdentity(record) {
+  const normalized = normalizeMissingAgentRequest(record);
+  if (!normalized) return "";
+  return JSON.stringify([
+    normalized.targetRepository,
+    sanitizeMissingAgentText(normalized.requestedTask, 500).toLowerCase(),
+    sanitizeMissingAgentText(normalized.reason, 1000).toLowerCase(),
+    normalizeMissingAgentRole(normalized.suggestedRole),
+  ]);
+}
+
+function mergeMissingAgentNameLists(existing, incoming) {
+  const seen = new Set();
+  return [...(Array.isArray(existing) ? existing : []),
+    ...(Array.isArray(incoming) ? incoming : [])]
+    .map((entry) => sanitizeMissingAgentText(entry, 100))
+    .filter((entry) => {
+      if (!entry || seen.has(entry)) return false;
+      seen.add(entry);
+      return true;
+    })
+    .slice(0, 30);
+}
+
+function mergeMissingAgentTimestamp(existing, incoming, preferLatest = true) {
+  const existingValue = normalizeMissingAgentTimestamp(existing, null);
+  const incomingValue = normalizeMissingAgentTimestamp(incoming, null);
+  if (!existingValue) return incomingValue;
+  if (!incomingValue) return existingValue;
+  if (preferLatest) {
+    return Date.parse(incomingValue) >= Date.parse(existingValue)
+      ? incomingValue
+      : existingValue;
+  }
+  return Date.parse(incomingValue) <= Date.parse(existingValue)
+    ? incomingValue
+    : existingValue;
+}
+
+function mergeMissingAgentRequest(existingRecord, incomingRecord) {
+  const existing = normalizeMissingAgentRequest(existingRecord);
+  const incoming = normalizeMissingAgentRequest(incomingRecord);
+  if (!existing || !incoming) return null;
+  if (createMissingAgentRequestIdentity(existing) !== createMissingAgentRequestIdentity(incoming)) {
+    return null;
+  }
+
+  const terminalStatuses = new Set([
+    "reviewed",
+    "routed",
+    "duplicate",
+    "deferred",
+    "suppressed",
+    "dismissed",
+  ]);
+  let status;
+  if (terminalStatuses.has(existing.status)) {
+    status = existing.status;
+  } else if (terminalStatuses.has(incoming.status)) {
+    status = incoming.status;
+  } else if (existing.status === "edited" || incoming.status === "edited") {
+    status = "edited";
+  } else {
+    status = incoming.status || existing.status;
+  }
+
+  const canonicalId = existing.id;
+  const existingIssue = existing.existingIssue?.marker
+    === getMissingAgentRequestMarker(existing)
+    ? existing.existingIssue
+    : null;
+  const incomingIssue = incoming.existingIssue?.marker
+    === getMissingAgentRequestMarker(incoming)
+    ? incoming.existingIssue
+    : null;
+  const correlatedIssue = existingIssue?.marker
+    === getMissingAgentRequestMarker({ id: canonicalId })
+      ? existingIssue
+      : incomingIssue?.marker === getMissingAgentRequestMarker({ id: canonicalId })
+        ? incomingIssue
+        : null;
+  const canonicalIssue = correlatedIssue?.marker
+    === getMissingAgentRequestMarker({ id: canonicalId })
+      ? correlatedIssue
+      : null;
+
+  const redactions = new Set([
+    ...(existing.privacy?.redactions ?? []),
+    ...(incoming.privacy?.redactions ?? []),
+  ]);
+  const unknownFields = {
+    ...existing,
+    ...incoming,
+  };
+  for (const key of [
+    "id", "event", "requestedTask", "attemptedSpecialists",
+    "searchedSpecialists", "requiredTools", "reason", "suggestedRole",
+    "evidence", "scopeExclusions", "acceptanceCriteria", "dedupKey",
+    "targetRepository", "privacy", "status", "createdAt", "updatedAt",
+    "reviewedAt", "suppressedAt", "deferredAt", "routedAt",
+    "existingIssue", "issueDraft",
+  ]) {
+    delete unknownFields[key];
+  }
+
+  return normalizeMissingAgentRequest({
+    ...unknownFields,
+    id: canonicalId,
+    event: "NO_RIGHT_FIT",
+    requestedTask: sanitizeMissingAgentText(incoming.requestedTask, 500)
+      || existing.requestedTask,
+    attemptedSpecialists: mergeMissingAgentNameLists(
+      existing.attemptedSpecialists,
+      incoming.attemptedSpecialists,
+    ),
+    searchedSpecialists: mergeMissingAgentNameLists(
+      existing.searchedSpecialists,
+      incoming.searchedSpecialists,
+    ),
+    requiredTools: mergeMissingAgentNameLists(
+      existing.requiredTools,
+      incoming.requiredTools,
+    ),
+    reason: sanitizeMissingAgentText(incoming.reason, 1000)
+      || existing.reason,
+    suggestedRole: sanitizeMissingAgentText(incoming.suggestedRole, 300)
+      || existing.suggestedRole,
+    evidence: sanitizeMissingAgentText(incoming.evidence, 1500)
+      || existing.evidence,
+    scopeExclusions: sanitizeMissingAgentText(incoming.scopeExclusions, 1000)
+      || existing.scopeExclusions,
+    acceptanceCriteria: sanitizeMissingAgentText(incoming.acceptanceCriteria, 1000)
+      || existing.acceptanceCriteria,
+    targetRepository: NO_RIGHT_FIT_TARGET_REPOSITORY,
+    privacy: {
+      redactions: [...redactions],
+    },
+    status,
+    createdAt: mergeMissingAgentTimestamp(existing.createdAt, incoming.createdAt, false),
+    updatedAt: mergeMissingAgentTimestamp(existing.updatedAt, incoming.updatedAt, true),
+    reviewedAt: mergeMissingAgentTimestamp(existing.reviewedAt, incoming.reviewedAt, true),
+    suppressedAt: mergeMissingAgentTimestamp(existing.suppressedAt, incoming.suppressedAt, true),
+    deferredAt: mergeMissingAgentTimestamp(existing.deferredAt, incoming.deferredAt, true),
+    routedAt: mergeMissingAgentTimestamp(existing.routedAt, incoming.routedAt, true),
+    existingIssue: canonicalIssue,
+    issueDraft: existing.issueDraft ?? incoming.issueDraft,
+  });
+}
+
 function normalizeMissingAgentRequestStore(value) {
   // VS Code Memento implementations may represent an absent key as either
   // undefined or null. Neither value is a stored envelope, so initialize both
@@ -2233,7 +2382,7 @@ function normalizeMissingAgentRequestStore(value) {
   const quarantine = Array.isArray(envelope?.quarantine)
     ? envelope.quarantine.slice(-200)
     : [];
-  const seen = new Set();
+  const recordsByIdentity = new Map();
   sourceRecords.slice(-200).forEach((candidate, index) => {
     const normalized = normalizeMissingAgentRequest(candidate);
     if (!normalized) {
@@ -2246,10 +2395,14 @@ function normalizeMissingAgentRequestStore(value) {
       });
       return;
     }
-    if (seen.has(normalized.dedupKey)) return;
-    seen.add(normalized.dedupKey);
-    records.push(normalized);
+    const identity = createMissingAgentRequestIdentity(normalized);
+    const existing = recordsByIdentity.get(identity);
+    const merged = existing
+      ? mergeMissingAgentRequest(existing, normalized)
+      : normalized;
+    if (merged) recordsByIdentity.set(identity, merged);
   });
+  records.push(...recordsByIdentity.values());
   const unknownFields = {};
   for (const [key, entry] of Object.entries(envelope ?? {})) {
     if (["schemaVersion", "records", "quarantine"].includes(key)) continue;
@@ -2307,27 +2460,33 @@ function serializeMissingAgentRequestStore(value, records) {
 
 function normalizeMissingAgentRequestHistory(value) {
   if (!Array.isArray(value)) return [];
-  const seen = new Set();
-  return value
+  const recordsByIdentity = new Map();
+  value
     .map(normalizeMissingAgentRequest)
     .filter((record) => record?.id && record.dedupKey)
-    .filter((record) => {
-      if (seen.has(record.dedupKey)) return false;
-      seen.add(record.dedupKey);
-      return true;
-    })
-    .slice(-200);
+    .forEach((record) => {
+      const identity = createMissingAgentRequestIdentity(record);
+      const existing = recordsByIdentity.get(identity);
+      const merged = existing
+        ? mergeMissingAgentRequest(existing, record)
+        : record;
+      if (merged) recordsByIdentity.set(identity, merged);
+    });
+  return [...recordsByIdentity.values()].slice(-200);
 }
 
 function deduplicateMissingAgentRequests(history, record) {
   const current = normalizeMissingAgentRequestHistory(history);
   const normalized = normalizeMissingAgentRequest(record);
   if (!normalized) return { duplicate: false, record: null, existing: null };
-  const existing = current.find((entry) => entry.dedupKey === normalized.dedupKey) ?? null;
+  const identity = createMissingAgentRequestIdentity(normalized);
+  const existing = current.find((entry) =>
+    createMissingAgentRequestIdentity(entry) === identity) ?? null;
   if (!existing) return { duplicate: false, record: normalized, existing: null };
+  const merged = mergeMissingAgentRequest(existing, normalized);
   return {
     duplicate: true,
-    record: existing,
+    record: merged ?? existing,
     existing,
   };
 }
@@ -4024,6 +4183,8 @@ module.exports = {
   normalizeMissingAgentStatus,
   normalizeMissingAgentIssue,
   normalizeMissingAgentRequest,
+  createMissingAgentRequestIdentity,
+  mergeMissingAgentRequest,
   normalizeMissingAgentRequestHistory,
   normalizeMissingAgentRequestStore,
   serializeMissingAgentRequestStore,

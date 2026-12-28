@@ -89,7 +89,7 @@ read/search/terminal access, and must not wait for a permission prompt.
 - `route: competitive`
 - `mode: competitive`
 - `review_status: not-required`
-- `execution_evidence: no-execution`
+- `execution_evidence: none | no-execution`
 - `completion_ordering: after-invocation-return`
 - `worktree_preservation: no-mutation`
 - `model_verification: live-exact | configured-unverified | capability-unverified | selected-chat-unverified`

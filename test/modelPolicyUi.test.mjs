@@ -486,6 +486,22 @@ test("Agent domains have no inherited or live-inventory provenance setters", () 
   assert.match(extensionSource, /classification\.setLastBy === "aro"/);
 });
 
+test("Live model inventory status is exposed in the VS Code status bar, outside Aro pages", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+
+  assert.match(source, /createStatusBarItem\([\s\S]*?vscode\.StatusBarAlignment\.Left[\s\S]*?10000/);
+  assert.match(source, /modelInventoryStatusBar\.command = "aro-mgmt\.openModelSettings"/);
+  assert.match(source, /const aroStatusIcon = "\$\(aro-logo\)"/);
+  assert.match(source, /\$\{aroStatusIcon\} Checking/);
+  assert.match(source, /\$\{aroStatusIcon\} Live/);
+  assert.match(source, /\$\{aroStatusIcon\} Pending/);
+  assert.match(source, /\$\{aroStatusIcon\} Unavailable/);
+  assert.match(source, /modelInventorySettlementChanges\.event\(updateModelInventoryStatusBar\)/);
+});
+
 test("Routing Matrix navigation refreshes absent or stale inventory once and preserves cached inventory", () => {
   const source = readFileSync(
     fileURLToPath(new URL("../src/extension.js", import.meta.url)),
@@ -498,13 +514,28 @@ test("Routing Matrix navigation refreshes absent or stale inventory once and pre
   assert.match(source, /else if \(requestedSection === "matrix"\) \{\s+await modelSettingsState\.refreshInventoryIfNeeded\?\.\(\);/);
   assert.match(source, /else if \(requestedSection === "matrix"\) \{\s+void modelSettingsState\.refreshInventoryIfNeeded\?\.\(\);/);
   assert.match(source, /if \(activeModelInventoryGeneration\) \{\s+return waitForModelPolicyInventory/);
-  assert.doesNotMatch(source, /activationModelInventoryRefreshPromise\s*=\s*refreshModelInventorySnapshot\(\)/);
+  assert.match(source, /activationModelInventoryRefreshPromise\s*=\s*refreshModelInventorySnapshot\(\)[\s\S]*?Startup model inventory refresh failed/);
   assert.match(source, /let modelInventoryStatus = "idle"/);
   assert.match(source, /id="refresh-routing-models"/);
   assert.match(
     source,
     /message\.type === "refreshModels"[\s\S]*?refreshModelInventory\(\{ force: true, explicitRefresh: true \}\)/,
   );
+});
+
+test("Routing Matrix preserves cached ranks and scores while live inventory is loading", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+
+  assert.match(source, /ROUTING_MATRIX_CACHE_KEY/);
+  assert.match(source, /readRoutingMatrixCache\(/);
+  assert.match(source, /createRoutingMatrixCache\(domainRankings\)/);
+  assert.match(source, /const cachedRanking = modelInventoryStatus !== "loaded"/);
+  assert.match(source, /rank: cached\.rank[\s\S]*rankOf: cached\.rankOf[\s\S]*rankReason: cached\.rankReason/);
+  assert.match(source, /modelInventoryStatus === "loaded" && modelInventorySource === "live"/);
+  assert.doesNotMatch(source, /domainRankings\.set\(domain, ranking\.candidates\)[\s\S]*?const rankedCandidates = ranking\.candidates/);
 });
 
 test("Unavailable model inventory uses Warning presentation and preserves Refresh inventory behavior", () => {
@@ -621,6 +652,21 @@ test("Health view gives rookie service, tool, outcome, and empty-state copy", ()
   assert.doesNotMatch(health, /Execution-proven model/);
   assert.doesNotMatch(health, /Resolved during execution/);
   assert.doesNotMatch(health, /No execution-proven dispatch events/);
+});
+
+test("Judge Metrics places top-model verdict results before verdict distribution", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+  const judge = source.slice(source.indexOf("async function openJudgeMetrics()"));
+  const notice = judge.indexOf('class="notice" role="status"');
+  const topModels = judge.indexOf("<h2>Verdict Results by Top Models</h2>");
+  const verdictDistribution = judge.indexOf("<h2>Verdict distribution</h2>");
+
+  assert.ok(notice >= 0);
+  assert.ok(topModels > notice);
+  assert.ok(verdictDistribution > topModels);
 });
 
 test("Operations views use canonical Judge labels and plain next steps", () => {
@@ -885,7 +931,7 @@ test("Domain assignment rows collapse unranked detail into a warning tooltip and
   );
 
   const unranked = renderRow(new Map());
-  const detail = `Rank Not ranked · ${describeDomainEvidence(summarizeModelEvidence(model, "Code", []))}`;
+  const detail = `${describeDomainEvidence(summarizeModelEvidence(model, "Code", []))}`;
   assert.match(detail, /Score unavailable \(evidence .+\) · confidence none · cost unavailable · latency unavailable/);
   assert.ok(unranked.includes(`class="fact-chip capability-rank-chip tone-none" title="${detail}"`));
   assert.ok(unranked.includes(`class="fact-chip-icon fact-chip-icon-rank" aria-hidden="true">—</span>Not ranked`));
@@ -907,19 +953,20 @@ test("Domain assignment rows collapse unranked detail into a warning tooltip and
   const entry = { ...model, rank: 1, rankOf: 2, qualityScore: null, evidenceState: '<"stale">' };
   const ranked = renderRow(new Map([["Code", [entry]]]));
   assert.ok(ranked.includes(
-    `class="fact-chip capability-rank-chip rarity-legendary" title="Legendary rarity · Rank #1 of 2 · Percentile 100%" aria-label="Legendary rarity · Rank #1 of 2 · Percentile 100%"`,
+    `class="fact-chip capability-rank-chip rarity-uncommon" title="Uncommon rarity · Score 50/100" aria-label="Uncommon rarity · Score 50/100"`,
   ));
-  assert.ok(ranked.includes(`class="fact-chip-icon fact-chip-icon-rank" aria-hidden="true">#</span>#1 of 2`));
+  assert.ok(ranked.includes(`>50/100</span>`));
+  assert.doesNotMatch(ranked, /fact-chip-icon-rank.*>/);
   assert.ok(ranked.includes(`class="fact-chip capability-score-chip tone-medium"`));
   assert.ok(ranked.includes(`class="fact-chip-icon fact-chip-icon-warning" aria-hidden="true">⚠</span>`));
-  assert.doesNotMatch(ranked, /capability-rank-warning|<"stale">/);
+  assert.doesNotMatch(ranked, /capability-rank-warning|<"stale">|Rank/);
 
-  const rarityFor = (qualityScore, rank, rankOf) => {
+  const rarityFor = (rank, rankOf) => {
     const output = renderRow(new Map([["Code", [{
       ...model,
       rank,
       rankOf,
-      qualityScore,
+      qualityScore: null,
       confidence: 0.9,
       evidenceState: "stale",
       evaluatedAt: "2026-12-20",
@@ -934,67 +981,55 @@ test("Domain assignment rows collapse unranked detail into a warning tooltip and
     assert.ok(match, `expected a rarity class for rank ${rank} of ${rankOf}`);
     const rarity = match[1];
     const label = `${rarity[0].toUpperCase()}${rarity.slice(1)}`;
-    const qualityScoreIsValid = typeof qualityScore === "number"
-      && Number.isFinite(qualityScore)
-      && qualityScore >= 0
-      && qualityScore <= 100;
-    const activeBasis = qualityScoreIsValid
-      ? `Quality score ${qualityScore}/100`
-      : `Percentile ${((rankOf - rank + 1) / rankOf) * 100}%`;
-    const accessibleLabel = `${label} rarity · Rank #${rank} of ${rankOf} · ${activeBasis}`;
+    const score = Math.round(rank / rankOf * 100);
+    const accessibleLabel = `${label} rarity · Score ${score}/100`;
     assert.ok(output.includes(
       `title="${accessibleLabel}" aria-label="${accessibleLabel}"`,
     ));
-    assert.ok(output.includes(`</span>#${rank} of ${rankOf}</span>`));
+    assert.ok(output.includes(`>${score}/100</span>`));
+    assert.doesNotMatch(output, /Rank #/);
+    assert.doesNotMatch(output, /fact-chip-icon-rank.*>/);
     return rarity;
   };
 
-  for (const [qualityScore, rarity] of [
-    [0, "poor"],
-    [19.999, "poor"],
-    [20, "common"],
-    [39.999, "common"],
-    [40, "uncommon"],
-    [59.999, "uncommon"],
-    [60, "rare"],
-    [79.999, "rare"],
-    [80, "epic"],
-    [99.999, "epic"],
-    [100, "legendary"],
+  // Test score-based rarity mapping:
+  // Score 0-19: poor, 20-39: common, 40-59: uncommon, 60-79: rare, 80-99: epic, 100: legendary
+  for (const [rank, rankOf, expectedRarity] of [
+    [1, 20, "poor"],       // score 5
+    [4, 20, "common"],     // score 20
+    [8, 20, "uncommon"],   // score 40
+    [12, 20, "rare"],      // score 60
+    [16, 20, "epic"],      // score 80
+    [20, 20, "legendary"], // score 100
   ]) {
-    assert.equal(rarityFor(qualityScore, 1, 2), rarity);
+    assert.equal(rarityFor(rank, rankOf), expectedRarity, `Rank ${rank} of ${rankOf} should be ${expectedRarity}`);
   }
 
-  for (const qualityScore of [
-    undefined,
-    null,
-    Number.NaN,
-    Number.POSITIVE_INFINITY,
-    Number.NEGATIVE_INFINITY,
-    -0.001,
-    100.001,
-    "80",
-  ]) {
-    assert.equal(rarityFor(qualityScore, 1, 2), "legendary");
-  }
+  // Test that qualityScore is no longer used for rarity (score-based only)
+  const rarityForWithScore = (rank, rankOf, qualityScore) => {
+    const output = renderRow(new Map([["Code", [{
+      ...model,
+      rank,
+      rankOf,
+      qualityScore,
+      confidence: 0.9,
+      evidenceState: "fresh",
+      evaluatedAt: "2026-12-20",
+      ageDays: 1,
+      costUsd: null,
+      latencyMs: null,
+      provenance: { source: "test" },
+    }]]]));
+    const match = output.match(
+      /class="fact-chip capability-rank-chip rarity-(poor|common|uncommon|rare|epic|legendary)"/,
+    );
+    return match ? match[1] : null;
+  };
 
-  assert.deepEqual([
-    rarityFor(null, 1, 1),
-    rarityFor(null, 2, 100),
-    rarityFor(null, 21, 100),
-    rarityFor(null, 41, 100),
-    rarityFor(null, 61, 100),
-    rarityFor(null, 81, 100),
-    rarityFor(null, 82, 100),
-  ], [
-    "legendary",
-    "epic",
-    "epic",
-    "rare",
-    "uncommon",
-    "common",
-    "poor",
-  ]);
+  // Even with high quality scores, score (from rank) determines rarity
+  assert.equal(rarityForWithScore(16, 20, 100), "epic", "Rank 16/20 (score 80) should be epic regardless of quality score");
+  assert.equal(rarityForWithScore(1, 20, 0), "poor", "Rank 1/20 (score 5) should be poor regardless of quality score");
+  assert.equal(rarityForWithScore(4, 20, 50), "common", "Rank 4/20 (score 20) should be common regardless of quality score");
 
   for (const [rank, rankOf] of [
     [0, 6],
@@ -1033,12 +1068,12 @@ test("Domain assignment rows collapse unranked detail into a warning tooltip and
   };
   const scored = renderRow(new Map([["Code", [scoredEntry]]]));
   assert.ok(scored.includes(
-    `class="fact-chip capability-rank-chip rarity-epic" title="Epic rarity · Rank #1 of 2 · Quality score 90/100" aria-label="Epic rarity · Rank #1 of 2 · Quality score 90/100"`,
+    `class="fact-chip capability-rank-chip rarity-uncommon" title="Uncommon rarity · Score 50/100" aria-label="Uncommon rarity · Score 50/100"`,
   ));
   assert.ok(scored.includes(`class="fact-chip capability-score-chip tone-good"`));
   assert.ok(scored.includes(`class="fact-chip-icon fact-chip-icon-check" aria-hidden="true">✓</span>`));
   assert.ok(scored.includes(`class="fact-chip capability-confidence-chip tone-good"`));
-  assert.doesNotMatch(scored, /aria-label="User set it last|<span aria-hidden="true">✎/);
+  assert.doesNotMatch(scored, /aria-label="User set it last|<span aria-hidden="true">✎|Rank #/);
   assert.doesNotMatch(source, /rarity-mythic|Mythic rarity/i);
 });
 
@@ -1158,7 +1193,7 @@ test("Routing Matrix candidate rows separate status, rank, and pricing without a
   assert.ok(rowStart >= 0 && rowEnd > rowStart);
   assert.match(row, /class="candidate-info">[\s\S]*candidate-provider/);
   assert.match(row, /class="candidate-info">[\s\S]*candidateDetails/);
-  assert.match(row, /class="candidate-rail"><span class="candidate-rank">[\s\S]*\$\{matrixPricing\}/);
+  assert.match(row, /class="candidate-rail">\$\{scoreChip\}\$\{matrixPricing\}/);
   assert.doesNotMatch(row, /<b>Cost<\/b>|candidate-status-icon|candidate-evidence|candidate-reason|Rank reason:/);
   assert.match(row, /\$\{candidateDetails\}/);
   assert.match(row, /data-original-rank="\$\{isRanked \? eligibleRank : ""\}"/);
@@ -1167,6 +1202,8 @@ test("Routing Matrix candidate rows separate status, rank, and pricing without a
   assert.doesNotMatch(source, /candidate-status-icon/);
   assert.match(source, /\.candidate-info \{ display: grid; gap: 2px; min-width: 0;/);
   assert.match(source, /\.candidate-rail \{ display: grid; justify-items: end; align-content: start;/);
+  assert.match(source, /\.candidate-score-chip \{ display: inline-block; padding: 2px 6px; border-radius: 3px; font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; \}/);
+  assert.match(source, /\.candidate-score-chip\.rarity-poor \{ background: color-mix\(in srgb, #9d9d9d 18%, var\(--vscode-editor-background\)\); color: #9d9d9d; border: 1px solid #9d9d9d; \}/);
   assert.match(source, /@media \(max-width: 620px\) \{ \.candidate-status-item \{ grid-template-columns: 24px minmax\(0, 1fr\); \} \.candidate-rail \{ grid-column: 2; justify-items: start; width: 100%;/);
   assert.match(source, /\.candidate-pricing \{ display: grid; justify-items: end;/);
   assert.match(source, /\.candidate-details \{ margin-top: 6px; color: var\(--muted\); font-size: 11px; \}/);
@@ -1234,6 +1271,28 @@ test("Routing Matrix candidate rows display live Input and Output credits with u
   assert.doesNotMatch(source, /matrixInputLabel === null[\s\S]*?matrixInputCredit\s*\?\s*0/);
   assert.match(source, /costProfile\.comparisonEntries\.input/);
   assert.match(source, /costProfile\.comparisonEntries\.output/);
+});
+
+test("Routing Matrix candidate cards receive rarity-colored borders and score badges based on rank", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+
+  assert.match(source, /function calculateScoreAndRarity\(rank, rankOf\)/);
+  assert.match(source, /const \{ score: candidateScore, rarity: candidateRarity \} = isRanked/);
+  assert.match(source, /const scoreChip = candidateScore !== null\s+\? `<span class="candidate-score-chip rarity-/);
+  assert.match(source, /const cardRarityClass = candidateScore !== null \? `rarity-\$\{candidateRarity\}` : ""/);
+  assert.match(source, /class="candidate-status-item \$\{cardRarityClass\}/);
+  assert.match(source, /\.candidate-status-item\.rarity-poor \{ border-color: #9d9d9d; background: color-mix\(in srgb, #9d9d9d 4%, var\(--surface\)\); \}/);
+  assert.match(source, /\.candidate-status-item\.rarity-common \{ border-color: #ffffff; background: color-mix\(in srgb, #ffffff 4%, var\(--surface\)\); \}/);
+  assert.match(source, /\.candidate-status-item\.rarity-uncommon \{ border-color: #168821; background: color-mix\(in srgb, #168821 4%, var\(--surface\)\); \}/);
+  assert.match(source, /\.candidate-status-item\.rarity-rare \{ border-color: #0070dd; background: color-mix\(in srgb, #0070dd 4%, var\(--surface\)\); \}/);
+  assert.match(source, /\.candidate-status-item\.rarity-epic \{ border-color: #a335ee; background: color-mix\(in srgb, #a335ee 4%, var\(--surface\)\); \}/);
+  assert.match(source, /\.candidate-status-item\.rarity-legendary \{ border-color: #ff8000; background: color-mix\(in srgb, #ff8000 4%, var\(--surface\)\); \}/);
+  assert.match(source, /\.candidate-score-chip \{ display: inline-block; padding: 2px 6px; border-radius: 3px; font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; \}/);
+  assert.match(source, /\.candidate-score-chip\.rarity-poor \{ background: color-mix\(in srgb, #9d9d9d 18%, var\(--vscode-editor-background\)\); color: #9d9d9d; border: 1px solid #9d9d9d; \}/);
+  assert.match(source, /\.candidate-score-chip\.rarity-legendary \{ background: color-mix\(in srgb, #ff8000 18%, var\(--vscode-editor-background\)\); color: #ff8000; border: 1px solid #ff8000; \}/);
 });
 
 test("Routing Matrix filtering only hides rows and preserves original ranks and state isolation", () => {
