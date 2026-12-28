@@ -614,6 +614,57 @@ test("RP-03 preflight accepts only a prepared matching Generalist plan", async (
   assert.equal(preflight.status, "ready", JSON.stringify(preflight));
 });
 
+test("RP-03 accepts compact Aro names for opaque Generalist and PreflightJudge", async () => {
+  const { invoke } = await activateCoordinator();
+  const complexity = {
+    scope: 2, dependencies: 1, uncertainty: 1,
+    consequences: 2, verification: 2, confidence: 1,
+  };
+  const plan = {
+    planId: "rp03-compact-operator-led-plan",
+    planFingerprint: "4".repeat(64),
+  };
+  const planning = await invoke("aroPrepareDispatch", {
+    candidateAgentId: "vscode-agent-generalist",
+    candidateAgentName: "Aro·Generalist",
+    runtimeAttestation: {
+      runtimeAgentId: "vscode-agent-generalist",
+      runtimeAgentName: "Aro·Generalist",
+      exposed: true,
+      source: "live-agent-inventory",
+    },
+    domain: "Code",
+    complexity,
+    requiredTools: [],
+    dispatchKey: "rp03-compact-generalist-plan",
+    purpose: "planning",
+    planningMode: "single",
+    ...plan,
+  });
+  assert.equal(planning.status, "ready", JSON.stringify(planning));
+
+  const preflight = await invoke("aroPrepareDispatch", {
+    candidateAgentId: "vscode-agent-preflight-judge",
+    candidateAgentName: "Aro·PreflightJudge",
+    runtimeAttestation: {
+      runtimeAgentId: "vscode-agent-preflight-judge",
+      runtimeAgentName: "Aro·PreflightJudge",
+      exposed: true,
+      source: "live-agent-inventory",
+    },
+    domain: "Coordination",
+    complexity,
+    requiredTools: ["read"],
+    dispatchKey: "rp03-compact-preflight",
+    purpose: "preflight",
+    reviewPhase: "preflight",
+    ...plan,
+  });
+  assert.equal(preflight.status, "ready", JSON.stringify(preflight));
+  assert.equal(preflight.catalog.agents[0].id, "PreflightJudge");
+  assert.equal(preflight.catalog.agents[0].name, "Aro · Preflight Judge");
+});
+
 test("linked workspace identities prepare two distinct RP-02 workers and exact Generalist fallback", async () => {
   const tempRoot = mkdtempSync(join(tmpdir(), "aro-rp02-workers-"));
   const sourceDirectory = join(tempRoot, "source");

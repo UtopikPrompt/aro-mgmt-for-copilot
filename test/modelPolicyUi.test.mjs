@@ -114,6 +114,37 @@ test("Agent discovery sorts null domains without throwing", () => {
   }
 });
 
+test("Agent discovery marks chatParticipants path contributions runtime-exposed", () => {
+  const extensionPath = fileURLToPath(new URL("..", import.meta.url));
+  const copilotHome = join(extensionPath, ".missing-copilot-home");
+  const vscode = {
+    extensions: {
+      all: [{
+        id: "tests.chat-participants",
+        extensionPath,
+        packageJSON: {
+          name: "tests-chat-participants",
+          contributes: {
+            chatParticipants: [{ path: "./agents/PreflightJudge.agent.md" }],
+          },
+        },
+      }],
+      getExtension: () => undefined,
+    },
+    workspace: { workspaceFolders: [] },
+  };
+
+  const agents = getAgents(vscode, copilotHome);
+  const preflight = agents.find((agent) => agent.id === "PreflightJudge");
+  assert.ok(preflight);
+  assert.equal(preflight.sourceType, "Extension");
+  assert.equal(preflight.runtimeExposed, true);
+  assert.equal(
+    preflight.runtimeExposureEvidence?.source,
+    "extension-chat-agent-contribution",
+  );
+});
+
 test("Agent names and domains tolerate missing, empty, and malformed values", () => {
   assert.equal(parseAgentName(null, "Fallback"), "Fallback");
   assert.equal(parseAgentName("", "Fallback"), "Fallback");
@@ -594,15 +625,17 @@ test("Health view uses plain-language provider and routing copy with technical d
   assert.match(health, /Available models<\/span>/);
   assert.match(health, /Routing impact<\/span>/);
   assert.match(health, /Limited routing · saved choices/);
-  assert.match(health, /Degraded · selected Chat model/);
-  assert.match(health, /Live-attested eligibility is unavailable/);
-  assert.match(health, /The live provider check could not finish or failed/);
+  assert.match(health, /Routing unavailable/);
+  assert.match(health, /The live check could not finish/);
   assert.match(health, /title="\$\{escapeHtml\(\`\$\{detail\} \$\{technicalDetail\}\`\)\}"/);
   assert.match(health, /<h1>Health<\/h1>.*<p>See which models are available/);
   assert.match(health, /Available models<\/span>/);
   assert.match(health, /Routing impact<\/span>/);
   assert.match(health, /<span>Aro connection<\/span>/);
   assert.doesNotMatch(health, /Historical execution proof does not establish/);
+  assert.match(health, /<section class="banner status-\$\{overallHealthState\.status\}/);
+  assert.match(health, /overallHealthState\.label/);
+  assert.match(health, /overallHealthDetail/);
 });
 
 test("Health view adds restrained semantic status colors and dots", () => {

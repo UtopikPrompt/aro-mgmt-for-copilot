@@ -572,6 +572,23 @@ test("callback validates exact IDs and result schema, then persists a scored res
   assert.doesNotMatch(JSON.stringify(run), /raw transcript|raw prompt|absolute user path/i);
 });
 
+test("RP-03, RP-04, and RP-05 handoffs require registered planning packages before Preflight", async () => {
+  for (const catalogId of ["RP-03", "RP-04", "RP-05"]) {
+    const harness = createHarness();
+    await harness.runner.begin({
+      catalogId,
+      preflight: preflight(),
+    });
+    assert.equal(harness.executions.length, 1);
+    assert.match(
+      harness.executions[0].query,
+      /Preflight package requirement: before invoking aroPrepareDispatch with purpose=preflight/,
+    );
+    assert.match(harness.executions[0].query, /first invoke aroPrepareDispatch with purpose=planning/);
+    assert.match(harness.executions[0].query, /same exact Plan ID and Plan fingerprint/);
+  }
+});
+
 test("missing execution confirmation is a visible global blocker and does not create a scenario result", async () => {
   const harness = createHarness();
   const result = await harness.runner.begin({ catalogId: "RP-01" });

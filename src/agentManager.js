@@ -175,6 +175,16 @@ function getAgentFilename(agentPath) {
   return path.basename(agentPath.replace(/\\/g, "/"));
 }
 
+function getExtensionChatAgentContributions(packageJson) {
+  const contributes = packageJson?.contributes;
+  const entries = [
+    ...(Array.isArray(contributes?.chatAgents) ? contributes.chatAgents : []),
+    ...(Array.isArray(contributes?.chatParticipants) ? contributes.chatParticipants : []),
+  ];
+  return entries.filter((entry) =>
+    typeof entry?.path === "string" && entry.path.trim().length > 0);
+}
+
 function createDiscoveredAgentIdentity(agent, {
   runtimeId = null,
   providerQualifiedId = null,
@@ -4027,8 +4037,7 @@ function getAgents(
       extension,
     }))
     .filter(({ extension }) => (
-      Array.isArray(extension?.packageJSON?.contributes?.chatAgents)
-      && extension.packageJSON.contributes.chatAgents.length > 0
+      getExtensionChatAgentContributions(extension?.packageJSON).length > 0
     ));
   const sourcesById = new Map();
   for (const source of [...knownSources, ...installedSources]) {
@@ -4040,7 +4049,7 @@ function getAgents(
 
   for (const { extension, extensionId, providerName } of sources) {
     const provider = providerName || getExtensionProviderName(extension, extensionId);
-    const contributions = extension.packageJSON?.contributes?.chatAgents ?? [];
+    const contributions = getExtensionChatAgentContributions(extension.packageJSON);
     for (const { path: agentPath } of contributions) {
       const id = getAgentId(agentPath);
       if (!id) continue;
@@ -4258,6 +4267,7 @@ module.exports = {
   DISPATCH_COORDINATOR_KEY,
   DISPATCH_COMPLETION_TYPES,
   getAgentId,
+  getExtensionChatAgentContributions,
   getCanonicalAgentIdentityKey,
   getExactAgentIdentityMatches,
   resolveExactAgentIdentity,

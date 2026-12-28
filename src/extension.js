@@ -48,6 +48,7 @@ const {
 const {
   MANAGEMENT_EXTENSION_ID,
   getAgentId,
+  getExtensionChatAgentContributions,
   evaluateAgentRouteTools,
   DISPATCH_COORDINATOR_KEY,
   DISPATCH_COMPLETION_TYPES,
@@ -849,11 +850,12 @@ async function activate(context) {
   try {
     discoveredAgents = applyAgentCatalog(discoverHostAgents());
   } catch {
-    discoveredAgents = [
-      ...(managementExtension?.packageJSON?.contributes?.chatAgents ?? []),
-    ].map((agent) => ({
-      id: getAgentId(agent.path),
-    }));
+    discoveredAgents = getExtensionChatAgentContributions(
+      managementExtension?.packageJSON,
+    )
+      .map((agent) => getAgentId(agent.path))
+      .filter(Boolean)
+      .map((id) => ({ id }));
   }
   endTiming("Agent discovery", agentDiscoveryStartedAt);
 
@@ -2254,6 +2256,31 @@ async function activate(context) {
     return null;
   }
 
+  const COMPACT_ARO_RUNTIME_NAMES = Object.freeze({
+    Generalist: "arogeneralist",
+    PreflightJudge: "aropreflightjudge",
+    QualityJudge: "aroqualityjudge",
+  });
+
+  function compactAgentName(value) {
+    return typeof value === "string"
+      ? value.toLowerCase().replace(/[^a-z0-9]/g, "")
+      : "";
+  }
+
+  function isCompactAroCanonicalName(value, canonicalId) {
+    const expected = COMPACT_ARO_RUNTIME_NAMES[canonicalId];
+    return Boolean(expected) && compactAgentName(value) === expected;
+  }
+
+  function isCompactAroNameMatch(candidate, suppliedName) {
+    const canonicalId = candidate?.canonicalId ?? candidate?.id;
+    if (!COMPACT_ARO_RUNTIME_NAMES[canonicalId]) return false;
+    if (!isCompactAroCanonicalName(suppliedName, canonicalId)) return false;
+    return isCompactAroCanonicalName(candidate?.canonicalName, canonicalId)
+      || isCompactAroCanonicalName(candidate?.name, canonicalId);
+  }
+
   function normalizePrepareCatalogResult(input) {
     const agents = applyAgentCatalog(
       discoverHostAgents(),
@@ -2291,18 +2318,18 @@ async function activate(context) {
       : input.candidateAgentId;
     let identity = resolveExactAgentIdentity(agents, selector);
     if (opaqueRuntimeAttested
-      && input.candidateAgentName === "Aro · Generalist"
+      && isCompactAroCanonicalName(input.candidateAgentName, "Generalist")
       && identity.status !== "exact") {
       const generalistMatches = agents.filter((agent) =>
         agent?.canonicalId === "Generalist"
-        && (agent?.canonicalName === "Aro · Generalist"
-          || agent?.name === "Aro · Generalist"));
+        && (isCompactAroCanonicalName(agent?.canonicalName, "Generalist")
+          || isCompactAroCanonicalName(agent?.name, "Generalist")));
       if (generalistMatches.length === 1) {
         identity = { status: "exact", matches: generalistMatches };
       }
     }
     if (opaqueRuntimeAttested
-      && input.candidateAgentName === "Aro · Generalist"
+      && isCompactAroCanonicalName(input.candidateAgentName, "Generalist")
       && identity.status === "not-found") {
       let generalistSource = null;
       try {
@@ -2340,6 +2367,17 @@ async function activate(context) {
         }],
       };
     }
+    if (opaqueRuntimeAttested
+      && isCompactAroCanonicalName(input.candidateAgentName, "PreflightJudge")
+      && identity.status !== "exact") {
+      const preflightMatches = agents.filter((agent) =>
+        agent?.canonicalId === "PreflightJudge"
+        && (isCompactAroCanonicalName(agent?.canonicalName, "PreflightJudge")
+          || isCompactAroCanonicalName(agent?.name, "PreflightJudge")));
+      if (preflightMatches.length === 1) {
+        identity = { status: "exact", matches: preflightMatches };
+      }
+    }
     if (identity.status === "not-found") {
       return {
         status: "blocked",
@@ -2373,7 +2411,9 @@ async function activate(context) {
       input.candidateAgentId,
       candidate,
     );
-    if (candidate.name !== input.candidateAgentName && !approvedAliasMatch) {
+    if (candidate.name !== input.candidateAgentName
+      && !approvedAliasMatch
+      && !isCompactAroNameMatch(candidate, input.candidateAgentName)) {
       return {
         status: "blocked",
         reason: "candidate-name-mismatch",
@@ -5943,30 +5983,64 @@ async function activate(context) {
           : "Using selected Chat model"
         : fallbackRoutingEligible
           ? "Limited routing · saved choices"
-          : "Degraded · selected Chat model";
+          : "Routing unavailable";
       const routingMatrixTone = providerInventoryFresh
         ? liveRoutingEligible
           ? "ready"
           : "attention"
         : fallbackRoutingEligible
           ? "attention"
-          : "attention";
+          : "error";
       const routingMatrixDetail = providerInventoryFresh
         ? liveRoutingEligible
           ? "Your Routing Matrix has an available model match, so Aro can use it as expected."
           : "No Routing Matrix model is currently available. Adjust the Routing Matrix settings or use the model selected in Chat."
         : fallbackRoutingEligible
-          ? "The live provider check could not finish or failed. Use Refresh inventory to retry; an eligible saved or capability-based choice remains available."
-          : "The live provider check could not finish or failed. Use Refresh inventory to retry or adjust the Routing Matrix settings.";
+          ? "The live check could not finish. Use Refresh to try again; routing works with saved choices."
+          : "The live check could not finish. Use Refresh to try again or adjust the Routing Matrix settings.";
       const routingMatrixTechnicalDetail = providerInventoryFresh
         ? liveRoutingEligible
-          ? "Technical status: OPERATIONAL · LIVE. An exact live-eligible Routing Matrix candidate has a usable model argument."
-          : "Technical status: NO CANDIDATE / SELECTED CHAT. No live-eligible exact Routing Matrix candidate is available."
+          ? "Technical: OPERATIONAL · LIVE. An exact Routing Matrix candidate has a usable model."
+          : "Technical: NO MATCH / SELECTED CHAT. No exact Routing Matrix candidate is available."
         : fallbackRoutingEligible
-          ? "Technical status: DEGRADED / FALLBACK ROUTABLE. Live-attested eligibility is unavailable; an eligible exact configured or capability-derived candidate has a usable model argument."
-          : "Technical status: DEGRADED / NO CANDIDATE / SELECTED CHAT. Live-attested eligibility is unavailable and no exact fallback is eligible.";
+          ? "Technical: DEGRADED / SAVED AVAILABLE. Live check unavailable; saved or derived candidate is eligible."
+          : "Technical: DEGRADED / UNAVAILABLE. Live check unavailable and no fallback candidate is eligible.";
       const verifiedEvents = verifiedRoutingHistory(history);
       const health = summarizeRoutingHistory(verifiedEvents);
+      
+      // Improvement 1: Create overall health banner with accurate state and plain-language summary
+      const overallHealthState = (() => {
+        if (providerInventoryUnavailable && liveRoutingEligible === false && fallbackRoutingEligible === false) {
+          return { status: "error", label: "Routing unavailable", tone: "error" };
+        }
+        if (providerInventoryPending) {
+          return { status: "checking", label: "Checking models", tone: "info" };
+        }
+        if (!liveRoutingEligible && fallbackRoutingEligible) {
+          return { status: "limited", label: "Limited routing", tone: "attention" };
+        }
+        if (liveRoutingEligible) {
+          return { status: "healthy", label: "Routing healthy", tone: "ready" };
+        }
+        return { status: "unknown", label: "Status unknown", tone: "info" };
+      })();
+      
+      const overallHealthDetail = (() => {
+        if (overallHealthState.status === "error") {
+          return "Models cannot be checked. Refresh or adjust settings to restore routing.";
+        }
+        if (overallHealthState.status === "checking") {
+          return "VS Code is checking available models. Routing uses saved choices until complete.";
+        }
+        if (overallHealthState.status === "limited") {
+          return "Routing works with saved choices. Live model check failed. Try Refresh.";
+        }
+        if (overallHealthState.status === "healthy") {
+          return "Models are available and routing is working. All systems ready.";
+        }
+        return "Aro routing status is not yet determined.";
+      })();
+      
       const metrics = [
         ["Verified routing attempts", health.total],
         ["Approved results", health.approved],
@@ -6088,8 +6162,8 @@ async function activate(context) {
         aroToolStatus === "Unavailable" ? "One or more Aro tools are unavailable" : null,
       ].filter(Boolean);
       const aroAgentsToolsStatus = aroAgentsToolsFailures.length
-        ? "FAILURE DETECTED"
-        : "UNCHANGED";
+        ? "Provider issue detected"
+        : "No issues detected";
       const aroAgentsToolsStatusCopy = aroAgentsToolsFailures.length
         ? "Needs attention"
         : "No changes detected";
@@ -6115,12 +6189,12 @@ async function activate(context) {
               : record.outcome === "needs_input"
                 ? "Needs input"
                 : record.outcome || "Result unavailable";
+        const timestampDisplay = record.timestamp ? escapeHtml(String(record.timestamp)) : "Time unavailable";
         const details = [
           ["Judge result", record.judgeVerdict],
           ["Requested model", record.requestedModelId],
           ["Model used", record.requestedModelVerifiedId || record.requestedModelId],
           ["Confirmed during run", record.resolvedModelVerified ? "Yes" : "No"],
-          ["Time", record.timestamp],
         ].map(([label, value]) => `
           <div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value || "Not recorded")}</dd></div>`)
           .join("");
@@ -6145,6 +6219,7 @@ async function activate(context) {
               <strong>${escapeHtml(worker)}</strong>
               <span class="outcome-status"><span class="status-dot" aria-hidden="true"></span>${escapeHtml(outcomeStatus)}</span>
             </div>
+            <span class="outcome-time">${timestampDisplay}</span>
             <p>Task size: ${taskSize}${record.domain ? ` · Task type: ${escapeHtml(record.domain)}` : ""}</p>
             <details>
               <summary>Technical outcome details</summary>
@@ -6208,8 +6283,9 @@ async function activate(context) {
                 border: 1px solid var(--vscode-widget-border);
                 border-radius: 6px;
               }
-              .outcome-heading { display: flex; justify-content: space-between; gap: 12px; }
+              .outcome-heading { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
               .outcome-status { text-transform: capitalize; }
+              .outcome-time { display: block; margin: 6px 0 8px; font-size: 0.9em; color: var(--vscode-descriptionForeground); }
               .status-dot {
                 display: inline-block;
                 width: 7px;
@@ -6273,6 +6349,22 @@ async function activate(context) {
               .tool-list strong { flex: 0 0 auto; }
               @media (max-width: 640px) { .health-grid { grid-template-columns: 1fr; } }
               @media (max-width: 760px) { .tool-list { grid-template-columns: 1fr; } }
+              @media (max-width: 640px) { .header { flex-direction: column; align-items: flex-start; } }
+              @media (max-width: 640px) { .outcome-heading { flex-direction: column; align-items: flex-start; gap: 6px; } }
+              .banner { margin-bottom: 20px; padding: 14px; border: 1px solid var(--vscode-panel-border); border-radius: 4px; }
+              .banner.status-healthy { border-left: 4px solid var(--vscode-testing-iconPassed, var(--vscode-charts-green)); background: var(--vscode-editorWidget-background); }
+              .banner.status-limited { border-left: 4px solid var(--vscode-testing-iconQueued, var(--vscode-editorWarning-foreground)); background: var(--vscode-editorWidget-background); }
+              .banner.status-error { border-left: 4px solid var(--vscode-testing-iconFailed, var(--vscode-errorForeground)); background: var(--vscode-editorWidget-background); }
+              .banner.status-checking { border-left: 4px solid var(--vscode-progressBar-background, var(--vscode-charts-blue)); background: var(--vscode-editorWidget-background); }
+              .banner-label { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+              .banner-label strong { font-size: 1.1em; }
+              .banner-detail { color: var(--vscode-descriptionForeground); font-size: 0.95em; }
+              .section-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 10px; }
+              .section-head h2 { margin-bottom: 2px; }
+              .next-actions { margin-top: 12px; padding: 12px; background: var(--vscode-panel-background); border: 1px solid var(--vscode-panel-border); border-radius: 3px; border-left: 2px solid var(--vscode-editorWarning-foreground); }
+              .next-actions strong { display: block; margin-bottom: 8px; }
+              .next-actions ul { margin: 0; padding-left: 20px; }
+              .next-actions li { margin: 4px 0; color: var(--vscode-descriptionForeground); }
             </style>
           </head>
           <body>
@@ -6282,11 +6374,15 @@ async function activate(context) {
                 <div><h1>Health</h1><p>See which models are available, whether Aro can route requests, and what happened in recent activity.</p></div>
                 <button class="action" id="routing-insights">View routing details</button>
               </header>
-              <section class="panel services" aria-labelledby="services-heading">
-                <h2 id="services-heading">Extensions and connections</h2>
-                <p>Shows whether the Aro and Copilot parts needed for routing are installed and active.</p>
-                <div class="health-grid" aria-label="Aro services state">${services}</div>
+              <!-- Improvement 1: Overall health banner -->
+              <section class="banner status-${overallHealthState.status}" aria-labelledby="health-banner-label" role="status">
+                <div class="banner-label">
+                  <span class="status-dot" aria-hidden="true"></span>
+                  <strong id="health-banner-label">${escapeHtml(overallHealthState.label)}</strong>
+                </div>
+                <p class="banner-detail">${escapeHtml(overallHealthDetail)}</p>
               </section>
+              <!-- Improvement 2: Troubleshooting sequence: Available models/routing impact first -->
               <section class="panel services" aria-labelledby="provider-inventory-heading">
                 <div class="section-head"><h2 id="provider-inventory-heading">Available models and routing impact</h2><button class="action" id="refresh-inventory" ${providerInventoryPending || providerRefreshing ? "disabled" : ""}>Refresh</button></div>
                 <div class="health-grid" aria-label="Provider inventory assessment">
@@ -6314,11 +6410,38 @@ async function activate(context) {
                     <span class="health-item-detail">${escapeHtml(aroAgentsToolsDetail)}</span>
                     <details>
                       <summary>Technical details</summary>
-                      <p>${escapeHtml(aroAgentsToolsStatus)}. ${escapeHtml(aroAgentsToolsFailures.length ? aroAgentsToolsFailures.join("; ") + "." : "Aro agents and tools are unchanged by live provider inventory availability.")}</p>
+                      <p>${escapeHtml(aroAgentsToolsStatus)}. ${escapeHtml(aroAgentsToolsFailures.length ? aroAgentsToolsFailures.join("; ") + "." : "No provider issues detected.")}</p>
                     </details>
                   </div>
                 </div>
+                <!-- Improvement 7: Context-aware next actions -->
+                ${aroAgentsToolsFailures.length || !liveRoutingEligible ? `
+                <div class="next-actions">
+                  <strong>Next steps</strong>
+                  <ul>
+                    ${providerRefreshError ? "<li>Try Refresh to retry checking available models.</li>" : ""}
+                    ${aroAgentsToolsFailures.length ? "<li>Check that Copilot Chat and Aro plugins are installed and enabled.</li>" : ""}
+                    ${!routingMatrixEnabled ? "<li>Enable routing in Model Policy settings to use the Routing Matrix.</li>" : ""}
+                  </ul>
+                </div>
+                ` : ""}
               </section>
+              <!-- Improvement 2: Next actions section -->
+              <section class="panel services" aria-labelledby="actions-heading">
+                <h2 id="actions-heading">What to do next</h2>
+                <ul>
+                  <li>Monitor recent activity below to see if routing is working as expected.</li>
+                  <li>Check metrics to track approved outcomes and any issues that arise.</li>
+                  <li>Use technical details in each card to troubleshoot if needed.</li>
+                </ul>
+              </section>
+              <!-- Improvement 2: Extensions and connections -->
+              <section class="panel services" aria-labelledby="services-heading">
+                <h2 id="services-heading">Extensions and connections</h2>
+                <p>Shows whether the Aro and Copilot parts needed for routing are installed and active.</p>
+                <div class="health-grid" aria-label="Aro services state">${services}</div>
+              </section>
+              <!-- Improvement 2: Features/tools -->
               <section class="panel services" aria-labelledby="language-model-tools-heading">
                 <h2 id="language-model-tools-heading">Aro features in Copilot Chat</h2>
                 <div class="health-grid tool-summary" aria-label="Aro Language Model Tools summary">
@@ -6335,9 +6458,14 @@ async function activate(context) {
                 <p>${aroToolHealth.length} Aro features provided by this extension:</p>
                 <ul class="tool-list" aria-label="Configured Aro tool health">${aroTools}</ul>
               </section>
-              <section class="metrics" aria-label="Routing outcome counts">${metrics}</section>
+              <!-- Improvement 2 & 5: Metrics with context and time-range note -->
+              <section class="panel" aria-labelledby="metrics-heading">
+                <div><h2 id="metrics-heading">Routing metrics</h2><p class="muted small">These metrics show outcomes from verified routing requests. The counts reflect work that Aro confirmed was routed, not the full activity history.</p></div>
+                <div class="metrics" aria-label="Routing outcome counts">${metrics}</div>
+              </section>
+              <!-- Improvement 2 & 6: Recent activity with timestamps -->
               <section class="section panel" aria-labelledby="recent-heading">
-                <div class="section-head"><div><h2 id="recent-heading">Recent routing activity</h2><p class="muted small">Shows requests where Aro confirmed which model handled the work. This is a history, not the current model check.</p></div></div>
+                <div class="section-head"><div><h2 id="recent-heading">Recent routing activity</h2><p class="muted small">Shows the 8 most recent requests where Aro confirmed which model handled the work. Each record includes when the request occurred.</p></div></div>
                 ${recentOutcomes
           ? `<ol class="outcomes">${recentOutcomes}</ol>`
           : '<p class="empty">No routing activity yet. Run an Aro task in Copilot Chat to create a record.</p>'}

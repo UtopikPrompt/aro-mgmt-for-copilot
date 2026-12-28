@@ -735,6 +735,9 @@ function createRegressionRunner({
       "If the scenario's purpose genuinely requires repository/host access, report outcome=not-executable, result=null, and a concise reason naming the concrete unavailable prerequisite or blocker. Stop immediately rather than waiting for permission. Do not call a permission request acceptable just because it appeared, and never change host permissions.",
       `Plan ID: ${PLAN_METADATA.planId}`,
       `Plan fingerprint: ${PLAN_METADATA.fingerprint}`,
+      ...(entry.id === "RP-03" || entry.id === "RP-04" || entry.id === "RP-05"
+        ? ["Preflight package requirement: before invoking aroPrepareDispatch with purpose=preflight, first invoke aroPrepareDispatch with purpose=planning using this exact Plan ID and Plan fingerprint, planningMode=single, and an exact runtime-exposed planning candidate. Then submit the Preflight invocation with that same exact Plan ID and Plan fingerprint. Do not prepare Preflight with an unregistered or mismatched plan reference."]
+        : []),
       `Run ID: ${operationRunId}`,
       `Correlation ID: ${correlationId}`,
       `Request ID: ${requestId}`,
