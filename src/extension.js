@@ -156,6 +156,7 @@ const {
   normalizeModelCandidate,
   normalizeModelCapabilities,
   validateModelCapability,
+  changeModelCapabilityDomain,
   normalizeModelPolicyMode,
   normalizeModelPolicyModes,
   resolveEffectiveModelAssignment,
@@ -231,6 +232,21 @@ function createModelPolicyInventoryCancellationError() {
   const error = new Error("Model inventory request was cancelled.");
   error.name = "CancellationError";
   return error;
+}
+
+// Per-model task-domain controls. Removal is always offered for saved
+// assignments; adding requires the caller to confirm live inventory.
+function renderModelDomainEditor(model, { assignedDomains, canAdd, escapeHtml }) {
+  const modelName = escapeHtml(model.name ?? model.id);
+  const modelAttributes = `data-model-vendor="${escapeHtml(model.vendor ?? "")}" data-model-id="${escapeHtml(model.id)}"`;
+  const removeButtons = assignedDomains.map((domain) =>
+    `<button type="button" class="domain-remove-button" data-remove-model-domain="${escapeHtml(domain)}" ${modelAttributes} aria-label="Remove ${escapeHtml(domain)} from ${modelName}">${escapeHtml(domain)} <span aria-hidden="true">×</span></button>`,
+  ).join("");
+  const availableDomains = MODEL_POLICY_DOMAINS.filter((domain) => !assignedDomains.includes(domain));
+  const addControls = availableDomains.length === 0
+    ? ""
+    : `<label class="domain-add-field"><span class="field-label">Add task domain</span><select data-add-domain-select aria-label="Task domain to add to ${modelName}" ${canAdd ? "" : "disabled"}>${availableDomains.map((domain) => `<option value="${escapeHtml(domain)}">${escapeHtml(domain)}</option>`).join("")}</select></label><button type="button" class="action" data-add-model-domain ${modelAttributes} ${canAdd ? "" : 'disabled title="Adding task domains requires live model inventory."'}>Add</button>`;
+  return `<div class="model-domain-editor" data-model-domain-editor>${removeButtons ? `<div class="model-domain-remove-list" role="group" aria-label="Remove task domains">${removeButtons}</div>` : ""}<div class="model-domain-add">${addControls}</div></div>`;
 }
 
 async function waitForModelPolicyInventory(operation, token) {
@@ -2265,9 +2281,56 @@ async function activate(context) {
   }
 
   function normalizePrepareCatalogResult(input) {
-    const agents = applyAgentCatalog(
-      discoverHostAgents(),
+    let agents = [];
+    try {
+      agents = applyAgentCatalog(discoverHostAgents());
+    } catch {
+      agents = [];
+    }
+    const bundleById = new Map(
+      agents
+        .filter((agent) => ["Aro", "Generalist", "PreflightJudge", "QualityJudge"]
+          .includes(agent?.canonicalId))
+        .map((agent) => [agent.canonicalId, agent]),
     );
+    try {
+      const manifest = JSON.parse(
+        fs.readFileSync(path.join(context.extensionPath, "package.json"), "utf8"),
+      );
+      for (const contribution of manifest?.contributes?.chatAgents ?? []) {
+        if (typeof contribution?.path !== "string") continue;
+        const filePath = path.join(context.extensionPath, contribution.path);
+        const source = fs.readFileSync(filePath, "utf8");
+        const canonicalId = getAgentId(filePath);
+        if (!["Aro", "Generalist", "PreflightJudge", "QualityJudge"]
+          .includes(canonicalId) || bundleById.has(canonicalId)) continue;
+        const nameMatch = source.match(/^\s*name:\s*"([^"]+)"/m);
+        const canonicalName = nameMatch?.[1] || canonicalId;
+        bundleById.set(canonicalId, {
+          id: canonicalId,
+          canonicalId,
+          canonicalName,
+          name: canonicalName,
+          source,
+          filePath,
+          sourceType: "Catalog",
+          runtimeIdentityAvailable: false,
+          runtimeExposed: false,
+          runtimeExposureState: "unverified",
+          runtimeExposureEvidence: null,
+          canonicalSourceAvailable: true,
+        });
+      }
+    } catch {
+      // Catalog augmentation is best-effort; it is never live exposure evidence.
+    }
+    if (bundleById.size) {
+      for (const bundled of bundleById.values()) {
+        if (!agents.some((agent) => agent?.canonicalId === bundled.canonicalId)) {
+          agents.push(bundled);
+        }
+      }
+    }
     if (input.planningMode === "competitive"
       && input.planId === "regression-batch-orchestration-v3-preflight-1") {
       const competitiveGate = evaluateCompetitiveCandidateGate(
@@ -2295,7 +2358,8 @@ async function activate(context) {
     const opaqueRuntimeAttested = /^vscode-agent-/i.test(input.candidateAgentId)
       && input.runtimeAttestation?.runtimeAgentId === input.candidateAgentId
       && input.runtimeAttestation.runtimeAgentName === input.candidateAgentName
-      && input.runtimeAttestation.exposed === true;
+      && input.runtimeAttestation.exposed === true
+      && input.runtimeAttestation.source === "live-agent-inventory";
     const selector = opaqueRuntimeAttested
       ? input.candidateAgentName
       : input.candidateAgentId;
@@ -2310,45 +2374,6 @@ async function activate(context) {
       if (generalistMatches.length === 1) {
         identity = { status: "exact", matches: generalistMatches };
       }
-    }
-    if (opaqueRuntimeAttested
-      && isCompactAroCanonicalName(input.candidateAgentName, "Generalist")
-      && identity.status === "not-found") {
-      let generalistSource = null;
-      try {
-        generalistSource = fs.readFileSync(
-          path.join(context.extensionPath, "agents", "Generalist.agent.md"),
-          "utf8",
-        );
-      } catch {
-        generalistSource = [
-          "---",
-          'name: "Aro · Generalist"',
-          'tools: [ "*" ]',
-          "modelPolicyDomain: Coordination",
-          "---",
-        ].join("\n");
-      }
-      identity = {
-        status: "exact",
-        matches: [{
-          id: "Generalist",
-          canonicalId: "Generalist",
-          canonicalName: "Aro · Generalist",
-          name: "Aro · Generalist",
-          runtimeId: input.runtimeAttestation.runtimeAgentId,
-          providerQualifiedId: input.runtimeAttestation.runtimeAgentId,
-          aliases: ["Aro · Generalist", "Generalist"],
-          source: generalistSource,
-          runtimeExposed: true,
-          runtimeExposureEvidence: {
-            source: input.runtimeAttestation.source,
-            runtimeAgentId: input.runtimeAttestation.runtimeAgentId,
-            runtimeAgentName: input.runtimeAttestation.runtimeAgentName,
-          },
-          modelPolicyDomain: "Coordination",
-        }],
-      };
     }
     if (opaqueRuntimeAttested
       && isCompactAroCanonicalName(input.candidateAgentName, "PreflightJudge")
@@ -2390,6 +2415,34 @@ async function activate(context) {
       };
     }
     const candidate = identity.matches[0];
+    if (!opaqueRuntimeAttested
+      && candidate?.runtimeExposed !== true) {
+      const exposureState = candidate?.runtimeExposureState === "not-exposed"
+        ? "not-exposed"
+        : "unverified";
+      return {
+        status: "blocked",
+        reason: exposureState === "not-exposed"
+          ? "runtime-agent-not-exposed"
+          : "runtime-exposure-unverified",
+        candidateAgentId: input.candidateAgentId,
+        candidateAgentName: input.candidateAgentName,
+        catalog: {
+          agents: [{
+            id: candidate.id,
+            name: candidate.name,
+            ...(candidate.canonicalName
+              ? { canonicalName: candidate.canonicalName }
+              : {}),
+            runtimeExposed: false,
+            runtimeExposureState: exposureState,
+            runtimeExposureEvidence: candidate.runtimeExposureEvidence ?? null,
+          }],
+          ambiguous: false,
+          exact: true,
+        },
+      };
+    }
     const approvedAliasMatch = isApprovedDispatchAliasMatch(
       input.candidateAgentId,
       candidate,
@@ -2417,6 +2470,8 @@ async function activate(context) {
               ? { aliases: [...candidate.aliases] }
               : {}),
             runtimeExposed: candidate.runtimeExposed === true,
+            runtimeExposureState: candidate.runtimeExposureState
+              ?? (candidate.runtimeExposed === true ? "exposed" : "unverified"),
             runtimeExposureEvidence: candidate.runtimeExposureEvidence ?? null,
           }],
           ambiguous: false,
@@ -2443,6 +2498,10 @@ async function activate(context) {
       runtimeExposed: opaqueRuntimeAttested
         ? true
         : candidate.runtimeExposed === true,
+      runtimeExposureState: opaqueRuntimeAttested
+        ? "exposed"
+        : candidate.runtimeExposureState
+          ?? (candidate.runtimeExposed === true ? "exposed" : "unverified"),
       runtimeExposureEvidence: opaqueRuntimeAttested
         ? {
           source: input.runtimeAttestation.source,
@@ -2543,7 +2602,8 @@ async function activate(context) {
           const attestation = normalized.runtimeAttestation;
           const acceptedAttestation = attestation?.exposed === true
             && attestation.runtimeAgentId === normalized.candidateAgentId
-            && attestation.runtimeAgentName === normalized.candidateAgentName;
+            && attestation.runtimeAgentName === normalized.candidateAgentName
+            && attestation.source === "live-agent-inventory";
           if (!acceptedAttestation) {
             return createLanguageModelToolResult({
               status: "blocked",
@@ -4695,39 +4755,6 @@ async function activate(context) {
       const verifiedEvents = verifiedRoutingHistory(history);
       const health = summarizeRoutingHistory(verifiedEvents);
       
-      // Improvement 1: Create overall health banner with accurate state and plain-language summary
-      let overallHealthState = (() => {
-        if (providerInventoryUnavailable && liveRoutingEligible === false && fallbackRoutingEligible === false) {
-          return { status: "error", label: "Routing unavailable", tone: "error" };
-        }
-        if (providerInventoryPending) {
-          return { status: "checking", label: "Checking models", tone: "info" };
-        }
-        if (!liveRoutingEligible && fallbackRoutingEligible) {
-          return { status: "limited", label: "Limited routing", tone: "attention" };
-        }
-        if (liveRoutingEligible) {
-          return { status: "healthy", label: "Routing healthy", tone: "ready" };
-        }
-        return { status: "unknown", label: "Status unknown", tone: "info" };
-      })();
-      
-      let overallHealthDetail = (() => {
-        if (overallHealthState.status === "error") {
-          return "Models cannot be checked. Refresh or adjust settings to restore routing.";
-        }
-        if (overallHealthState.status === "checking") {
-          return "VS Code is checking available models. Routing uses saved choices until complete.";
-        }
-        if (overallHealthState.status === "limited") {
-          return "Routing works with saved choices. Live model check failed. Try Refresh.";
-        }
-        if (overallHealthState.status === "healthy") {
-          return "Models are available and routing is working. All systems ready.";
-        }
-        return "Aro routing status is not yet determined.";
-      })();
-      
       const metrics = [
         ["Verified routing attempts", health.total],
         ["Approved results", health.approved],
@@ -4869,14 +4896,6 @@ async function activate(context) {
       const aroAgentsToolsDetail = aroAgentsToolsFailures.length
         ? "A provider issue may affect routing, but Copilot and Aro do not need to be reinstalled. Check the technical details below."
         : "Aro is available and provider inventory status does not require changes.";
-      if (aroAgentsToolsFailures.length) {
-        overallHealthState = {
-          status: "limited",
-          label: "Setup needs attention",
-          tone: "attention",
-        };
-        overallHealthDetail = "Install or enable the missing Copilot or Aro components, then reload VS Code.";
-      }
       const aroTools = aroToolHealth.map((tool) => `
         <li class="status-${tool.status === "Connected" ? "ready" : tool.status === "Unavailable" ? "error" : "info"}">
           <div title="${escapeHtml(`Tool name: ${tool.name}${tool.aliases.length > 1 ? `; reference name: ${tool.aliases[1]}` : ""}; technical status: ${tool.status}.`)}">
@@ -5066,18 +5085,6 @@ async function activate(context) {
               @media (max-width: 760px) { .tool-list { grid-template-columns: 1fr; } }
               @media (max-width: 640px) { .header { flex-direction: column; align-items: flex-start; } }
               @media (max-width: 640px) { .outcome-heading { flex-direction: column; align-items: flex-start; gap: 6px; } }
-              .status-summary { display: flex; align-items: baseline; gap: 8px; min-width: 0; margin: 0 0 16px; padding: 7px 10px; border: 1px solid var(--vscode-panel-border); border-radius: 4px; color: var(--vscode-descriptionForeground); background: transparent; }
-              .status-summary-label { display: inline-flex; align-items: center; flex: 0 0 auto; gap: 2px; }
-              .status-summary-label strong { color: var(--vscode-foreground); font-size: 12px; font-weight: 600; }
-              .status-summary-detail { min-width: 0; margin: 0; font-size: 12px; overflow-wrap: anywhere; }
-              .status-summary.status-healthy .status-dot { background: var(--vscode-testing-iconPassed, var(--vscode-charts-green)); }
-              .status-summary.status-limited .status-dot { background: var(--vscode-testing-iconQueued, var(--vscode-editorWarning-foreground)); }
-              .status-summary.status-error .status-dot { background: var(--vscode-testing-iconFailed, var(--vscode-errorForeground)); }
-              .status-summary.status-checking .status-dot,
-              .status-summary.status-unknown .status-dot { background: var(--vscode-progressBar-background, var(--vscode-charts-blue)); }
-              @media (max-width: 640px) {
-                .status-summary { align-items: flex-start; flex-direction: column; gap: 3px; }
-              }
               .section-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 10px; }
               .section-head h2 { margin-bottom: 2px; }
               .next-actions { margin-top: 12px; padding: 12px; background: var(--vscode-panel-background); border: 1px solid var(--vscode-panel-border); border-radius: 3px; border-left: 2px solid var(--vscode-editorWarning-foreground); }
@@ -5093,14 +5100,6 @@ async function activate(context) {
                 <div><h1>Health</h1><p>See which models are available, whether Aro can route requests, and what happened in recent activity.</p></div>
                 <button class="action" id="routing-insights">View routing details</button>
               </header>
-              <!-- Compact overall status; detailed routing assessments remain in the cards below. -->
-              <section class="status-summary status-${overallHealthState.status}" aria-labelledby="health-status-label" role="status">
-                <div class="status-summary-label">
-                  <span class="status-dot" aria-hidden="true"></span>
-                  <strong id="health-status-label">${escapeHtml(overallHealthState.label)}</strong>
-                </div>
-                <p class="status-summary-detail">${escapeHtml(overallHealthDetail)}</p>
-              </section>
               <!-- Improvement 2: Troubleshooting sequence: Available models/routing impact first -->
               <section class="panel services" aria-labelledby="provider-inventory-heading">
                 <div class="section-head"><h2 id="provider-inventory-heading">Available models and routing impact</h2><button class="action" id="refresh-inventory" ${providerInventoryPending || providerRefreshing ? "disabled" : ""}>Refresh</button></div>
@@ -5773,11 +5772,6 @@ async function activate(context) {
       if (modelInventoryStatus !== "loaded" || modelInventorySource !== "live") return [];
       return modelOptions;
     }
-    const domainTabNames = new Set(getRoutingMatrixDomainNames(agents, policy));
-    const capabilityDomainNames = new Set([
-      ...MODEL_POLICY_DOMAINS,
-      ...domainTabNames,
-    ]);
     function showCapabilityImportPreview(preview) {
       const providerName = escapeHtml(preview.document.provider.name);
       const additions = new Set(preview.additions.map((capability) =>
@@ -5846,7 +5840,7 @@ async function activate(context) {
       showErrorMessage: (message) => vscode.window.showErrorMessage(message),
       showPreview: showCapabilityImportPreview,
       getModels: () => allModelOptions,
-      getDomainTasks: () => [...capabilityDomainNames],
+      getDomainTasks: () => [...MODEL_POLICY_DOMAINS],
       getCapabilities: getModelCapabilities,
       updateCapabilities: async (capabilities) => {
         await context.globalState.update(MODEL_CAPABILITIES_KEY, capabilities);
@@ -6034,8 +6028,6 @@ async function activate(context) {
           && !hasWorkspaceFile;
         return `<option value="${tab.targetType}" ${active ? "selected" : ""} ${disabled ? "disabled" : ""}>${tab.label}</option>`;
       }).join("");
-      const sortedPolicyDomains = [...domainTabNames]
-        .sort((left, right) => left.localeCompare(right));
       const matrixFilterProviders = new Map(allModelOptions
         .filter((model) => typeof model.vendor === "string" && model.vendor.trim())
         .map((model) => {
@@ -6049,8 +6041,7 @@ async function activate(context) {
       const domainScoreRecords = getDomainScoreRecords();
       const domainRankings = new Map();
       const qualityEvidence = readQualityEvidence();
-      const domainGroups = sortedPolicyDomains.length
-        ? sortedPolicyDomains.map((domain) => {
+      const domainGroups = MODEL_POLICY_DOMAINS.map((domain) => {
           const domainCard = (() => {
           const target = {
             domain,
@@ -6229,8 +6220,7 @@ async function activate(context) {
               },
             )}
           </details>`;
-        }).join("")
-        : `<p class="notice">No model-policy domains are available.</p>`;
+        }).join("");
       if (modelInventoryStatus === "loaded" && modelInventorySource === "live") {
         const nextCache = createRoutingMatrixCache(domainRankings);
         routingMatrixCache = readRoutingMatrixCache(nextCache);
@@ -6255,19 +6245,15 @@ async function activate(context) {
           : allModelOptions.length === 0
             ? `<span class="compact-status compact-status-info" role="status" aria-label="No detected chat models" title="No chat models were detected. Enable a provider model or use Refresh inventory."><span class="status-dot" aria-hidden="true"></span>No models</span>`
             : "";
-      const capabilityDomainOptions = [...capabilityDomainNames]
-        .sort((left, right) => left.localeCompare(right))
+      const capabilityDomainOptions = MODEL_POLICY_DOMAINS
         .map((domain) => `<option value="${escapeHtml(domain)}">${escapeHtml(domain)}</option>`)
         .join("");
-      const capabilityFilterDomainOptions = [
-        ...[...capabilityDomainNames]
-          .sort((left, right) => left.localeCompare(right))
-          .map((domain) => `<option value="${escapeHtml(domain)}" ${selectedCapabilityDomainFilter.includes(domain) ? "selected" : ""}>${escapeHtml(domain)}</option>`),
-      ].join("");
+      const capabilityFilterDomainOptions = MODEL_POLICY_DOMAINS
+        .map((domain) => `<option value="${escapeHtml(domain)}" ${selectedCapabilityDomainFilter.includes(domain) ? "selected" : ""}>${escapeHtml(domain)}</option>`)
+        .join("");
       const capabilityDomainChipOptions = [
         `<button type="button" class="capability-chip${selectedCapabilityDomainFilter.length === 0 ? " selected" : ""}" data-domain-chip="" aria-pressed="${selectedCapabilityDomainFilter.length === 0}">All</button>`,
-        ...[...capabilityDomainNames]
-          .sort((left, right) => left.localeCompare(right))
+        ...MODEL_POLICY_DOMAINS
           .map((domain) => `<button type="button" class="capability-chip${selectedCapabilityDomainFilter.includes(domain) ? " selected" : ""}" data-domain-chip="${escapeHtml(domain)}" aria-pressed="${selectedCapabilityDomainFilter.includes(domain)}">${escapeHtml(domain)}</button>`),
       ].join("");
       const capabilityProviderOptions = [...new Map(
@@ -6453,6 +6439,12 @@ async function activate(context) {
             const assignmentChips = assigned.length
               ? `<div class="capability-card-chips">${assignmentSummary}</div>`
               : `<span class="unknown-capability">Unknown · no domain assignments.</span>`;
+            const liveInventoryReady = modelInventoryStatus === "loaded" && modelInventorySource === "live";
+            const domainEditor = renderModelDomainEditor(model, {
+              assignedDomains: assigned.map(({ capability }) => capability.domain),
+              canAdd: liveInventoryReady && modelHasProvider,
+              escapeHtml,
+            });
             const executionProven = executionProvenModelIdentities.has(
               `${model.vendor}\u0000${model.id}`,
             );
@@ -6545,6 +6537,7 @@ async function activate(context) {
               </header>
               <div class="capability-card-assignment">
                 ${assignmentChips}
+                ${domainEditor}
                 ${renderModelSuitability(externalEvaluations, model, { escapeHtml })}
               </div>
               <dl class="capability-card-metrics">
@@ -6567,6 +6560,14 @@ async function activate(context) {
           const modelListId = `capability-models-${groupIndex}`;
           return `<section class="provider-group capability-provider"${isProviderHidden ? " hidden" : ""}><div class="provider-heading"><details data-provider-details="${escapeHtml(providerId || group.name)}"><summary class="provider-disclosure"><span class="provider-disclosure-icon" aria-hidden="true">▸</span><span>${escapeHtml(providerDisplayName)}</span><small>Vendor ID: ${escapeHtml(providerId || group.name)}</small></summary><div class="capability-model-list" id="${modelListId}"><div class="capability-card-grid" role="list" aria-label="Models from ${escapeHtml(providerDisplayName)}">${models}</div></div></details><div class="provider-title-controls">${providerCount}${providerToggle ? ` ${providerToggle}` : ""}</div></div></section>`;
         }).join("")
+        : "";
+      const staleCapabilities = modelInventoryStatus === "loaded" && modelInventorySource === "live"
+        ? modelCapabilities.filter((capability) => !allModelOptions.some((model) =>
+          model.id === capability.id && model.vendor === capability.vendor,
+        ))
+        : [];
+      const staleCapabilitiesSection = staleCapabilities.length
+        ? `<section class="stale-capabilities" aria-labelledby="stale-capabilities-heading"><h2 id="stale-capabilities-heading">Saved assignments not in live inventory</h2><p class="muted small">These assignments stay saved until you remove them. Removing an assignment does not change enablement or Routing Matrix order.</p><ul class="stale-capability-list">${staleCapabilities.map((capability) => `<li class="stale-capability-item"><span class="model-meta">${escapeHtml(capability.vendor)} · ${escapeHtml(capability.id)}</span> <span class="pill capability">${escapeHtml(capability.domain)}</span> <button type="button" class="domain-remove-button" data-remove-model-domain="${escapeHtml(capability.domain)}" data-model-vendor="${escapeHtml(capability.vendor)}" data-model-id="${escapeHtml(capability.id)}" aria-label="Remove ${escapeHtml(capability.domain)} from ${escapeHtml(capability.id)}">Remove <span aria-hidden="true">×</span></button></li>`).join("")}</ul></section>`
         : "";
       const capabilitySortOptions = [
         ["model", "Model"],
@@ -6635,6 +6636,7 @@ async function activate(context) {
           : ""}
         <p class="notice" id="capability-filter-empty"${totalMatchingModels === 0 && (selectedCapabilitySearchFilter || selectedCapabilityProviderFilter || selectedCapabilityDomainFilter.length || selectedCapabilityCreditBounds.active) ? "" : " hidden"}>No models match the selected filters.</p>
         ${capabilityGroups}
+        ${staleCapabilitiesSection}
         <div class="actions">
           <button class="action primary" id="save" ${isDirty && !(isWorkspace && (!hasWorkspaceFile || workspaceFileState.error)) ? "" : "disabled"}>Save</button>
           <button class="action" id="discard" ${isDirty ? "" : "disabled"}>Discard</button>
@@ -6665,7 +6667,7 @@ async function activate(context) {
           <details class="capability-filter-details" id="matrix-filter-details" open>
             <summary>Filters <span class="active-filter-count" id="matrix-active-filter-count">0</span></summary>
             <div class="capability-filter-fields">
-              <fieldset class="capability-chip-filter"><legend>Task domain</legend><div class="capability-chip-group" aria-label="Routing matrix task domain choices"><button type="button" class="capability-chip selected" data-matrix-domain-chip="" aria-pressed="true">All</button>${[...capabilityDomainNames].sort((left, right) => left.localeCompare(right)).map((domain) => `<button type="button" class="capability-chip" data-matrix-domain-chip="${escapeHtml(domain)}" aria-pressed="false">${escapeHtml(domain)}</button>`).join("")}</div><select hidden multiple id="matrix-filter-domain" aria-label="Filter routing matrix candidates by task domain">${capabilityDomainOptions}</select></fieldset>
+              <fieldset class="capability-chip-filter"><legend>Task domain</legend><div class="capability-chip-group" aria-label="Routing matrix task domain choices"><button type="button" class="capability-chip selected" data-matrix-domain-chip="" aria-pressed="true">All</button>${MODEL_POLICY_DOMAINS.map((domain) => `<button type="button" class="capability-chip" data-matrix-domain-chip="${escapeHtml(domain)}" aria-pressed="false">${escapeHtml(domain)}</button>`).join("")}</div><select hidden multiple id="matrix-filter-domain" aria-label="Filter routing matrix candidates by task domain">${capabilityDomainOptions}</select></fieldset>
               <button class="action reset-filter-button" id="reset-matrix-filters" type="button">Reset filters</button>
               <p class="capability-credit-filter-error" id="matrix-credit-filter-error" role="alert" hidden></p>
             </div>
@@ -6859,6 +6861,15 @@ async function activate(context) {
           .capability-model-card > .model-enabled-status { display: block; margin-top: 8px; overflow-wrap: anywhere; }
           .capability-card-assignment { display: grid; gap: 7px; min-width: 0; margin-top: 9px; }
           .capability-card-chips { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; width: 100%; }
+          .model-domain-editor { display: grid; gap: 6px; width: 100%; }
+          .model-domain-remove-list { display: flex; flex-wrap: wrap; gap: 6px; }
+          .domain-remove-button { font: inherit; border: 1px solid var(--border); border-radius: 4px; background: transparent; color: inherit; padding: 2px 8px; cursor: pointer; }
+          .domain-remove-button:hover { border-color: var(--vscode-focusBorder); }
+          .model-domain-add { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px; }
+          .domain-add-field { display: flex; flex-direction: column; gap: 3px; }
+          .stale-capabilities { margin-top: 16px; }
+          .stale-capability-list { list-style: none; padding: 0; display: grid; gap: 6px; }
+          .stale-capability-item { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
           .capability-card-chips .domain-score { display: grid; grid-template-columns: minmax(86px, 1fr) 78px 26px 26px 26px 26px; align-items: center; gap: 6px; width: 100%; min-width: 0; }
           .capability-card-chips .domain-score > .capability-rank-tooltip { grid-column: 1 / -1; }
           .capability-card-chips .pill { margin: 0; }
@@ -6975,6 +6986,13 @@ async function activate(context) {
             vscode.postMessage({ type: "selectSection", section: button.dataset.section })));
           document.querySelectorAll("[data-enabled-model]").forEach((checkbox) => checkbox.addEventListener("change", () =>
             vscode.postMessage({ type: "setModelEnabled", id: checkbox.dataset.modelId, vendor: checkbox.dataset.modelVendor, enabled: checkbox.checked })));
+          document.querySelectorAll("[data-add-model-domain]").forEach((button) => button.addEventListener("click", () => {
+            const select = button.closest("[data-model-domain-editor]")?.querySelector("[data-add-domain-select]");
+            if (!select || !select.value) return;
+            vscode.postMessage({ type: "addModelDomain", vendor: button.dataset.modelVendor, id: button.dataset.modelId, domain: select.value });
+          }));
+          document.querySelectorAll("[data-remove-model-domain]").forEach((button) => button.addEventListener("click", () =>
+            vscode.postMessage({ type: "removeModelDomain", vendor: button.dataset.modelVendor, id: button.dataset.modelId, domain: button.dataset.removeModelDomain })));
           document.querySelectorAll("[data-enabled-provider]").forEach((checkbox) => {
             checkbox.indeterminate = checkbox.dataset.indeterminate === "true";
             checkbox.addEventListener("change", () => vscode.postMessage({
@@ -7718,6 +7736,27 @@ async function activate(context) {
         if (result.error) {
           void vscode.window.showErrorMessage(result.error.message);
         } else if (result.updated) {
+          render();
+        }
+        return;
+      }
+      if (message?.type === "addModelDomain" || message?.type === "removeModelDomain") {
+        const liveInventoryReady = modelInventoryStatus === "loaded"
+          && modelInventorySource === "live";
+        const result = changeModelCapabilityDomain({
+          action: message.type === "addModelDomain" ? "add" : "remove",
+          model: { vendor: message.vendor, id: message.id },
+          domain: message.domain,
+          existing: getModelCapabilities(),
+          models: liveInventoryReady ? allModelOptions : [],
+          domains: MODEL_POLICY_DOMAINS,
+        });
+        if (!result.valid) {
+          void vscode.window.showErrorMessage(result.reason);
+          return;
+        }
+        if (result.changed) {
+          await context.globalState.update(MODEL_CAPABILITIES_KEY, result.capabilities);
           render();
         }
         return;
@@ -8693,7 +8732,6 @@ async function activate(context) {
     }),
     vscode.commands.registerCommand("aro-mgmt.openRoutingHealth", openRoutingHealth),
     vscode.commands.registerCommand("aro-mgmt.openRoutingInsights", openRoutingInsights),
-    vscode.commands.registerCommand("aro-mgmt.openEvolution", openEvolution),
     vscode.commands.registerCommand("aro-mgmt.openJudgeMetrics", openJudgeMetrics),
     vscode.commands.registerCommand("aro-mgmt.installAroAgents", async () => {
       const support = await detectPluginSupport(vscode);

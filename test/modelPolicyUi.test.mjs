@@ -114,7 +114,7 @@ test("Agent discovery sorts null domains without throwing", () => {
   }
 });
 
-test("Agent discovery marks chatParticipants path contributions runtime-exposed", () => {
+test("Agent discovery keeps bundled system agent contributions exposure unverified", () => {
   const extensionPath = fileURLToPath(new URL("..", import.meta.url));
   const copilotHome = join(extensionPath, ".missing-copilot-home");
   const vscode = {
@@ -138,11 +138,9 @@ test("Agent discovery marks chatParticipants path contributions runtime-exposed"
   const preflight = agents.find((agent) => agent.id === "PreflightJudge");
   assert.ok(preflight);
   assert.equal(preflight.sourceType, "Extension");
-  assert.equal(preflight.runtimeExposed, true);
-  assert.equal(
-    preflight.runtimeExposureEvidence?.source,
-    "extension-chat-agent-contribution",
-  );
+  assert.equal(preflight.runtimeExposed, false);
+  assert.equal(preflight.runtimeExposureState, "unverified");
+  assert.equal(preflight.runtimeExposureEvidence, null);
 });
 
 test("Agent names and domains tolerate missing, empty, and malformed values", () => {
@@ -633,10 +631,8 @@ test("Health view uses plain-language provider and routing copy with technical d
   assert.match(health, /Routing impact<\/span>/);
   assert.match(health, /<span>Aro connection<\/span>/);
   assert.doesNotMatch(health, /Historical execution proof does not establish/);
-  assert.match(health, /<section class="status-summary status-\$\{overallHealthState\.status\}/);
-  assert.match(health, /overallHealthState\.label/);
-  assert.match(health, /overallHealthDetail/);
-  assert.doesNotMatch(health, /class="banner\b|\.banner\s*\{/);
+  assert.doesNotMatch(health, /class="status-summary\b|class="banner\b|\.banner\s*\{/);
+  assert.match(health, /<span>Routing impact<\/span>[\s\S]*<strong>[\s\S]*routingMatrixStatus/);
 });
 
 test("Health view adds restrained semantic status colors and dots", () => {
@@ -661,9 +657,7 @@ test("Health view adds restrained semantic status colors and dots", () => {
   assert.doesNotMatch(health, /gradient\s*\(/);
   assert.match(health, /<span class="status-dot" aria-hidden="true"><\/span>/);
   assert.match(health, /@media \(max-width: 640px\)/);
-  assert.match(health, /\.status-summary \{[^}]*padding: 7px 10px/);
-  assert.match(health, /\.status-summary-detail \{[^}]*font-size: 12px/);
-  assert.doesNotMatch(health, /\.status-summary[^}]*border-left:|\.status-summary[^}]*font-size:\s*(?:1\.[1-9]|[2-9])/);
+  assert.doesNotMatch(health, /status-summary|<section class="banner/);
 });
 
 test("Health view gives rookie service, tool, outcome, and empty-state copy", () => {

@@ -16,6 +16,12 @@ const {
 } = require("./policyMigration");
 
 const MANAGEMENT_EXTENSION_ID = "UtopikPrompt.aro-mgmt-for-copilot";
+const CANONICAL_ARO_BUNDLE_AGENT_IDS = Object.freeze([
+  "Aro",
+  "Generalist",
+  "PreflightJudge",
+  "QualityJudge",
+]);
 const MODEL_POLICY_KEY = "aro-mgmt.modelPolicy.v3";
 const PREVIOUS_MODEL_POLICY_KEY = "aro-mgmt.modelPolicy.v2";
 const LEGACY_MODEL_POLICY_KEY = "aro-mgmt.modelPolicy.v1";
@@ -991,6 +997,46 @@ function validateModelCapability(capability, {
     return { valid: false, reason: "This model capability already exists." };
   }
   return { valid: true, capability: normalized };
+}
+
+// Adds or removes one exact model/domain assignment. Adding requires a model in
+// `models` and treats an existing assignment as a silent no-op. Removing is
+// key-only, so stale entries absent from `models` can be removed. Entries that
+// fail normalization are dropped, matching normalizeModelCapabilities.
+function changeModelCapabilityDomain({
+  action,
+  model,
+  domain,
+  existing = [],
+  models = [],
+  domains = MODEL_POLICY_DOMAINS,
+} = {}) {
+  if (action !== "add" && action !== "remove") {
+    return { valid: false, reason: "Unknown capability action." };
+  }
+  if (!MODEL_POLICY_DOMAINS.includes(domain) || !domains.includes(domain)) {
+    return { valid: false, reason: "Choose an existing model-policy domain." };
+  }
+  if (!model || typeof model !== "object"
+    || typeof model.id !== "string" || !model.id.trim()
+    || typeof model.vendor !== "string" || !model.vendor.trim()) {
+    return { valid: false, reason: "Choose a detected model with provider metadata." };
+  }
+  const current = normalizeModelCapabilities(existing);
+  const target = { id: model.id, vendor: model.vendor, domain };
+  const targetKey = modelCapabilityKey(target);
+  const present = current.some((entry) => modelCapabilityKey(entry) === targetKey);
+  if (action === "remove") {
+    return {
+      valid: true,
+      changed: present,
+      capabilities: current.filter((entry) => modelCapabilityKey(entry) !== targetKey),
+    };
+  }
+  if (present) return { valid: true, changed: false, capabilities: current };
+  const result = validateModelCapability(target, { models, domains, existing: current });
+  if (!result.valid) return result;
+  return { valid: true, changed: true, capabilities: [...current, result.capability] };
 }
 
 function normalizeModelPolicyMode(value) {
@@ -4180,24 +4226,20 @@ function getAgents(
     const skewed = group.length > 1 && versions.length > 1;
     for (const agent of group) {
       agent.runtimeIdentityAvailable = false;
-      if (agent.sourceType === "Extension") {
+      const isCatalogDeclaredAroBundle =
+        CANONICAL_ARO_BUNDLE_AGENT_IDS.includes(agent.canonicalId);
+      if (agent.sourceType === "Extension" && !isCatalogDeclaredAroBundle) {
         agent.runtimeIdentityAvailable = true;
         agent.runtimeExposed = true;
+        agent.runtimeExposureState = "exposed";
         agent.runtimeExposureEvidence = {
           source: "extension-chat-agent-contribution",
           runtimeAgentId: agent.runtimeId || agent.canonicalId,
           runtimeAgentName: agent.canonicalName || agent.name,
         };
-      } else if (agent.sourceType === "Workspace agent") {
-        agent.runtimeIdentityAvailable = true;
-        agent.runtimeExposed = true;
-        agent.runtimeExposureEvidence = {
-          source: "workspace-agent-discovery",
-          runtimeAgentId: agent.canonicalId,
-          runtimeAgentName: agent.canonicalName || agent.name,
-        };
       } else {
         agent.runtimeExposed = false;
+        agent.runtimeExposureState = "unverified";
         agent.runtimeExposureEvidence = null;
       }
       agent.canonicalSourceAvailable = group.some(
@@ -4223,6 +4265,7 @@ function getAgents(
 
 module.exports = {
   MANAGEMENT_EXTENSION_ID,
+  CANONICAL_ARO_BUNDLE_AGENT_IDS,
   MODEL_POLICY_KEY,
   MODEL_POLICY_MODE_KEY,
   MODEL_POLICY_MODES,
@@ -4315,6 +4358,7 @@ module.exports = {
   resolveEffectiveEligibleModels,
   normalizeModelCapabilities,
   validateModelCapability,
+  changeModelCapabilityDomain,
   normalizeWorkspaceModelPolicy,
   normalizeModelPolicy,
   isModelPolicyEnabled,

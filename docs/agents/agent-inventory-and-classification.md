@@ -21,6 +21,10 @@ paths or probe a local UI host.
 registration do not prove live runtime exposure. Aro independently supplies a
 currently exposed candidate for preparation. Opaque `vscode-agent-*` IDs remain
 blocked without verified unique attestation.
+Catalog-declared bundled Aro agents remain canonical selection/fallback
+records with `runtimeExposureState: "unverified"` when live inventory is absent.
+`runtimeExposed` is true only for exposed host evidence or exact opaque live
+attestation. A `not-exposed` state requires host negative evidence.
 
 ## Identity and lookup
 

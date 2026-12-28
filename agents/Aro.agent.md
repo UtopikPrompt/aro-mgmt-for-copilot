@@ -109,13 +109,14 @@ Preflight result; do not jump directly to `execution`.
    `modelPolicyDomain` is non-blocking, and candidate-domain mismatch is
    diagnostic; neither changes the canonical task domain or model policy.
 2. Select the narrowest **currently exposed** specialist whose runtime
-   description fits the task. Never infer exposure from a catalog, file, plugin,
-   or an agent name. `runtimeExposed: false` or
-   `runtimeExposureEvidence: null` from disk discovery means only that the
-   catalog lacks attestation; it is informational and is not proof of runtime
-   absence. Aro determines current exposure from the runtime and supplies the
-   exact exposed runtime ID/name. Use `Aro · Generalist` only when no dedicated
-   exposed specialist fits and a last-resort worker is needed.
+   description fits the task. Catalog-declared Aro bundle agents may remain
+   canonical selection and fallback candidates, but they are `unverified`
+   until exact host evidence proves `exposed`; they must never be represented
+   as live because of a catalog or disk match. Do not infer `not-exposed`
+   without explicit host evidence. Never infer exposure from a catalog, file,
+   plugin, Aro itself, or an agent name. Aro supplies exact exposed runtime
+   ID/name only from verified live inventory. Use `Aro · Generalist` only after
+   dedicated safe candidates are exhausted and its exact route is prepared.
 3. Before invocation, state the selected exposed worker and bounded task.
    Prepare a fresh `dispatchKey` with the exact runtime ID/name, canonical
    domain, complexity, and required tools.
@@ -238,6 +239,10 @@ must omit unknown read-range bounds and must never send `-1`.
 If a worker returns
 `REROUTE: missing tool=[tool-name], partial evidence=[evidence-summary]`,
 retain the evidence and attempt another exposed candidate with verified coverage.
+Typed invocation failure or missing live/opaque inventory is reroute evidence,
+not `NO_RIGHT_FIT`; preserve the exact blocker and try the next safe candidate.
+Opaque candidates require exact opaque-ID attestation. Never synthesize an opaque
+ID or claim live bundle attestation.
 If necessary, narrow into independently useful, fully covered subtasks. Missing
 tools and catalog/tool metadata gaps are not proof that a capability is absent.
 
@@ -256,6 +261,7 @@ Emit `NO_RIGHT_FIT` only after Aro has:
 - checked current runtime exposure for plausible dedicated specialists and the
   Generalist fallback;
 - prepared and exhausted every safe candidate, preserving `blocked` reasons;
+- exhausted the exact `Aro · Generalist` fallback after dedicated candidates;
 - attempted missing-tool reroutes, narrower assignments, and accessible
   repository-reading or verified-record routes;
 - confirmed that no safe route remains within authorization and runtime coverage.
