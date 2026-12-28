@@ -32,11 +32,13 @@ const {
 } = require("./domainSuitability");
 const {
   MODEL_INVENTORY_SNAPSHOT_KEY,
+  MODEL_INVENTORY_SNAPSHOT_TTL_MS,
   ROUTING_MATRIX_CACHE_KEY,
   normalizeModelInventorySelection,
   createModelInventorySnapshot,
   readFreshModelInventorySnapshot,
   isLiveModelInventory,
+  reconcileLiveModelInventory,
   createRoutingMatrixCache,
   readRoutingMatrixCache,
 } = require("./modelInventorySnapshot");
@@ -304,34 +306,6 @@ async function activate(context) {
   }
 
   function readCurrentModelInventorySnapshot(value) {
-    if (activeModelInventoryGeneration) {
-      if (activeModelInventoryGeneration.state === "PENDING_LATE_ALLOWED") {
-        const cached = readStoredModelInventorySnapshot(value);
-        if (cached.inventoryStatus === "cached-fresh"
-          && terminalModelInventoryGeneration?.state === "SUCCEEDED"
-          && terminalModelInventoryGeneration.result?.snapshot?.checkedAt
-            === cached.inventoryCheckedAt) {
-          return {
-            ...cached,
-            modelsSource: "live",
-            models: cached.models.map((identity) =>
-              terminalModelInventoryGeneration.result.models.find((model) =>
-                model?.vendor === identity.vendor && model?.id === identity.id,
-              ) ?? identity,
-            ),
-          };
-        }
-        return {
-          inventoryStatus: "pending",
-          inventoryState: "PENDING_LATE_ALLOWED",
-          inventoryAgeMs: null,
-          pending: true,
-          lateAllowed: true,
-          reason: "The VS Code Chat model inventory request is still pending after 10 seconds.",
-        };
-      }
-      return readFreshModelInventorySnapshot(undefined);
-    }
     const terminal = terminalModelInventoryGeneration;
     if (terminal?.state === "REJECTED") {
       return {
@@ -343,22 +317,22 @@ async function activate(context) {
           ?? "The VS Code Chat model inventory request was rejected.",
       };
     }
-    const inventory = readStoredModelInventorySnapshot(value);
-    if (inventory.inventoryStatus !== "cached-fresh"
-      || terminal?.state !== "SUCCEEDED"
-      || terminal.result?.snapshot?.checkedAt !== inventory.inventoryCheckedAt
-      || !Array.isArray(terminal.result?.models)) {
-      return inventory;
+    const liveInventory = reconcileLiveModelInventory(value, terminal);
+    if (liveInventory) return liveInventory;
+    if (activeModelInventoryGeneration) {
+      if (activeModelInventoryGeneration.state === "PENDING_LATE_ALLOWED") {
+        return {
+          inventoryStatus: "pending",
+          inventoryState: "PENDING_LATE_ALLOWED",
+          inventoryAgeMs: null,
+          pending: true,
+          lateAllowed: true,
+          reason: "The VS Code Chat model inventory request is still pending after 10 seconds.",
+        };
+      }
+      return readFreshModelInventorySnapshot(undefined);
     }
-    return {
-      ...inventory,
-      modelsSource: "live",
-      models: inventory.models.map((identity) =>
-        terminal.result.models.find((model) =>
-          model?.vendor === identity.vendor && model?.id === identity.id,
-        ) ?? identity,
-      ),
-    };
+    return readStoredModelInventorySnapshot(value);
   }
 
   function settleModelInventoryGeneration(generation, state, value, error) {
@@ -490,6 +464,7 @@ async function activate(context) {
         context.workspaceState.get(MODEL_INVENTORY_SNAPSHOT_KEY),
       );
       if (inventory.inventoryStatus === "cached-fresh"
+        && inventory.inventoryAgeMs < MODEL_INVENTORY_SNAPSHOT_TTL_MS
         && inventory.inventoryCheckedAt === terminal.result?.snapshot?.checkedAt) {
         return waitForModelPolicyInventory(
           Promise.resolve(terminal.result),

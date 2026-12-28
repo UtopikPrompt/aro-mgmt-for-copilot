@@ -19,6 +19,7 @@ const {
   createModelInventorySnapshot,
   readFreshModelInventorySnapshot,
   isLiveModelInventory,
+  reconcileLiveModelInventory,
   createRoutingMatrixCache,
   readRoutingMatrixCache,
 } = require("../src/modelInventorySnapshot.js");
@@ -263,6 +264,43 @@ test("identity-only snapshots order unknown credits by name until live prices re
   });
   assert.deepEqual(reacquired.candidates.map(({ id }) => id), ["beta", "alpha"]);
   assert.equal(reacquired.rankBasis, "credits");
+});
+
+test("successful terminal live inventory remains live after snapshot TTL expiry", () => {
+  const snapshot = createModelInventorySnapshot(
+    liveModels.map(({ vendor, id }) => ({ vendor, id })),
+    1_000,
+  );
+  const terminal = {
+    state: "SUCCEEDED",
+    result: {
+      models: liveModels,
+      snapshot,
+    },
+  };
+
+  const reconciled = reconcileLiveModelInventory(snapshot, terminal, 62_000);
+  assert.equal(reconciled.inventoryStatus, "cached-fresh");
+  assert.equal(reconciled.inventoryState, "SUCCEEDED");
+  assert.equal(reconciled.modelsSource, "live");
+  assert.deepEqual(reconciled.models, liveModels);
+  assert.equal(isLiveModelInventory(reconciled), true);
+
+  const mismatched = reconcileLiveModelInventory(
+    snapshot,
+    {
+      state: "SUCCEEDED",
+      result: {
+        models: liveModels,
+        snapshot: createModelInventorySnapshot(
+          liveModels.map(({ vendor, id }) => ({ vendor, id })),
+          61_000,
+        ),
+      },
+    },
+    62_000,
+  );
+  assert.equal(mismatched, null);
 });
 
 test("Routing Matrix rankings are cached and remain usable while inventory reloads", () => {

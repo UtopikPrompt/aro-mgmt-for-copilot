@@ -126,6 +126,26 @@ function isLiveModelInventory(inventory) {
     && Array.isArray(inventory?.models);
 }
 
+function reconcileLiveModelInventory(value, terminal, now = Date.now()) {
+  if (terminal?.state !== "SUCCEEDED"
+    || !terminal.result?.snapshot
+    || !Array.isArray(terminal.result?.models)) {
+    return null;
+  }
+  const snapshot = readModelInventorySnapshot(value, now);
+  if (!snapshot.inventoryCheckedAt
+    || snapshot.inventoryCheckedAt !== terminal.result.snapshot.checkedAt) {
+    return null;
+  }
+  return {
+    ...snapshot,
+    inventoryStatus: "cached-fresh",
+    inventoryState: "SUCCEEDED",
+    modelsSource: "live",
+    models: terminal.result.models,
+  };
+}
+
 function routingMatrixCacheScore(rank, rankOf) {
   return Math.round(rank / rankOf * 100);
 }
@@ -252,6 +272,7 @@ module.exports = {
   readModelInventorySnapshot,
   readFreshModelInventorySnapshot,
   isLiveModelInventory,
+  reconcileLiveModelInventory,
   createRoutingMatrixCache,
   readRoutingMatrixCache,
 };
