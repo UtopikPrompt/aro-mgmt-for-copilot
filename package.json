@@ -36,6 +36,7 @@
     "onCommand:aro-mgmt.openModelSettings",
     "onCommand:aro-mgmt.openModelCapabilities",
     "onCommand:aro-mgmt.openAgentCatalog",
+    "onCommand:aro-mgmt.openAgentSkillsSuggestions",
     "onCommand:aro-mgmt.addMarketplace",
     "onCommand:aro-mgmt.openMarketplace",
     "onCommand:aro-mgmt.installAroAgents",
@@ -56,6 +57,9 @@
   "scripts": {
     "test": "node --test --test-concurrency=4 --test-timeout=30000 test/*.test.mjs",
     "lint": "node scripts/validate.mjs",
+    "worktree:create": "node scripts/worktree-session.mjs create",
+    "worktree:cleanup": "node scripts/worktree-session.mjs cleanup",
+    "worktree:list": "node scripts/worktree-session.mjs list",
     "dev:prepare": "node scripts/dev-host/prepare.mjs",
     "dev:clean": "node scripts/dev-host/prepare.mjs --clean",
     "dev:package": "node scripts/dev-host/install.mjs --package-only",
@@ -159,6 +163,11 @@
         "command": "aro-mgmt.openAgentCatalog",
         "title": "Aro Management: Open Agents",
         "icon": "$(organization)"
+      },
+      {
+        "command": "aro-mgmt.openAgentSkillsSuggestions",
+        "title": "Aro Management: Open Agent & Skill Suggestions",
+        "icon": "$(sparkle)"
       },
       {
         "command": "aro-mgmt.openRoutingHealth",

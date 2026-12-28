@@ -43,6 +43,13 @@ error. Aro requires workers to re-inspect status and diffs, reassess scope, and
 preserve unrelated or newly appearing work; a genuine overlap stops with a
 focused request for the smallest needed decision.
 
+Separate parallel sessions use dedicated sibling worktrees and
+`aro/session/<session-id>` branches. Aro provides
+`npm run worktree:create`, `npm run worktree:list`, and
+`npm run worktree:cleanup` helpers. Cleanup removes only a registered,
+clean worktree and preserves its branch and commits by default. Dirty,
+unregistered, or already-absent worktrees are not forcibly removed.
+
 ## What you can do
 
 - **Agent inventory** — Browse configured and discovered agents, review their capabilities, and manage supported visibility settings.

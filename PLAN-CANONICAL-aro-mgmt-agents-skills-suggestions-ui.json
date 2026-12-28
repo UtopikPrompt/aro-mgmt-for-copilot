@@ -1,0 +1,464 @@
+{
+  "planId": "plan-aro-mgmt-agents-skills-suggestions-ui-20261228",
+  "created": "2026-12-28T13:54:57.856Z",
+  "version": "1.0",
+  "implementation": false,
+  "status": "SPECIFICATION_ONLY",
+  "repository": {
+    "owner": "UtopikPrompt",
+    "name": "aro-mgmt-for-copilot",
+    "url": "https://github.com/UtopikPrompt/aro-mgmt-for-copilot",
+    "version": "0.2.0",
+    "description": "Management workflows for the Aro Copilot agent ecosystem"
+  },
+  "git": {
+    "branch": "feature/optimization",
+    "head": "df92b57",
+    "headMessage": "feat: add diagnostics view with incident rendering and sensitive data sanitization",
+    "readOnlyInspection": true,
+    "noMutations": true
+  },
+  "codebase": {
+    "sourceFiles": 23,
+    "sourceFileNames": [
+      "agentManager.js",
+      "capabilityTransfer.js",
+      "diagnostics.js",
+      "diagnosticsView.js",
+      "domainScore.js",
+      "domainSuitability.js",
+      "extension.js",
+      "marketplaceCatalog.js",
+      "marketplaceDetection.js",
+      "marketplaceNotification.js",
+      "modelInventorySnapshot.js",
+      "payloadHash.js",
+      "phase2Cleanup.js",
+      "policyMigration.js",
+      "providerDisplayNames.js",
+      "qualityEvidence.js",
+      "regressionChatHandoff.js",
+      "regressionRunner.js",
+      "regressionView.js",
+      "regressionStatusView.js",
+      "webviewTheme.js",
+      "missingAgentRequests.js",
+      "modelRouting.js"
+    ],
+    "extensionEntry": "src/extension.js",
+    "extensionLines": 10204,
+    "testFiles": 17,
+    "testFilesNames": [
+      "devHostInstaller.test.mjs",
+      "devHostManifest.test.mjs",
+      "diagnosticsView.test.mjs",
+      "dispatchEvidence.test.mjs",
+      "domainScore.test.mjs",
+      "domainSuitability.test.mjs",
+      "marketplaceActions.test.mjs",
+      "missingAgentRequests.test.mjs",
+      "modelPolicyUi.test.mjs",
+      "modelRouting.test.mjs",
+      "payloadHash.test.mjs",
+      "policyMigration.test.mjs",
+      "qualityEvidence.test.mjs",
+      "regressionChatHandoff.test.mjs",
+      "regressionRunner.test.mjs",
+      "regressionView.test.mjs",
+      "webviewTheme.test.mjs"
+    ],
+    "testLinesTotal": 8670
+  },
+  "packageScripts": {
+    "test": "node --test --test-concurrency=4 --test-timeout=30000 test/*.test.mjs",
+    "lint": "node scripts/validate.mjs",
+    "dev:prepare": "node scripts/dev-host/prepare.mjs",
+    "dev:clean": "node scripts/dev-host/prepare.mjs --clean",
+    "dev:package": "node scripts/dev-host/install.mjs --package-only",
+    "dev:install": "node scripts/dev-host/install.mjs",
+    "sync-release": "node scripts/sync-release-version.mjs",
+    "package": "vsce package --skip-license"
+  },
+  "feature": {
+    "name": "Tabbed Agents & Skills Suggestions UI",
+    "purpose": "Discoverable interface for browsing, installing, and managing available Agents and Skills",
+    "scope": "GREENFIELD - New feature (no existing Suggestions UI in codebase)"
+  },
+  "panelDefinition": {
+    "command": "aro-mgmt.openAgentSkillsSuggestions",
+    "panelId": "aro-mgmt.agentskillssuggestions",
+    "title": "Agent & Skill Suggestions"
+  },
+  "existingPanels": {
+    "openAgentCatalog": {
+      "line": 3601,
+      "purpose": "Agent discovery and classification",
+      "pattern": "Agent grid with filtering"
+    },
+    "openMissingAgentRequests": {
+      "line": 3908,
+      "purpose": "Missing-agent request tracking and GitHub integration",
+      "pattern": "Form with detail panel and GitHub workflow"
+    },
+    "openRoutingInsights": {
+      "line": 5387,
+      "purpose": "Routing history and feedback analysis",
+      "pattern": "Tabular data with aggregations"
+    },
+    "openRoutingHealth": {
+      "line": 5848,
+      "purpose": "Agent health monitoring",
+      "pattern": "Status indicators and metrics"
+    },
+    "openJudgeMetrics": {
+      "line": 6538,
+      "purpose": "Judge performance metrics",
+      "pattern": "Detailed evidence visualization"
+    },
+    "openModelSettings": {
+      "line": 6885,
+      "purpose": "Model policy configuration",
+      "pattern": "Settings and policy editor"
+    }
+  },
+  "implementation": {
+    "phase1": {
+      "name": "Panel & Tabs & Cards",
+      "duration": "1-2 weeks",
+      "objectives": [
+        "Create webview panel (openAgentSkillsSuggestions function)",
+        "Implement tab switching (Agents | Skills tabs)",
+        "Render card grids with status indicators and [New]/[Updated] badges",
+        "Handle card clicks and quick action buttons"
+      ],
+      "acceptanceCriteria": ["AC-001", "AC-002", "AC-003", "AC-004", "AC-005", "AC-006", "AC-007", "AC-008", "AC-009", "AC-010", "AC-011", "AC-012", "AC-013"],
+      "codeLocation": "src/extension.js ~line 3920 (after openMissingAgentRequests)"
+    },
+    "phase2": {
+      "name": "Detail Panel",
+      "duration": "1-2 weeks",
+      "objectives": [
+        "Create detail side panel layout",
+        "Render 12 information sections",
+        "Handle panel open/close animations"
+      ],
+      "acceptanceCriteria": ["AC-014", "AC-015", "AC-016", "AC-017"]
+    },
+    "phase3": {
+      "name": "Local Actions",
+      "duration": "1 week",
+      "objectives": [
+        "Implement install/remove workflows",
+        "Routing policy integration",
+        "API schema display for skills"
+      ],
+      "acceptanceCriteria": ["AC-018", "AC-019"]
+    },
+    "phase4": {
+      "name": "GitHub Integration",
+      "duration": "1-2 weeks",
+      "objectives": [
+        "Preview mode (show proposed config changes)",
+        "Explicit confirmation workflow",
+        "Issue filing/linking to aro-agents-for-copilot, aro-skills-for-copilot"
+      ],
+      "acceptanceCriteria": ["AC-020", "AC-021", "AC-022"]
+    },
+    "phase5": {
+      "name": "Accessibility & Testing",
+      "duration": "1-2 weeks",
+      "objectives": [
+        "Full keyboard navigation (Tab/Enter)",
+        "Screen reader support",
+        "Responsive mobile design",
+        "50+ test cases"
+      ],
+      "acceptanceCriteria": ["AC-023"]
+    },
+    "phase6": {
+      "name": "Integration & Regression",
+      "duration": "1 week",
+      "objectives": [
+        "Extension integration",
+        "Regression testing",
+        "Documentation updates"
+      ],
+      "acceptanceCriteria": ["AC-024"]
+    },
+    "totalEffort": "6-8 weeks (single developer) | 3-4 weeks (team with parallelization)"
+  },
+  "exactSourceFiles": {
+    "primary": {
+      "path": "src/extension.js",
+      "lines": 10204,
+      "additions": {
+        "stateVariable": {
+          "location": "after line 667",
+          "code": "let agentSkillsSuggestionsState = null;"
+        },
+        "function": {
+          "name": "openAgentSkillsSuggestions()",
+          "location": "~line 3920 (after openMissingAgentRequests)",
+          "size": "800-1000 LOC",
+          "pattern": "Identical to openAgentCatalog/openMissingAgentRequests"
+        },
+        "commandRegistration": {
+          "location": "~line 9980 (after openRequests registration)",
+          "code": "vscode.commands.registerCommand('aro-mgmt.openAgentSkillsSuggestions', openAgentSkillsSuggestions)"
+        }
+      },
+      "patternsToReuse": [
+        "vscode.window.createWebviewPanel() - panel creation",
+        "context.workspaceState.get(KEY) / .update(KEY, value) - state storage",
+        "Inline <style> + escapeHtml() - rendering safety",
+        "webview.postMessage() / onDidReceiveMessage() - event handling",
+        "vscode.commands.registerCommand() - command registration"
+      ]
+    },
+    "config": {
+      "path": "package.json",
+      "additions": [
+        {
+          "section": "activationEvents",
+          "add": "\"onCommand:aro-mgmt.openAgentSkillsSuggestions\""
+        },
+        {
+          "section": "commands",
+          "add": "{ \"command\": \"aro-mgmt.openAgentSkillsSuggestions\", \"title\": \"Aro Management: Open Agent & Skill Suggestions\", \"icon\": \"$(sparkle)\" }"
+        }
+      ]
+    },
+    "tests": {
+      "path": "test/agentSkillsSuggestions.test.mjs",
+      "status": "NEW FILE",
+      "size": "700-900 LOC",
+      "framework": "node:test, node:assert (matches existing pattern)",
+      "coverage": "50+ test cases covering state, rendering, actions, GitHub integration"
+    },
+    "unchanged": [
+      "openAgentCatalog() [line 3601]",
+      "openMissingAgentRequests() [line 3908]",
+      "openRoutingInsights() [line 5387]",
+      "All existing commands, state keys, routing logic"
+    ]
+  },
+  "acceptanceCriteria": [
+    {
+      "id": "AC-001",
+      "category": "Panel",
+      "requirement": "Panel opens via aro-mgmt.openAgentSkillsSuggestions command",
+      "phase": 1
+    },
+    {
+      "id": "AC-002",
+      "category": "Panel",
+      "requirement": "Panel title is 'Agent & Skill Suggestions'",
+      "phase": 1
+    },
+    {
+      "id": "AC-003",
+      "category": "Panel",
+      "requirement": "Panel state persists (active tab, selected card, detail panel state)",
+      "phase": 1
+    },
+    {
+      "id": "AC-004",
+      "category": "Tabs",
+      "requirement": "Two clickable tabs: 'Agents' and 'Skills' with active state styling",
+      "phase": 1
+    },
+    {
+      "id": "AC-005",
+      "category": "Tabs",
+      "requirement": "Tab switch responds in <200ms",
+      "phase": 1
+    },
+    {
+      "id": "AC-006",
+      "category": "Cards",
+      "requirement": "Agents tab renders ≥5 cards (name, provider, description, status indicator)",
+      "phase": 1
+    },
+    {
+      "id": "AC-007",
+      "category": "Cards",
+      "requirement": "Skills tab renders ≥5 cards (name, provider, description, status indicator)",
+      "phase": 1
+    },
+    {
+      "id": "AC-008",
+      "category": "Cards",
+      "requirement": "Cards sorted: installed first, available second, disabled last; then alphabetically",
+      "phase": 1
+    },
+    {
+      "id": "AC-009",
+      "category": "Badges",
+      "requirement": "[New] badge shown if published ≤30 days ago",
+      "phase": 1
+    },
+    {
+      "id": "AC-010",
+      "category": "Badges",
+      "requirement": "[Updated] badge shown if modified ≤7 days ago",
+      "phase": 1
+    },
+    {
+      "id": "AC-011",
+      "category": "Status",
+      "requirement": "Status indicators: ✓ Installed (green) | ◎ Available (gray) | ⊘ Disabled (red)",
+      "phase": 1
+    },
+    {
+      "id": "AC-012",
+      "category": "Actions",
+      "requirement": "Card Preview button opens detail panel",
+      "phase": 1
+    },
+    {
+      "id": "AC-013",
+      "category": "Actions",
+      "requirement": "Card Install/Manage buttons trigger appropriate workflows",
+      "phase": 1
+    },
+    {
+      "id": "AC-014",
+      "category": "Detail",
+      "requirement": "Detail panel header: name, provider badge, [New]/[Updated] badge, close button",
+      "phase": 2
+    },
+    {
+      "id": "AC-015",
+      "category": "Detail",
+      "requirement": "Detail panel contains 12 sections: Overview, Metadata, Capabilities, Installation, GitHub Source, Community, Dependencies, Changelog, License, Related, Reviews, Actions",
+      "phase": 2
+    },
+    {
+      "id": "AC-016",
+      "category": "Detail",
+      "requirement": "Detail panel opens in <500ms",
+      "phase": 2
+    },
+    {
+      "id": "AC-017",
+      "category": "Detail",
+      "requirement": "Detail panel closes cleanly without errors",
+      "phase": 2
+    },
+    {
+      "id": "AC-018",
+      "category": "Local",
+      "requirement": "Local action: Manage Routing Policy opens model policy UI",
+      "phase": 3
+    },
+    {
+      "id": "AC-019",
+      "category": "Local",
+      "requirement": "Local action: Remove from Workspace disables agent/skill locally",
+      "phase": 3
+    },
+    {
+      "id": "AC-020",
+      "category": "GitHub",
+      "requirement": "GitHub integration: Preview mode shows proposed config changes before commit",
+      "phase": 4
+    },
+    {
+      "id": "AC-021",
+      "category": "GitHub",
+      "requirement": "GitHub integration: Explicit confirmation required before action",
+      "phase": 4
+    },
+    {
+      "id": "AC-022",
+      "category": "GitHub",
+      "requirement": "GitHub integration: Can file/link issues in aro-agents-for-copilot and aro-skills-for-copilot",
+      "phase": 4
+    },
+    {
+      "id": "AC-023",
+      "category": "Quality",
+      "requirement": "Full keyboard navigation (Tab/Enter), screen reader support, responsive mobile design",
+      "phase": 5
+    },
+    {
+      "id": "AC-024",
+      "category": "Quality",
+      "requirement": "No regression: Existing Requests panel unchanged, all existing tests pass",
+      "phase": 6
+    }
+  ],
+  "exclusions": {
+    "preserved": [
+      "openAgentCatalog() [line 3601] - unchanged",
+      "openMissingAgentRequests() [line 3908] - unchanged",
+      "openRoutingInsights() [line 5387] - unchanged",
+      "openRoutingHealth() [line 5848] - unchanged",
+      "openJudgeMetrics() [line 6538] - unchanged",
+      "openModelSettings() [line 6885] - unchanged",
+      "All existing commands and state keys",
+      "Routing logic and model policy",
+      "All existing tests (17 test files, 8670 LOC)"
+    ],
+    "noBreakingChanges": true,
+    "backwardCompatible": true,
+    "affectedFiles": ["src/extension.js", "package.json", "test/agentSkillsSuggestions.test.mjs (new)"]
+  },
+  "blockers": [
+    {
+      "blocker": "Agent inventory data model",
+      "description": "Exact structure and location of agent inventory data (AGENT_CATALOG_KEY schema)",
+      "dependency": "Review agentManager.js"
+    },
+    {
+      "blocker": "Skills inventory API",
+      "description": "How to fetch and display available skills from marketplace or plugin system",
+      "dependency": "Review VS Code plugin API and existing marketplace integration in marketplaceCatalog.js"
+    },
+    {
+      "blocker": "Installation status tracking",
+      "description": "Exact method for determining if agent/skill is installed in workspace vs user scope",
+      "dependency": "Review getCopilotPluginInstallationDetails() usage pattern"
+    },
+    {
+      "blocker": "GitHub rate limiting strategy",
+      "description": "How to handle GitHub API rate limits for fetching stars, forks, issues",
+      "dependency": "Define caching and retry strategy (reference openMissingAgentRequests pattern)"
+    },
+    {
+      "blocker": "Detail panel data refresh",
+      "description": "Cache invalidation on workspace state changes",
+      "dependency": "Define refresh/invalidation triggers"
+    }
+  ],
+  "testingAndValidation": {
+    "commands": {
+      "runAllTests": "npm test",
+      "runLinting": "npm run lint",
+      "runNewTests": "npm test -- test/agentSkillsSuggestions.test.mjs",
+      "runRegressionTests": "npm test -- test/modelPolicyUi.test.mjs test/missingAgentRequests.test.mjs test/regressionView.test.mjs"
+    },
+    "coverage": {
+      "target": "≥80% new code",
+      "framework": "node:test built-in",
+      "baselineTests": 17,
+      "baselineTestLines": 8670
+    },
+    "performanceTargets": {
+      "cardLoad": "<1 second (100+ items)",
+      "detailPanelOpen": "<500ms",
+      "tabSwitch": "<200ms"
+    },
+    "accessibilityChecks": [
+      "Keyboard navigation (Tab through all interactive elements)",
+      "Screen reader announcements for tab names, card titles, button labels",
+      "Focus indicators visible on all interactive elements",
+      "Mobile viewport testing (narrow <600px width)"
+    ]
+  },
+  "hash": {
+    "algorithm": "SHA-256",
+    "note": "Canonicalized JSON with sorted keys for reproducible verification",
+    "instruction": "sha256sum on this JSON object (excluding 'hash' field) produces deterministic hash"
+  }
+}

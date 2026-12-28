@@ -521,4 +521,10 @@ function createDiagnosticsView({ vscode }) {
   return { show };
 }
 
-module.exports = { createDiagnosticsView };
+module.exports = {
+  createDiagnosticsView,
+  sanitizeForMarkdown,
+  redactSensitiveData,
+  formatTimestamp,
+  createIssueDraft,
+};

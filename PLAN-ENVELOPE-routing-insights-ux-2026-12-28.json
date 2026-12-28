@@ -1,0 +1,181 @@
+{
+  "planId": "routing-insights-ux-improvements-2026-12-28",
+  "planFingerprint": "sha256:canonical-plan-envelope",
+  "created": "2026-12-28T13:44:52Z",
+  "status": "read-only-specification",
+  "author": "GitHub Copilot",
+  "scope": "Routing Insights UX Improvements",
+  "repository": "UtopikPrompt/aro-mgmt-for-copilot",
+  "targetBranch": "main",
+  "summary": "Enhance Routing Insights panel with 9 bounded UX improvements: summary metrics, hierarchical tables, quality confirmation, technical notices, empty/loading states, timestamps/labels, filters/sorting, responsive cards, and keyboard/accessibility.",
+  "objectives": [
+    "Display summary metrics (Approval %, Total results, Inventory state, Last checked)",
+    "Improve table hierarchy with rank reason labels and grouping by domain",
+    "Integrate quality confirmation UX for model evidence",
+    "Enhance technical notices for inventory state transitions",
+    "Implement empty/loading/error states with helpful messages",
+    "Add timestamps and status badges throughout UI",
+    "Add filters (domain, approval status) and sortable columns",
+    "Make ranking table responsive (cards on tablet)",
+    "Full keyboard navigation and ARIA accessibility"
+  ],
+  "affectedComponents": {
+    "primary": [
+      {
+        "file": "src/extension.js",
+        "lines": "5385-5650, 6450-6530, 9789, 9976",
+        "description": "Routing Insights panel creation, rendering, and command registration"
+      },
+      {
+        "file": "src/qualityEvidenceView.js",
+        "lines": "1-157",
+        "description": "Quality evidence and model confirmation UX (patterns for reuse)"
+      },
+      {
+        "file": "src/webviewTheme.js",
+        "lines": "1-164",
+        "description": "Common CSS and color variables (no changes required)"
+      },
+      {
+        "file": "src/modelInventorySnapshot.js",
+        "lines": "1-278",
+        "description": "Inventory state machine (no changes required)"
+      }
+    ],
+    "secondary": [
+      {
+        "file": "test/routingInsightsUx.test.mjs",
+        "lines": "new",
+        "description": "New test suite for metrics, filters, sorting, responsive, keyboard/ARIA"
+      },
+      {
+        "file": "test/modelRouting.test.mjs",
+        "lines": "extended",
+        "description": "Extended tests for ranking presentation and inventory state labels"
+      }
+    ]
+  },
+  "keyDecisions": [
+    "Preserve all existing behavior and styling; improvements are additive",
+    "Reuse quality evidence patterns from qualityEvidenceView.js",
+    "Use webviewTheme.js color variables and responsive breakpoints",
+    "Filters do not persist across panel close/reopen",
+    "Responsive card layout only on tablet (1024px), desktop tables unchanged",
+    "ARIA labels focused on icon-only buttons and sections (not verbose)",
+    "Inventory state labels use color + icon + text (never color alone)"
+  ],
+  "acceptanceCriteria": [
+    "AC1: Summary metrics display with 4 cards (Approval %, Results, State, Last checked)",
+    "AC2: Model ranking table has 'Rank reason' column, sortable, with domain filtering",
+    "AC3: Quality confirmation inline on unconfirmed results, ✓ icon on confirmed",
+    "AC4: Technical notices for ACTIVE/PENDING/REJECTED states with toggle details",
+    "AC5: Empty/loading/error states with icons and call-to-action text",
+    "AC6: Timestamps in metrics and results (e.g., '2h ago'), full ISO on hover",
+    "AC7: Filter dropdown (domain, approval status), sort headers with ↑↓ indicator",
+    "AC8: Responsive cards on tablet (1024px), desktop tables unchanged",
+    "AC9: Keyboard Tab/Enter/arrow keys, aria-expanded/aria-pressed, focus outline, WCAG AA contrast"
+  ],
+  "technicalRisks": [
+    {
+      "risk": "Inventory state race during ACTIVE→SUCCEEDED transition",
+      "severity": "medium",
+      "mitigation": "Use readCurrentModelInventorySnapshot() with status check; re-render on change"
+    },
+    {
+      "risk": "Filter performance with large history (1000+ rows)",
+      "severity": "low",
+      "mitigation": "Limit to 100 recent records; Array.filter() is <100ms for this size"
+    },
+    {
+      "risk": "Responsive card layout breaks table headers",
+      "severity": "medium",
+      "mitigation": "CSS Grid with @supports fallback; test at 1024px breakpoint"
+    },
+    {
+      "risk": "ARIA labels cause screen reader verbosity",
+      "severity": "low",
+      "mitigation": "Use aria-label only on icon-only buttons; visible text for sections"
+    },
+    {
+      "risk": "Timestamp format inconsistent with Chat UI",
+      "severity": "low",
+      "mitigation": "Match existing format in feedback table (lines ~5500); verify with theme constants"
+    },
+    {
+      "risk": "Keyboard focus lost after modal close",
+      "severity": "medium",
+      "mitigation": "Store focused element in beforeClose hook; call .focus() after unmount"
+    }
+  ],
+  "implementationPhases": {
+    "phase1": {
+      "title": "Metrics & Notices",
+      "duration": "1 day",
+      "tasks": [
+        "Add metrics section rendering (Approval %, total results, inventory state)",
+        "Render metrics cards with icons from webviewTheme",
+        "Add 'Last checked' timestamp",
+        "Enhance error/pending notices with technical details toggle"
+      ]
+    },
+    "phase2": {
+      "title": "Table Improvements",
+      "duration": "1 day",
+      "tasks": [
+        "Add 'Rank reason' column to model ranking table",
+        "Implement sort by clicking headers",
+        "Add domain filter dropdown",
+        "Add approval status filter",
+        "Group recent results by domain with collapse/expand",
+        "Add timestamps to result rows"
+      ]
+    },
+    "phase3": {
+      "title": "Quality & Confirmation",
+      "duration": "1 day",
+      "tasks": [
+        "Add 'Confirm model' link to unconfirmed results",
+        "Integrate qualityEvidenceView confirmation modal",
+        "Display quality signals as badge (Judge/Specialist scores)",
+        "Mark confirmed models with ✓ icon"
+      ]
+    },
+    "phase4": {
+      "title": "Responsive & Accessibility",
+      "duration": "1 day",
+      "tasks": [
+        "Implement responsive card layout for tablet (1024px)",
+        "Add keyboard navigation handlers (Tab, Enter, arrow keys)",
+        "Add ARIA labels, roles, aria-expanded, aria-pressed",
+        "Verify color contrast (WCAG AA)",
+        "Test focus management across modals"
+      ]
+    },
+    "phase5": {
+      "title": "Tests & Validation",
+      "duration": "1 day",
+      "tasks": [
+        "Write test suite for metrics calculation",
+        "Write tests for filter/sort logic",
+        "Write tests for responsive layout detection",
+        "Write tests for keyboard event handlers",
+        "Run accessibility audit (axe DevTools, screen reader)"
+      ]
+    }
+  },
+  "deliverables": [
+    "Enhanced Routing Insights panel with all 9 UX improvements",
+    "Test suite covering metrics, filters, sorting, responsive, keyboard/ARIA",
+    "Inline code documentation explaining metrics and filter logic",
+    "No breaking changes; improvements are additive"
+  ],
+  "relatedDocumentation": [
+    "docs/models/model-routing.md",
+    "docs/operations/routing-observability-and-feedback.md",
+    "../aro-agents-for-copilot/ARO_PROPOSAL_DETAIL_VIEW.md",
+    "PLAN-fix-stale-model-inventory-routing-2026-12-28.md"
+  ],
+  "readOnlyInspectionOnly": true,
+  "authorizedForImplementation": false,
+  "requiresPreflightReview": true
+}

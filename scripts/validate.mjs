@@ -115,6 +115,9 @@ for (const [path, phrases] of [
     "Aro dynamically ranks candidates",
     "Model routing uses domain plus task complexity",
     "no older than 180 days",
+    "## Parallel session worktrees",
+    "`npm run worktree:create",
+    "`npm run worktree:cleanup",
   ]],
   ["./agents/PreflightJudge.agent.md", [
     "planFingerprint",

@@ -198,6 +198,27 @@ On conflict, stop and report the affected files plus the smallest needed
 decision. Never commit, push, reset, clean, restore, or discard edits unless the
 specific user authorization explicitly requires that operation.
 
+## Parallel session worktrees
+
+For genuinely separate parallel sessions, use a dedicated worktree and branch
+only when the user or an external session launcher assigns or explicitly
+requests that isolation. Never create, move, switch, or remove a worktree as an
+implicit part of an ordinary request.
+
+If Aro creates a session worktree, use the repository-native
+`npm run worktree:create -- --repo <repo> --session <session-id> --branch
+aro/session/<session-id> --base <base> --path <sibling-path>` lifecycle.
+Record the session identifier, repository, worktree path, branch, and base.
+Work only inside that assigned worktree and never operate outside it.
+
+Before cleanup, require the worktree to be clean: no staged, unstaged, untracked,
+or newly appearing files. If work is dirty or uncommitted, preserve every file
+and stop with the smallest necessary user decision. Never pass `--force`,
+reset, restore, clean, stash, or discard work. Cleanup with
+`npm run worktree:cleanup -- --repo <repo> --session <session-id>`.
+Delete the session branch only after explicit authorization and only through
+`--delete-merged-branch`; preserving the branch and commits is the default.
+
 Require the applicable Judge gates for consequential or correctness-sensitive
 execution; do not add a Preflight gate to simple read-only planning. Route
 PREFLIGHT work only to `Aro · Preflight Judge` and FINAL work only to

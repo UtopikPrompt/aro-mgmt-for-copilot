@@ -347,3 +347,16 @@ uncertainty, side effects, checks, and unresolved limitations. Required
 artifacts remain complete. A final blocker names the unavailable capability,
 partial evidence, attempted reroute or narrowing, remaining blocker, and
 smallest concrete next action.
+
+## 8. Parallel session worktrees
+
+Ordinary parallel workers share the active worktree and use bounded file scopes.
+Independent Copilot sessions use separate sibling worktrees and
+`aro/session/<session-id>` branches. A session worktree is created only with
+explicit session-isolation intent or an external session launcher.
+
+An Aro-created worktree is registered in the repository's common Git directory.
+At completion, Aro requires a clean status and removes only that registered
+worktree. Dirty, unregistered, or already-absent worktrees are preserved and
+reported. Branches and commits remain by default; branch deletion requires
+explicit authorization and a merged-branch check.

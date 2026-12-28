@@ -7,6 +7,12 @@ const { isDeepStrictEqual } = require("node:util");
 const { collectDiagnostics } = require("./diagnostics");
 const { createDiagnosticsView } = require("./diagnosticsView");
 const {
+  normalizeSuggestion,
+  createAgentSkillsSuggestionState,
+  buildUpstreamIssueDraftUrl,
+  buildAgentSkillsSuggestionsHtml,
+} = require("./agentSkillsSuggestions");
+const {
   ARO_OPERATIONS_CSS,
   getAroProvenanceIcon,
   renderAroProvenanceIcon,
@@ -662,6 +668,7 @@ async function activate(context) {
   const treeChanges = new vscode.EventEmitter();
   let modelSettingsState = null;
   let agentCatalogState = null;
+  let agentSkillsSuggestionsState = null;
   let routingHealthState = null;
   let routingInsightsState = null;
   let missingAgentRequestsState = null;
@@ -5384,6 +5391,167 @@ async function activate(context) {
     return `${rank} · ${score}`;
   }
 
+  async function openAgentSkillsSuggestions() {
+    if (agentSkillsSuggestionsState?.panel) {
+      agentSkillsSuggestionsState.panel.reveal(vscode.ViewColumn.Active);
+      agentSkillsSuggestionsState.refresh();
+      return;
+    }
+    const panel = vscode.window.createWebviewPanel(
+      "aro-mgmt.agentskillssuggestions",
+      "Agent & Skill Suggestions",
+      vscode.ViewColumn.Active,
+      { enableScripts: true, retainContextWhenHidden: true },
+    );
+    const persisted = context.workspaceState.get(
+      "aro-mgmt.agentSkillsSuggestions",
+      createAgentSkillsSuggestionState(),
+    );
+    let uiState = {
+      ...createAgentSkillsSuggestionState(),
+      ...(persisted && typeof persisted === "object" ? persisted : {}),
+    };
+
+    function getSuggestions() {
+      const records = normalizeMissingAgentRequestStore(
+        context.workspaceState.get(MISSING_AGENT_REQUESTS_KEY, undefined),
+      ).records;
+      const agents = records
+        .map((record) => normalizeSuggestion({
+          id: record.id,
+          type: "New",
+          category: "Agent",
+          name: record.suggestedRole || record.requestedTask || "Missing agent",
+          purpose: record.requestedTask || "",
+          existingCoverage: record.routingEvidence || "",
+          scope: record.requestedTask || "",
+          tools: record.requiredTools || [],
+          evidence: record.routingEvidence || "",
+          impact: record.expectedOutcome || "",
+          status: record.status === "duplicate" ? "Duplicate" : "Suggested",
+        }))
+        .filter(Boolean);
+
+      const states = getCopilotPluginInstallationStates();
+      const aroSkills = getAroMarketplaceCatalogItem("aro-skills");
+      const skills = aroSkills
+        ? [normalizeSuggestion({
+          id: "aro-skills",
+          type: states["aro-skills"] === "Installed" ? "Update" : "New",
+          category: "Skill",
+          name: aroSkills.displayName,
+          purpose: aroSkills.description,
+          existingCoverage: "Aro workflow skill plugin",
+          scope: "Reusable workflow skills",
+          tools: ["read", "search", "edit", "execute"],
+          evidence: states["aro-skills"] === "Installed"
+            ? `Installed state: ${states["aro-skills"]}`
+            : "The Aro Skills plugin is available in the canonical marketplace.",
+          impact: "Adds reusable workflow procedures to Aro.",
+          status: states["aro-skills"] === "Installed" ? "Installed" : "Available",
+          upstreamRepository: aroSkills.repository,
+        })].filter(Boolean)
+        : [];
+      return { agents, skills };
+    }
+
+    async function persistState() {
+      await context.workspaceState.update(
+        "aro-mgmt.agentSkillsSuggestions",
+        uiState,
+      );
+    }
+
+    function refresh() {
+      const suggestions = getSuggestions();
+      panel.webview.html = buildAgentSkillsSuggestionsHtml({
+        activeTab: uiState.activeTab,
+        agents: suggestions.agents,
+        skills: suggestions.skills,
+        selectedId: uiState.selectedId,
+        detailOpen: uiState.detailOpen,
+      });
+    }
+
+    panel.webview.onDidReceiveMessage(async (message) => {
+      if (message.type === "setSuggestionTab") {
+        uiState.activeTab = message.tab === "Skills" ? "Skills" : "Agents";
+        uiState.selectedId = null;
+        uiState.detailOpen = false;
+        await persistState();
+        refresh();
+        return;
+      }
+      if (message.type === "learnSuggestion") {
+        const suggestions = getSuggestions();
+        const list = uiState.activeTab === "Skills" ? suggestions.skills : suggestions.agents;
+        if (list.some((item) => item.id === message.id)) {
+          uiState.selectedId = message.id;
+          uiState.detailOpen = true;
+          await persistState();
+          refresh();
+        }
+        return;
+      }
+      if (message.type === "closeSuggestionDetail") {
+        uiState.detailOpen = false;
+        await persistState();
+        refresh();
+        return;
+      }
+      if (message.type === "actionSuggestion") {
+        const suggestions = getSuggestions();
+        const list = uiState.activeTab === "Skills" ? suggestions.skills : suggestions.agents;
+        const suggestion = list.find((item) => item.id === message.id);
+        if (!suggestion) return;
+        if (suggestion.category === "Skill") {
+          await vscode.commands.executeCommand("aro-mgmt.installAroSkills");
+          return;
+        }
+        const choice = await vscode.window.showQuickPick([
+          { label: "Workspace", description: "Add or update in the current workspace" },
+          { label: "User", description: "Add or update in the user scope" },
+        ], {
+          placeHolder: `Choose a local scope for ${suggestion.name}`,
+        });
+        if (choice?.label === "Workspace" || choice?.label === "User") {
+          await openMissingAgentRequests(suggestion.id);
+          void vscode.window.showInformationMessage(
+            `Local ${choice.label.toLowerCase()} scope selected. Complete the local agent definition workflow in the Requests panel.`,
+          );
+        }
+        return;
+      }
+      if (message.type === "proposeSuggestionUpstream") {
+        const suggestions = getSuggestions();
+        const list = uiState.activeTab === "Skills" ? suggestions.skills : suggestions.agents;
+        const suggestion = list.find((item) => item.id === message.id);
+        if (!suggestion) return;
+        const url = buildUpstreamIssueDraftUrl(suggestion);
+        if (!url) return;
+        const choice = await vscode.window.showWarningMessage(
+          `Prepare a GitHub issue for ${suggestion.upstreamRepository}?`,
+          { modal: true },
+          "Preview issue",
+          "Cancel",
+        );
+        if (choice === "Preview issue") {
+          await vscode.env.openExternal(vscode.Uri.parse(url));
+        }
+        return;
+      }
+    });
+
+    refresh();
+    agentSkillsSuggestionsState = { panel, refresh, uiState };
+    panel.onDidDispose(() => {
+      if (agentSkillsSuggestionsState?.panel === panel) {
+        agentSkillsSuggestionsState = null;
+      }
+    });
+  }
+
+
   async function openRoutingInsights() {
     if (routingInsightsState?.panel) {
       routingInsightsState.panel.reveal(vscode.ViewColumn.Active);
@@ -9787,6 +9955,7 @@ async function activate(context) {
       ]);
       const operationChildren = [
         commandNode("Health", "pulse", "aro-mgmt.openRoutingHealth", "Open Health"),
+        commandNode("Suggestions", "sparkle", "aro-mgmt.openAgentSkillsSuggestions", "Open Agent & Skill Suggestions"),
         commandNode("Requests", "issue-opened", "aro-mgmt.openRequests", "Open Requests"),
         commandNode("Routing Insights", "graph", "aro-mgmt.openRoutingInsights", "Open Routing Insights"),
         commandNode("Judge Metrics", "graph", "aro-mgmt.openJudgeMetrics", "Open Judge Metrics"),
@@ -9935,6 +10104,10 @@ async function activate(context) {
     vscode.commands.registerCommand("aro-mgmt.openModelCapabilities", (selection) =>
       openModelSettings({ ...selection, section: "capabilities" })),
     vscode.commands.registerCommand("aro-mgmt.openAgentCatalog", openAgentCatalog),
+    vscode.commands.registerCommand(
+      "aro-mgmt.openAgentSkillsSuggestions",
+      openAgentSkillsSuggestions,
+    ),
     vscode.commands.registerCommand("aro-mgmt.addMarketplace", async () => {
       try {
         const added = await ensureMarketplaceRegistered(vscode);
