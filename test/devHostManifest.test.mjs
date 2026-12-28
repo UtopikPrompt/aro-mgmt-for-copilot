@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  collectDevelopmentChatAgentContributions,
   mergeManifests,
   prepareDevelopmentWorkspaceAgents,
 } from "../scripts/dev-host/prepare.mjs";
@@ -80,6 +81,52 @@ test("development workspace links sibling specialist agents for live discovery",
     assert.equal(
       readFileSync(join(workspace, ".github", "agents", "SpecificationAndCodeReviewer.agent.md"), "utf8"),
       "---\nname: \"Specification and Code Reviewer\"\n---\n",
+    );
+    assert.deepEqual(result.identities.sort((left, right) =>
+      left.canonicalId.localeCompare(right.canonicalId)), [
+      {
+        canonicalId: "GeneralCodingSpecialist",
+        canonicalName: "General Coding Specialist",
+        filename: "GeneralCodingSpecialist.agent.md",
+      },
+      {
+        canonicalId: "SpecificationAndCodeReviewer",
+        canonicalName: "Specification and Code Reviewer",
+        filename: "SpecificationAndCodeReviewer.agent.md",
+      },
+    ]);
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("development overlay collects sibling specialist chat-agent contributions", async () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), "aro-overlay-workers-"));
+  const agentsRepository = join(tempRoot, "aro-agents-for-copilot");
+  const sourceDirectory = join(
+    agentsRepository,
+    "com.github.copilot",
+    "agents",
+  );
+  mkdirSync(sourceDirectory, { recursive: true });
+  writeFileSync(
+    join(sourceDirectory, "SpecificationAndCodeReviewer.agent.md"),
+    "---\nname: \"Specification and Code Reviewer\"\n---\n",
+  );
+  writeFileSync(
+    join(sourceDirectory, "GeneralCodingSpecialist.agent.md"),
+    "---\nname: \"General Coding Specialist\"\n---\n",
+  );
+  try {
+    const contributions = await collectDevelopmentChatAgentContributions(
+      agentsRepository,
+    );
+    assert.deepEqual(
+      contributions.map(({ path: agentPath }) => agentPath).sort(),
+      [
+        "./specialist-agents/GeneralCodingSpecialist.agent.md",
+        "./specialist-agents/SpecificationAndCodeReviewer.agent.md",
+      ],
     );
   } finally {
     rmSync(tempRoot, { recursive: true, force: true });

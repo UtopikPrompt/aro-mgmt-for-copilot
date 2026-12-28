@@ -24,7 +24,8 @@ const EXECUTION_ATTESTATIONS = Object.freeze({
   method: "callback-tool",
   hostObserved: true,
 });
-const AUTOMATION_ADVANCE_OUTCOMES = Object.freeze(["PASS", "FAIL"]);
+const AUTOMATION_ADVANCE_OUTCOMES = Object.freeze(["PASS", "FAIL", "NOT_EXECUTABLE"]);
+const MAX_CONSECUTIVE_NOT_EXECUTABLE = 3;
 
 function clone(value) {
   return JSON.parse(JSON.stringify(value));
@@ -461,9 +462,14 @@ function createRegressionRunner({
     });
     const completed = outcomes.filter(({ outcome }) =>
       ["PASS", "FAIL", "NOT_EXECUTABLE"].includes(outcome)).length;
-    const stopped = outcomes.find((item) =>
+    let stopped = outcomes.find((item) =>
       ["CANCELLING", "UNKNOWN", "BLOCKED"].includes(item.outcome)
       || (item.outcome === "NOT_EXECUTABLE" && item.scope === "global"));
+    if (!stopped && (batch.consecutiveNotExecutable ?? 0) >= MAX_CONSECUTIVE_NOT_EXECUTABLE) {
+      stopped = outcomes.findLast((item) =>
+        item.outcome === "NOT_EXECUTABLE" && item.scope === "scenario")
+        ?? { catalogId: batch.catalogIds.at(-1), outcome: "NOT_EXECUTABLE" };
+    }
     const activeCorrelationIds = store.runs.flatMap((run) =>
       run.attempts.filter((attempt) =>
         ["PREFLIGHT", "EXECUTING", "CANCELLING"]
@@ -472,9 +478,11 @@ function createRegressionRunner({
     const nextCatalogId = stopped || activeCorrelationIds.length
       ? null
       : outcomes.find(({ outcome }) => outcome === "CANCELLED")?.catalogId
-        ?? outcomes.find(({ outcome, scope }) =>
-          outcome === "NOT_EXECUTABLE" && scope !== "global")?.catalogId
         ?? outcomes.find(({ outcome }) => outcome === "NOT_STARTED")?.catalogId
+        ?? (outcomes.every(({ outcome }) => outcome === "NOT_EXECUTABLE")
+          ? outcomes.find(({ outcome, scope }) =>
+            outcome === "NOT_EXECUTABLE" && scope !== "global")?.catalogId
+          : null)
         ?? null;
     const canStartAutomation = !stopped && activeCorrelationIds.length === 0
       && outcomes.every(({ outcome }) =>
@@ -489,6 +497,7 @@ function createRegressionRunner({
     return {
       completed,
       total: outcomes.length,
+      consecutiveNotExecutable: batch.consecutiveNotExecutable ?? 0,
       outcomes,
       nextCatalogId,
       canStartAutomation,
@@ -650,6 +659,7 @@ function createRegressionRunner({
         catalogFingerprint: catalog.fingerprint,
         catalogIds: requested,
         selectedCatalogIds: requested,
+        consecutiveNotExecutable: 0,
         state: "PREFLIGHT",
         createdAt: now,
         updatedAt: now,
@@ -975,6 +985,12 @@ function createRegressionRunner({
           if (batch && scope === "global") {
             batch.state = "NOT_EXECUTABLE";
             batch.updatedAt = settledAt;
+          } else if (batch && scope === "scenario") {
+            batch.consecutiveNotExecutable = (batch.consecutiveNotExecutable ?? 0) + 1;
+            if (batch.consecutiveNotExecutable >= MAX_CONSECUTIVE_NOT_EXECUTABLE) {
+              batch.state = "NOT_EXECUTABLE";
+            }
+            batch.updatedAt = settledAt;
           }
           await writeStore(store);
           if (scope === "global") stopAutomation(reason);
@@ -986,10 +1002,16 @@ function createRegressionRunner({
             runId: operationRunId,
             correlationId,
             requestId,
+            consecutiveNotExecutable: scope === "scenario"
+              ? batch?.consecutiveNotExecutable ?? 0
+              : 0,
           };
         }));
-        if (report.outcome === "NOT_EXECUTABLE") {
-          stopAutomation("scenario-not-executable");
+        if (report.outcome === "NOT_EXECUTABLE" && report.scope === "global") {
+          stopAutomation("global-not-executable");
+        } else if (report.outcome === "NOT_EXECUTABLE"
+          && report.consecutiveNotExecutable >= MAX_CONSECUTIVE_NOT_EXECUTABLE) {
+          stopAutomation("three-consecutive-scenario-not-executable");
         }
         return report;
       }
@@ -1285,6 +1307,20 @@ function createRegressionRunner({
       attempt.recoverable = false;
       store.activeCorrelationId = null;
       run.updatedAt = now;
+      const batch = run.batchId
+        ? store.batches.find((candidate) => candidate.id === run.batchId)
+        : null;
+      if (batch) {
+        if (outcome === "NOT_EXECUTABLE") {
+          batch.consecutiveNotExecutable = (batch.consecutiveNotExecutable ?? 0) + 1;
+          if (batch.consecutiveNotExecutable >= MAX_CONSECUTIVE_NOT_EXECUTABLE) {
+            batch.state = "NOT_EXECUTABLE";
+          }
+        } else if (["PASS", "FAIL"].includes(outcome)) {
+          batch.consecutiveNotExecutable = 0;
+        }
+        batch.updatedAt = now;
+      }
       await writeStore(store);
       return {
         accepted: true,
@@ -1294,6 +1330,8 @@ function createRegressionRunner({
         requestId: input.requestId,
         runId: run.id,
         recorded: true,
+        stopAutomation: outcome === "NOT_EXECUTABLE"
+          && batch?.consecutiveNotExecutable >= MAX_CONSECUTIVE_NOT_EXECUTABLE,
         advancesBatch: AUTOMATION_ADVANCE_OUTCOMES.includes(outcome)
           || (outcome === "NOT_EXECUTABLE"
             && attempt.outcomeScope === "scenario"),
@@ -1322,7 +1360,9 @@ function createRegressionRunner({
         automation.correlationId = null;
       }
       pendingExecutions.get(result.correlationId)?.resolveCallback?.(result);
-      if (result.advancesBatch && automation) {
+      if (result.stopAutomation && automation) {
+        stopAutomation("three-consecutive-scenario-not-executable");
+      } else if (result.advancesBatch && automation) {
         setTimeout(() => {
           void advanceAutomation(result.runId, result.outcome);
         }, 100);

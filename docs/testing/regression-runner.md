@@ -73,12 +73,14 @@ logs or batch JSON. An active EXECUTING attempt remains visibly in progress and
 offers a status refresh action.
 
 The initial batch has one confirmation; any manual setup must be completed
-before this point. Each subsequent Chat opens only after the preceding attempt
-reaches terminal PASS or FAIL through the callback. Any NOT_EXECUTABLE result,
-UNKNOWN, global blocker, cancellation, reload, or expiry stops the batch.
-Remaining scenarios stay unstarted until a new batch is created after the
-underlying setup issue is resolved. The runner never advances on a presumed
-Chat response or on a timeout.
+before this point. PASS and FAIL advance the batch and reset the consecutive
+scenario-level NOT_EXECUTABLE streak to zero. Scenario-level NOT_EXECUTABLE
+results continue automation for the first and second consecutive occurrence;
+automation stops after the third consecutive NOT_EXECUTABLE result. UNKNOWN,
+global blockers, cancellation, reload, and expiry continue to stop the batch
+immediately. Remaining scenarios stay unstarted until a new batch is created
+after the underlying setup issue is resolved. The runner never advances on a
+presumed Chat response or on a timeout.
 
 State is written only under `aro-mgmt.regressionRuns.v3`. A malformed value is
 preserved read-only until the user explicitly resets that one key. Accepted

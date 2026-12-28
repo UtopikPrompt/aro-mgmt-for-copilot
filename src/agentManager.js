@@ -188,6 +188,9 @@ function createDiscoveredAgentIdentity(agent, {
     ? getAgentFilename(filePath)
     : null;
   const canonicalId = agent?.id || fileId;
+  const canonicalName = typeof agent?.name === "string" && agent.name.trim()
+    ? agent.name.trim()
+    : canonicalId ?? null;
   const identityAliases = [
     runtimeId,
     providerQualifiedId,
@@ -197,6 +200,7 @@ function createDiscoveredAgentIdentity(agent, {
     ...agent,
     id: canonicalId,
     ...(canonicalId ? { canonicalId } : {}),
+    canonicalName,
     ...(runtimeId ? { runtimeId } : {}),
     ...(fileId ? { fileId } : {}),
     ...(filename ? { filename } : {}),
@@ -205,6 +209,48 @@ function createDiscoveredAgentIdentity(agent, {
       ? { aliases: [...new Set(identityAliases)] }
       : {}),
   };
+}
+
+function getCanonicalAgentIdentityKey(agent) {
+  if (!agent || typeof agent !== "object") return null;
+  const canonicalId = typeof agent.canonicalId === "string" && agent.canonicalId.trim()
+    ? agent.canonicalId.trim()
+    : typeof agent.id === "string" && agent.id.trim()
+      ? agent.id.trim()
+      : null;
+  if (canonicalId) return `canonical:${canonicalId}`;
+  const identity = typeof agent.runtimeId === "string" && agent.runtimeId.trim()
+    ? agent.runtimeId.trim()
+    : typeof agent.providerQualifiedId === "string" && agent.providerQualifiedId.trim()
+      ? agent.providerQualifiedId.trim()
+      : typeof agent.fileId === "string" && agent.fileId.trim()
+        ? agent.fileId.trim()
+        : typeof agent.filename === "string" && agent.filename.trim()
+          ? agent.filename.trim()
+          : null;
+  return identity ? `identity:${identity}` : null;
+}
+
+function deduplicateAgentIdentityMatches(matches) {
+  if (!Array.isArray(matches)) return [];
+  const deduplicated = [];
+  const seen = new Set();
+  for (const agent of matches) {
+    const key = getCanonicalAgentIdentityKey(agent);
+    if (key) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
+    deduplicated.push(agent);
+  }
+  return deduplicated;
+}
+
+function deduplicateAgentIdentities(agents) {
+  if (!Array.isArray(agents)) return [];
+  const deduplicated = [];
+  for (const agent of agents) recordDiscoveredAgent(deduplicated, agent);
+  return deduplicated;
 }
 
 function getExactAgentIdentityMatches(agents, selector) {
@@ -218,8 +264,9 @@ function getExactAgentIdentityMatches(agents, selector) {
     agent?.providerQualifiedId,
     ...(Array.isArray(agent?.aliases) ? agent.aliases : []),
   ].includes(selector));
-  if (matches.length > 0) return matches;
-  return agents.filter((agent) => agent?.name === selector);
+  if (matches.length > 0) return deduplicateAgentIdentityMatches(matches);
+  return deduplicateAgentIdentityMatches(agents.filter((agent) =>
+    agent?.name === selector || agent?.canonicalName === selector));
 }
 
 function resolveExactAgentIdentity(agents, selector) {
@@ -240,7 +287,40 @@ function isApprovedDispatchAliasMatch(candidateAgentId, candidate) {
       && candidate?.canonicalId === "SpecificationAndCodeReviewer")
     || (candidateAgentId === "general-purpose"
       && candidate?.canonicalId === "GeneralCodingSpecialist")
+    || ((candidateAgentId === "Generalist"
+      || candidateAgentId === "Aro · Generalist")
+      && candidate?.canonicalId === "Generalist")
   );
+}
+
+function evaluateCompetitiveCandidateGate(candidates) {
+  if (!Array.isArray(candidates)) {
+    return { eligible: false, candidates: [], reason: "candidate-list-unavailable" };
+  }
+  const distinct = [];
+  const seenIds = new Set();
+  const seenNames = new Set();
+  for (const candidate of candidates) {
+    if (candidate?.runtimeExposed !== true) continue;
+    const id = candidate.canonicalId || candidate.id;
+    const name = candidate.canonicalName || candidate.name;
+    if (id === "Aro"
+      || id === "PreflightJudge"
+      || id === "QualityJudge") continue;
+    if (typeof id !== "string" || !id.trim()
+      || typeof name !== "string" || !name.trim()) continue;
+    if (seenIds.has(id) || seenNames.has(name)) continue;
+    seenIds.add(id);
+    seenNames.add(name);
+    distinct.push({ id, name });
+  }
+  return {
+    eligible: distinct.length >= 2,
+    candidates: distinct,
+    reason: distinct.length >= 2
+      ? "two-distinct-exposed-candidates"
+      : "fewer-than-two-distinct-exposed-candidates",
+  };
 }
 
 function normalizeAgentClassificationRecord(value) {
@@ -3712,17 +3792,60 @@ function getCopilotPluginStateReason(state) {
 }
 
 function recordDiscoveredAgent(collection, agent) {
-  const sameIdentity = (existing) => (
-    existing.runtimeId === agent.runtimeId
-    && existing.filePath === agent.filePath
-  );
+  const canonicalKey = getCanonicalAgentIdentityKey(agent);
+  const sameIdentity = (existing) => {
+    const existingCanonicalKey = getCanonicalAgentIdentityKey(existing);
+    if (canonicalKey && existingCanonicalKey === canonicalKey) return true;
+    return (
+      agent?.runtimeId
+      && existing?.runtimeId === agent.runtimeId
+    ) || (
+      agent?.filePath
+      && existing?.filePath === agent.filePath
+    );
+  };
+  const mergeIdentity = (existing) => {
+    const aliases = [...new Set([
+      ...(Array.isArray(existing?.aliases) ? existing.aliases : []),
+      ...(Array.isArray(agent?.aliases) ? agent.aliases : []),
+    ].filter((alias) =>
+      typeof alias === "string" && alias.trim().length > 0))];
+    const canonicalName = typeof existing?.canonicalName === "string"
+      && existing.canonicalName.trim()
+      ? existing.canonicalName
+      : typeof existing?.name === "string" && existing.name.trim()
+        ? existing.name
+        : agent?.canonicalName ?? agent?.name ?? null;
+    return {
+      ...agent,
+      ...existing,
+      id: existing?.id || agent?.id,
+      canonicalId: existing?.canonicalId || agent?.canonicalId,
+      canonicalName,
+      name: canonicalName,
+      runtimeId: existing?.runtimeId || agent?.runtimeId || null,
+      providerQualifiedId:
+        existing?.providerQualifiedId || agent?.providerQualifiedId || null,
+      aliases,
+    };
+  };
   if (Array.isArray(collection)) {
-    if (!collection.some(sameIdentity)) collection.push(agent);
+    const existingIndex = collection.findIndex(sameIdentity);
+    if (existingIndex >= 0) {
+      collection[existingIndex] = mergeIdentity(collection[existingIndex]);
+    } else {
+      collection.push(agent);
+    }
     return;
   }
   if (typeof collection?.set !== "function") return;
-  if ([...collection.values()].some(sameIdentity)) return;
-  const key = collection.has(agent.id) ? (agent.runtimeId || agent.filePath) : agent.id;
+  const existingEntry = [...collection.entries()].find(([, existing]) =>
+    sameIdentity(existing));
+  if (existingEntry) {
+    collection.set(existingEntry[0], mergeIdentity(existingEntry[1]));
+    return;
+  }
+  const key = canonicalKey || agent.id || agent.runtimeId || agent.filePath;
   collection.set(key, agent);
 }
 
@@ -3759,7 +3882,8 @@ function discoverCopilotPluginAgents(
         for (const entry of fs.readdirSync(agentsDirectory, {
           withFileTypes: true,
         })) {
-          if (!entry.isFile() || !/\.(?:agent\.)?md$/i.test(entry.name)) continue;
+          if (!(entry.isFile() || entry.isSymbolicLink())
+            || !/\.(?:agent\.)?md$/i.test(entry.name)) continue;
           const filePath = path.join(agentsDirectory, entry.name);
           const source = fs.readFileSync(filePath, "utf8");
           const id = getAgentId(entry.name);
@@ -3988,7 +4112,8 @@ function getAgents(
     const { directory } = root;
     try {
       for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-        if (!entry.isFile() || !/\.(?:agent\.)?md$/i.test(entry.name)) continue;
+        if (!(entry.isFile() || entry.isSymbolicLink())
+          || !/\.(?:agent\.)?md$/i.test(entry.name)) continue;
         const filePath = path.join(directory, entry.name);
         const source = fs.readFileSync(filePath, "utf8");
         const id = getAgentId(entry.name);
@@ -4046,8 +4171,26 @@ function getAgents(
     const skewed = group.length > 1 && versions.length > 1;
     for (const agent of group) {
       agent.runtimeIdentityAvailable = false;
-      agent.runtimeExposed = false;
-      agent.runtimeExposureEvidence = null;
+      if (agent.sourceType === "Extension") {
+        agent.runtimeIdentityAvailable = true;
+        agent.runtimeExposed = true;
+        agent.runtimeExposureEvidence = {
+          source: "extension-chat-agent-contribution",
+          runtimeAgentId: agent.runtimeId || agent.canonicalId,
+          runtimeAgentName: agent.canonicalName || agent.name,
+        };
+      } else if (agent.sourceType === "Workspace agent") {
+        agent.runtimeIdentityAvailable = true;
+        agent.runtimeExposed = true;
+        agent.runtimeExposureEvidence = {
+          source: "workspace-agent-discovery",
+          runtimeAgentId: agent.canonicalId,
+          runtimeAgentName: agent.canonicalName || agent.name,
+        };
+      } else {
+        agent.runtimeExposed = false;
+        agent.runtimeExposureEvidence = null;
+      }
       agent.canonicalSourceAvailable = group.some(
         (candidate) => candidate.sourceType === "Extension"
           && candidate.canonicalId === agent.canonicalId,
@@ -4060,7 +4203,8 @@ function getAgents(
     }
   }
 
-  return discoveredAgents.sort((left, right) => {
+  const deduplicatedAgents = deduplicateAgentIdentities(discoveredAgents);
+  return deduplicatedAgents.sort((left, right) => {
     if (left.domain !== right.domain) return String(left?.domain ?? "").localeCompare(
       String(right?.domain ?? ""),
     );
@@ -4114,9 +4258,12 @@ module.exports = {
   DISPATCH_COORDINATOR_KEY,
   DISPATCH_COMPLETION_TYPES,
   getAgentId,
+  getCanonicalAgentIdentityKey,
   getExactAgentIdentityMatches,
   resolveExactAgentIdentity,
+  deduplicateAgentIdentities,
   isApprovedDispatchAliasMatch,
+  evaluateCompetitiveCandidateGate,
   evaluateAgentRouteTools,
   normalizeDispatchPrepareInput,
   normalizeDispatchRuntimeAttestation,

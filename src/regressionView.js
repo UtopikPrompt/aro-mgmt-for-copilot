@@ -918,7 +918,7 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
     const selected = batchId ? await runner.getBatch(batchId) : null;
     const scenarioCount = selected?.progress.total ?? catalogIds?.length ?? 0;
     const confirmation = await vscode.window.showWarningMessage(
-      `Open Copilot Chat in Aro mode for ${scenarioCount} regression scenario${scenarioCount === 1 ? "" : "s"}? Complete any setup first. Use an isolated development profile so unrelated work is preserved. A scenario that could not run stops the batch.`,
+      `Open Copilot Chat in Aro mode for ${scenarioCount} regression scenario${scenarioCount === 1 ? "" : "s"}? Complete any setup first. Use an isolated development profile so unrelated work is preserved. A scenario that could not run continues the batch; automation stops after 3 consecutive NOT_EXECUTABLE results. PASS or FAIL resets the streak.`,
       { modal: true },
       "Start automated regression",
     );

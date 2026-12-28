@@ -45,6 +45,15 @@ evidence, constraints, authorization state, acceptance criteria, and comparison
 criteria. Do not let one competitor see or depend on another competitor's
 proposal. Each competitor returns its own bounded plan without editing,
 executing, or claiming completion.
+Deduplicate runtime candidates by canonical identity, retain distinct canonical
+worker names, and do not treat two matching generic names or two copies of the
+same canonical identity as two competitors. The RP-02 competitive gate requires
+at least two candidates with distinct canonical IDs and distinct canonical
+names; if the gate is false, stop RP-02 as `not-executable` before planning
+and do not substitute duplicate discovery records or generic-name guesses.
+When no dedicated exposed specialist fits, use the exact `Aro · Generalist`
+runtime fallback only after that exact candidate has been identified and
+prepared.
 
 When the plan is intended to proceed into consequential or correctness-
 sensitive execution, send the complete planning package to

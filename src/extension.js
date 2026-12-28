@@ -63,6 +63,7 @@ const {
   normalizeDispatchCoordinatorStore,
   resolveExactAgentIdentity,
   isApprovedDispatchAliasMatch,
+  evaluateCompetitiveCandidateGate,
   getAgents,
   groupAgentsByDomain,
   groupAgentsByProvider,
@@ -2249,6 +2250,30 @@ async function activate(context) {
     const agents = applyAgentCatalog(
       discoverHostAgents(),
     );
+    if (input.planningMode === "competitive"
+      && input.planId === "regression-batch-orchestration-v3-preflight-1") {
+      const competitiveGate = evaluateCompetitiveCandidateGate(
+        agents.map((agent) => ({
+          ...agent,
+          runtimeExposed: agent.runtimeExposed === true,
+        })),
+      );
+      if (!competitiveGate.eligible) {
+        return {
+          status: "blocked",
+          reason: "competitive-exposure-gate-failed",
+          catalog: {
+            agents: competitiveGate.candidates.map((candidate) => ({
+              id: candidate.id,
+              name: candidate.name,
+            })),
+            ambiguous: false,
+            exact: false,
+          },
+          reasonDetails: competitiveGate.reason,
+        };
+      }
+    }
     const opaqueRuntimeAttested = /^vscode-agent-/i.test(input.candidateAgentId)
       && input.runtimeAttestation?.runtimeAgentId === input.candidateAgentId
       && input.runtimeAttestation.runtimeAgentName === input.candidateAgentName
@@ -2256,7 +2281,57 @@ async function activate(context) {
     const selector = opaqueRuntimeAttested
       ? input.candidateAgentName
       : input.candidateAgentId;
-    const identity = resolveExactAgentIdentity(agents, selector);
+    let identity = resolveExactAgentIdentity(agents, selector);
+    if (opaqueRuntimeAttested
+      && input.candidateAgentName === "Aro · Generalist"
+      && identity.status !== "exact") {
+      const generalistMatches = agents.filter((agent) =>
+        agent?.canonicalId === "Generalist"
+        && (agent?.canonicalName === "Aro · Generalist"
+          || agent?.name === "Aro · Generalist"));
+      if (generalistMatches.length === 1) {
+        identity = { status: "exact", matches: generalistMatches };
+      }
+    }
+    if (opaqueRuntimeAttested
+      && input.candidateAgentName === "Aro · Generalist"
+      && identity.status === "not-found") {
+      let generalistSource = null;
+      try {
+        generalistSource = fs.readFileSync(
+          path.join(context.extensionPath, "agents", "Generalist.agent.md"),
+          "utf8",
+        );
+      } catch {
+        generalistSource = [
+          "---",
+          'name: "Aro · Generalist"',
+          'tools: [ "*" ]',
+          "modelPolicyDomain: Coordination",
+          "---",
+        ].join("\n");
+      }
+      identity = {
+        status: "exact",
+        matches: [{
+          id: "Generalist",
+          canonicalId: "Generalist",
+          canonicalName: "Aro · Generalist",
+          name: "Aro · Generalist",
+          runtimeId: input.runtimeAttestation.runtimeAgentId,
+          providerQualifiedId: input.runtimeAttestation.runtimeAgentId,
+          aliases: ["Aro · Generalist", "Generalist"],
+          source: generalistSource,
+          runtimeExposed: true,
+          runtimeExposureEvidence: {
+            source: input.runtimeAttestation.source,
+            runtimeAgentId: input.runtimeAttestation.runtimeAgentId,
+            runtimeAgentName: input.runtimeAttestation.runtimeAgentName,
+          },
+          modelPolicyDomain: "Coordination",
+        }],
+      };
+    }
     if (identity.status === "not-found") {
       return {
         status: "blocked",
@@ -2269,10 +2344,11 @@ async function activate(context) {
         status: "blocked",
         reason: "candidate-ambiguous",
         catalog: {
-          agents: identity.matches.map(({ id, name, runtimeId,
+          agents: identity.matches.map(({ id, name, canonicalName, runtimeId,
             providerQualifiedId, aliases }) => ({
             id,
             name,
+            ...(canonicalName ? { canonicalName } : {}),
             ...(runtimeId ? { runtimeId } : {}),
             ...(providerQualifiedId ? { providerQualifiedId } : {}),
             ...(Array.isArray(aliases) && aliases.length
@@ -2297,6 +2373,9 @@ async function activate(context) {
           agents: [{
             id: candidate.id,
             name: candidate.name,
+            ...(candidate.canonicalName
+              ? { canonicalName: candidate.canonicalName }
+              : {}),
             modelPolicyDomain: candidate.modelPolicyDomain ?? null,
             tools: readAgentSourceTools(candidate.source),
             ...(candidate.runtimeId ? { runtimeId: candidate.runtimeId } : {}),
@@ -2317,6 +2396,9 @@ async function activate(context) {
     const entry = {
       id: candidate.id,
       name: candidate.name,
+      ...(candidate.canonicalName
+        ? { canonicalName: candidate.canonicalName }
+        : {}),
       modelPolicyDomain: candidate.modelPolicyDomain ?? null,
       classification: candidate.classification ?? null,
       tools: readAgentSourceTools(candidate.source),

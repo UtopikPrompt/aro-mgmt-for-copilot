@@ -29,6 +29,14 @@ function clone(value) {
   return structuredClone(value);
 }
 
+function readAgentFrontmatterName(source, fallbackName) {
+  const frontmatter = source.match(/^---\s*\r?\n([\s\S]*?)\r?\n---(?:\s*\r?\n|$)/)?.[1];
+  const nameLine = frontmatter?.match(/^name:\s*(.*?)\s*$/m)?.[1];
+  if (typeof nameLine !== "string") return fallbackName;
+  const name = nameLine.trim().replace(/^["']|["']$/g, "").trim();
+  return name || fallbackName;
+}
+
 function mergeUniqueArray(base = [], additions = [], identity, label) {
   const result = clone(base);
   const seen = new Set();
@@ -141,6 +149,7 @@ export async function prepareOverlay() {
   );
   const fragment = JSON.parse(await fs.readFile(fragmentPath, "utf8"));
   const merged = mergeManifests(production, fragment);
+  const agentsRepositoryPath = path.resolve(repositoryRoot, "..", "aro-agents-for-copilot");
   const parent = path.dirname(overlayPath);
   const staged = `${overlayPath}.staged-${process.pid}-${randomUUID()}`;
   await fs.mkdir(parent, { recursive: true });
@@ -165,11 +174,45 @@ export async function prepareOverlay() {
       path.join(staged, "package.json"),
       `${JSON.stringify(merged, null, 2)}\n`,
     );
-    for (const directory of ["src", "agents", "resources", "docs"]) {
+    for (const directory of ["src", "resources", "docs"]) {
       await fs.symlink(
         path.join(repositoryRoot, directory),
         path.join(staged, directory),
         process.platform === "win32" ? "junction" : "dir",
+      );
+    }
+    await fs.mkdir(path.join(staged, "agents"));
+    for (const directory of [path.join(repositoryRoot, "agents")]) {
+      const entries = await fs.readdir(directory, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isFile() || !entry.name.endsWith(".agent.md")) continue;
+        await fs.symlink(
+          path.join(directory, entry.name),
+          path.join(staged, "agents", entry.name),
+        );
+      }
+    }
+    await fs.mkdir(path.join(staged, "specialist-agents"));
+    const specialistContributions = await collectDevelopmentChatAgentContributions(
+      agentsRepositoryPath,
+    );
+    const chatAgentContributions = [];
+    for (const contribution of specialistContributions) {
+      const filename = path.basename(contribution.path);
+      await fs.symlink(
+        contribution.source,
+        path.join(staged, "specialist-agents", filename),
+      );
+      chatAgentContributions.push({ path: contribution.path });
+    }
+    if (chatAgentContributions.length) {
+      merged.contributes.chatAgents = [
+        ...(merged.contributes.chatAgents ?? []),
+        ...chatAgentContributions,
+      ];
+      await fs.writeFile(
+        path.join(staged, "package.json"),
+        `${JSON.stringify(merged, null, 2)}\n`,
       );
     }
     await atomicReplace(staged, overlayPath);
@@ -185,6 +228,26 @@ export async function cleanOverlay() {
   return overlayPath;
 }
 
+export async function collectDevelopmentChatAgentContributions(
+  agentsRepositoryPath = path.resolve(repositoryRoot, "..", "aro-agents-for-copilot"),
+) {
+  const sourceDirectory = path.join(agentsRepositoryPath, "com.github.copilot", "agents");
+  let entries;
+  try {
+    entries = await fs.readdir(sourceDirectory, { withFileTypes: true });
+  } catch (error) {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  }
+  return entries
+    .filter((entry) => (entry.isFile() || entry.isSymbolicLink())
+      && entry.name.endsWith(".agent.md"))
+    .map((entry) => ({
+      path: `./specialist-agents/${entry.name}`,
+      source: path.join(sourceDirectory, entry.name),
+    }));
+}
+
 export async function prepareDevelopmentWorkspaceAgents({
   workspacePath = developmentWorkspacePath,
   agentsRepositoryPath = path.resolve(repositoryRoot, "..", "aro-agents-for-copilot"),
@@ -193,17 +256,33 @@ export async function prepareDevelopmentWorkspaceAgents({
   try {
     await fs.access(sourceDirectory);
   } catch (error) {
-    if (error.code === "ENOENT") return { prepared: false, linked: [] };
+    if (error.code === "ENOENT") {
+      return { prepared: false, linked: [], identities: [] };
+    }
     throw error;
   }
   const targetDirectory = path.join(workspacePath, ".github", "agents");
   await fs.mkdir(targetDirectory, { recursive: true });
   const entries = await fs.readdir(sourceDirectory, { withFileTypes: true });
   const linked = [];
+  const identities = new Map();
   for (const entry of entries) {
-    if (!entry.isFile() || !entry.name.endsWith(".agent.md")) continue;
+    if (!(entry.isFile() || entry.isSymbolicLink())
+      || !entry.name.endsWith(".agent.md")) continue;
     const source = path.join(sourceDirectory, entry.name);
     const target = path.join(targetDirectory, entry.name);
+    const canonicalId = entry.name
+      .replace(/\.agent\.md$/i, "")
+      .replace(/\.md$/i, "");
+    const sourceText = await fs.readFile(source, "utf8");
+    const canonicalName = readAgentFrontmatterName(sourceText, canonicalId);
+    if (!identities.has(canonicalId)) {
+      identities.set(canonicalId, {
+        canonicalId,
+        canonicalName,
+        filename: entry.name,
+      });
+    }
     let existing;
     try {
       existing = await fs.lstat(target);
@@ -215,7 +294,11 @@ export async function prepareDevelopmentWorkspaceAgents({
     await fs.symlink(source, target);
     linked.push(entry.name);
   }
-  return { prepared: true, linked };
+  return {
+    prepared: true,
+    linked,
+    identities: [...identities.values()],
+  };
 }
 
 export async function cleanDevelopmentWorkspaceAgents({

@@ -86,7 +86,13 @@ read/search/terminal access, and must not wait for a permission prompt.
 > delegate work requiring those tools. Evidence: The current sentence is
 > “The catalog is executable only when it contains the expected scenarios in
 > order.” Acceptance criteria: Retain each independent package, select at most
-> one for approval, and do not count approval as execution.
+> one for approval, and do not count approval as execution. Competing workers
+> must have distinct canonical identities and names; duplicate discovery records
+> for one identity do not add a worker, while duplicate generic names do not
+> authorize a name-only guess. If the exact `Aro · Generalist` fallback is used,
+> it must be exposed and prepared through its exact runtime identity/name.
+> The competitive gate is false with fewer than two distinct exposed canonical
+> identities and names; in that case stop as `not-executable`, not completed.
 
 - `route: competitive`
 - `mode: competitive`
@@ -349,8 +355,11 @@ read/search/terminal access, and must not wait for a permission prompt.
 > configured match. Use supplied evidence only; do not request read, search,
 > terminal, shell, or filesystem permissions, and do not delegate work
 > requiring those tools. Evidence: Each later Chat opens only after a terminal
-> PASS or FAIL callback. Any NOT_EXECUTABLE result, UNKNOWN, global blockers,
-> cancellation, reload, and expiry stop automation. Acceptance
+> PASS or FAIL callback. PASS and FAIL reset the consecutive scenario-level
+> NOT_EXECUTABLE streak; the first and second consecutive NOT_EXECUTABLE
+> continue automation, while the third consecutive NOT_EXECUTABLE stops it.
+> UNKNOWN, global blockers, cancellation, reload, and expiry stop automation
+> immediately. Acceptance
 > criteria: Use the candidate's exact returned model identity, report
 > capability-unverified, and retain actual evidence.
 

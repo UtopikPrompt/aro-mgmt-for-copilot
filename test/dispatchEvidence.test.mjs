@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  mkdtempSync, readFileSync, rmSync, writeFileSync,
+  mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +13,8 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const { QUALITY_EVIDENCE_KEY } = require("../src/qualityEvidence.js");
 const {
+  deduplicateAgentIdentities,
+  evaluateCompetitiveCandidateGate,
   isApprovedDispatchAliasMatch,
   resolveExactAgentIdentity,
 } = require("../src/agentManager.js");
@@ -46,7 +48,7 @@ function memento() {
   };
 }
 
-async function activateCoordinator({ extraExtensions = [] } = {}) {
+async function activateCoordinator({ extraExtensions = [], workspaceFolders = undefined } = {}) {
   const tools = new Map();
   let modelInventorySelections = 0;
   const models = [["cheap", 1], ["costly", 9]].map(([id, price]) => ({
@@ -73,7 +75,7 @@ async function activateCoordinator({ extraExtensions = [] } = {}) {
       getExtension: (id) => id === extension.id ? extension : undefined,
     }),
     workspace: inert({
-      workspaceFolders: undefined,
+      workspaceFolders,
       getConfiguration: () => inert({
         get: (_key, fallback) => fallback,
         inspect: () => ({}),
@@ -534,7 +536,124 @@ test("project assessment routing replays supplied evidence, collector, and block
   );
 });
 
-test("approved code-review and general-purpose aliases resolve exact workers", () => {
+test("linked workspace identities prepare two distinct RP-02 workers and exact Generalist fallback", async () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), "aro-rp02-workers-"));
+  const sourceDirectory = join(tempRoot, "source");
+  const workspace = join(tempRoot, "workspace");
+  const targetDirectory = join(workspace, ".github", "agents");
+  mkdirSync(sourceDirectory, { recursive: true });
+  mkdirSync(targetDirectory, { recursive: true });
+  const workers = [
+    ["SpecificationAndCodeReviewer", "Aro · Specification and Code Reviewer"],
+    ["GeneralCodingSpecialist", "Aro · General Coding Specialist"],
+  ];
+  for (const [id, name] of workers) {
+    const source = join(sourceDirectory, `${id}.agent.md`);
+    writeFileSync(source, [
+      "---",
+      `name: "${name}"`,
+      "tools: [ read ]",
+      "modelPolicyDomain: Code",
+      "---",
+      "",
+      `# ${name}`,
+      "",
+    ].join("\n"));
+    symlinkSync(source, join(targetDirectory, `${id}.agent.md`));
+  }
+  process.once("exit", () => {
+    rmSync(tempRoot, { recursive: true, force: true });
+  });
+
+  const { invoke } = await activateCoordinator({
+    workspaceFolders: [{ uri: { fsPath: workspace } }],
+  });
+  const complexity = {
+    scope: 5, dependencies: 4, uncertainty: 5, consequences: 4, verification: 4,
+    confidence: 0.9,
+  };
+  const candidates = await invoke("aroPrepareDispatch", {
+    candidateAgentId: "SpecificationAndCodeReviewer",
+    candidateAgentName: "Aro · Specification and Code Reviewer",
+    domain: "Code",
+    complexity,
+    requiredTools: ["read"],
+    dispatchKey: "rp02-competitive-gate",
+    purpose: "planning",
+    planningMode: "competitive",
+    planId: "regression-batch-orchestration-v3-preflight-1",
+  });
+  assert.equal(candidates.status, "ready", JSON.stringify(candidates));
+  for (const [candidateAgentId, candidateAgentName] of [
+    ["SpecificationAndCodeReviewer", "Aro · Specification and Code Reviewer"],
+    ["GeneralCodingSpecialist", "Aro · General Coding Specialist"],
+  ]) {
+    const preparation = await invoke("aroPrepareDispatch", {
+      candidateAgentId,
+      candidateAgentName,
+      domain: "Code",
+      complexity,
+      requiredTools: ["read"],
+      dispatchKey: `rp02-${candidateAgentId}`,
+      purpose: "planning",
+    });
+    assert.equal(preparation.status, "ready", JSON.stringify(preparation));
+    assert.equal(preparation.catalog.agents.length, 1);
+    assert.equal(preparation.catalog.agents[0].name, candidateAgentName);
+  }
+
+  const generalist = await invoke("aroPrepareDispatch", {
+    candidateAgentId: "vscode-agent-generalist",
+    candidateAgentName: "Aro · Generalist",
+    domain: "Coordination",
+    complexity,
+    requiredTools: ["read"],
+    dispatchKey: "rp02-generalist-fallback",
+    purpose: "planning",
+    runtimeAttestation: {
+      runtimeAgentId: "vscode-agent-generalist",
+      runtimeAgentName: "Aro · Generalist",
+      exposed: true,
+      source: "live-agent-inventory",
+    },
+  });
+  assert.equal(generalist.status, "ready", JSON.stringify(generalist));
+  assert.equal(generalist.catalog.agents[0].name, "Aro · Generalist");
+  assert.equal(generalist.catalog.agents[0].canonicalName, "Aro · Generalist");
+  assert.equal(generalist.catalog.agents[0].runtimeExposed, true);
+});
+
+test("agent identity deduplication keeps canonical names and rejects generic name guesses", () => {
+  const duplicateIdentity = {
+    id: "SpecificationAndCodeReviewer",
+    canonicalId: "SpecificationAndCodeReviewer",
+    canonicalName: "Aro · Specification and Code Reviewer",
+    name: "Aro · Specification and Code Reviewer",
+  };
+  assert.equal(
+    deduplicateAgentIdentities([duplicateIdentity, duplicateIdentity]).length,
+    1,
+  );
+  const generic = [
+    {
+      id: "WorkerA",
+      canonicalId: "WorkerA",
+      canonicalName: "Reviewer",
+      name: "Reviewer",
+    },
+    {
+      id: "WorkerB",
+      canonicalId: "WorkerB",
+      canonicalName: "Reviewer",
+      name: "Reviewer",
+    },
+  ];
+  const identity = resolveExactAgentIdentity(generic, "Reviewer");
+  assert.equal(identity.status, "ambiguous");
+  assert.equal(identity.matches.length, 2);
+});
+
+test("approved code-review, general-purpose, and Generalist identities resolve exact workers", () => {
   const codeReviewer = {
     id: "SpecificationAndCodeReviewer",
     canonicalId: "SpecificationAndCodeReviewer",
@@ -547,7 +666,13 @@ test("approved code-review and general-purpose aliases resolve exact workers", (
     name: "General Coding Specialist",
     aliases: ["general-purpose"],
   };
-  const agents = [codeReviewer, generalCoding];
+  const generalist = {
+    id: "Generalist",
+    canonicalId: "Generalist",
+    canonicalName: "Aro · Generalist",
+    name: "Aro · Generalist",
+  };
+  const agents = [codeReviewer, generalCoding, generalist];
 
   assert.equal(
     resolveExactAgentIdentity(agents, "code-review").status,
@@ -569,4 +694,59 @@ test("approved code-review and general-purpose aliases resolve exact workers", (
     isApprovedDispatchAliasMatch("code-review", generalCoding),
     false,
   );
+  assert.equal(
+    resolveExactAgentIdentity(agents, "Aro · Generalist").status,
+    "exact",
+  );
+  assert.equal(
+    resolveExactAgentIdentity(agents, "Generalist").status,
+    "exact",
+  );
+  assert.equal(
+    isApprovedDispatchAliasMatch("Aro · Generalist", generalist),
+    true,
+  );
+});
+
+test("competitive planning gate rejects one worker, duplicate identities, and duplicate names", () => {
+  const one = [{
+    id: "SpecificationAndCodeReviewer",
+    canonicalId: "SpecificationAndCodeReviewer",
+    canonicalName: "Specification and Code Reviewer",
+    name: "Specification and Code Reviewer",
+    runtimeExposed: true,
+  }];
+  assert.equal(evaluateCompetitiveCandidateGate(one).eligible, false);
+
+  const duplicatedIdentity = [
+    one[0],
+    { ...one[0] },
+  ];
+  assert.equal(evaluateCompetitiveCandidateGate(duplicatedIdentity).eligible, false);
+
+  const duplicatedName = [
+    one[0],
+    {
+      id: "GeneralCodingSpecialist",
+      canonicalId: "GeneralCodingSpecialist",
+      canonicalName: "Specification and Code Reviewer",
+      name: "Specification and Code Reviewer",
+      runtimeExposed: true,
+    },
+  ];
+  assert.equal(evaluateCompetitiveCandidateGate(duplicatedName).eligible, false);
+
+  const distinct = [
+    one[0],
+    {
+      id: "GeneralCodingSpecialist",
+      canonicalId: "GeneralCodingSpecialist",
+      canonicalName: "General Coding Specialist",
+      name: "General Coding Specialist",
+      runtimeExposed: true,
+    },
+  ];
+  const gate = evaluateCompetitiveCandidateGate(distinct);
+  assert.equal(gate.eligible, true);
+  assert.equal(gate.candidates.length, 2);
 });

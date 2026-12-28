@@ -622,7 +622,7 @@ test("the Chat handoff waits for the exact RP-02 callback before opening RP-03",
   ]);
 });
 
-test("the composed Chat handoff settles RP-02 NOT_EXECUTABLE at scenario scope and stops before RP-03", async () => {
+test("the composed Chat handoff continues from RP-02 NOT_EXECUTABLE to RP-03", async () => {
   const commands = [];
   const harness = createHarness({
     async executeChatCommand(...args) {
@@ -666,8 +666,7 @@ test("the composed Chat handoff settles RP-02 NOT_EXECUTABLE at scenario scope a
   assert.equal(settled.outcome, "NOT_EXECUTABLE");
   assert.equal(settled.recorded, true);
   assert.equal(settled.reason, "RP-02 could not be executed in the Chat session.");
-  await waitFor(() => runner.automationStatus() === null);
-  await new Promise((resolve) => setTimeout(resolve, 150));
+  await waitFor(() => harness.executions.length === 2);
 
   const persisted = await runner.get(executions[0].runId);
   const settledAttempt = persisted.attempts[0];
@@ -677,19 +676,174 @@ test("the composed Chat handoff settles RP-02 NOT_EXECUTABLE at scenario scope a
   assert.equal(persisted.events.at(-1).type, "completion");
   assert.equal(persisted.events.at(-1).scope, "scenario");
   assert.equal(persisted.events.at(-1).outcome, "NOT_EXECUTABLE");
-  assert.equal(commands.length, 2);
-  assert.equal(executions.length, 1);
+  assert.equal(commands.length, 4);
+  assert.equal(executions.length, 2);
 
   const progress = (await runner.getBatch(batch.id)).progress;
   assert.deepEqual(progress.outcomes, [
     { catalogId: "RP-02", outcome: "NOT_EXECUTABLE", scope: "scenario" },
-    { catalogId: "RP-03", outcome: "NOT_STARTED" },
+    { catalogId: "RP-03", outcome: "EXECUTING" },
   ]);
-  assert.equal(progress.nextCatalogId, "RP-02");
-  assert.equal(progress.executionEligibility.eligible, true);
+  assert.equal(progress.nextCatalogId, null);
+  assert.equal(progress.executionEligibility.eligible, false);
   assert.equal(progress.completed, 1);
   assert.equal(progress.total, 2);
   assert.doesNotMatch(JSON.stringify(progress.outcomes), /"outcome":"PASS"|"outcome": "PASS"/);
+});
+
+test("one consecutive NOT_EXECUTABLE continues to the next scenario", async () => {
+  let callbacks = 0;
+  const harness = createHarness({
+    executeOverride: async (request, { complete }) => {
+      callbacks++;
+      if (callbacks === 1) {
+        await complete({
+          runId: request.runId,
+          correlationId: request.correlationId,
+          requestId: request.requestId,
+          outcome: "not-executable",
+          reason: "First scenario cannot run.",
+          result: null,
+        });
+      } else {
+        const catalogId = request.query.match(/^Catalog ID: (RP-\d{2})$/m)?.[1];
+        await complete({
+          runId: request.runId,
+          correlationId: request.correlationId,
+          requestId: request.requestId,
+          outcome: "completed",
+          reason: null,
+          result: representativeExpectedResult(
+            catalog.entries.find((entry) => entry.id === catalogId).expected,
+          ),
+        });
+      }
+      return undefined;
+    },
+  });
+  const batch = await harness.runner.createBatch({
+    catalogIds: ["RP-01", "RP-02"],
+  });
+  await harness.runner.startBatchAutomation(batch.id, preflight());
+  await waitFor(() => harness.runner.automationStatus() === null);
+
+  assert.equal(harness.executions.length, 2,
+    JSON.stringify(harness.executions.map((execution) =>
+      execution.query.match(/^Catalog ID: (RP-\d{2})$/m)?.[1])));
+  const progress = (await harness.runner.getBatch(batch.id)).progress;
+  assert.equal(progress.consecutiveNotExecutable, 0);
+  assert.equal(progress.nextCatalogId, null);
+});
+
+test("two consecutive NOT_EXECUTABLE results continue to the third scenario", async () => {
+  let callbacks = 0;
+  const harness = createHarness({
+    executeOverride: async (request, { complete }) => {
+      callbacks++;
+      if (callbacks <= 2) {
+        await complete({
+          runId: request.runId,
+          correlationId: request.correlationId,
+          requestId: request.requestId,
+          outcome: "not-executable",
+          reason: `Consecutive blocker ${callbacks}.`,
+          result: null,
+        });
+      } else {
+        const catalogId = request.query.match(/^Catalog ID: (RP-\d{2})$/m)?.[1];
+        await complete({
+          runId: request.runId,
+          correlationId: request.correlationId,
+          requestId: request.requestId,
+          outcome: "completed",
+          reason: null,
+          result: representativeExpectedResult(
+            catalog.entries.find((entry) => entry.id === catalogId).expected,
+          ),
+        });
+      }
+      return undefined;
+    },
+  });
+  const batch = await harness.runner.createBatch({
+    catalogIds: ["RP-01", "RP-02", "RP-03"],
+  });
+  await harness.runner.startBatchAutomation(batch.id, preflight());
+  await waitFor(() => harness.runner.automationStatus() === null);
+
+  assert.equal(harness.executions.length, 3);
+  const progress = (await harness.runner.getBatch(batch.id)).progress;
+  assert.equal(progress.consecutiveNotExecutable, 0);
+});
+
+test("three consecutive NOT_EXECUTABLE results stop automated progression", async () => {
+  const harness = createHarness({
+    executeOverride: async (request, { complete }) => {
+      await complete({
+        runId: request.runId,
+        correlationId: request.correlationId,
+        requestId: request.requestId,
+        outcome: "not-executable",
+        reason: "Scenario cannot execute.",
+        result: null,
+      });
+      return undefined;
+    },
+  });
+  const batch = await harness.runner.createBatch({
+    catalogIds: ["RP-01", "RP-02", "RP-03", "RP-04"],
+  });
+  await harness.runner.startBatchAutomation(batch.id, preflight());
+  await waitFor(() => harness.runner.automationStatus() === null);
+
+  assert.equal(harness.executions.length, 3);
+  const progress = (await harness.runner.getBatch(batch.id)).progress;
+  assert.equal(progress.consecutiveNotExecutable, 3);
+  assert.equal(progress.nextCatalogId, null);
+  assert.match(progress.executionEligibility.reason,
+    /NOT_EXECUTABLE/);
+});
+
+test("PASS resets the consecutive NOT_EXECUTABLE streak", async () => {
+  let callbacks = 0;
+  const harness = createHarness({
+    executeOverride: async (request, { complete }) => {
+      callbacks++;
+      const isNotExecutable = [1, 3, 4].includes(callbacks);
+      if (isNotExecutable) {
+        await complete({
+          runId: request.runId,
+          correlationId: request.correlationId,
+          requestId: request.requestId,
+          outcome: "not-executable",
+          reason: "Scenario cannot execute.",
+          result: null,
+        });
+      } else {
+        const catalogId = request.query.match(/^Catalog ID: (RP-\d{2})$/m)?.[1];
+        await complete({
+          runId: request.runId,
+          correlationId: request.correlationId,
+          requestId: request.requestId,
+          outcome: "completed",
+          reason: null,
+          result: representativeExpectedResult(
+            catalog.entries.find((entry) => entry.id === catalogId).expected,
+          ),
+        });
+      }
+      return undefined;
+    },
+  });
+  const batch = await harness.runner.createBatch({
+    catalogIds: ["RP-01", "RP-02", "RP-03", "RP-04", "RP-05"],
+  });
+  await harness.runner.startBatchAutomation(batch.id, preflight());
+  await waitFor(() => harness.runner.automationStatus() === null);
+
+  assert.equal(harness.executions.length, 5);
+  const progress = (await harness.runner.getBatch(batch.id)).progress;
+  assert.equal(progress.consecutiveNotExecutable, 0);
 });
 
 test("Aro callback NOT_EXECUTABLE leaves the scenario rerunnable before later scenarios", async () => {
@@ -713,12 +867,9 @@ test("Aro callback NOT_EXECUTABLE leaves the scenario rerunnable before later sc
   await waitFor(() => harness.runner.automationStatus() === null);
 
   await waitFor(() => harness.runner.automationStatus() === null);
-  assert.equal(harness.executions.length, 1);
+  assert.equal(harness.executions.length, 3);
   const progress = (await harness.runner.getBatch(batch.id)).progress;
-  assert.deepEqual(progress.outcomes, [
-    { catalogId: "RP-01", outcome: "NOT_EXECUTABLE", scope: "scenario" },
-    { catalogId: "RP-02", outcome: "NOT_STARTED" },
-  ]);
+  assert.equal(progress.outcomes.every(({ outcome }) => outcome === "NOT_EXECUTABLE"), true);
   const persisted = await harness.runner.get(harness.executions[0].runId);
   const terminalAttempt = persisted.attempts.at(-1);
   assert.equal(terminalAttempt.outcomeScope, "scenario");
@@ -728,16 +879,9 @@ test("Aro callback NOT_EXECUTABLE leaves the scenario rerunnable before later sc
   assert.equal(typeof terminalAttempt.requestId, "string");
   assert.equal(persisted.events.at(-1).outcome, "NOT_EXECUTABLE");
   assert.equal(persisted.events.at(-1).evidence.checks[0].outcome, "passed");
-  assert.equal(progress.nextCatalogId, "RP-01");
-  assert.equal(progress.executionEligibility.eligible, true);
-  assert.match(progress.executionEligibility.reason, /Handoff is eligible/);
-  const rerun = await harness.runner.startBatchAutomation(batch.id, preflight());
-  assert.equal(rerun.outcome, "AWAITING_CALLBACK");
-  await waitFor(() => harness.runner.automationStatus() === null);
-  assert.equal(harness.executions.length, 2);
-  const rerunProgress = (await harness.runner.getBatch(batch.id)).progress;
-  assert.equal(rerunProgress.nextCatalogId, "RP-01");
-  assert.equal(rerunProgress.executionEligibility.eligible, true);
+  assert.equal(progress.nextCatalogId, null);
+  assert.equal(progress.executionEligibility.eligible, false);
+  assert.equal(progress.consecutiveNotExecutable, 3);
 });
 
 test("RP-04 NOT_EXECUTABLE rerun reuses the batch run and appends terminal attempts", async () => {
@@ -769,13 +913,8 @@ test("RP-04 NOT_EXECUTABLE rerun reuses the batch run and appends terminal attem
   await waitFor(() => harness.runner.automationStatus() === null);
 
   const firstProgress = (await harness.runner.getBatch(batch.id)).progress;
-  assert.equal(firstProgress.nextCatalogId, "RP-04");
-  assert.equal(firstProgress.executionEligibility.eligible, true);
-  assert.equal(harness.executions.length, 1);
-
-  const rerun = await harness.runner.startBatchAutomation(batch.id, preflight());
-  assert.equal(rerun.outcome, "AWAITING_CALLBACK");
-  await waitFor(() => harness.runner.automationStatus() === null);
+  assert.equal(firstProgress.nextCatalogId, null);
+  assert.equal(firstProgress.executionEligibility.eligible, false);
   assert.equal(harness.executions.length, 2);
   assert.equal(harness.executions[0].runId, harness.executions[1].runId);
   assert.notEqual(
