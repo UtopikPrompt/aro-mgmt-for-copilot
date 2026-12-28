@@ -232,6 +232,13 @@ test("tool contracts require dispatch complexity and carry no difficulty routing
   assert.doesNotMatch(
     JSON.stringify(tools.get("aroCompleteDispatch").inputSchema), /difficulty/);
   const prepare = tools.get("aroPrepareDispatch").inputSchema;
+  assert.equal(
+    prepare.allOf.some(
+      (rule) =>
+        rule?.if?.properties?.candidateAgentId?.pattern === "^vscode-agent-",
+    ),
+    false,
+  );
   assert.ok(prepare.required.includes("complexity"));
   assert.equal(prepare.properties.difficulty, undefined);
   for (const complexity of [prepare.properties.complexity, policy.properties.complexity]) {

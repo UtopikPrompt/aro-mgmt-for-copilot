@@ -370,8 +370,8 @@ read/search/terminal access, and must not wait for a permission prompt.
 > consecutive scenario-level NOT_EXECUTABLE streak; the first and second
 > consecutive NOT_EXECUTABLE
 > continue automation, while the third consecutive NOT_EXECUTABLE stops it.
-> UNKNOWN, global blockers, cancellation, reload, and expiry stop automation
-> immediately. Acceptance
+> FAIL, global blockers, cancellation, reload, and expiry stop automation
+> immediately; reload and expiry leave the failed scenario rerunnable. Acceptance
 > criteria: Use the candidate's exact returned model identity, report
 > capability-unverified, and retain actual evidence.
 

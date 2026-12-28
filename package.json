@@ -43,8 +43,11 @@
     "onCommand:aro-mgmt.installAroAgentMonitor",
     "onCommand:aro-mgmt.updateAroAgentMonitor",
     "onCommand:aro-mgmt.refreshMarketplaceStatus",
+    "onCommand:aro-mgmt.refreshAgentDiscovery",
     "onCommand:aro-mgmt.openRoutingHealth",
     "onCommand:aro-mgmt.openRoutingInsights",
+    "onCommand:aro-mgmt.toggleRoutingEnabled",
+    "onCommand:aro-mgmt.openControlCenter",
     "onCommand:aro-mgmt.openEvolution",
     "onCommand:aro-mgmt.openJudgeMetrics",
     "onCommand:aro-mgmt.openRegressionStatus"
@@ -91,6 +94,31 @@
         "path": "./agents/QualityJudge.agent.md"
       }
     ],
+    "configuration": {
+      "title": "Aro Management",
+      "properties": {
+        "aro-mgmt.routing.enabled": {
+          "type": "boolean",
+          "default": true,
+          "scope": "window",
+          "description": "Default routing enablement when no explicit Global or Workspace model policy state exists."
+        },
+        "aro-mgmt.routing.defaultScope": {
+          "type": "string",
+          "enum": [
+            "global",
+            "workspace"
+          ],
+          "enumDescriptions": [
+            "Open Routing Matrix controls for the Global model policy.",
+            "Open Routing Matrix controls for the Workspace model policy."
+          ],
+          "default": "global",
+          "scope": "window",
+          "description": "Default scope selected by the Routing Matrix and Control Center."
+        }
+      }
+    },
     "commands": [
       {
         "command": "aro-mgmt.openDiagnostics",
@@ -150,6 +178,11 @@
         "icon": "$(refresh)"
       },
       {
+        "command": "aro-mgmt.refreshAgentDiscovery",
+        "title": "Aro Management: Refresh Agent Discovery",
+        "icon": "$(refresh)"
+      },
+      {
         "command": "aro-mgmt.openModelSettings",
         "title": "Aro Management: Open Routing Matrix",
         "icon": "$(gear)"
@@ -178,6 +211,16 @@
         "command": "aro-mgmt.openRoutingInsights",
         "title": "Aro Management: Open Routing Insights",
         "icon": "$(graph)"
+      },
+      {
+        "command": "aro-mgmt.toggleRoutingEnabled",
+        "title": "Aro Management: Toggle Routing Matrix",
+        "icon": "$(toggle)"
+      },
+      {
+        "command": "aro-mgmt.openControlCenter",
+        "title": "Aro Management: Open Control Center",
+        "icon": "$(dashboard)"
       },
       {
         "command": "aro-mgmt.openJudgeMetrics",
@@ -427,7 +470,7 @@
         "toolReferenceName": "aroPrepareDispatch",
         "canBeReferencedInPrompt": true,
         "userDescription": "Resolve the deterministic policy, exact catalog, and tool-coverage gates for a selected exposed agent.",
-        "modelDescription": "Prepare exactly one lifecycle envelope for an Aro-selected, currently runtime-exposed candidate without selecting, classifying, or inferring exposure. purpose distinguishes planning, preflight, execution, and final. planningMode distinguishes independent single and competitive planning. Preflight references an exact planId and SHA-256 planFingerprint. Execution requires the exact recorded approved preflight request, plan, worker identity, and approved model-route fingerprint; it cannot substitute worker or route. Final requires the recorded worker completion request and exact workerResultHash. The normalized tuple produces a stable requestId; exact repeats are idempotent and changed dispatchKey reuse conflicts. A ready preparation immediately invokes that exact route. A modelArgument must be passed exactly; omission uses only the supplied omission reason. For an opaque vscode-agent ID selected from the current host agent picker, runtimeAttestation must contain that exact ID and display name, exposed=true, and source=live-agent-inventory. Canonical active chatAgents may be resolved without opaque attestation. Requested identity, live inventory verification, and resolved runtime identity are separate evidence. The canonical task `domain` supplied by Aro takes precedence over candidate `modelPolicyDomain`. Use `Coordination` as the deterministic task-domain fallback when no narrower canonical task domain applies. The fallback is used only in the preparation's required task `domain`; never infer or persist it as a candidate assignment. A missing candidate `modelPolicyDomain` is non-blocking, and candidate-domain mismatch is diagnostic; neither changes the canonical task domain or model policy. Aro dynamically ranks candidates by domain plus task complexity: complexity is task metadata (five factors, integers 0-20, total 0-100, separate confidence), never a model score. Models rank by user-confirmed local quality for similar complexity, then domain quality (at least 5 fresh results no older than 180 days and 0.70 confidence), then comparable benchmark evidence, then input plus output credits with unknown last. Unconfirmed results, routing history, feedback, or identity-only degraded prices cannot affect learned rank. Catalog runtime exposure gaps are informational, not proof of absence. Tool, identity, policy, approval, and completion-link conflicts block. This coordinator never claims host-observed invocation proof.",
+        "modelDescription": "Prepare exactly one lifecycle envelope for an Aro-selected, currently runtime-exposed candidate without selecting, classifying, or inferring exposure. purpose distinguishes planning, preflight, execution, and final. planningMode distinguishes independent single and competitive planning. Preflight references an exact planId and SHA-256 planFingerprint. Execution requires the exact recorded approved preflight request, plan, worker identity, and approved model-route fingerprint; it cannot substitute worker or route. Final requires the recorded worker completion request and exact workerResultHash. The normalized tuple produces a stable requestId; exact repeats are idempotent and changed dispatchKey reuse conflicts. A ready preparation immediately invokes that exact route. A modelArgument must be passed exactly; omission uses only the supplied omission reason. For an opaque vscode-agent ID, pass the exact ID and display name selected from the current host picker; the coordinator mechanically derives redundant runtime attestation. If runtimeAttestation is supplied, it must match exactly. Canonical active chatAgents may be resolved without opaque attestation. Requested identity, live inventory verification, and resolved runtime identity are separate evidence. The canonical task `domain` supplied by Aro takes precedence over candidate `modelPolicyDomain`. Use `Coordination` as the deterministic task-domain fallback when no narrower canonical task domain applies. The fallback is used only in the preparation's required task `domain`; never infer or persist it as a candidate assignment. A missing candidate `modelPolicyDomain` is non-blocking, and candidate-domain mismatch is diagnostic; neither changes the canonical task domain or model policy. Aro dynamically ranks candidates by domain plus task complexity: complexity is task metadata (five factors, integers 0-20, total 0-100, separate confidence), never a model score. Models rank by user-confirmed local quality for similar complexity, then domain quality (at least 5 fresh results no older than 180 days and 0.70 confidence), then comparable benchmark evidence, then input plus output credits with unknown last. Unconfirmed results, routing history, feedback, or identity-only degraded prices cannot affect learned rank. Catalog runtime exposure gaps are informational, not proof of absence. Tool, identity, policy, approval, and completion-link conflicts block. This coordinator never claims host-observed invocation proof.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -448,7 +491,7 @@
             },
             "runtimeAttestation": {
               "type": "object",
-              "description": "Exact opaque ID/name exposed by the current host agent picker. Required for opaque runtime IDs.",
+              "description": "Optional exact opaque ID/name corroboration. The coordinator derives it mechanically when omitted.",
               "properties": {
                 "runtimeAgentId": {
                   "type": "string",
@@ -1181,6 +1224,28 @@
       }
     ],
     "menus": {
+      "view/title": [
+        {
+          "command": "aro-mgmt.openControlCenter",
+          "when": "view == aro-mgmt.agentManagement",
+          "group": "navigation"
+        },
+        {
+          "command": "aro-mgmt.openModelSettings",
+          "when": "view == aro-mgmt.agentManagement",
+          "group": "navigation"
+        },
+        {
+          "command": "aro-mgmt.openRoutingInsights",
+          "when": "view == aro-mgmt.agentManagement",
+          "group": "navigation"
+        },
+        {
+          "command": "aro-mgmt.refreshAgentDiscovery",
+          "when": "view == aro-mgmt.agentManagement",
+          "group": "navigation"
+        }
+      ],
       "view/item/context": [
         {
           "command": "aro-mgmt.refreshMarketplaceStatus",
@@ -1227,6 +1292,6 @@
     ]
   },
   "devDependencies": {
-    "@vscode/vsce": "^3.9.1"
+    "@vscode/vsce": "^4.1.1"
   }
 }

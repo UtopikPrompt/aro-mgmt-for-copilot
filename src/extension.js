@@ -30,6 +30,13 @@ const {
   renderAroProvenanceIcon,
 } = require("./webviewTheme");
 const {
+  CONTROL_COMMANDS,
+  normalizeDefaultRoutingScope,
+  renderRoutingMatrixControl,
+  renderControlCenterDashboard,
+  getControlCenterScript,
+} = require("./routingControlView");
+const {
   getAroMarketplaceCatalogItem,
   getAroMarketplacePluginNames,
 } = require("./marketplaceCatalog");
@@ -692,6 +699,7 @@ async function activate(context) {
   }
   logTiming("Activation start");
   const treeChanges = new vscode.EventEmitter();
+  let controlCenterState = null;
   let modelSettingsState = null;
   let agentCatalogState = null;
   let evolutionState = null;
@@ -983,6 +991,30 @@ async function activate(context) {
     }
   }
 
+  function getRoutingEnabledSetting() {
+    const value = vscode.workspace.getConfiguration("aro-mgmt")
+      .get("routing.enabled", true);
+    return typeof value === "boolean" ? value : true;
+  }
+
+  function getRoutingDefaultScopeSetting() {
+    const value = vscode.workspace.getConfiguration("aro-mgmt")
+      .get("routing.defaultScope", "global");
+    return normalizeDefaultRoutingScope(value);
+  }
+
+  context.subscriptions.push(
+    vscode.workspace.onDidChangeConfiguration((event) => {
+      if (!event.affectsConfiguration("aro-mgmt.routing.enabled")
+        && !event.affectsConfiguration("aro-mgmt.routing.defaultScope")) {
+        return;
+      }
+      modelSettingsState?.refreshConfiguration?.();
+      controlCenterState?.refresh?.();
+      treeChanges.fire();
+    }),
+  );
+
   function getModelPolicy() {
     const globalPolicy = getStoredGlobalPolicy();
     if (globalPolicy?.enabled !== undefined && typeof globalPolicy.enabled !== "boolean") {
@@ -996,6 +1028,74 @@ async function activate(context) {
       throw new Error(workspaceFile.error);
     }
     return getModelPolicyFromWorkspaceDocument(workspaceFile.document);
+  }
+
+  async function toggleRoutingEnabled(selection) {
+    try {
+      const workspaceFile = readWorkspaceModelPolicyFile();
+      if (workspaceFile.error
+        && (workspaceFile.filePath
+          || (Array.isArray(vscode.workspace?.workspaceFolders)
+            && vscode.workspace.workspaceFolders.length > 0))) {
+        throw new Error(workspaceFile.error);
+      }
+      const policy = getModelPolicyFromWorkspaceDocument(workspaceFile.document);
+      const nextEnabled = !isModelPolicyEnabled(policy);
+      const requestedScope = ["global", "workspace"].includes(selection?.targetType)
+        ? selection.targetType
+        : getRoutingDefaultScopeSetting();
+      const writeWorkspace = requestedScope === "workspace" && workspaceFile.filePath;
+
+      if (writeWorkspace) {
+        if (!workspaceFile.filePath) {
+          throw new Error("The current workspace does not have a writable settings-file location.");
+        }
+        const rawDocument = workspaceFile.rawDocument ?? workspaceFile.document;
+        const document = {
+          ...rawDocument,
+          ...normalizeWorkspaceModelPolicy({
+            version: POLICY_SCHEMA_VERSION,
+            mode: rawDocument.mode,
+            disabledModels: Array.isArray(rawDocument.disabledModels)
+              ? rawDocument.disabledModels
+              : null,
+            candidateOrder: normalizeCandidateOrders(rawDocument.candidateOrder),
+          }),
+          enabled: nextEnabled,
+        };
+        fs.mkdirSync(path.dirname(workspaceFile.filePath), { recursive: true });
+        fs.writeFileSync(
+          workspaceFile.filePath,
+          `${JSON.stringify(document, null, 2)}\n`,
+          "utf8",
+        );
+      } else {
+        assertGlobalPolicyWritable();
+        const rawStored = getStoredGlobalPolicy();
+        const normalized = normalizeModelPolicy({
+          ...rawStored,
+          disabledModels: normalizeModelPolicy(rawStored).disabledModels,
+          enabled: nextEnabled,
+          candidateOrder: normalizeCandidateOrders(
+            normalizeModelPolicy(rawStored).candidateOrder,
+          ),
+        });
+        await context.globalState.update(MODEL_POLICY_KEY, {
+          ...rawStored,
+          ...normalized,
+          schemaVersion: POLICY_SCHEMA_VERSION,
+        });
+      }
+
+      treeChanges.fire();
+      void vscode.window.showInformationMessage(
+        `Routing Matrix ${nextEnabled ? "enabled" : "disabled"}.`,
+      );
+    } catch (error) {
+      void vscode.window.showErrorMessage(
+        `Could not toggle Routing Matrix: ${error.message}`,
+      );
+    }
   }
 
   function getModelCapabilities() {
@@ -1012,6 +1112,9 @@ async function activate(context) {
 
   function getModelPolicyFromWorkspaceDocument(workspaceDocument) {
     const globalPolicy = normalizeModelPolicy(getStoredGlobalPolicy());
+    if (globalPolicy.enabled === undefined) {
+      globalPolicy.enabled = getRoutingEnabledSetting();
+    }
     const workspaceKey = getWorkspaceKey();
     const globalModes = normalizeModelPolicyModes(
       context.globalState.get(MODEL_POLICY_MODE_KEY),
@@ -2394,6 +2497,14 @@ async function activate(context) {
       && input.runtimeAttestation.exposed === true
       && input.runtimeAttestation.source === "live-agent-inventory"
     );
+    const candidateNameIdentity = opaqueCandidate
+      ? resolveExactAgentIdentity(agents, input.candidateAgentName)
+      : null;
+    const derivedRuntimeAttested = Boolean(
+      opaqueCandidate
+      && input.runtimeAttestation === undefined
+      && candidateNameIdentity?.status === "exact"
+    );
     let opaqueIdentity = opaqueCandidate
       && !suppliedRuntimeAttested
       ? resolveExactAgentIdentity(agents, input.candidateAgentId)
@@ -2413,7 +2524,7 @@ async function activate(context) {
     );
     const opaqueRuntimeAttested = input.runtimeAttestation !== undefined
       ? suppliedRuntimeAttested
-      : hostRuntimeAttested;
+      : hostRuntimeAttested || derivedRuntimeAttested;
     if (opaqueCandidate && !opaqueRuntimeAttested) {
       const liveOpaqueCount = agents.filter((agent) =>
         agent?.runtimeExposed === true
@@ -2427,7 +2538,7 @@ async function activate(context) {
         reason: input.runtimeAttestation && !suppliedRuntimeAttested
           ? "candidate-runtime-attestation-invalid"
           : liveOpaqueCount === 0
-            ? "live-agent-inventory-unavailable"
+            ? "opaque-runtime-attestation-required"
             : "candidate-runtime-id-not-found",
         candidate: {
           canonicalId: input.candidateAgentId,
@@ -2444,13 +2555,13 @@ async function activate(context) {
         nextAction: input.runtimeAttestation
           ? "Supply the exact host-exposed opaque ID, display name, exposed=true, and source=live-agent-inventory, then prepare a fresh dispatch."
           : liveOpaqueCount === 0
-          ? "Restore the Copilot host agent tool inventory, then prepare a fresh dispatch with the exact runtime ID and name."
+          ? "Add runtimeAttestation using the exact opaque ID and display name exposed by the current host agent picker, exposed=true, and source=live-agent-inventory; then prepare a fresh dispatch."
           : "Select the exact runtime ID and name from the current host inventory, then prepare a fresh dispatch.",
         runtimeAttestation: {
           supplied: Boolean(input.runtimeAttestation),
           accepted: false,
           source: liveOpaqueCount === 0
-            ? "No verified live agent inventory API is available."
+            ? "Exact host-picker attestation was not supplied."
             : "The exact candidate was not present in the live agent inventory.",
         },
         catalog: {
@@ -2470,11 +2581,19 @@ async function activate(context) {
         },
       };
     }
+    const aliasSelector = !opaqueCandidate
+      ? agents.find((agent) =>
+        isApprovedDispatchAliasMatch(input.candidateAgentId, agent))
+        ?.canonicalId
+      : null;
     let identity = opaqueRuntimeAttested
-      ? suppliedRuntimeAttested
-        ? resolveExactAgentIdentity(agents, input.candidateAgentName)
+      ? suppliedRuntimeAttested || derivedRuntimeAttested
+        ? candidateNameIdentity
         : opaqueIdentity
-      : resolveExactAgentIdentity(agents, input.candidateAgentId);
+      : resolveExactAgentIdentity(
+        agents,
+        aliasSelector ?? input.candidateAgentId,
+      );
     if (opaqueRuntimeAttested && identity?.status === "not-found") {
       const compactMatches = agents.filter((agent) =>
         isCompactAroNameMatch(agent, input.candidateAgentName));
@@ -2632,7 +2751,9 @@ async function activate(context) {
           ...(opaqueHostCandidate?.runtimeExposureEvidence ?? {}),
           source: suppliedRuntimeAttested
             ? "live-agent-inventory"
-            : opaqueHostCandidate.runtimeExposureEvidence.source,
+            : derivedRuntimeAttested
+              ? "coordinator-derived-host-selection"
+              : opaqueHostCandidate.runtimeExposureEvidence.source,
           runtimeAgentId: input.candidateAgentId,
           runtimeAgentName: input.candidateAgentName,
         }
@@ -2642,6 +2763,12 @@ async function activate(context) {
       status: "ready",
       candidate,
       catalog: { agents: [entry], ambiguous: false, exact: true },
+      invocation: {
+        candidateAgentId: input.candidateAgentId,
+        candidateAgentName: input.candidateAgentName,
+        mode: "return-or-explicit-agent-id",
+        rejectSyntheticAgentIds: ["none", "null", "undefined"],
+      },
       toolCoverage: evaluateAgentRouteTools({
         declaredTools: entry.tools,
         requiredTools: input.requiredTools,
@@ -2863,6 +2990,7 @@ async function activate(context) {
                 policy: effectivePolicy,
                 catalog: candidateResult.catalog,
                 toolCoverage: candidateResult.toolCoverage,
+                invocation: candidateResult.invocation,
                 attribution: {
                   domain: normalized.domain,
                   complexity: normalized.complexity,
@@ -2916,6 +3044,17 @@ async function activate(context) {
                   requestId,
                   dispatchKey: normalized.dispatchKey,
                   reason: approvalFailure,
+                  ...(approvalFailure === "preflight-plan-reference-conflict"
+                    ? {
+                      nextAction:
+                        "Prepare the exact plan with purpose=planning and the same planId, planFingerprint, and planningMode; require status=ready before retrying Preflight.",
+                      planReference: {
+                        planId: normalized.planId,
+                        planFingerprint: normalized.planFingerprint,
+                        registeredPlanningPreparation: false,
+                      },
+                    }
+                    : {}),
                   purpose: normalized.purpose,
                   planningMode: normalized.planningMode,
                   candidateAgentId: normalized.candidateAgentId,
@@ -4891,6 +5030,208 @@ async function activate(context) {
     void refreshInventory();
   }
 
+  async function openControlCenter() {
+    if (controlCenterState?.panel) {
+      controlCenterState.panel.reveal(vscode.ViewColumn.Active);
+      controlCenterState.refresh();
+      return;
+    }
+
+    const panel = vscode.window.createWebviewPanel(
+      "aro-mgmt.controlCenter",
+      "Aro Control Center",
+      vscode.ViewColumn.Active,
+      { enableScripts: true, retainContextWhenHidden: true },
+    );
+
+    function render() {
+      let policy;
+      let workspaceFile;
+      try {
+        policy = getModelPolicy();
+        workspaceFile = readWorkspaceModelPolicyFile();
+      } catch (error) {
+        policy = getModelPolicyFromWorkspaceDocument(
+          normalizeWorkspaceModelPolicy(workspaceFile?.document),
+        );
+        void vscode.window.showErrorMessage(error.message);
+      }
+      const enabled = isModelPolicyEnabled(policy);
+      const scope = workspaceFile?.document?.enabled !== undefined
+        ? "workspace"
+        : getRoutingDefaultScopeSetting();
+      const inventory = readCurrentModelInventorySnapshot(
+        context.workspaceState.get(MODEL_INVENTORY_SNAPSHOT_KEY),
+      );
+      const inventoryModels = Array.isArray(inventory.models) ? inventory.models : [];
+      const providerCount = new Set(
+        inventoryModels
+          .map((model) => typeof model?.vendor === "string" ? model.vendor.trim() : "")
+          .filter(Boolean),
+      ).size;
+      const history = normalizeRoutingHistory(
+        context.workspaceState.get(ROUTING_HISTORY_KEY, []),
+      );
+      const judgeVerdicts = getCombinedJudgeVerdicts();
+      const proposalStore = normalizeProposalStore(
+        context.workspaceState.get(PROPOSAL_STORE_KEY, undefined),
+      );
+      const agentCatalog = getAgentCatalog();
+      const agentCount = Object.keys(agentCatalog).length;
+      const routeCount = history.length;
+      const approvedCount = history.filter((record) =>
+        ["approved", "needs_revision"].includes(record.outcome)
+      ).length;
+      const judgeCount = judgeVerdicts.length;
+      const inventoryStatus = isLiveModelInventory(inventory)
+        ? "Live"
+        : inventory.inventoryStatus === "pending"
+          || inventory.inventoryState === "PENDING_LATE_ALLOWED"
+          ? "Checking"
+          : "Unavailable";
+      const activities = [
+        ...history.slice(-5).reverse().map((record) => ({
+          tone: record.outcome === "approved" ? "ready"
+            : record.outcome === "rejected" ? "attention"
+              : "info",
+          title: record.workerName || record.agentId || "Routing completed",
+          detail: `${record.domain || "Unknown domain"} · ${record.outcome}`,
+        })),
+        ...judgeVerdicts.slice(-3).reverse().map((record) => ({
+          tone: record.verdict === "approved" ? "ready"
+            : record.verdict === "rejected" ? "attention"
+              : "info",
+          title: record.judgeName || record.judgeId || "Judge result",
+          detail: `${record.domain || "Unknown domain"} · ${record.verdict || "Result unavailable"}`,
+        })),
+      ].slice(0, 5);
+      const nextActions = [];
+      if (!enabled) nextActions.push("Enable routing before starting routed Aro tasks.");
+      if (inventoryStatus !== "Live") {
+        nextActions.push("Refresh model inventory to verify live provider availability.");
+      }
+      if (proposalStore.records.length > 0) {
+        nextActions.push(`Review ${proposalStore.records.length} Evolution proposal${proposalStore.records.length === 1 ? "" : "s"}.`);
+      }
+      if (routeCount === 0) {
+        nextActions.push("Open Routing Matrix to configure model priorities.");
+      }
+      if (nextActions.length === 0) {
+        nextActions.push("Run an Aro task, then review its routing and Judge evidence.");
+      }
+      panel.webview.html = `<!doctype html>
+        <html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><style>
+          ${ARO_OPERATIONS_CSS}
+          body { margin: 0; color: var(--vscode-foreground); background: var(--vscode-editor-background); font: 13px/1.45 var(--vscode-font-family); }
+          .topbar { min-height: 48px; padding: 8px 20px; border-bottom: 1px solid var(--vscode-panel-border); color: var(--vscode-descriptionForeground); }
+          .page { width: min(1180px, 100%); margin: 0 auto; padding: 24px; }
+          h1 { margin: 0 0 16px; font-size: 21px; }
+          .dashboard-head { display: flex; align-items: stretch; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+          .routing-state { display: flex; flex: 1; align-items: center; gap: 8px; padding: 10px 12px; border: 1px solid var(--vscode-panel-border); border-radius: 4px; background: var(--vscode-editorWidget-background); }
+          .dashboard-actions { display: flex; align-items: center; gap: 8px; }
+          .dashboard-actions .action { min-height: 38px; }
+          .status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--vscode-charts-green); }
+          .status-dot.attention { background: var(--vscode-editorWarning-foreground); }
+          .metric-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
+          .metric-card { display: grid; gap: 3px; min-height: 82px; padding: 12px; border: 1px solid var(--vscode-panel-border); border-radius: 6px; background: var(--vscode-editorWidget-background); }
+          .metric-card span { color: var(--vscode-descriptionForeground); }
+          .metric-card strong { font-size: 24px; line-height: 1.1; }
+          .metric-card small { color: var(--vscode-descriptionForeground); }
+          .dashboard-columns { display: grid; grid-template-columns: 1.5fr 1fr; gap: 10px; margin-bottom: 12px; }
+          .dashboard-panel { border: 1px solid var(--vscode-panel-border); border-radius: 6px; background: var(--vscode-editorWidget-background); }
+          .dashboard-panel-head { padding: 10px 12px; border-bottom: 1px solid var(--vscode-panel-border); }
+          .dashboard-panel h2 { margin: 0; font-size: 14px; }
+          .activity-list, .next-action-list { margin: 0; padding: 6px 12px 10px; list-style: none; }
+          .activity-list li { display: flex; align-items: flex-start; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--vscode-panel-border); }
+          .activity-list li:last-child { border-bottom: 0; }
+          .activity-list li div { display: grid; }
+          .activity-list li span:not(.activity-dot) { color: var(--vscode-descriptionForeground); }
+          .activity-dot { width: 7px; height: 7px; margin-top: 6px; border-radius: 50%; background: var(--vscode-charts-blue); flex: 0 0 auto; }
+          .activity-dot.ready { background: var(--vscode-charts-green); }
+          .activity-dot.attention { background: var(--vscode-editorWarning-foreground); }
+          .empty-activity { display: grid !important; padding-left: 15px; }
+          .next-action-list li { padding: 8px 0 8px 20px; position: relative; border-bottom: 1px solid var(--vscode-panel-border); }
+          .next-action-list li:last-child { border-bottom: 0; }
+          .next-action-list li::before { content: "•"; position: absolute; left: 6px; color: var(--vscode-charts-blue); }
+          .control-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+          .control-card { display: flex; align-items: flex-start; gap: 10px; min-height: 92px; padding: 14px; text-align: left; border: 1px solid var(--vscode-panel-border); border-radius: 6px; color: var(--vscode-foreground); background: var(--vscode-editorWidget-background); cursor: pointer; }
+          .control-card:hover { border-color: var(--vscode-focusBorder); }
+          .control-card:focus-visible { outline: 2px solid var(--vscode-focusBorder); outline-offset: 2px; }
+          .control-icon { color: var(--vscode-descriptionForeground); font-size: 16px; }
+          .control-copy { display: grid; gap: 4px; }
+          .control-copy strong { font-size: 14px; }
+          .control-copy span { color: var(--vscode-descriptionForeground); }
+          @media (max-width: 760px) { .control-grid, .metric-grid { grid-template-columns: 1fr 1fr; } .dashboard-columns { grid-template-columns: 1fr; } .dashboard-head { flex-direction: column; } .dashboard-actions { flex-wrap: wrap; } .page { padding: 17px 14px; } }
+          @media (max-width: 440px) { .topbar { padding: 7px 10px; } .page { padding: 14px 10px; } }
+        </style></head>
+        <body>
+          <header class="topbar">Aro Management / Control Center</header>
+          <main class="page">
+            <h1>Aro Control Center</h1>
+            ${renderControlCenterDashboard({
+              enabled,
+              scope,
+              inventoryStatus,
+              modelCount: inventoryModels.length,
+              providerCount,
+              routeCount,
+              approvedCount,
+              judgeCount,
+              proposalCount: proposalStore.records.length,
+              agentCount,
+              activities,
+              nextActions,
+            })}
+          </main>
+          ${getControlCenterScript()}
+        </body></html>`;
+    }
+
+    controlCenterState = {
+      panel,
+      refresh: render,
+    };
+    panel.onDidDispose(() => {
+      if (controlCenterState?.panel === panel) {
+        controlCenterState = null;
+      }
+    });
+    panel.webview.onDidReceiveMessage(async (message) => {
+      if (message?.type === "dashboardAction") {
+        if (message.action === "toggle-routing") {
+          await toggleRoutingEnabled();
+          render();
+        } else if (message.action === "refresh-inventory") {
+          try {
+            await refreshModelInventorySnapshot({
+              force: true,
+              explicitRefresh: true,
+            });
+          } catch (error) {
+            void vscode.window.showErrorMessage(
+              `Could not refresh model inventory: ${error.message}`,
+            );
+          }
+          render();
+        }
+        return;
+      }
+      if (message?.type !== "openControl"
+        || !Object.prototype.hasOwnProperty.call(CONTROL_COMMANDS, message.control)) {
+        return;
+      }
+      const command = CONTROL_COMMANDS[message.control];
+      if (message.control === "matrix") {
+        await vscode.commands.executeCommand(command, {
+          targetType: getRoutingDefaultScopeSetting(),
+        });
+      } else {
+        await vscode.commands.executeCommand(command);
+      }
+    });
+    render();
+  }
+
   async function openRoutingHealth() {
     if (routingHealthState?.panel) {
       routingHealthState.panel.reveal(vscode.ViewColumn.Active);
@@ -5416,7 +5757,7 @@ async function activate(context) {
                   <ul>
                     ${providerRefreshError ? "<li>Try Refresh to retry checking available models.</li>" : ""}
                     ${aroAgentsToolsFailures.length ? "<li>Check that Copilot Chat and Aro plugins are installed and enabled.</li>" : ""}
-                    ${!routingMatrixEnabled ? "<li>Enable routing in Model Policy settings to use the Routing Matrix.</li>" : ""}
+                    ${!routingMatrixEnabled ? "<li>Use the Routing Matrix control in this panel to enable routing.</li>" : ""}
                   </ul>
                 </div>
                 ` : ""}
@@ -5955,7 +6296,12 @@ async function activate(context) {
     let groups = groupAgentsByDomain(agents);
     let policy = getModelPolicyFromWorkspaceDocument(workspaceFileState.document);
     let policyModes = getModelPolicyModes();
-    let activeTargetType = selection?.targetType === "workspace" ? "workspace" : "global";
+    let activeTargetType = ["global", "workspace"].includes(selection?.targetType)
+      ? selection.targetType
+      : getRoutingDefaultScopeSetting();
+    if (activeTargetType === "workspace" && !workspaceFileState.filePath) {
+      activeTargetType = "global";
+    }
     let activeSection = requestedSection;
     let selectedCapabilityDomainFilter = normalizeCapabilityFilterSelections(
       selection?.capabilityDomain
@@ -6923,15 +7269,15 @@ async function activate(context) {
       </section>`;
       const matrixPage = `<section class="view-page">
         <div class="page-head matrix-head"><h1>Routing Matrix</h1>
-          <div class="routing-controls"><label for="routing-enabled">Routing Matrix ${isWorkspace ? "Workspace setting" : "Global default"}</label>
-            <select id="routing-enabled" ${isWorkspace && (!hasWorkspaceFile || workspaceFileState.error) ? "disabled" : ""}>
-              ${isWorkspace ? `<option value="inherit" ${activeDraft.enabled === undefined ? "selected" : ""}>Inherit Global</option>` : ""}
-              <option value="on" ${(isWorkspace ? activeDraft.enabled === true : activeDraft.enabled !== false) ? "selected" : ""}>On</option>
-              <option value="off" ${(isWorkspace ? activeDraft.enabled === false : activeDraft.enabled === false) ? "selected" : ""}>Off</option>
-            </select>
-            ${inventoryMessage}
-            <button class="action" id="refresh-routing-models" ${modelInventoryStatus === "loading" ? "disabled" : ""}>Refresh inventory</button>
-          </div>
+          ${renderRoutingMatrixControl({
+            isWorkspace,
+            enabled: activeDraft.enabled,
+            hasWorkspaceFile,
+            workspaceError: workspaceFileState.error,
+            inventoryMessage,
+            refreshDisabled: modelInventoryStatus === "loading",
+            refreshButtonMarkup: `<button class="action" id="refresh-routing-models" ${modelInventoryStatus === "loading" ? "disabled" : ""}>Refresh inventory</button>`,
+          })}
         </div>
         <div class="capability-filter-toolbar matrix-filter-toolbar" role="search" aria-label="Filter routing matrix candidates">
           <div class="capability-search-row">
@@ -8430,6 +8776,13 @@ async function activate(context) {
       panel,
       select: selectModelSettings,
       refresh: render,
+      refreshConfiguration: () => {
+        workspaceFileState = readWorkspaceModelPolicyFile();
+        policy = getModelPolicyFromWorkspaceDocument(workspaceFileState.document);
+        policyModes = getModelPolicyModes();
+        scopeDrafts.clear();
+        render();
+      },
       settleInventory,
       refreshInventory: () => refreshModelInventory({
         force: true,
@@ -8829,6 +9182,7 @@ async function activate(context) {
         ),
       ]);
       const operationChildren = [
+        commandNode("Control Center", "dashboard", "aro-mgmt.openControlCenter", "Open Aro Control Center"),
         commandNode("Health", "pulse", "aro-mgmt.openRoutingHealth", "Open Health"),
         commandNode("Evolution", "sparkle", "aro-mgmt.openEvolution", "Open Aro Evolution"),
         commandNode("Routing Insights", "graph", "aro-mgmt.openRoutingInsights", "Open Routing Insights"),
@@ -8923,7 +9277,7 @@ async function activate(context) {
               preflight: options?.preflight,
               explicitConfirmation: options?.explicitConfirmation,
             });
-          if (!["AWAITING_CALLBACK", "PASS", "FAIL", "NOT_EXECUTABLE"]
+          if (!["AWAITING_CALLBACK", "PASS", "FAIL", "SKIPPED"]
             .includes(result.outcome)) {
             const reason = result.errors?.join(" ") || "Regression execution did not complete.";
             output.appendLine(
@@ -9022,6 +9376,8 @@ async function activate(context) {
     }),
     vscode.commands.registerCommand("aro-mgmt.openRoutingHealth", openRoutingHealth),
     vscode.commands.registerCommand("aro-mgmt.openRoutingInsights", openRoutingInsights),
+    vscode.commands.registerCommand("aro-mgmt.toggleRoutingEnabled", toggleRoutingEnabled),
+    vscode.commands.registerCommand("aro-mgmt.openControlCenter", openControlCenter),
     vscode.commands.registerCommand("aro-mgmt.openJudgeMetrics", openJudgeMetrics),
     vscode.commands.registerCommand("aro-mgmt.installAroAgents", async () => {
       const support = await detectPluginSupport(vscode);

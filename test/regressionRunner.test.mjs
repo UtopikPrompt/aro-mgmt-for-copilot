@@ -449,6 +449,16 @@ test("regression catalog rejects permission-gated file reads and terminal comman
   assert.ok(parsedCommand.errors.some((error) => /RP-01.*terminal command/i.test(error)));
 });
 
+test("regression catalog tightens prohibited patterns without false-positive prose", () => {
+  const marker = "Domain: Code regression review.";
+  const prose = catalogSource.replace(
+    marker,
+    "Describe a test approach and use git workflow terminology; no tools or paths are required. " + marker,
+  );
+  const parsed = parseRegressionCatalog(prose);
+  assert.equal(parsed.executable, true, JSON.stringify(parsed.errors));
+});
+
 test("Aro exposes the callback and constrains regression delegates to supplied evidence", () => {
   const source = readFileSync(
     fileURLToPath(new URL("../agents/Aro.agent.md", import.meta.url)),
@@ -585,6 +595,8 @@ test("RP-03, RP-04, and RP-05 handoffs require registered planning packages befo
       /Preflight package requirement: before invoking aroPrepareDispatch with purpose=preflight/,
     );
     assert.match(harness.executions[0].query, /first invoke aroPrepareDispatch with purpose=planning/);
+    assert.match(harness.executions[0].query, /preparation must return status=ready/);
+    assert.match(harness.executions[0].query, /Hashing a plan[^.]*does not register it/);
     assert.match(harness.executions[0].query, /same exact Plan ID and Plan fingerprint/);
   }
 });
@@ -1055,7 +1067,7 @@ test("a Chat start failure before Aro handoff persists global NOT_EXECUTABLE and
   assert.equal(late.reason, "attempt-already-finalized");
 });
 
-test("callback expiry settles UNKNOWN and preserves the prior run without auto-advancing", async () => {
+test("callback expiry settles FAIL and preserves the prior run as retryable", async () => {
   const harness = createHarness({
     executeOverride: async () => new Promise(() => {}),
   });
@@ -1069,9 +1081,14 @@ test("callback expiry settles UNKNOWN and preserves the prior run without auto-a
   await harness.runner.settleExpiredExecutions();
 
   const stored = await harness.runner.get(run.id);
-  assert.equal(stored.attempts.at(-1).terminalOutcome, "UNKNOWN");
+  assert.equal(stored.attempts.at(-1).terminalOutcome, "FAIL");
+  assert.equal(stored.attempts.at(-1).outcomeScope, "scenario");
+  assert.equal(stored.attempts.at(-1).outcomeReason, "execution-window-expired");
+  assert.equal(stored.events.at(-1).type, "finalized-fail");
   assert.equal(stored.events.at(-1).reason, "execution-window-expired");
-  assert.equal((await harness.runner.getBatch(batch.id)).progress.nextCatalogId, null);
+  assert.equal(harness.runner.lastExecutionResult().settleReason, "timeout");
+  assert.equal((await harness.runner.getBatch(batch.id)).progress.nextCatalogId, "RP-01");
+  assert.equal((await harness.runner.getBatch(batch.id)).progress.executionEligibility.eligible, true);
   assert.equal(harness.runner.automationStatus(), null);
 });
 
@@ -1151,6 +1168,7 @@ test("Skip settles the exact active callback as SKIPPED and rejects later callba
   assert.equal(skipped.events.at(-1).requestId, attempt.requestId);
   assert.equal(requestSignal.aborted, true);
   assert.equal((await harness.runner.getBatch(batch.id)).progress.consecutiveNotExecutable, 0);
+  assert.equal((await harness.runner.getBatch(batch.id)).state, "SKIPPED");
   assert.deepEqual(harness.stateStore.get("unrelated-state"), { preserved: true });
 
   const later = await laterComplete({
@@ -1328,7 +1346,221 @@ test("deleteBatch blocks active automation tied to the batch", async () => {
   assert.equal((await harness.runner.getBatch(batch.id)) !== null, true);
 });
 
-test("reload finalizes an unobservable callback wait as UNKNOWN and does not resume it", async () => {
+test("manual NOT_EXECUTABLE three-strike behavior stops retry progression", async () => {
+  const harness = createHarness();
+  const batch = await harness.runner.createBatch({ catalogIds: ["RP-04"] });
+
+  await harness.runner.markScenarioNotExecutable(batch.id, "RP-04", "manual blocker one");
+  let progress = (await harness.runner.getBatch(batch.id)).progress;
+  assert.equal(progress.consecutiveNotExecutable, 1);
+  assert.equal(progress.nextCatalogId, "RP-04");
+
+  await harness.runner.markScenarioNotExecutable(batch.id, "RP-04", "manual blocker two");
+  progress = (await harness.runner.getBatch(batch.id)).progress;
+  assert.equal(progress.consecutiveNotExecutable, 2);
+  assert.equal(progress.nextCatalogId, "RP-04");
+
+  await harness.runner.markScenarioNotExecutable(batch.id, "RP-04", "manual blocker three");
+  progress = (await harness.runner.getBatch(batch.id)).progress;
+  assert.equal(progress.consecutiveNotExecutable, 3);
+  assert.equal(progress.nextCatalogId, null);
+  assert.equal(progress.executionEligibility.eligible, false);
+  assert.equal((await harness.runner.getBatch(batch.id)).state, "NOT_EXECUTABLE");
+  assert.equal(harness.runner.automationStatus(), null);
+
+  const run = (await harness.runner.list())[0];
+  assert.equal(run.attempts.length, 3);
+  assert.deepEqual(
+    run.attempts.map((attempt) => attempt.terminalOutcome),
+    ["NOT_EXECUTABLE", "NOT_EXECUTABLE", "NOT_EXECUTABLE"],
+  );
+
+  const fourth = await harness.runner.markScenarioNotExecutable(
+    batch.id,
+    "RP-04",
+    "manual blocker four",
+  );
+  assert.equal(fourth.outcome, "BLOCKED");
+
+  progress = (await harness.runner.getBatch(batch.id)).progress;
+  assert.equal(progress.consecutiveNotExecutable, 3);
+  assert.equal(progress.nextCatalogId, null);
+  assert.equal(progress.executionEligibility.eligible, false);
+  assert.equal((await harness.runner.getBatch(batch.id)).state, "NOT_EXECUTABLE");
+  assert.equal(harness.runner.automationStatus(), null);
+
+  const automation = await harness.runner.startBatchAutomation(batch.id, preflight());
+  assert.equal(automation.outcome, "BLOCKED");
+  assert.equal(harness.runner.automationStatus(), null);
+
+  const blockedRun = (await harness.runner.list())[0];
+  assert.equal(blockedRun.attempts.length, 3);
+});
+
+test("manual NOT_EXECUTABLE can be explicitly rerun and a PASS resets the streak", async () => {
+  let executionCount = 0;
+  const harness = createHarness({
+    executeOverride: async (request, { complete }) => {
+      executionCount += 1;
+      await complete({
+        runId: request.runId,
+        correlationId: request.correlationId,
+        requestId: request.requestId,
+        outcome: "completed",
+        reason: null,
+        result: representativeExpectedResult(
+          catalog.entries.find(({ id }) => id === "RP-02").expected,
+        ),
+      });
+      return undefined;
+    },
+  });
+  const batch = await harness.runner.createBatch({ catalogIds: ["RP-02"] });
+  const manual = await harness.runner.markScenarioNotExecutable(
+    batch.id,
+    "RP-02",
+    "Manual preflight blocker.",
+  );
+
+  const rerun = await harness.runner.begin({
+    catalogId: "RP-02",
+    runId: manual.id,
+    batchId: batch.id,
+    preflight: preflight(),
+    explicitConfirmation: true,
+  });
+  assert.ok(["AWAITING_CALLBACK", "PASS"].includes(rerun.outcome));
+  await waitFor(() => harness.runner.automationStatus() === null);
+
+  const run = await harness.runner.get(manual.id);
+  assert.equal(run.attempts.length, 2);
+  assert.equal(run.attempts[0].terminalOutcome, "NOT_EXECUTABLE");
+  assert.equal(run.attempts[1].terminalOutcome, "PASS");
+  assert.equal(executionCount, 1);
+
+  const progress = (await harness.runner.getBatch(batch.id)).progress;
+  assert.equal(progress.consecutiveNotExecutable, 0);
+  assert.equal(progress.nextCatalogId, null);
+  assert.equal((await harness.runner.getBatch(batch.id)).state, "PASS");
+});
+
+test("CRUD updates batch selection, removes removed scenario runs, and blocks active updates", async () => {
+  const harness = createHarness({
+    executeOverride: async () => new Promise(() => {}),
+  });
+  const batch = await harness.runner.createBatch({ catalogIds: ["RP-01", "RP-02"] });
+  const updated = await harness.runner.updateBatch(batch.id, {
+    catalogIds: ["RP-02", "RP-03"],
+  });
+  assert.equal(updated.accepted, true);
+  assert.equal(updated.outcome, "UPDATE_COMPLETED");
+  assert.deepEqual(updated.batch.catalogIds, ["RP-02", "RP-03"]);
+  assert.equal((await harness.runner.getBatch(batch.id)).state, "PREFLIGHT");
+  assert.equal((await harness.runner.list()).some((run) =>
+    run.batchId === batch.id && run.catalogId === "RP-01"), false);
+
+  const active = await harness.runner.startBatchAutomation(batch.id, preflight());
+  assert.equal(active.outcome, "AWAITING_CALLBACK");
+  const blocked = await harness.runner.updateBatch(batch.id, {
+    catalogIds: ["RP-03"],
+  });
+  assert.equal(blocked.accepted, false);
+  assert.equal(blocked.outcome, "UPDATE_BLOCKED");
+  assert.deepEqual((await harness.runner.getBatch(batch.id)).catalogIds, ["RP-02", "RP-03"]);
+  const activeRun = (await harness.runner.list()).find((run) =>
+    run.batchId === batch.id && run.catalogId === "RP-02");
+  await harness.runner.cancel(activeRun.id, activeRun.attempts.at(-1).correlationId);
+});
+
+test("CRUD exposes run and scenario deletion without affecting unrelated batch state", async () => {
+  const harness = createHarness();
+  const first = await harness.runner.createBatch({ catalogIds: ["RP-01", "RP-02"] });
+  const second = await harness.runner.createBatch({ catalogIds: ["RP-03"] });
+  await harness.runner.begin({
+    catalogId: "RP-01",
+    batchId: first.id,
+    preflight: preflight(),
+  });
+  const run = (await harness.runner.list()).find((candidate) => candidate.batchId === first.id);
+  await harness.runner.cancel(run.id, run.attempts[0].correlationId);
+
+  const deletedRun = await harness.runner.deleteRun(run.id);
+  assert.equal(deletedRun.accepted, true);
+  assert.equal(deletedRun.outcome, "DELETE_COMPLETED");
+  assert.equal(await harness.runner.get(run.id), null);
+
+  const deletedScenario = await harness.runner.deleteScenario(first.id, "RP-02");
+  assert.equal(deletedScenario.accepted, true);
+  assert.equal(deletedScenario.outcome, "DELETE_COMPLETED");
+  const updatedBatch = await harness.runner.getBatch(first.id);
+  assert.deepEqual(updatedBatch.catalogIds, ["RP-01"]);
+  assert.equal((await harness.runner.getBatch(second.id)).id, second.id);
+});
+
+test("terminal callback and cancel reasons update batch state and settlement reporting", async () => {
+  const passHarness = createHarness();
+  const passBatch = await passHarness.runner.createBatch({ catalogIds: ["RP-01"] });
+  await passHarness.runner.startBatchAutomation(passBatch.id, preflight());
+  await waitFor(() => passHarness.runner.automationStatus() === null);
+  assert.equal((await passHarness.runner.getBatch(passBatch.id)).state, "PASS");
+
+  const failHarness = createHarness({
+    executeOverride: async (request, { complete }) => {
+      await complete({
+        runId: request.runId,
+        correlationId: request.correlationId,
+        requestId: request.requestId,
+        outcome: "completed",
+        reason: null,
+        result: {
+          ...representativeExpectedResult(catalog.entries.find(({ id }) => id === "RP-01").expected),
+          route: "competitive",
+        },
+      });
+      return undefined;
+    },
+  });
+  const failBatch = await failHarness.runner.createBatch({ catalogIds: ["RP-01"] });
+  await failHarness.runner.startBatchAutomation(failBatch.id, preflight());
+  await waitFor(() => failHarness.runner.automationStatus() === null);
+  assert.equal((await failHarness.runner.getBatch(failBatch.id)).state, "FAIL");
+
+  const cancelHarness = createHarness({
+    executeOverride: async () => new Promise(() => {}),
+  });
+  const cancelBatch = await cancelHarness.runner.createBatch({ catalogIds: ["RP-01"] });
+  await cancelHarness.runner.startBatchAutomation(cancelBatch.id, preflight());
+  const [cancelRun] = await cancelHarness.runner.list();
+  await cancelHarness.runner.cancel(
+    cancelRun.id,
+    cancelRun.attempts.at(-1).correlationId,
+  );
+  assert.equal((await cancelHarness.runner.getBatch(cancelBatch.id)).state, "CANCELLED");
+  assert.equal(cancelHarness.runner.lastExecutionResult().settleReason, "cancelled");
+});
+
+test("local failure settlement records FAIL instead of UNKNOWN and remains retryable", async () => {
+  const harness = createHarness({
+    executeOverride: async () => new Promise(() => {}),
+  });
+  const batch = await harness.runner.createBatch({ catalogIds: ["RP-01"] });
+  await harness.runner.startBatchAutomation(batch.id, preflight());
+  const [run] = await harness.runner.list();
+  const attempt = run.attempts.at(-1);
+
+  await harness.runner.finalizeUnknown(run.id, attempt.correlationId);
+
+  const stored = await harness.runner.get(run.id);
+  assert.equal(stored.attempts.at(-1).terminalOutcome, "FAIL");
+  assert.equal(stored.events.at(-1).type, "finalized-fail");
+  assert.equal(stored.events.at(-1).reason, "no-aro-callback-before-local-failure");
+  assert.equal(harness.runner.lastExecutionResult().settleReason, "failed");
+  const progress = (await harness.runner.getBatch(batch.id)).progress;
+  assert.equal(progress.nextCatalogId, "RP-01");
+  assert.equal(progress.executionEligibility.eligible, true);
+});
+
+test("reload finalizes an unobservable callback wait as FAIL and exposes it as retryable", async () => {
   const stateStore = createStore();
   const original = createHarness({
     stateStore,
@@ -1341,12 +1573,16 @@ test("reload finalizes an unobservable callback wait as UNKNOWN and does not res
   const [run] = await reloaded.runner.list();
   const batches = await reloaded.runner.listBatches();
 
-  assert.equal(run.attempts.at(-1).terminalOutcome, "UNKNOWN");
+  assert.equal(run.attempts.at(-1).terminalOutcome, "FAIL");
+  assert.equal(run.attempts.at(-1).outcomeScope, "scenario");
+  assert.equal(run.events.at(-1).type, "finalized-fail");
   assert.equal(run.events.at(-1).reason, "local-request-no-longer-observable");
+  assert.equal(reloaded.runner.lastExecutionResult().settleReason, "reloaded");
   assert.equal(batches[0].progress.executionEligibility.activeCorrelationIds.length, 0);
   assert.equal(reloaded.runner.automationStatus(), null);
   assert.equal(stateStore.get(REGRESSION_STORE_KEY).runs.length, 1);
-  assert.equal((await reloaded.runner.getBatch(batch.id)).progress.nextCatalogId, null);
+  assert.equal((await reloaded.runner.getBatch(batch.id)).progress.nextCatalogId, "RP-01");
+  assert.equal((await reloaded.runner.getBatch(batch.id)).progress.executionEligibility.eligible, true);
 });
 
 test("malformed v3 state is preserved until explicit reset", async () => {

@@ -16,6 +16,8 @@ Labels used by the documentation:
 ## Start here
 
 - [Technical overview](technical-overview.md) — concise status map and links.
+- [Aro user controls](controls.md) — Control Center, Routing Matrix, settings,
+  routing observability, evolution, judge metrics, and diagnostics.
 - [Aro ecosystem services](ecosystem-services.md) — canonical service ownership,
   status, activation, publication, and sharing boundaries.
 - [Approved Aro execution flow](approved-execution-flow.md) — authoritative lifecycle and verdict workflow.

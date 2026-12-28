@@ -12,7 +12,6 @@ const REGRESSION_STATES = Object.freeze([
   "UNKNOWN",
   "BLOCKED",
   "CANCELLED",
-  "NOT_EXECUTABLE",
 ]);
 const REGRESSION_TERMINAL_OUTCOMES = Object.freeze([
   "PASS",
@@ -21,7 +20,6 @@ const REGRESSION_TERMINAL_OUTCOMES = Object.freeze([
   "UNKNOWN",
   "BLOCKED",
   "CANCELLED",
-  "NOT_EXECUTABLE",
 ]);
 const REGRESSION_EXECUTION_TTL_MS = 30 * 60 * 1000;
 const EXPECTED_CATALOG_IDS = Object.freeze(
@@ -49,9 +47,10 @@ const PROMPT_SECTIONS = Object.freeze([
 const REGRESSION_EVIDENCE_ONLY_POLICY =
   "Use supplied evidence only; do not request read, search, terminal, shell, or filesystem permissions, and do not delegate work requiring those tools.";
 const PROHIBITED_PROMPT_PATTERNS = Object.freeze([
-  [/\b(?:docs|src|test|tests|agents|scripts)\/[\w./-]+|\b(?:package-lock\.json|package\.json|README\.md)\b/i, "repository path"],
-  [/\b(?:npm|git|node|python|python3|bash|sh|cat|grep|rg)\s+(?:run|status|diff|ls|test|lint|install|build|prepare|clean|[\w./-]+)/i, "terminal command"],
-  [/\b(?:read|inspect|open|search)\s+(?:the\s+)?(?:named\s+)?(?:file|document|repository|worktree|source|path)\b/i, "file-reading instruction"],
+  [/(?:^|[\s`"'(\[{])(?:\.{1,2}\/|\/)[\w./-]+|(?:^|[\s`"'(\[{])(?:docs|src|test|tests|agents|scripts)\/[\w./-]+(?:[)\]}.,!?\n]|$)|\b(?:package-lock\.json|package\.json|README\.md)\b/i, "repository path"],
+  [/`(?:npm|git|node|python|python3|bash|sh|cat|grep|rg)(?:\s+[\w./~-]+)+`|(?:^|[\n.!?]\s*)(?:run|execute)\s+(?:the\s+)?(?:npm|git|node|python|python3|bash|sh|cat|grep|rg)(?:\s+[\w./~-]+)+/i, "terminal command"],
+  [/(?:^|[.!?;]\s+|\b)(?:read|inspect|open)\s+(?:the\s+)?(?:named\s+)?(?:file|document|repository|worktree|source|source\s+(?:file|code|tree)|path)\b/i, "file-reading instruction"],
+  [/(?:^|[.!?;]\s+|\b)search\s+(?:the\s+)?(?:named\s+)?(?:file|document|repository|worktree|path)\b/i, "file-reading instruction"],
 ]);
 
 const RESULT_VALUES = Object.freeze({

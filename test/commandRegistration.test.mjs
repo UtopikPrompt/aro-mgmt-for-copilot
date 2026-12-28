@@ -33,6 +33,60 @@ test("aro-mgmt.openJudgeMetrics is activated, contributed, and registered", () =
   assert.equal(registeredCommandIds.filter((id) => id === command).length, 1);
 });
 
+test("routing toggle is activated, contributed, and registered", () => {
+  const command = "aro-mgmt.toggleRoutingEnabled";
+  assert.ok(packageJson.activationEvents.includes(`onCommand:${command}`));
+  assert.ok(packageJson.contributes.commands.some((entry) => entry.command === command));
+  assert.equal(registeredCommandIds.filter((id) => id === command).length, 1);
+  assert.match(extensionSource, /async function toggleRoutingEnabled/);
+  assert.match(extensionSource, /const nextEnabled = !isModelPolicyEnabled\(policy\)/);
+});
+
+test("Control Center is activated, contributed, and registered", () => {
+  const command = "aro-mgmt.openControlCenter";
+  assert.ok(packageJson.activationEvents.includes(`onCommand:${command}`));
+  assert.ok(packageJson.contributes.commands.some((entry) => entry.command === command));
+  assert.equal(registeredCommandIds.filter((id) => id === command).length, 1);
+  assert.match(extensionSource, /async function openControlCenter\(\)/);
+  assert.match(extensionSource, /renderControlCenterDashboard/);
+  assert.match(extensionSource, /dashboardAction/);
+  assert.match(extensionSource, /refreshModelInventorySnapshot/);
+  assert.match(extensionSource, /message\?\.type !== "openControl"/);
+});
+
+test("Routing settings use standard configuration and policy fallback semantics", () => {
+  const configuration = packageJson.contributes.configuration;
+  assert.equal(configuration.title, "Aro Management");
+  assert.equal(configuration.properties["aro-mgmt.routing.enabled"].type, "boolean");
+  assert.equal(configuration.properties["aro-mgmt.routing.enabled"].default, true);
+  assert.equal(configuration.properties["aro-mgmt.routing.defaultScope"].default, "global");
+  assert.deepEqual(
+    configuration.properties["aro-mgmt.routing.defaultScope"].enum,
+    ["global", "workspace"],
+  );
+  assert.match(extensionSource, /if \(globalPolicy\.enabled === undefined\)/);
+  assert.match(extensionSource, /globalPolicy\.enabled = getRoutingEnabledSetting\(\)/);
+  assert.match(extensionSource, /let activeTargetType[\s\S]*getRoutingDefaultScopeSetting\(\)/);
+});
+
+test("Agents view contributes concise Control Center, Routing Matrix, Insights, and refresh title actions", () => {
+  const titleMenus = packageJson.contributes.menus["view/title"];
+  const agentsMenus = titleMenus.filter((entry) =>
+    entry.when === "view == aro-mgmt.agentManagement");
+  assert.deepEqual(
+    agentsMenus.map((entry) => entry.command),
+    [
+      "aro-mgmt.openControlCenter",
+      "aro-mgmt.openModelSettings",
+      "aro-mgmt.openRoutingInsights",
+      "aro-mgmt.refreshAgentDiscovery",
+    ],
+  );
+  for (const entry of agentsMenus) {
+    assert.equal(entry.group, "navigation");
+  }
+});
+
 test("every onCommand activation event has a registered command", () => {
   const unregistered = packageJson.activationEvents
     .filter((event) => event.startsWith("onCommand:"))

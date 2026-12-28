@@ -849,7 +849,7 @@ test("running view shows waiting status with expiry and plain recovery actions",
   assert.match(visible, /Waiting for Aro to finish/i);
   assert.match(visible, /2026-01-01T00:30:00\.000Z/);
   assert.match(visible, />Stop tracking<\/button>/);
-  assert.match(visible, />Mark result unknown<\/button>/);
+  assert.match(visible, />Mark result failed<\/button>/);
   assert.doesNotMatch(
     visible.replace(/<[^>]+>/g, " "),
     /correlation-private|attempt-private/,
@@ -913,6 +913,38 @@ test("reloaded stale active state is not presented as a stoppable request", asyn
   assert.doesNotMatch(visible, />Stop tracking<\/button>/);
   assert.match(visible, /<strong>Action needed<\/strong>/);
   assert.match(visible, /active regression correlation is awaiting settlement/i);
+});
+
+test("FAIL scenario exposes retry eligibility instead of handoff-blocked cancellation", async () => {
+  const currentBatch = batch({ completed: 0, eligible: true, reason: "Handoff is eligible." });
+  currentBatch.progress.completed = 0;
+  currentBatch.progress.nextCatalogId = "RP-02";
+  currentBatch.progress.outcomes = [{
+    catalogId: "RP-02",
+    outcome: "FAIL",
+  }];
+  const html = await renderView({
+    batches: [currentBatch],
+    runs: [{
+      id: "run-unknown",
+      batchId: currentBatch.id,
+      catalogId: "RP-02",
+      title: "Scenario 2",
+      attempts: [{
+        id: "attempt-unknown",
+        correlationId: "correlation-unknown",
+        state: "FAIL",
+        terminalOutcome: "FAIL",
+      }],
+      events: [],
+    }],
+  });
+  const visible = defaultView(html);
+
+  assert.doesNotMatch(visible, /Handoff blocked because RP-02 is FAIL/);
+  assert.doesNotMatch(visible, /<strong>Action needed<\/strong>/);
+  assert.match(visible, /id="startRegression"[\s\S]*?data-enabled="true"[\s\S]*?>\s*Start run\s*</);
+  assert.match(visible, />Start again<\/button>/);
 });
 
 test("locally cancelled scenario exposes retry eligibility instead of handoff-blocked cancellation", async () => {

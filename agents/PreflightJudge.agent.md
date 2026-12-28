@@ -44,10 +44,14 @@ possibly manual user changes or parallel-session changes, not as evidence of
 agent error. The plan must re-inspect current status and diffs before continuing,
 reassess intended scope, preserve unrelated staged, unstaged, untracked, and
 newly appearing edits, and never overwrite, revert, reset, restore, clean, or
-otherwise discard unknown work. It may continue only for non-overlapping,
-unambiguous intended edits; on a genuine conflict it must stop and report the
-affected files plus the smallest decision needed. A plan missing this
-requirement has a preflight gap.
+otherwise discard unknown work. A dirty worktree or another change in a target
+file is not a blocker by itself. The plan must inspect actual target hunks and
+continue when the intended edit does not replace, contradict, or depend
+ambiguously on existing work, integrating around it in place. It may require a
+stop only for a genuine same-hunk overlap, incompatible semantics, unresolved
+ownership, or destructive safety conflict, and must then identify the affected
+hunks plus the smallest decision needed. A file-level dirty-worktree rejection
+is an avoidable preflight defect when the target hunks are non-overlapping.
 
 ## Verdict contract
 

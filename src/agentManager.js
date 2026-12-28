@@ -383,6 +383,9 @@ function resolveExactAgentIdentity(agents, selector) {
 }
 
 function isApprovedDispatchAliasMatch(candidateAgentId, candidate) {
+  const compactCandidate = String(candidateAgentId ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "");
   return (
     (candidateAgentId === "code-review"
       && candidate?.canonicalId === "SpecificationAndCodeReviewer")
@@ -391,6 +394,12 @@ function isApprovedDispatchAliasMatch(candidateAgentId, candidate) {
     || ((candidateAgentId === "Generalist"
       || candidateAgentId === "Aro · Generalist")
       && candidate?.canonicalId === "Generalist")
+    || (compactCandidate === "arogeneralist"
+      && candidate?.canonicalId === "Generalist")
+    || (compactCandidate === "aropreflightjudge"
+      && candidate?.canonicalId === "PreflightJudge")
+    || (compactCandidate === "aroqualityjudge"
+      && candidate?.canonicalId === "QualityJudge")
   );
 }
 

@@ -38,8 +38,12 @@ changes and are not evidence of agent error. Confirm the worker re-inspected
 current status and diffs, reassessed intended scope, preserved unrelated staged,
 unstaged, untracked, and newly appearing work, and did not overwrite, revert,
 reset, restore, clean, or otherwise discard unknown work. Continued edits must
-be non-overlapping and unambiguous; a genuine conflict required a stop and
-affected-file report. Missing evidence for this criterion is not approval.
+be non-overlapping and unambiguous. A dirty worktree or another edit in the
+same file is insufficient by itself to block work: verify whether the actual
+target hunks could be integrated safely. A genuine same-hunk overlap,
+incompatible semantics, unresolved ownership, or destructive conflict requires
+an affected-hunk report and stop. Reject unsupported file-level dirty-worktree
+blocking as a scope or evidence defect.
 
 ## Verdict contract
 

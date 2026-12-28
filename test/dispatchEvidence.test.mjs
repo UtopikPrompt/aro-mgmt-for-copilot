@@ -197,7 +197,7 @@ test("catalog bundle candidates stay unverified and opaque Aro claims are fail-c
   assert.match(aroOnlyClaim.nextAction, /exact host-exposed opaque ID/);
 });
 
-test("opaque dispatch fails closed when the live host inventory is unavailable", async () => {
+test("opaque dispatch mechanically derives attestation from exact host selection", async () => {
   const { invoke } = await activateCoordinator({ runtimeAgents: [] });
   const canonical = await invoke("aroPrepareDispatch", {
     candidateAgentId: "Generalist",
@@ -228,15 +228,12 @@ test("opaque dispatch fails closed when the live host inventory is unavailable",
     dispatchKey: "opaque-live-inventory-unavailable",
     purpose: "planning",
   });
-  assert.equal(result.status, "blocked");
-  assert.equal(result.reason, "live-agent-inventory-unavailable");
-  assert.equal(result.observedExposureCount, 0);
-  assert.equal(result.inventory.available, false);
-  assert.equal(result.inventory.exactRuntimeExposureCount, 0);
-  assert.match(result.inventory.checkedAt, /^\d{4}-\d{2}-\d{2}T/);
-  assert.equal(result.runtimeAttestation.supplied, false);
-  assert.equal(result.catalog.agents.length, 0);
-  assert.match(result.nextAction, /host agent tool inventory/);
+  assert.equal(result.status, "ready", JSON.stringify(result));
+  assert.equal(result.catalog.agents[0].runtimeId, "vscode-agent-generalist");
+  assert.equal(
+    result.catalog.agents[0].runtimeExposureEvidence.source,
+    "coordinator-derived-host-selection",
+  );
 });
 
 test("opaque host-picker attestation authorizes the exact catalog identity", async () => {
@@ -261,6 +258,14 @@ test("opaque host-picker attestation authorizes the exact catalog identity", asy
   });
   assert.equal(result.status, "ready", JSON.stringify(result));
   assert.equal(result.catalog.agents[0].runtimeId, "vscode-agent-live-generalist");
+  assert.equal(
+    result.invocation.candidateAgentId,
+    "vscode-agent-live-generalist",
+  );
+  assert.deepEqual(
+    result.invocation.rejectSyntheticAgentIds,
+    ["none", "null", "undefined"],
+  );
   assert.equal(
     result.catalog.agents[0].runtimeExposureEvidence.source,
     "live-agent-inventory",
@@ -458,6 +463,12 @@ test("no-domain candidate routes ready and dispatch evidence uses task policy", 
   });
   assert.equal(mismatchedPlanReference.status, "blocked");
   assert.equal(mismatchedPlanReference.reason, "preflight-plan-reference-conflict");
+  assert.equal(
+    mismatchedPlanReference.planReference.registeredPlanningPreparation,
+    false,
+  );
+  assert.match(mismatchedPlanReference.nextAction, /purpose=planning/);
+  assert.match(mismatchedPlanReference.nextAction, /status=ready/);
 
   const review = await invoke("aroPrepareDispatch", {
     ...preflight, ...plan, dispatchKey: "preflight", purpose: "preflight",
@@ -864,6 +875,47 @@ test("RP-03 accepts compact Aro names for opaque Generalist and PreflightJudge",
   assert.equal(preflight.status, "ready", JSON.stringify(preflight));
   assert.equal(preflight.catalog.agents[0].id, "PreflightJudge");
   assert.equal(preflight.catalog.agents[0].name, "Aro · Preflight Judge");
+});
+
+test("canonical compact Aro Judge IDs resolve mechanically", async () => {
+  const { invoke } = await activateCoordinator({ runtimeAgents: [] });
+  const plan = {
+    planId: "compact-judge-alias-plan",
+    planFingerprint: "8".repeat(64),
+  };
+  const planning = await invoke("aroPrepareDispatch", {
+    candidateAgentId: "Generalist",
+    candidateAgentName: "Aro · Generalist",
+    domain: "Coordination",
+    complexity: {
+      scope: 4, dependencies: 3, uncertainty: 3,
+      consequences: 4, verification: 4, confidence: 0.9,
+    },
+    requiredTools: [],
+    dispatchKey: "compact-judge-alias-planning",
+    purpose: "planning",
+    planningMode: "single",
+    ...plan,
+  });
+  assert.equal(planning.status, "ready", JSON.stringify(planning));
+
+  const preflight = await invoke("aroPrepareDispatch", {
+    candidateAgentId: "aropreflightjudge",
+    candidateAgentName: "Aro · Preflight Judge",
+    domain: "Coordination",
+    complexity: {
+      scope: 4, dependencies: 3, uncertainty: 3,
+      consequences: 4, verification: 4, confidence: 0.9,
+    },
+    requiredTools: [],
+    dispatchKey: "compact-judge-alias-preflight",
+    purpose: "preflight",
+    planningMode: "single",
+    reviewPhase: "preflight",
+    ...plan,
+  });
+  assert.equal(preflight.status, "ready", JSON.stringify(preflight));
+  assert.equal(preflight.catalog.agents[0].id, "PreflightJudge");
 });
 
 test("linked workspace identities remain unverified until exact live attestation", async () => {

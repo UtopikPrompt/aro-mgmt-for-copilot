@@ -189,7 +189,25 @@ test("Aro routes project assessment by evidence ownership and never dispatches i
   assert.ok(catalogWork > selfBlock);
   assert.ok(policyWork > selfBlock);
   assert.match(extensionSource, /coordinator-self-dispatch-not-allowed/);
-  assert.match(extensionSource, /live-agent-inventory-unavailable/);
+  assert.match(extensionSource, /opaque-runtime-attestation-required/);
   assert.match(extensionSource, /candidate-runtime-id-not-found/);
   assert.match(extensionSource, /candidate-runtime-attestation-invalid/);
+  assert.match(aroAgent, /invocation-result-unavailable/);
+  assert.match(aroAgent, /do not use `"none"`/);
+  assert.doesNotMatch(aroAgent, /read `none`/);
+});
+
+test("agent worktree policy blocks genuine hunk conflicts, not dirty files", () => {
+  const agentFiles = [
+    "../agents/Aro.agent.md",
+    "../agents/Generalist.agent.md",
+    "../agents/PreflightJudge.agent.md",
+    "../agents/QualityJudge.agent.md",
+  ];
+  for (const file of agentFiles) {
+    const source = readFileSync(new URL(file, import.meta.url), "utf8");
+    assert.match(source, /dirty worktree/i);
+    assert.match(source, /target (?:file )?hunks|same-hunk|actual target hunks/i);
+    assert.match(source, /not (?:a |itself a )?blocker|insufficient by itself/i);
+  }
 });

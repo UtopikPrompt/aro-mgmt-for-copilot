@@ -48,7 +48,7 @@ paths are not retained.
 only that the callback reached the extension. It is not independent
 verification of the Chat transcript, model identity, or truthfulness of Aro's
 result; the prompt requires the callback only after actual completion, and a
-missing callback remains UNKNOWN rather than being inferred from Chat state.
+missing callback becomes FAIL rather than being inferred from Chat state.
 
 ## Outbound actions
 

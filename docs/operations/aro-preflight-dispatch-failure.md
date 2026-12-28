@@ -1,7 +1,7 @@
 # Aro Preflight dispatch failure report
 
 - **Audience:** Aro maintainers and VS Code host integrators
-- **Status:** Fixed; exact host-picker attestation is required for opaque IDs
+- **Status:** Fixed; opaque host selection is normalized mechanically
 - **Symptom:** An approved Preflight dispatch for
   `Aro · Preflight Judge` cannot transition to `ready`, so execution is blocked
   before repository mutation.
@@ -98,7 +98,7 @@ one canonical resolver. Rejection classes remain distinct:
 - `candidate-not-found`;
 - `candidate-name-mismatch`;
 - `candidate-ambiguous`;
-- `live-agent-inventory-unavailable`;
+- `opaque-runtime-attestation-required`;
 - `candidate-runtime-id-not-found`;
 - `candidate-runtime-attestation-invalid`;
 - `dispatch-key-conflict`.
@@ -108,8 +108,9 @@ Do not alias the Preflight Judge to Generalist or another agent.
 ### 3. Require host runtime identity evidence
 
 For an opaque candidate, Aro must provide the exact ID and display name exposed
-by the current host agent picker, with `exposed: true` and
-`source: live-agent-inventory`. Catalog-derived IDs or inferred names are never
+by the current host agent picker. The coordinator mechanically derives the
+redundant attestation from that pair. If caller attestation is present, every
+field must match exactly. Catalog-derived IDs or inferred names are never
 accepted. For a canonical candidate, an active extension contribution must
 match the canonical ID and display name.
 
@@ -147,8 +148,10 @@ execution authorization is considered valid.
 Focused tests in `test/dispatchEvidence.test.mjs` cover:
 
 1. active canonical `Generalist` plus `Aro · Generalist` is `ready`;
-2. matching opaque runtime ID plus exact host-picker attestation is `ready`;
-3. unavailable opaque inventory is `live-agent-inventory-unavailable`;
+2. matching opaque runtime ID and exact display name is `ready`, with the
+   redundant attestation derived by the coordinator;
+3. omitted opaque host-picker attestation is
+   `opaque-runtime-attestation-required`;
 4. mismatched caller attestation is
    `candidate-runtime-attestation-invalid`;
 5. disk/catalog-only presence is explicitly unverified, never `ready`;

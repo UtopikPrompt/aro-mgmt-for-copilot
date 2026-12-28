@@ -42,6 +42,9 @@ Execution never treats an unexpected file/worktree change as proof of agent
 error. Aro requires workers to re-inspect status and diffs, reassess scope, and
 preserve unrelated or newly appearing work; a genuine overlap stops with a
 focused request for the smallest needed decision.
+A dirty worktree or another change in the same file is not itself a conflict:
+workers inspect the actual target hunks and integrate non-overlapping changes
+without interrupting the user.
 
 Separate parallel sessions use dedicated sibling worktrees and
 `aro/session/<session-id>` branches. Aro provides

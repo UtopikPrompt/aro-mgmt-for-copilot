@@ -374,6 +374,9 @@ test("Routing Matrix stages routing enablement and scopes reset drafts explicitl
   assert.ok(routingEnabledStart >= 0 && routingEnabledEnd > routingEnabledStart);
   const routingEnabledHandler = source.slice(routingEnabledStart, routingEnabledEnd);
   assert.doesNotMatch(routingEnabledHandler, /globalState\.update|fs\.writeFileSync/);
+  assert.match(source, /getRoutingEnabledSetting\(\)/);
+  assert.match(source, /getRoutingDefaultScopeSetting\(\)/);
+  assert.match(source, /renderRoutingMatrixControl\(\{/);
 });
 
 test("Agent page uses frontmatter modelPolicyDomain as the only read-only rule", () => {
@@ -606,6 +609,15 @@ test("Unavailable model inventory uses Warning presentation and preserves Refres
     source,
     /if \(action === "Refresh inventory" && modelSettingsState\?\.panel === panel\) \{\s+return refreshModelInventory\(\{ force: true, explicitRefresh: true \}\);/,
   );
+});
+
+test("Health view directs disabled routing users to the in-panel Routing Matrix control", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+  assert.doesNotMatch(source, /Enable routing in Model Policy settings/);
+  assert.match(source, /Use the Routing Matrix control in this panel to enable routing/);
 });
 
 test("Health view renders provider inventory as compact status cards", () => {

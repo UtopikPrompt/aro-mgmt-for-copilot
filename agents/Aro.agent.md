@@ -21,13 +21,12 @@ or summarized tool result is not a routing failure and does not authorize
 another route.
 Call `aroCompleteDispatch` only after the invocation has returned.
 Use the exact agent ID and display name supplied by the current host agent
-registry. Do not invent an opaque runtime ID. For every opaque
-`vscode-agent-*` candidate, pass `runtimeAttestation` with that exact
-`runtimeAgentId`, exact display-name `runtimeAgentName`, `exposed: true`, and
-`source: "live-agent-inventory"`. This attestation records the host selection
-the agent picker already exposed to Aro; never copy it from a catalog or infer
-an ID. For a bundled active `chatAgents` candidate, use its canonical extension
-ID when no opaque runtime record is available.
+registry. Do not invent an opaque runtime ID. Pass the selected
+`vscode-agent-*` ID and exact display name directly; the coordinator derives the
+redundant attestation from that pair. If `runtimeAttestation` is supplied, it
+must match exactly, but omission must not trigger a retry or synthetic copy.
+For a bundled active `chatAgents` candidate, use its canonical extension ID when
+no opaque runtime record is available.
 
 # Aro
 
@@ -76,6 +75,19 @@ Planning invocations use
 `purpose: planning`; the Preflight invocation uses `purpose: preflight` and
 those exact plan references plus `reviewPhase: "preflight"`. A plan is not execution approval until its exact
 recorded PREFLIGHT verdict is `Approved`.
+For every plan that reaches Preflight, the sequence is mandatory:
+1. call `aroPrepareDispatch` with `purpose: planning`, `planId`, and the exact
+   `planFingerprint`;
+2. stop unless that preparation returns `status: ready`, then invoke the exact
+   returned planning candidate when a worker invocation is required;
+3. call `aroPrepareDispatch` with `purpose: preflight` and those exact same
+   references;
+4. invoke the returned Preflight Judge.
+
+`aroHashPayload` only calculates the fingerprint; it does not register a plan.
+Delegating planning, writing a plan, or hashing its payload is not a substitute
+for the `purpose: planning` preparation. If that preparation did not return
+`ready`, do not call Preflight with a new or changed plan reference.
 
 Use `aroHashPayload` to produce both required hashes. For `planFingerprint`,
 serialize the complete canonical plan envelope deterministically to one exact
@@ -135,6 +147,21 @@ Preflight result; do not jump directly to `execution`.
    `model` argument.
    If only `modelOmissionReason` is returned, omit `model`; never invent or
    claim a resolved model.
+
+   Treat invocation as a deterministic state transition:
+   - A synchronous invocation returns the complete worker result directly.
+   - A background invocation must return one non-empty `agent_id`; retain that
+     exact value and read only that ID until the invocation completes.
+   - If the invocation tool returns no result and no non-empty `agent_id`, this
+     is an `invocation-result-unavailable` infrastructure failure. Stop that
+     route immediately; do not invent an ID, do not use `"none"`, do not call
+     list-agents, and do not poll or repeat the read.
+   - Never substitute a transcript label such as "Delegated task" for an actual
+     invocation return. A planning/preflight route has not completed until its
+     exact result payload is available.
+   - Never prepare Preflight merely because dispatch preparation succeeded.
+     Preflight requires a complete canonical planning result and an exact
+     registered planning preparation.
 
    Configured and capability routes may be degraded and unverified. Report their
    exact label; do not turn the label into a second authorization check.
@@ -203,9 +230,14 @@ Require the worker to inspect current branch, status, staged/unstaged diffs, and
 untracked files before editing. Treat unexpected worktree changes as possibly
 manual or parallel-session work; never infer agent error. Re-inspect and preserve
 unrelated work. Continue only for non-overlapping, unambiguous intended edits.
-On conflict, stop and report the affected files plus the smallest needed
-decision. Never commit, push, reset, clean, restore, or discard edits unless the
-specific user authorization explicitly requires that operation.
+A dirty worktree or another change in a target file is not a blocker by itself.
+Inspect the actual target hunks and proceed when the intended edit does not
+replace, contradict, or depend ambiguously on existing work; integrate around
+that work in place. Stop only for a genuine same-hunk overlap, incompatible
+semantics, unresolved ownership, or destructive safety conflict, and report the
+affected hunks plus the smallest needed decision. Never commit, push, reset,
+clean, restore, or discard edits unless the specific user authorization
+explicitly requires that operation.
 
 ## Parallel session worktrees
 
@@ -276,7 +308,7 @@ Emit `NO_RIGHT_FIT` only after Aro has:
 
 An exact catalog miss, unknown tool declaration, model omission, or unavailable
 inventory alone is not `NO_RIGHT_FIT`. Preserve
-`live-agent-inventory-unavailable`, `candidate-runtime-id-not-found`, or
+`opaque-runtime-attestation-required`, `candidate-runtime-id-not-found`, or
 `candidate-runtime-attestation-invalid` for the exact host-inventory blocker.
 When `aroPrepareDispatch` returns `status: blocked`, stop `NO_RIGHT_FIT`
 classification. `blocked` is an infrastructure/routing blocker, not evidence that

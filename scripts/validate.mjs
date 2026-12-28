@@ -179,7 +179,7 @@ if (
   || prepareCatalogWork < canonicalSelfBlock
   || preparePolicyWork < canonicalSelfBlock
   || !dispatchExtensionSource.includes("coordinator-self-dispatch-not-allowed")
-  || !dispatchExtensionSource.includes("live-agent-inventory-unavailable")
+  || !dispatchExtensionSource.includes("opaque-runtime-attestation-required")
   || !dispatchExtensionSource.includes("candidate-runtime-id-not-found")
   || !dispatchExtensionSource.includes("candidate-runtime-attestation-invalid")
 ) {

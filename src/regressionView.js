@@ -29,40 +29,25 @@ function formatFailureDiagnostic(scenarioRun, batchId, catalogTitle) {
   const attempt = scenarioRun?.attempts?.at(-1);
   const matchingEvent = [...(scenarioRun?.events ?? [])].reverse().find((candidate) =>
     candidate.correlationId === attempt?.correlationId
-    && ["completion", "handoff-not-executable", "execution-not-executable", "scenario-not-executable"].includes(candidate.type))
+    && ["completion", "finalized-fail", "handoff-not-executable", "execution-not-executable", "scenario-not-executable"].includes(candidate.type))
     ?? [...(scenarioRun?.events ?? [])].reverse().find((candidate) =>
-      ["completion", "handoff-not-executable", "execution-not-executable", "scenario-not-executable"].includes(candidate.type));
+      ["completion", "finalized-fail", "handoff-not-executable", "execution-not-executable", "scenario-not-executable"].includes(candidate.type));
   const event = matchingEvent;
-  const outcome = attempt?.terminalOutcome ?? event?.outcome ?? "UNKNOWN";
+  const recordedOutcome = attempt?.terminalOutcome ?? event?.outcome ?? "UNKNOWN";
+  const outcome = recordedOutcome === "NOT_EXECUTABLE" ? "FAIL" : recordedOutcome;
   const scope = attempt?.outcomeScope ?? event?.scope ?? "unknown";
   const recordedReason = event?.reason
     ?? attempt?.outcomeReason
     ?? attempt?.terminalReason
     ?? attempt?.latestReason
-    ?? (outcome === "NOT_EXECUTABLE"
-      ? "No recorded execution blocker."
-      : "No recorded failure reason.");
+    ?? "No recorded failure reason.";
   const lines = [
-    outcome === "NOT_EXECUTABLE"
-      ? "Aro regression could not run"
-      : "Aro regression failure",
+    "Aro regression failure",
     `Scenario: ${scenarioRun?.catalogId ?? "unknown"}${catalogTitle ? ` — ${catalogTitle}` : scenarioRun?.title ? ` — ${scenarioRun.title}` : ""}`,
     `Run ID: ${scenarioRun?.id ?? "unknown"}`,
     `Batch ID: ${batchId ?? scenarioRun?.batchId ?? "unknown"}`,
     `Outcome: ${outcome}`,
   ];
-  if (outcome === "NOT_EXECUTABLE") {
-    lines.push(`Scope: ${scope}`);
-    lines.push(`Correlation ID: ${attempt?.correlationId ?? event?.correlationId ?? "not recorded"}`);
-    lines.push(`Request ID: ${attempt?.requestId ?? "not recorded"}`);
-    const activeAttempts = (scenarioRun?.attempts ?? []).filter((candidate) =>
-      ["PREFLIGHT", "EXECUTING", "CANCELLING"].includes(candidate.state));
-    lines.push(activeAttempts.length
-      ? `Active callback/correlation/request IDs: ${activeAttempts.map((candidate) =>
-        `${candidate.correlationId ?? "unknown"} / ${candidate.requestId ?? "unknown"}`).join(", ")}`
-      : "Active callback/correlation/request IDs: none (attempt terminal)");
-    lines.push(`Execution reason: ${recordedReason}`);
-  }
   if (outcome === "FAIL") {
     const expected = event?.expectedResult;
     const observed = event?.result;
@@ -104,18 +89,7 @@ function formatFailureDiagnostic(scenarioRun, batchId, catalogTitle) {
   } else {
     lines.push("- No additional structured checks were recorded.");
   }
-  if (outcome === "NOT_EXECUTABLE") {
-    lines.push("Next-step diagnosis:");
-    if (scope === "scenario") {
-      lines.push("- Resolve the recorded execution blocker, then rerun this scenario. Later scenarios may remain eligible.");
-    } else if (scope === "global") {
-      lines.push("- Resolve the global handoff or preflight blocker, then start a fresh batch or retry the handoff.");
-    } else {
-      lines.push("- Inspect callback and Chat availability, resolve the recorded blocker, and rerun; do not treat this as PASS or FAIL.");
-    }
-  } else {
-    lines.push(`Recorded failure reason: ${recordedReason}`);
-  }
+  lines.push(`Recorded failure reason: ${recordedReason}`);
   return lines.join("\n");
 }
 
@@ -170,11 +144,13 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
   }
 
   function outcomeClass(outcome) {
-    return ["PASS", "FAIL", "SKIPPED", "UNKNOWN", "BLOCKED", "CANCELLED", "NOT_EXECUTABLE"]
-      .includes(outcome) ? outcome.toLowerCase() : "pending";
+    const normalized = outcome === "NOT_EXECUTABLE" ? "FAIL" : outcome;
+    return ["PASS", "FAIL", "SKIPPED", "UNKNOWN", "BLOCKED", "CANCELLED"]
+      .includes(normalized) ? normalized.toLowerCase() : "pending";
   }
 
   function outcomeLabel(outcome) {
+    const normalized = outcome === "NOT_EXECUTABLE" ? "FAIL" : outcome;
     return {
       PASS: "Passed",
       FAIL: "Failed",
@@ -182,15 +158,15 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
       UNKNOWN: "Unknown",
       BLOCKED: "Action needed",
       CANCELLED: "Cancelled",
-      NOT_EXECUTABLE: "Could not run",
       NOT_STARTED: "Not run",
       COMPLETE: "Complete",
       AWAITING_CALLBACK: "Waiting for result",
       EXECUTION_FAILED: "Run failed",
-    }[outcome] ?? "Waiting";
+    }[normalized] ?? "Waiting";
   }
 
   function stateLabel(state) {
+    const normalized = state === "NOT_EXECUTABLE" ? "FAIL" : state;
     return {
       PREFLIGHT: "Checking setup",
       EXECUTING: "Running",
@@ -201,10 +177,9 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
       SKIPPED: "Skipped",
       UNKNOWN: "Unknown",
       BLOCKED: "Action needed",
-      NOT_EXECUTABLE: "Could not run",
       NOT_STARTED: "Not run",
       COMPLETE: "Complete",
-    }[state] ?? (state ? "Waiting" : "Not run");
+    }[normalized] ?? (normalized ? "Waiting" : "Not run");
   }
 
   async function render(selection = null) {
@@ -281,9 +256,8 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
     const total = catalog.entries.length;
     const counts = {
       pass: selectedOutcomes.filter((item) => item.outcome === "PASS").length,
-      fail: selectedOutcomes.filter((item) => item.outcome === "FAIL").length,
-      notExecutable: selectedOutcomes.filter((item) =>
-        item.outcome === "NOT_EXECUTABLE").length,
+      fail: selectedOutcomes.filter((item) =>
+        item.outcome === "FAIL" || item.outcome === "NOT_EXECUTABLE").length,
     };
     const retryableCancellation = executionEligibility?.eligible
       && ["AWAITING_CALLBACK", "CANCELLED"].includes(executionReport?.outcome);
@@ -300,40 +274,9 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
       const event = [...(scenarioRun?.events ?? [])].reverse().find((candidate) =>
         candidate.correlationId === attempt?.correlationId
         && (candidate.type === "completion"
-          || ["handoff-not-executable", "execution-not-executable", "scenario-not-executable"].includes(candidate.type)));
-      if (outcome !== "FAIL" && outcome !== "NOT_EXECUTABLE") return "";
-      if (outcome === "NOT_EXECUTABLE") {
-        const scope = attempt?.outcomeScope ?? event?.scope ?? "unknown";
-        const reason = event?.reason
-          ?? attempt?.outcomeReason
-          ?? attempt?.terminalReason
-          ?? attempt?.latestReason
-          ?? "No recorded execution blocker.";
-        const checks = event?.evidence?.checks ?? [];
-        const active = ["PREFLIGHT", "EXECUTING", "CANCELLING"].includes(attempt?.state);
-        const nextStep = scope === "scenario"
-          ? "Resolve the blocker, then rerun this scenario."
-          : scope === "global"
-            ? "Resolve the global blocker, then start a fresh batch or retry the handoff."
-            : "Inspect callback and Chat availability, then rerun.";
-        return `
-          <details class="failure-details">
-            <summary>Could not run details</summary>
-            <p><strong>Reason:</strong> ${escapeHtml(reason)}</p>
-            <p><strong>Scope:</strong> ${escapeHtml(scope)}</p>
-            <p><strong>Correlation ID:</strong> <code>${escapeHtml(attempt?.correlationId ?? event?.correlationId ?? "not recorded")}</code></p>
-            <p><strong>Request ID:</strong> <code>${escapeHtml(attempt?.requestId ?? "not recorded")}</code></p>
-            <p><strong>Active callback:</strong> ${active ? "active, awaiting settlement" : "none; attempt is terminal"}</p>
-            <p><strong>Evidence:</strong> ${escapeHtml(checks.length
-              ? checks.map((check) => `${check.name}: ${check.outcome}`).join("; ")
-              : "No additional structured checks were recorded.")}</p>
-            <p><strong>Next step:</strong> ${escapeHtml(nextStep)}</p>
-            <button class="action secondary" type="button"
-              data-action="copy-failure"
-              data-run="${escapeHtml(scenarioRun?.id ?? "")}"
-              data-batch="${escapeHtml(scenarioRun?.batchId ?? "")}">Copy failure details</button>
-          </details>`;
-      }
+          || ["finalized-fail", "handoff-not-executable", "execution-not-executable", "scenario-not-executable"].includes(candidate.type)));
+      const normalizedOutcome = outcome === "NOT_EXECUTABLE" ? "FAIL" : outcome;
+      if (normalizedOutcome !== "FAIL") return "";
       const expected = event?.expectedResult;
       const observed = event?.result;
       const mismatches = event?.comparison?.mismatches ?? [];
@@ -359,7 +302,9 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
         : "No additional structured checks were recorded.";
       const failureReason = mismatches.length
         ? `Observed values differ from the catalog expectation in ${mismatches.length} field${mismatches.length === 1 ? "" : "s"}.`
-        : "The persisted failure has no comparable mismatch details.";
+        : event?.reason
+          ? `The attempt failed: ${event.reason}.`
+          : "The persisted failure has no comparable mismatch details.";
       return `
         <details class="failure-details">
           <summary>Failure details</summary>
@@ -392,12 +337,16 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
         const attempt = scenarioRun?.attempts.findLast((candidate) => [
           "PREFLIGHT", "EXECUTING", "CANCELLING",
         ].includes(candidate.state)) ?? scenarioRun?.attempts.at(-1);
-        const outcome = item.outcome;
+        const outcome = item.outcome === "NOT_EXECUTABLE" ? "FAIL" : item.outcome;
         const controllable = attempt && [
           "PREFLIGHT", "EXECUTING", "CANCELLING",
         ].includes(attempt.state);
+        const retryable = attempt && (
+          ["UNKNOWN", "CANCELLED", "FAIL", "NOT_EXECUTABLE"]
+            .includes(attempt.terminalOutcome)
+        );
         let reason = null;
-        if (outcome === "NOT_EXECUTABLE") {
+        if (outcome === "FAIL") {
           const rawReason = attempt?.outcomeReason
             ?? attempt?.terminalReason
             ?? attempt?.latestReason
@@ -421,7 +370,7 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
             </td>
             <td><span class="outcome ${outcomeClass(outcome)}">${escapeHtml(
               outcomeLabel(outcome),
-            )}</span>${["FAIL", "NOT_EXECUTABLE"].includes(outcome)
+            )}</span>${outcome === "FAIL"
               ? outcomeDetails(scenarioRun, outcome)
               : ""}</td>
             <td>${escapeHtml(stateLabel(attempt?.state ?? "NOT_STARTED"))}</td>
@@ -431,15 +380,19 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
                   data-correlation="${escapeHtml(attempt.correlationId)}">Stop tracking</button>
                 <button class="action secondary" data-control="unknown"
                   data-run="${escapeHtml(scenarioRun.id)}"
-                  data-correlation="${escapeHtml(attempt.correlationId)}">Mark result unknown</button>
+                  data-correlation="${escapeHtml(attempt.correlationId)}">Mark result failed</button>
                 ${attempt.requestId ? `<button class="action secondary" data-control="skip"
                   data-run="${escapeHtml(scenarioRun.id)}"
                   data-correlation="${escapeHtml(attempt.correlationId)}"
                   data-request="${escapeHtml(attempt.requestId)}">Skip scenario</button>` : ""}`
+              : retryable ? `<button class="action secondary" data-action="rerun-scenario"
+                  data-run="${escapeHtml(scenarioRun.id)}"
+                  data-catalog="${escapeHtml(item.catalogId)}"
+                  data-batch="${escapeHtml(batch.id)}"><span class="play-icon" aria-hidden="true">▶</span>Start again</button>`
               : attempt ? "Complete; no more updates are expected"
-                : `<button class="action secondary" data-control="not-executable-before-start"
+                : `<button class="action secondary" data-control="mark-failed-before-start"
                    data-catalog="${escapeHtml(item.catalogId)}"
-                   data-batch="${escapeHtml(batch.id)}">Mark as could not run</button>`}</td>
+                   data-batch="${escapeHtml(batch.id)}">Mark as failed</button>`}</td>
           </tr>`;
       }).join("");
       return `
@@ -505,10 +458,12 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
           ${batch.progress.executionEligibility?.eligible
           && batch.progress.outcomes.some(({ outcome, scope }) =>
             outcome === "CANCELLED"
-            || (outcome === "NOT_EXECUTABLE" && scope !== "global"))
+            || outcome === "UNKNOWN"
+            || outcome === "FAIL"
+            || outcome === "NOT_EXECUTABLE")
           ? `<button class="action secondary"
               data-action="rerun-batch"
-              data-batch="${escapeHtml(batch.id)}">Start again</button>`
+              data-batch="${escapeHtml(batch.id)}"><span class="play-icon" aria-hidden="true">▶</span>Start again</button>`
           : ""}
           <button class="action secondary" data-action="delete-batch"
             data-batch="${escapeHtml(batch.id)}"
@@ -550,8 +505,9 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
             .outcomes li > span:first-child { min-width: 0; }
             .scenario-reason { display: block; margin-top: 2px; color: var(--muted); }
             .outcome { flex: 0 0 auto; display: inline-block; padding: 2px 6px; border-radius: 3px; background: var(--raised); white-space: nowrap; }
-            .pass { color: var(--vscode-testing-iconPassed); } .fail, .blocked, .cancelled, .not_executable { color: var(--vscode-testing-iconFailed); }
+            .pass { color: var(--vscode-testing-iconPassed); } .fail, .blocked, .cancelled { color: var(--vscode-testing-iconFailed); }
             .unknown, .pending, .not_run { color: var(--vscode-testing-iconQueued); }
+            .play-icon { display: inline-block; margin-right: 5px; font-size: 11px; line-height: 1; }
             .recovery { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 8px; }
             details { margin-top: 22px; border-top: 1px solid var(--border); padding-top: 12px; }
             summary { cursor: pointer; color: var(--vscode-textLink-foreground); }
@@ -617,7 +573,7 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
                   data-correlation="${escapeHtml(runningAttempt.attempt.id)}">Stop tracking</button>
                   <button class="action secondary" data-control="unknown"
                   data-run="${escapeHtml(runningAttempt.run.id)}"
-                  data-correlation="${escapeHtml(runningAttempt.attempt.id)}">Mark result unknown</button>` : ""}
+                  data-correlation="${escapeHtml(runningAttempt.attempt.id)}">Mark result failed</button>` : ""}
               </div>
             ` : ""}
             <div class="tab-list" role="tablist" aria-label="Regression views">
@@ -648,7 +604,7 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
                 <button class="action" id="startRegression"
                   data-enabled="${primaryCanRun}"
                   ${primaryCanRun ? "" : "disabled"}>
-                  Start run
+                  <span class="play-icon" aria-hidden="true">▶</span>Start run
                 </button>
               </div>
             </section>
@@ -657,7 +613,6 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
               <div class="stats" aria-label="Selected regression summary">
                 <div class="stat"><strong>${counts.pass}</strong><span>Passed</span></div>
                 <div class="stat"><strong>${counts.fail}</strong><span>Failed</span></div>
-                <div class="stat"><strong>${counts.notExecutable}</strong><span>Could not run</span></div>
               </div>
               <div class="progress-row">
                 <span class="muted">${completed}/${total} complete</span>
@@ -803,6 +758,14 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
                 batchId: button.dataset.batch,
               });
             }));
+            document.querySelectorAll("[data-action='rerun-scenario']").forEach((button) => button.addEventListener("click", () => {
+              vscode.postMessage({
+                type: "rerunScenario",
+                runId: button.dataset.run,
+                catalogId: button.dataset.catalog,
+                batchId: button.dataset.batch,
+              });
+            }));
             document.querySelectorAll("[data-action='delete-batch']").forEach((button) => button.addEventListener("click", () => {
               if (button.disabled) return;
               vscode.postMessage({
@@ -875,7 +838,7 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
                 const start = document.getElementById("startRegression");
                 if (start) {
                   start.disabled = true;
-                  start.textContent = "Start run";
+                  start.innerHTML = '<span class="play-icon" aria-hidden="true">▶</span>Start run';
                 }
                 if (status) {
                   status.hidden = false;
@@ -893,7 +856,6 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
                   UNKNOWN: "Unknown",
                   BLOCKED: "Action needed",
                   CANCELLED: "Cancelled",
-                  NOT_EXECUTABLE: "Could not run",
                   AWAITING_CALLBACK: "Waiting for result",
                   RESET_RESULT: "State reset",
                   RESET_FAILED: "Could not reset state",
@@ -924,7 +886,7 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
     const selected = batchId ? await runner.getBatch(batchId) : null;
     const scenarioCount = selected?.progress.total ?? catalogIds?.length ?? 0;
     const confirmation = await vscode.window.showWarningMessage(
-      `Open Copilot Chat in Aro mode for ${scenarioCount} regression scenario${scenarioCount === 1 ? "" : "s"}? Complete any setup first. Use an isolated development profile so unrelated work is preserved. A scenario that could not run continues the batch; automation stops after 3 consecutive NOT_EXECUTABLE results. PASS, FAIL, or SKIPPED resets the streak.`,
+      `Open Copilot Chat in Aro mode for ${scenarioCount} regression scenario${scenarioCount === 1 ? "" : "s"}? Complete any setup first. Use an isolated development profile so unrelated work is preserved. An unavailable scenario is recorded as FAIL.`,
       { modal: true },
       "Start automated regression",
     );
@@ -938,7 +900,7 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
       let batch = selected;
       if (!batch) {
         const created = await runner.createBatch({ catalogIds });
-        if (created.outcome === "NOT_EXECUTABLE") {
+        if (created.outcome === "NOT_EXECUTABLE" || created.outcome === "FAIL") {
           throw new Error(created.errors.join(" "));
         }
         batch = await runner.getBatch(created.id);
@@ -987,7 +949,7 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
         throw error;
       }
       if (result?.accepted !== true
-        || !["AWAITING_CALLBACK", "PASS", "FAIL", "NOT_EXECUTABLE", "SKIPPED"].includes(result.outcome)) {
+        || !["AWAITING_CALLBACK", "PASS", "FAIL", "SKIPPED"].includes(result.outcome)) {
         throw new Error("Regression Chat handoff did not start or return a valid terminal result.");
       }
       if (result.outcome === "AWAITING_CALLBACK") {
@@ -1071,6 +1033,27 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
           batchId: message.batchId ?? null,
           catalogIds: message.catalogIds ?? [],
         });
+        return;
+      }
+      if (message.type === "rerunScenario") {
+        if (!message.runId || !message.catalogId || !message.batchId) return;
+        const confirmation = await vscode.window.showWarningMessage(
+          "Rerun this regression scenario? A new attempt will be appended to the existing run.",
+          { modal: true },
+          "Start scenario again",
+        );
+        if (confirmation !== "Start scenario again") return;
+        if (!runCommandId) {
+          throw new Error("Regression run command is unavailable in this extension host.");
+        }
+        await vscode.commands.executeCommand(runCommandId, {
+          catalogId: message.catalogId,
+          runId: message.runId,
+          batchId: message.batchId,
+          preflight: preflight(),
+          explicitConfirmation: true,
+        });
+        await render();
         return;
       }
       if (message.type === "toggleRun") {
@@ -1191,9 +1174,9 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
       if (message.type === "control") {
         const labels = {
           cancel: "Stop tracking",
-          unknown: "Mark result unknown",
+          unknown: "Mark result failed",
           skip: "Skip scenario",
-          "not-executable-before-start": "Mark as could not run",
+          "mark-failed-before-start": "Mark as failed",
         };
         const confirmation = await vscode.window.showWarningMessage(
           message.action === "cancel"
@@ -1213,8 +1196,11 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
           await runner.finalizeUnknown(message.runId, message.correlationId);
         } else if (message.action === "skip") {
           await runner.skip(message.runId, message.correlationId, message.requestId);
-        } else if (message.action === "not-executable-before-start") {
-          await runner.markScenarioNotExecutable(message.batchId, message.catalogId);
+        } else if (message.action === "mark-failed-before-start") {
+          await (runner.markScenarioFailed ?? runner.markScenarioNotExecutable)(
+            message.batchId,
+            message.catalogId,
+          );
         }
         await render();
         return;
