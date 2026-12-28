@@ -574,14 +574,13 @@ const tasks = JSON.parse(fs.readFileSync(".vscode/tasks.json", "utf8"));
 const legacyExtension = "UtopikPrompt.agent-roster-for-copilot-chat";
 const overlayDevelopmentPath =
   "--extensionDevelopmentPath=${userHome}/.cache/aro-mgmt-for-copilot/dev-host";
-const neutralWorkspaceUri =
-  "--folder-uri=file://${userHome}/.cache/aro-mgmt-for-copilot/dev-workspace";
+const workspaceArgument = "${workspaceFolder}";
 if (
-  launch.configurations?.length !== 3
+  launch.configurations?.length !== 4
   || launch.configurations.some((configuration) =>
     configuration.type === "node-terminal")
 ) {
-  console.error("Launch configurations must contain the install configuration and two Extension Host configurations.");
+  console.error("Launch configurations must contain the install configuration and three Extension Host configurations.");
   process.exit(1);
 }
 const installConfiguration = launch.configurations.find(
@@ -599,30 +598,34 @@ if (
 const extensionHostConfigurations = launch.configurations.filter(
   (entry) => entry.type === "extensionHost",
 );
-if (extensionHostConfigurations.length !== 2) {
-  console.error("Launch configurations must contain exactly two Extension Host configurations.");
+if (extensionHostConfigurations.length !== 3) {
+  console.error("Launch configurations must contain exactly three Extension Host configurations.");
   process.exit(1);
 }
 for (const configuration of extensionHostConfigurations) {
   const developmentPaths = configuration.args?.filter(
     (argument) => argument.startsWith("--extensionDevelopmentPath="),
   ) ?? [];
-  const workspaceUris = configuration.args?.filter(
-    (argument) => argument.startsWith("--folder-uri="),
+  const workspaceArguments = configuration.args?.filter(
+    (argument) => argument === workspaceArgument,
   ) ?? [];
+  const serialized = JSON.stringify(configuration);
+  const preparationTask = configuration.name === "Debug Aro Management Extension (live regression)"
+    ? "Aro Management: Prepare Live Regression Host"
+    : "Aro Management: Prepare Development Host";
   if (
     configuration.type !== "extensionHost"
     || !configuration.args?.includes(`--disable-extension=${legacyExtension}`)
-    || configuration.preLaunchTask !== "Aro Management: Prepare Development Host"
+    || configuration.preLaunchTask !== preparationTask
     || developmentPaths.length !== 1
     || developmentPaths[0] !== overlayDevelopmentPath
-    || workspaceUris.length !== 1
-    || workspaceUris[0] !== neutralWorkspaceUri
-    || configuration.args?.some((argument) => argument.startsWith("--file-uri="))
+    || workspaceArguments.length !== 1
+    || configuration.args.at(-1) !== workspaceArgument
+    || /--folder-uri|--file-uri|dev-workspace/.test(serialized)
     || JSON.stringify(configuration.outFiles) !== JSON.stringify(["${workspaceFolder}/src/**/*.js"])
   ) {
     console.error(
-      `Extension Host launch configurations must use the overlay and neutral workspace only.`,
+      `Extension Host launch configurations must use the overlay and positional \${workspaceFolder} only.`,
     );
     process.exit(1);
   }
@@ -632,6 +635,13 @@ if (!tasks.tasks?.some(
     && task.command === "npm run dev:prepare",
 )) {
   console.error("Missing development overlay preparation task.");
+  process.exit(1);
+}
+if (!tasks.tasks?.some(
+  (task) => task.label === "Aro Management: Prepare Live Regression Host"
+    && task.command === "npm run dev:prepare:live",
+)) {
+  console.error("Missing live regression overlay preparation task.");
   process.exit(1);
 }
 if (!tasks.tasks?.some(
@@ -692,6 +702,7 @@ if (
 const runnerGuide = fs.readFileSync("docs/testing/regression-runner.md", "utf8");
 if (
   !runnerGuide.includes("npm run dev:prepare")
+  || !runnerGuide.includes("npm run dev:prepare:live")
   || !runnerGuide.includes("npm run dev:clean")
   || !runnerGuide.includes("production")
   || !runnerGuide.includes("live source")

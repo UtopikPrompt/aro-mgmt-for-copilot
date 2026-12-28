@@ -68,6 +68,25 @@ GET.
 **Current:** linked issues are refreshed only on explicit user action. There is
 no polling, webhook, background refresh, or GitHub write mutation.
 
+## Evolution proposals
+
+**Current:** the Aro Evolution page lists these requests read-only on the Agents
+tab. **Create proposal** copies the request's task, suggested role, reason,
+evidence, acceptance criteria, specialists, and tools into a new editable agent
+proposal. The request is not changed. One request links to at most one proposal,
+and a linked request opens that proposal instead of creating another.
+
+**Current:** proposals live in workspace state under
+`aro-mgmt.agentSkillsProposals.v1` (schema 1), separate from request records.
+Agent and skill proposals support create, read, update, and delete. Names are
+unique per category, ignoring case and extra spaces. Delete requires modal
+confirmation. Unknown, future, or malformed stores are read-only and are never
+overwritten. Text that looks like a credential is rejected before it is saved.
+
+**Contract:** the Evolution page never creates a GitHub issue. **Open GitHub
+draft** asks for confirmation, then opens a prefilled new-issue URL for the
+agent or skill repository in the browser. The user submits it there.
+
 ## Repair
 
 **Current:** malformed state is read-only. Repair is an explicit modal action

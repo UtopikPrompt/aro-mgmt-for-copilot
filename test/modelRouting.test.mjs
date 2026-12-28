@@ -10,6 +10,7 @@ const {
   modelRoutingPresentationState,
   runtimeStatusPresentation,
   createChatFacingModelPolicyResult,
+  changeModelCapabilityDomain,
 } = require("../src/agentManager.js");
 const {
   BENCHMARK_SUITES,
@@ -388,4 +389,98 @@ test("runtime status presentation covers disabled, loading, live, degraded, erro
   assert.equal(degraded.tone, "degraded");
   assert.equal(error.tone, "error");
   assert.equal(unknown.tone, "unknown");
+});
+
+test("model task-domain add and remove persist exact assignments with stable no-ops", () => {
+  const live = [{ id: "live-model", vendor: "vendor" }];
+  const added = changeModelCapabilityDomain({
+    action: "add",
+    model: { id: "live-model", vendor: "vendor" },
+    domain: "Code",
+    existing: [],
+    models: live,
+  });
+  assert.equal(added.valid, true);
+  assert.equal(added.changed, true);
+  assert.deepEqual(added.capabilities, [{ id: "live-model", vendor: "vendor", domain: "Code" }]);
+
+  const duplicate = changeModelCapabilityDomain({
+    action: "add",
+    model: { id: "live-model", vendor: "vendor" },
+    domain: "Code",
+    existing: added.capabilities,
+    models: live,
+  });
+  assert.deepEqual(duplicate, { valid: true, changed: false, capabilities: added.capabilities });
+
+  const removed = changeModelCapabilityDomain({
+    action: "remove",
+    model: { id: "live-model", vendor: "vendor" },
+    domain: "Code",
+    existing: added.capabilities,
+  });
+  assert.deepEqual(removed.capabilities, []);
+  assert.equal(removed.changed, true);
+});
+
+test("model task-domain changes reject unknown domains and malformed model keys", () => {
+  const models = [{ id: "live-model", vendor: "vendor" }];
+  const base = { model: { id: "live-model", vendor: "vendor" }, models, existing: [] };
+  assert.equal(changeModelCapabilityDomain({ ...base, action: "add", domain: "Shadow" }).valid, false);
+  assert.equal(changeModelCapabilityDomain({ ...base, action: "remove", domain: "shadow" }).valid, false);
+  assert.equal(changeModelCapabilityDomain({
+    ...base, action: "add", domain: "Code", model: { id: " ", vendor: "vendor" },
+  }).valid, false);
+  assert.equal(changeModelCapabilityDomain({
+    ...base, action: "remove", domain: "Code", model: { id: "live-model" },
+  }).valid, false);
+  assert.equal(changeModelCapabilityDomain({ ...base, action: "toggle", domain: "Code" }).valid, false);
+});
+
+test("model task-domain add requires live inventory while remove works for stale entries", () => {
+  const stale = [{ id: "retired", vendor: "vendor", domain: "Research" }];
+  const notLive = changeModelCapabilityDomain({
+    action: "add",
+    model: { id: "retired", vendor: "vendor" },
+    domain: "Code",
+    existing: stale,
+    models: [],
+  });
+  assert.equal(notLive.valid, false);
+
+  const removed = changeModelCapabilityDomain({
+    action: "remove",
+    model: { id: "retired", vendor: "vendor" },
+    domain: "Research",
+    existing: [...stale, { id: "live-model", vendor: "vendor", domain: "Code" }],
+    models: [{ id: "live-model", vendor: "vendor" }],
+  });
+  assert.deepEqual(removed.capabilities, [{ id: "live-model", vendor: "vendor", domain: "Code" }]);
+  assert.equal(removed.changed, true);
+
+  const absent = changeModelCapabilityDomain({
+    action: "remove",
+    model: { id: "retired", vendor: "vendor" },
+    domain: "Research",
+    existing: [],
+  });
+  assert.equal(absent.changed, false);
+});
+
+test("model task-domain changes preserve stale entries and drop noncanonical stored domains", () => {
+  const existing = [
+    { id: "retired", vendor: "vendor", domain: "Research" },
+    { id: "live-model", vendor: "vendor", domain: "Shadow" },
+  ];
+  const result = changeModelCapabilityDomain({
+    action: "add",
+    model: { id: "live-model", vendor: "vendor" },
+    domain: "Data",
+    existing,
+    models: [{ id: "live-model", vendor: "vendor" }],
+  });
+  assert.deepEqual(result.capabilities, [
+    { id: "retired", vendor: "vendor", domain: "Research" },
+    { id: "live-model", vendor: "vendor", domain: "Data" },
+  ]);
 });

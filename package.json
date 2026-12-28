@@ -60,6 +60,7 @@
     "worktree:cleanup": "node scripts/worktree-session.mjs cleanup",
     "worktree:list": "node scripts/worktree-session.mjs list",
     "dev:prepare": "node scripts/dev-host/prepare.mjs",
+    "dev:prepare:live": "node scripts/dev-host/prepare.mjs --live-regression",
     "dev:clean": "node scripts/dev-host/prepare.mjs --clean",
     "dev:package": "node scripts/dev-host/install.mjs --package-only",
     "dev:install": "node scripts/dev-host/install.mjs",

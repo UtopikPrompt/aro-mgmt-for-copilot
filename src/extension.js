@@ -7,11 +7,23 @@ const { isDeepStrictEqual } = require("node:util");
 const { collectDiagnostics } = require("./diagnostics");
 const { createDiagnosticsView } = require("./diagnosticsView");
 const {
-  normalizeSuggestion,
   createAgentSkillsSuggestionState,
-  buildUpstreamIssueDraftUrl,
   buildAgentSkillsSuggestionsHtml,
 } = require("./agentSkillsSuggestions");
+const {
+  PROPOSAL_STORE_KEY,
+  PROPOSAL_CATEGORIES,
+  normalizeProposalStore,
+  serializeProposalStore,
+  createProposal,
+  updateProposal,
+  deleteProposal,
+  findProposalForRequest,
+  blankProposalFormValues,
+  buildProposalFormValues,
+  buildProposalSeedFromRequest,
+  buildUpstreamIssuePreview,
+} = require("./agentSkillsProposals");
 const {
   ARO_OPERATIONS_CSS,
   getAroProvenanceIcon,
@@ -234,19 +246,17 @@ function createModelPolicyInventoryCancellationError() {
   return error;
 }
 
-// Per-model task-domain controls. Removal is always offered for saved
-// assignments; adding requires the caller to confirm live inventory.
-function renderModelDomainEditor(model, { assignedDomains, canAdd, escapeHtml }) {
+// Compact header "+" picker for adding a task domain. Adding requires the
+// caller to confirm live inventory; removal is handled by each assigned chip.
+function renderModelDomainAddPicker(model, { assignedDomains, canAdd, escapeHtml }) {
   const modelName = escapeHtml(model.name ?? model.id);
   const modelAttributes = `data-model-vendor="${escapeHtml(model.vendor ?? "")}" data-model-id="${escapeHtml(model.id)}"`;
-  const removeButtons = assignedDomains.map((domain) =>
-    `<button type="button" class="domain-remove-button" data-remove-model-domain="${escapeHtml(domain)}" ${modelAttributes} aria-label="Remove ${escapeHtml(domain)} from ${modelName}">${escapeHtml(domain)} <span aria-hidden="true">×</span></button>`,
-  ).join("");
   const availableDomains = MODEL_POLICY_DOMAINS.filter((domain) => !assignedDomains.includes(domain));
-  const addControls = availableDomains.length === 0
-    ? ""
-    : `<label class="domain-add-field"><span class="field-label">Add task domain</span><select data-add-domain-select aria-label="Task domain to add to ${modelName}" ${canAdd ? "" : "disabled"}>${availableDomains.map((domain) => `<option value="${escapeHtml(domain)}">${escapeHtml(domain)}</option>`).join("")}</select></label><button type="button" class="action" data-add-model-domain ${modelAttributes} ${canAdd ? "" : 'disabled title="Adding task domains requires live model inventory."'}>Add</button>`;
-  return `<div class="model-domain-editor" data-model-domain-editor>${removeButtons ? `<div class="model-domain-remove-list" role="group" aria-label="Remove task domains">${removeButtons}</div>` : ""}<div class="model-domain-add">${addControls}</div></div>`;
+  if (availableDomains.length === 0) return "";
+  const options = availableDomains.map((domain) =>
+    `<button type="button" class="domain-add-option" data-add-model-domain="${escapeHtml(domain)}" ${modelAttributes} ${canAdd ? "" : "disabled"}>${escapeHtml(domain)}</button>`,
+  ).join("");
+  return `<details class="domain-add-menu" ${canAdd ? "" : 'title="Adding task domains requires live model inventory."'}><summary class="domain-add-summary" aria-label="Add task domain to ${modelName}" ${canAdd ? "" : 'aria-disabled="true"'}>+</summary><div class="domain-add-popover" role="group" aria-label="Task domains to add to ${modelName}">${options}</div></details>`;
 }
 
 async function waitForModelPolicyInventory(operation, token) {
@@ -842,6 +852,27 @@ async function activate(context) {
       evolutionState?.refresh?.();
       return { applied: true, readOnly: false, records: next };
     });
+  }
+
+  let proposalStoreQueue = Promise.resolve();
+  function mutateProposalRecords(update) {
+    const transaction = proposalStoreQueue.then(async () => {
+      const store = normalizeProposalStore(
+        context.workspaceState.get(PROPOSAL_STORE_KEY, undefined),
+      );
+      if (store.readOnly) {
+        return { ok: false, error: `${store.reason} ${store.action}` };
+      }
+      const outcome = update(store.records);
+      if (!outcome.ok) return outcome;
+      await context.workspaceState.update(
+        PROPOSAL_STORE_KEY,
+        serializeProposalStore(outcome.records),
+      );
+      return outcome;
+    });
+    proposalStoreQueue = transaction.then(() => undefined, () => undefined);
+    return transaction;
   }
 
   const agentDiscoveryStartedAt = startTiming("Agent discovery");
@@ -4013,47 +4044,38 @@ async function activate(context) {
       ...(persisted && typeof persisted === "object" ? persisted : {}),
     };
 
-    function getSuggestions() {
-      const records = normalizeMissingAgentRequestStore(
-        context.workspaceState.get(MISSING_AGENT_REQUESTS_KEY, undefined),
-      ).records;
-      const agents = records
-        .map((record) => normalizeSuggestion({
-          id: record.id,
-          type: "New",
-          category: "Agent",
-          name: record.suggestedRole || record.requestedTask || "Missing agent",
-          purpose: record.requestedTask || "",
-          existingCoverage: record.routingEvidence || "",
-          scope: record.requestedTask || "",
-          tools: record.requiredTools || [],
-          evidence: record.routingEvidence || "",
-          impact: record.expectedOutcome || "",
-          status: record.status === "duplicate" ? "Duplicate" : "Suggested",
-        }))
-        .filter(Boolean);
+    const tabFor = (category) => (category === "Skill" ? "Skills" : "Agents");
+    let editor = null;
 
-      const states = getCopilotPluginInstallationStates();
+    function readEvolutionData() {
+      const proposalStore = normalizeProposalStore(
+        context.workspaceState.get(PROPOSAL_STORE_KEY, undefined),
+      );
+      const requestStore = normalizeMissingAgentRequestStore(
+        context.workspaceState.get(MISSING_AGENT_REQUESTS_KEY, undefined),
+      );
       const aroSkills = getAroMarketplaceCatalogItem("aro-skills");
-      const skills = aroSkills
-        ? [normalizeSuggestion({
-          id: "aro-skills",
-          type: states["aro-skills"] === "Installed" ? "Update" : "New",
-          category: "Skill",
-          name: aroSkills.displayName,
-          purpose: aroSkills.description,
-          existingCoverage: "Aro workflow skill plugin",
-          scope: "Reusable workflow skills",
-          tools: ["read", "search", "edit", "execute"],
-          evidence: states["aro-skills"] === "Installed"
-            ? `Installed state: ${states["aro-skills"]}`
-            : "The Aro Skills plugin is available in the canonical marketplace.",
-          impact: "Adds reusable workflow procedures to Aro.",
-          status: states["aro-skills"] === "Installed" ? "Installed" : "Available",
-          upstreamRepository: aroSkills.repository,
-        })].filter(Boolean)
-        : [];
-      return { agents, skills };
+      return {
+        proposals: proposalStore.records,
+        proposalStore: {
+          readOnly: proposalStore.readOnly,
+          reason: proposalStore.reason,
+          action: proposalStore.action,
+        },
+        requests: requestStore.records,
+        requestStore: {
+          readOnly: requestStore.readOnly,
+          reason: requestStore.reason,
+          action: requestStore.action,
+        },
+        catalog: aroSkills
+          ? {
+            name: aroSkills.displayName,
+            description: aroSkills.description,
+            installed: getCopilotPluginInstallationStates()["aro-skills"] === "Installed",
+          }
+          : null,
+      };
     }
 
     async function persistState() {
@@ -4064,82 +4086,257 @@ async function activate(context) {
     }
 
     function refresh() {
-      const suggestions = getSuggestions();
+      const data = readEvolutionData();
       panel.webview.html = buildAgentSkillsSuggestionsHtml({
         activeTab: uiState.activeTab,
-        agents: suggestions.agents,
-        skills: suggestions.skills,
+        proposals: data.proposals,
+        proposalStore: data.proposalStore,
+        requests: data.requests,
+        requestStore: data.requestStore,
+        catalog: data.catalog,
         selectedId: uiState.selectedId,
         detailOpen: uiState.detailOpen,
+        editor,
       });
     }
 
-    panel.webview.onDidReceiveMessage(async (message) => {
-      if (message.type === "setSuggestionTab") {
-        uiState.activeTab = message.tab === "Skills" ? "Skills" : "Agents";
-        uiState.selectedId = null;
-        uiState.detailOpen = false;
-        await persistState();
+    function showReadOnlyProposals(store) {
+      void vscode.window.showWarningMessage(`${store.reason} ${store.action}`);
+    }
+
+    async function saveEditor(values) {
+      const pending = editor;
+      if (!pending) return;
+      const submitted = values && typeof values === "object" && !Array.isArray(values)
+        ? values
+        : pending.values;
+      const now = new Date().toISOString();
+      const outcome = await mutateProposalRecords((records) => (pending.mode === "edit"
+        ? updateProposal(records, pending.proposalId, values, { now })
+        : createProposal(records, values, {
+          id: crypto.randomUUID(),
+          category: pending.category,
+          sourceRequestId: pending.sourceRequestId,
+          now,
+        })));
+      if (!outcome.ok) {
+        if (editor === pending) {
+          editor = { ...pending, values: submitted, error: outcome.error };
+        }
         refresh();
         return;
       }
-      if (message.type === "learnSuggestion") {
-        const suggestions = getSuggestions();
-        const list = uiState.activeTab === "Skills" ? suggestions.skills : suggestions.agents;
-        if (list.some((item) => item.id === message.id)) {
+      if (editor === pending) {
+        uiState.activeTab = tabFor(pending.category);
+        uiState.selectedId = outcome.proposal.id;
+        uiState.detailOpen = true;
+        editor = null;
+        await persistState();
+      }
+      refresh();
+    }
+
+    async function deleteProposalAfterConfirmation(data, id) {
+      const proposal = data.proposals.find((entry) => entry.id === id);
+      if (!proposal) {
+        refresh();
+        return;
+      }
+      if (data.proposalStore.readOnly) {
+        showReadOnlyProposals(data.proposalStore);
+        return;
+      }
+      const choice = await vscode.window.showWarningMessage(
+        `Delete the ${proposal.category.toLowerCase()} proposal "${proposal.name}" from this workspace? A GitHub issue or draft you already created is not changed.`,
+        { modal: true },
+        "Delete",
+      );
+      if (choice !== "Delete") return;
+      const outcome = await mutateProposalRecords((records) =>
+        deleteProposal(records, proposal.id));
+      if (!outcome.ok) {
+        void vscode.window.showWarningMessage(outcome.error);
+        refresh();
+        return;
+      }
+      if (editor?.proposalId === proposal.id) editor = null;
+      if (uiState.selectedId === proposal.id) {
+        uiState.selectedId = null;
+        uiState.detailOpen = false;
+      }
+      await persistState();
+      refresh();
+    }
+
+    async function openGitHubIssueDraft(data, id) {
+      const proposal = data.proposals.find((entry) => entry.id === id);
+      const preview = proposal ? buildUpstreamIssuePreview(proposal) : null;
+      if (!preview) return;
+      const choice = await vscode.window.showWarningMessage(
+        `Open a prefilled GitHub issue draft in ${preview.repository}? Nothing is created until you submit the draft on GitHub.`,
+        { modal: true },
+        "Open GitHub draft",
+      );
+      if (choice === "Open GitHub draft") {
+        await vscode.env.openExternal(vscode.Uri.parse(preview.url));
+      }
+    }
+
+    async function handleEvolutionMessage(message) {
+      const data = readEvolutionData();
+      const findProposal = (id) => data.proposals.find((entry) => entry.id === id) ?? null;
+      switch (message.type) {
+        case "setTab": {
+          uiState.activeTab = message.tab === "Skills" ? "Skills" : "Agents";
+          uiState.selectedId = null;
+          uiState.detailOpen = false;
+          editor = null;
+          await persistState();
+          refresh();
+          return;
+        }
+        case "selectItem": {
+          const proposal = findProposal(message.id);
+          const request = proposal
+            ? null
+            : data.requests.find((entry) => entry.id === message.id) ?? null;
+          if (!proposal && !request) {
+            refresh();
+            return;
+          }
+          if (proposal) uiState.activeTab = tabFor(proposal.category);
           uiState.selectedId = message.id;
+          uiState.detailOpen = true;
+          editor = null;
+          await persistState();
+          refresh();
+          return;
+        }
+        case "closeDetail": {
+          uiState.detailOpen = false;
+          await persistState();
+          refresh();
+          return;
+        }
+        case "newProposal": {
+          if (!PROPOSAL_CATEGORIES.includes(message.category)) return;
+          if (data.proposalStore.readOnly) {
+            showReadOnlyProposals(data.proposalStore);
+            return;
+          }
+          editor = {
+            mode: "create",
+            category: message.category,
+            sourceRequestId: null,
+            proposalId: null,
+            values: blankProposalFormValues(),
+            error: null,
+          };
+          uiState.activeTab = tabFor(message.category);
+          uiState.selectedId = null;
+          uiState.detailOpen = false;
+          await persistState();
+          refresh();
+          return;
+        }
+        case "seedProposal": {
+          const request = data.requests.find((entry) => entry.id === message.id);
+          if (!request) {
+            refresh();
+            return;
+          }
+          if (data.proposalStore.readOnly) {
+            showReadOnlyProposals(data.proposalStore);
+            return;
+          }
+          const linked = findProposalForRequest(data.proposals, request.id);
+          uiState.activeTab = "Agents";
+          if (linked) {
+            uiState.selectedId = linked.id;
+            uiState.detailOpen = true;
+            editor = null;
+          } else {
+            editor = {
+              mode: "create",
+              category: "Agent",
+              sourceRequestId: request.id,
+              proposalId: null,
+              values: buildProposalSeedFromRequest(request),
+              error: null,
+            };
+            uiState.selectedId = null;
+            uiState.detailOpen = false;
+          }
+          await persistState();
+          refresh();
+          return;
+        }
+        case "editProposal": {
+          const proposal = findProposal(message.id);
+          if (!proposal) {
+            refresh();
+            return;
+          }
+          if (data.proposalStore.readOnly) {
+            showReadOnlyProposals(data.proposalStore);
+            return;
+          }
+          editor = {
+            mode: "edit",
+            category: proposal.category,
+            sourceRequestId: proposal.sourceRequestId,
+            proposalId: proposal.id,
+            values: buildProposalFormValues(proposal),
+            error: null,
+          };
+          uiState.activeTab = tabFor(proposal.category);
+          uiState.selectedId = proposal.id;
           uiState.detailOpen = true;
           await persistState();
           refresh();
+          return;
         }
-        return;
-      }
-      if (message.type === "closeSuggestionDetail") {
-        uiState.detailOpen = false;
-        await persistState();
-        refresh();
-        return;
-      }
-      if (message.type === "actionSuggestion") {
-        const suggestions = getSuggestions();
-        const list = uiState.activeTab === "Skills" ? suggestions.skills : suggestions.agents;
-        const suggestion = list.find((item) => item.id === message.id);
-        if (!suggestion) return;
-        if (suggestion.category === "Skill") {
+        case "saveProposal": {
+          await saveEditor(message.values);
+          return;
+        }
+        case "cancelEditor": {
+          if (editor && message.dirty === true) {
+            const choice = await vscode.window.showWarningMessage(
+              "Discard unsaved changes to this proposal? This cannot be undone.",
+              { modal: true },
+              "Discard",
+            );
+            if (choice !== "Discard") return;
+          }
+          editor = null;
+          refresh();
+          return;
+        }
+        case "deleteProposal": {
+          await deleteProposalAfterConfirmation(data, message.id);
+          return;
+        }
+        case "previewUpstream": {
+          await openGitHubIssueDraft(data, message.id);
+          return;
+        }
+        case "installAroSkills": {
           await vscode.commands.executeCommand("aro-mgmt.installAroSkills");
           return;
         }
-        const choice = await vscode.window.showQuickPick([
-          { label: "Workspace", description: "Add or update in the current workspace" },
-          { label: "User", description: "Add or update in the user scope" },
-        ], {
-          placeHolder: `Choose a local scope for ${suggestion.name}`,
-        });
-        if (choice?.label === "Workspace" || choice?.label === "User") {
-          await openEvolution(suggestion.id);
-          void vscode.window.showInformationMessage(
-            `Local ${choice.label.toLowerCase()} scope selected. Complete the local agent definition workflow in Evolution.`,
-          );
-        }
-        return;
+        default:
+          return;
       }
-      if (message.type === "proposeSuggestionUpstream") {
-        const suggestions = getSuggestions();
-        const list = uiState.activeTab === "Skills" ? suggestions.skills : suggestions.agents;
-        const suggestion = list.find((item) => item.id === message.id);
-        if (!suggestion) return;
-        const url = buildUpstreamIssueDraftUrl(suggestion);
-        if (!url) return;
-        const choice = await vscode.window.showWarningMessage(
-          `Prepare a GitHub issue for ${suggestion.upstreamRepository}?`,
-          { modal: true },
-          "Preview issue",
-          "Cancel",
+    }
+
+    panel.webview.onDidReceiveMessage(async (message) => {
+      try {
+        await handleEvolutionMessage(message);
+      } catch {
+        void vscode.window.showErrorMessage(
+          "Aro Evolution could not complete that action. Reopen Aro Evolution to check the current proposals.",
         );
-        if (choice === "Preview issue") {
-          await vscode.env.openExternal(vscode.Uri.parse(url));
-        }
-        return;
       }
     });
 
@@ -6376,8 +6573,8 @@ async function activate(context) {
                   : `Score ${summary.qualityScore}/100`;
                 const confidenceLabel = summary.confidence === null
                   || summary.confidence === undefined
-                  ? "Confidence none"
-                  : `Confidence ${summary.confidence}`;
+                  ? "Domain score confidence none"
+                  : `Domain score confidence ${summary.confidence}`;
                 const costLabel = summary.costUsd === null
                   || summary.costUsd === undefined
                   ? "Cost unavailable"
@@ -6422,29 +6619,22 @@ async function activate(context) {
                     : confidenceValue >= 0.7
                       ? "medium"
                       : "low";
+                // The score chip owns the score warning; ranking and domain-score
+                // confidence are the only domain-specific status indicators.
                 const rankChip = rankIsValid
                     ? `<span class="fact-chip capability-rank-chip rarity-${rankRarity}" title="${escapeHtml(`${rankRarityLabel} rarity · Score ${capabilityScore}/100`)}" aria-label="${escapeHtml(`${rankRarityLabel} rarity · Score ${capabilityScore}/100`)}">${escapeHtml(capabilityScore + "/100")}</span>`
-                    : `<span class="fact-chip capability-rank-chip tone-none" title="${escapeHtml(detail)}" aria-label="${escapeHtml(detail)}"><span class="fact-chip-icon fact-chip-icon-rank" aria-hidden="true">—</span>Not ranked</span>`;
-                const status = rankIsValid || !scoreUnavailable
-                    ? `<span class="fact-chip capability-score-chip tone-${scoreUnavailable ? "medium" : scoreTone}" title="${escapeHtml(scoreLabel)}" aria-label="${escapeHtml(scoreLabel)}"><span class="fact-chip-icon ${scoreUnavailable ? "fact-chip-icon-warning" : "fact-chip-icon-check"}" aria-hidden="true">${scoreUnavailable ? "⚠" : "✓"}</span></span>`
-                    : `<span class="fact-chip capability-score-chip capability-rank-warning tone-medium" tabindex="0" role="img" aria-label="${escapeHtml(scoreLabel)}" title="${escapeHtml(scoreLabel)}"><span class="fact-chip-icon fact-chip-icon-warning" aria-hidden="true">⚠</span></span>`;
-                  const confidenceChip = `<span class="fact-chip capability-confidence-chip tone-${confidenceTone}" title="${escapeHtml(confidenceLabel)}" aria-label="${escapeHtml(confidenceLabel)}"><span class="fact-chip-icon fact-chip-icon-confidence" aria-hidden="true">◉</span></span>`;
-                  const costChip = `<span class="fact-chip capability-cost-chip tone-${inputCredits !== null || outputCredits !== null ? "good" : "none"}" title="${escapeHtml(refreshedCostLabel)}" aria-label="${escapeHtml(refreshedCostLabel)}"><span class="fact-chip-icon fact-chip-icon-dollar" aria-hidden="true">$</span></span>`;
-                  const latencyChip = summary.latencyMs === null
-                    || summary.latencyMs === undefined
-                    ? ""
-                    : `<span class="fact-chip capability-latency-chip tone-medium" title="${escapeHtml(latencyLabel)}" aria-label="${escapeHtml(latencyLabel)}"><span class="fact-chip-icon fact-chip-icon-clock" aria-hidden="true">◷</span></span>`;
-                return `<div class="domain-score"><span class="pill capability">${escapeHtml(capability.domain)}</span>${rankChip}${status}${confidenceChip}${costChip}${latencyChip}<span class="capability-rank-tooltip" aria-hidden="true">${escapeHtml(detail)}</span></div>`;
+                    : `<span class="fact-chip capability-rank-chip capability-rank-warning tone-medium" tabindex="0" role="img" title="${escapeHtml(scoreLabel)}" aria-label="${escapeHtml(scoreLabel)}"><span aria-hidden="true">—</span><span class="fact-chip-icon fact-chip-icon-warning" aria-hidden="true">⚠</span></span>`;
+                const confidenceNeutral = confidenceTone === "none" || confidenceTone === "good";
+                const confidenceChip = `<span class="fact-chip capability-confidence-chip tone-${confidenceTone}${confidenceNeutral ? " is-neutral" : ""}" title="${escapeHtml(confidenceLabel)}" aria-label="${escapeHtml(confidenceLabel)}"><span class="fact-chip-icon fact-chip-icon-confidence" aria-hidden="true">◉</span></span>`;
+                const latencyChip = summary.latencyMs === null
+                  || summary.latencyMs === undefined
+                  ? ""
+                  : `<span class="fact-chip capability-latency-chip tone-medium is-neutral" title="${escapeHtml(latencyLabel)}" aria-label="${escapeHtml(latencyLabel)}"><span class="fact-chip-icon fact-chip-icon-clock" aria-hidden="true">◷</span></span>`;
+                return `<div class="domain-score"><span class="pill capability">${escapeHtml(capability.domain)}<button type="button" class="domain-chip-remove" data-remove-model-domain="${escapeHtml(capability.domain)}" data-model-vendor="${escapeHtml(model.vendor ?? "")}" data-model-id="${escapeHtml(model.id)}" aria-label="Remove ${escapeHtml(capability.domain)} from ${escapeHtml(model.name ?? model.id)}">×</button></span>${rankChip}${confidenceChip}${latencyChip}<span class="capability-rank-tooltip" aria-hidden="true">${escapeHtml(detail)}</span></div>`;
             }).join("");
             const assignmentChips = assigned.length
               ? `<div class="capability-card-chips">${assignmentSummary}</div>`
               : `<span class="unknown-capability">Unknown · no domain assignments.</span>`;
-            const liveInventoryReady = modelInventoryStatus === "loaded" && modelInventorySource === "live";
-            const domainEditor = renderModelDomainEditor(model, {
-              assignedDomains: assigned.map(({ capability }) => capability.domain),
-              canAdd: liveInventoryReady && modelHasProvider,
-              escapeHtml,
-            });
             const executionProven = executionProvenModelIdentities.has(
               `${model.vendor}\u0000${model.id}`,
             );
@@ -6517,6 +6707,12 @@ async function activate(context) {
               providerMatchingCount++;
               totalMatchingModels++;
             }
+            const liveInventoryReady = modelInventoryStatus === "loaded" && modelInventorySource === "live";
+            const domainAddPicker = renderModelDomainAddPicker(model, {
+              assignedDomains: assigned.map(({ capability }) => capability.domain),
+              canAdd: liveInventoryReady && modelHasProvider,
+              escapeHtml,
+            });
             const capabilitiesPayload = escapeHtml(JSON.stringify(
               assigned.map(({ capability }) => ({ domain: capability.domain }))
             ));
@@ -6525,19 +6721,21 @@ async function activate(context) {
             return `<article class="capability-model-card" role="listitem" data-provider-model data-provider-id="${escapeHtml(providerIdForFilter)}" data-provider-name="${escapeHtml(providerDisplayName)}" data-model-name="${escapeHtml(model.name)}" data-model-id="${escapeHtml(model.id)}" data-capabilities="${capabilitiesPayload}" data-credit-input="${inputCredit === null ? "" : inputCredit}" data-credit-output="${outputCredit === null ? "" : outputCredit}" data-original-index="${originalIndex}" data-sort-model="${escapeHtml(model.name)}" data-sort-enabled="${enabled ? "1" : "0"}" data-sort-assigned="${escapeHtml(assignedSort)}" data-sort-input="${costProfile.input === null ? "" : costProfile.input}" data-sort-output="${costProfile.output === null ? "" : costProfile.output}" data-sort-cache-read="${costProfile.cacheRead === null ? "" : costProfile.cacheRead}" data-sort-cache-write="${costProfile.cacheWrite === null ? "" : costProfile.cacheWrite}" data-sort-long-context="${costProfile.longContext === null ? "" : costProfile.longContext}" data-sort-runtime="${escapeHtml(runtimeStatus.label)}"${matchesFilter ? "" : " hidden"}>
               <header class="capability-card-header">
                 <div class="capability-card-identity">
-                  <h3 class="model-name">${escapeHtml(model.name)}</h3>
+                  <div class="model-name-row">
+                    <h3 class="model-name">${escapeHtml(model.name)}</h3>
+                    <span class="capability-runtime-status status-${runtimeStatus.tone}" data-runtime-status="${runtimeStatus.code}" role="img" aria-label="${escapeHtml(runtimeStatus.label)}" title="${escapeHtml(runtimeStatusDetail)}"><span class="status-dot" aria-hidden="true"></span><span>${escapeHtml(runtimeStatusLabel)}</span></span>
+                  </div>
                   <p class="model-meta">${modelHasProvider
                     ? `${escapeHtml(model.vendor)} · ${escapeHtml(model.id)}${modelInventorySource === "configured" ? " · Configured/saved" : ""}`
                     : `Provider metadata unavailable · ${escapeHtml(model.id)}`}</p>
                 </div>
                 <div class="capability-card-state">
+                  ${domainAddPicker}
                   <label class="model-enabled"><input type="checkbox" data-enabled-model data-model-id="${escapeHtml(model.id)}" data-model-vendor="${escapeHtml(model.vendor ?? "")}" aria-label="Enable ${escapeHtml(model.name)} in Chat policy" ${enabled ? "checked" : ""} ${canEditEnabled ? "" : "disabled"} ${isWorkspace && inheritsGlobalEligibility ? 'title="Inherited from Global. Choose Restrict further to stage model changes." data-inherited-control="true"' : isWorkspace && !isModelEnabled(model, savedScopeDraft("global").disabledModels) ? 'title="Globally disabled and cannot be re-enabled in Workspace." data-globally-disabled-control="true"' : ""}>Enabled</label>
-                  <span class="capability-runtime-status status-${runtimeStatus.tone}" data-runtime-status="${runtimeStatus.code}" role="img" aria-label="${escapeHtml(runtimeStatus.label)}" title="${escapeHtml(runtimeStatusDetail)}"><span class="status-dot" aria-hidden="true"></span><span>${escapeHtml(runtimeStatusLabel)}</span></span>
                 </div>
               </header>
               <div class="capability-card-assignment">
                 ${assignmentChips}
-                ${domainEditor}
                 ${renderModelSuitability(externalEvaluations, model, { escapeHtml })}
               </div>
               <dl class="capability-card-metrics">
@@ -6768,6 +6966,7 @@ async function activate(context) {
           .domain-score { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
           .capability-rank-warning { color: var(--vscode-editorWarning-foreground); font-size: 15px; line-height: 1; cursor: help; }
           .capability-rank-warning:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
+          .capability-rank-warning.is-visually-hidden { position: absolute; width: 1px; height: 1px; min-width: 0; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
           .capability-rank-tooltip { display: none; flex-basis: 100%; padding: 4px 8px; border: 1px solid var(--border); border-radius: 3px; color: var(--vscode-foreground); background: var(--raised); }
           .capability-rank-warning:focus-visible + .capability-rank-tooltip { display: block; }
           .domain-suitability { margin-top: 12px; overflow-wrap: anywhere; }
@@ -6847,6 +7046,8 @@ async function activate(context) {
           .capability-card-header { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; }
           .capability-card-identity { min-width: 0; flex: 1 1 180px; }
           .capability-card-header .model-name { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
+          .model-name-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; }
+          .model-name-row .model-enabled { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 11px; white-space: nowrap; }
           .capability-card-identity .model-meta { margin: 3px 0 0; overflow-wrap: anywhere; }
           .capability-card-state { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px 10px; margin-left: auto; }
           .capability-card-header .model-enabled { flex: 0 0 auto; }
@@ -6861,19 +7062,28 @@ async function activate(context) {
           .capability-model-card > .model-enabled-status { display: block; margin-top: 8px; overflow-wrap: anywhere; }
           .capability-card-assignment { display: grid; gap: 7px; min-width: 0; margin-top: 9px; }
           .capability-card-chips { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; width: 100%; }
-          .model-domain-editor { display: grid; gap: 6px; width: 100%; }
-          .model-domain-remove-list { display: flex; flex-wrap: wrap; gap: 6px; }
-          .domain-remove-button { font: inherit; border: 1px solid var(--border); border-radius: 4px; background: transparent; color: inherit; padding: 2px 8px; cursor: pointer; }
+          .domain-remove-button { font: inherit; border: 1px solid var(--border); border-radius: 999px; background: transparent; color: inherit; padding: 3px 7px 3px 9px; cursor: pointer; }
           .domain-remove-button:hover { border-color: var(--vscode-focusBorder); }
-          .model-domain-add { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px; }
-          .domain-add-field { display: flex; flex-direction: column; gap: 3px; }
+          .domain-chip-remove { font: inherit; line-height: 1; margin-left: auto; padding: 0 2px; border: 0; background: transparent; color: var(--muted); cursor: pointer; }
+          .domain-chip-remove:hover { color: var(--vscode-foreground); }
+          .domain-add-menu { position: relative; }
+          .domain-add-summary { list-style: none; display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; width: 26px; height: 26px; border: 1px solid var(--border); border-radius: 50%; cursor: pointer; color: var(--muted); font-size: 15px; line-height: 1; user-select: none; }
+          .domain-add-summary::-webkit-details-marker { display: none; }
+          .domain-add-summary[aria-disabled="true"] { cursor: not-allowed; opacity: 0.55; pointer-events: none; }
+          .domain-add-menu[open] .domain-add-summary { border-color: var(--vscode-focusBorder); color: inherit; }
+          .domain-add-popover { position: absolute; z-index: 20; right: 0; top: calc(100% + 6px); display: grid; gap: 2px; min-width: 150px; padding: 4px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); box-shadow: 0 8px 20px rgba(0, 0, 0, 0.28); }
+          .domain-add-option { font: inherit; text-align: left; padding: 4px 8px; border: 0; border-radius: 3px; background: transparent; color: inherit; cursor: pointer; }
+          .domain-add-option:hover:not(:disabled) { background: var(--vscode-list-hoverBackground); }
+          .domain-add-option:disabled { opacity: 0.55; cursor: not-allowed; }
           .stale-capabilities { margin-top: 16px; }
           .stale-capability-list { list-style: none; padding: 0; display: grid; gap: 6px; }
           .stale-capability-item { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-          .capability-card-chips .domain-score { display: grid; grid-template-columns: minmax(86px, 1fr) 78px 26px 26px 26px 26px; align-items: center; gap: 6px; width: 100%; min-width: 0; }
+          .capability-card-chips .domain-score { display: grid; grid-template-columns: minmax(86px, 1fr) 78px 26px; align-items: center; gap: 6px; width: 100%; min-width: 0; }
           .capability-card-chips .domain-score > .capability-rank-tooltip { grid-column: 1 / -1; }
           .capability-card-chips .pill { margin: 0; }
+          .capability-card-chips .pill.capability { width: 100%; box-sizing: border-box; }
           .fact-chip { display: inline-grid; grid-auto-flow: column; place-items: center; gap: 4px; min-width: 26px; height: 26px; box-sizing: border-box; padding: 0 7px 0 4px; border: 1px solid var(--border); border-radius: 13px; color: var(--muted); background: var(--raised); font-size: 11px; line-height: 1; white-space: nowrap; }
+          .fact-chip.is-neutral { display: none; }
           .fact-chip[aria-label], .fact-chip[title] { cursor: help; }
           .fact-chip-icon { display: inline-grid; place-items: center; flex: 0 0 auto; font-size: 11px; font-weight: 700; line-height: 1; }
           .fact-chip-icon-rank { font-size: 10px; }
@@ -6924,7 +7134,7 @@ async function activate(context) {
           .file-path { overflow-wrap: anywhere; } .error { padding: 10px; color: var(--vscode-errorForeground); }
           @media (max-width: 760px) { .page { padding: 17px 14px; } .page-head { display: block; } .page-head.matrix-head { display: flex; } .status-line { margin-top: 10px; } .capability-search-row { grid-template-columns: repeat(2, minmax(0, 1fr)); } .capability-search { grid-column: 1 / -1; } .capability-provider-filter { grid-column: 1 / -1; } .capability-provider-filter select { min-width: 0; } .capability-credit-basis { grid-column: 1 / -1; } .capability-credit-filter input { width: 100%; } .capability-search-row .result-count { justify-self: end; } .capability-filter-details { width: 100%; } .capability-filter-details > summary { display: none; } .capability-filter-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; margin-top: 8px; } .capability-filter-fields label { min-width: 0; } .capability-filter-fields select, .capability-filter-fields input[type="number"] { width: 100%; max-width: none; } .capability-chip-filter { grid-column: 1 / -1; } .capability-credit-filter-error { grid-column: 1 / -1; } .capability-filter-summary { align-items: flex-start; } }
           @media (max-width: 620px) { .candidate-status-item { grid-template-columns: 24px minmax(0, 1fr); } .candidate-rail { grid-column: 2; justify-items: start; width: 100%; } .candidate-pricing { justify-items: start; } }
-          @media (max-width: 440px) { .capability-sort-bar, .capability-sort-field { align-items: stretch; flex-direction: column; } .capability-sort-field select { width: 100%; max-width: none; } .capability-card-chips .domain-score { grid-template-columns: repeat(6, minmax(26px, 1fr)); row-gap: 5px; } .capability-card-chips .domain-score > :nth-child(1) { grid-column: 1 / 5; grid-row: 1; } .capability-card-chips .domain-score > :nth-child(2) { grid-column: 5 / 7; grid-row: 1; } .capability-card-chips .domain-score > .capability-score-chip:nth-child(3) { grid-column: 1; grid-row: 2; } .capability-card-chips .domain-score > .capability-confidence-chip:nth-child(4) { grid-column: 2; grid-row: 2; } .capability-card-chips .domain-score > .capability-cost-chip:nth-child(5) { grid-column: 3; grid-row: 2; } .capability-card-chips .domain-score > .capability-latency-chip:nth-child(6) { grid-column: 4; grid-row: 2; } .capability-card-metrics { grid-template-columns: minmax(0, 1fr); } }
+          @media (max-width: 440px) { .capability-sort-bar, .capability-sort-field { align-items: stretch; flex-direction: column; } .capability-sort-field select { width: 100%; max-width: none; } .capability-card-chips .domain-score { grid-template-columns: minmax(86px, 1fr) 78px 26px; row-gap: 5px; } .capability-card-chips .domain-score > :nth-child(1) { grid-column: 1; grid-row: 1; } .capability-card-chips .domain-score > :nth-child(2) { grid-column: 2; grid-row: 1; } .capability-card-chips .domain-score > .capability-confidence-chip:nth-child(3) { grid-column: 3; grid-row: 1; } .capability-card-metrics { grid-template-columns: minmax(0, 1fr); } }
         </style></head>
         <body>
           <header class="topbar"><span class="crumb">Aro Management / ${activeSection === "capabilities" ? "Capabilities" : "Routing Matrix"}</span><label class="scope"><span class="field-label">Scope</span><select id="target-type" aria-label="Model policy scope">${scopeOptions}</select></label></header>
@@ -6987,12 +7197,20 @@ async function activate(context) {
           document.querySelectorAll("[data-enabled-model]").forEach((checkbox) => checkbox.addEventListener("change", () =>
             vscode.postMessage({ type: "setModelEnabled", id: checkbox.dataset.modelId, vendor: checkbox.dataset.modelVendor, enabled: checkbox.checked })));
           document.querySelectorAll("[data-add-model-domain]").forEach((button) => button.addEventListener("click", () => {
-            const select = button.closest("[data-model-domain-editor]")?.querySelector("[data-add-domain-select]");
-            if (!select || !select.value) return;
-            vscode.postMessage({ type: "addModelDomain", vendor: button.dataset.modelVendor, id: button.dataset.modelId, domain: select.value });
+            vscode.postMessage({ type: "addModelDomain", vendor: button.dataset.modelVendor, id: button.dataset.modelId, domain: button.dataset.addModelDomain });
+            button.closest("details")?.removeAttribute("open");
           }));
           document.querySelectorAll("[data-remove-model-domain]").forEach((button) => button.addEventListener("click", () =>
             vscode.postMessage({ type: "removeModelDomain", vendor: button.dataset.modelVendor, id: button.dataset.modelId, domain: button.dataset.removeModelDomain })));
+          document.addEventListener("click", (event) => {
+            document.querySelectorAll(".domain-add-menu[open]").forEach((menu) => {
+              if (!menu.contains(event.target)) menu.removeAttribute("open");
+            });
+          });
+          document.addEventListener("keydown", (event) => {
+            if (event.key !== "Escape") return;
+            document.querySelectorAll(".domain-add-menu[open]").forEach((menu) => menu.removeAttribute("open"));
+          });
           document.querySelectorAll("[data-enabled-provider]").forEach((checkbox) => {
             checkbox.indeterminate = checkbox.dataset.indeterminate === "true";
             checkbox.addEventListener("change", () => vscode.postMessage({
@@ -8309,8 +8527,7 @@ async function activate(context) {
       );
 
       const marketplace = sectionNode("Marketplace", "globe", [
-        marketplaceRegisteredCache === true
-          ? (() => {
+        (() => {
             const node = statusNode(
               "Browse Aro's Marketplace",
               "",
@@ -8323,7 +8540,9 @@ async function activate(context) {
               title: "Browse Aro's Marketplace",
             };
             return node;
-          })()
+          })(),
+        marketplaceRegisteredCache === true
+          ? null
           : (() => {
             const node = statusNode(
               "Add Aro's Marketplace",
@@ -8512,15 +8731,8 @@ async function activate(context) {
         })(),
       ]);
       marketplace.contextValue = "marketplace";
-      marketplace.description = marketplaceRegisteredCache === true
-        ? "Registered"
-        : marketplaceRegisteredCache === false
-          ? "Not registered"
-          : "Checking";
       marketplace.tooltip = "Refresh marketplace registration and plugin status detection.";
-      marketplace.accessibilityInformation = {
-        label: `Marketplace. ${marketplace.description}`,
-      };
+      marketplace.accessibilityInformation = { label: "Marketplace" };
 
       const modelPolicy = sectionNode("Models", "settings-gear", [
         commandNode(
@@ -8691,6 +8903,12 @@ async function activate(context) {
       openEvolution,
     ),
     vscode.commands.registerCommand("aro-mgmt.addMarketplace", async () => {
+      const choice = await vscode.window.showWarningMessage(
+        "Add the Aro marketplace to the global chat.plugins.marketplaces setting?",
+        { modal: true },
+        "Add",
+      );
+      if (choice !== "Add") return;
       try {
         const added = await ensureMarketplaceRegistered(vscode);
         await refreshPluginDetection();
@@ -8706,14 +8924,6 @@ async function activate(context) {
       }
     }),
     vscode.commands.registerCommand("aro-mgmt.openMarketplace", async () => {
-      try {
-        await ensureMarketplaceRegistered(vscode);
-      } catch (error) {
-        await vscode.window.showErrorMessage(
-          `Could not register the Aro marketplace: ${error.message}`,
-        );
-        return;
-      }
       const support = await detectPluginSupport(vscode);
       if (support.status === "enabled"
         && support.supportCommands?.includes("workbench.action.chat.managePlugins")) {

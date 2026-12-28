@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  cleanDevelopmentWorkspaceAgents,
   collectDevelopmentChatAgentContributions,
   mergeManifests,
   prepareDevelopmentWorkspaceAgents,
@@ -128,6 +129,34 @@ test("development overlay collects sibling specialist chat-agent contributions",
         "./specialist-agents/SpecificationAndCodeReviewer.agent.md",
       ],
     );
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("normal preparation removes stale sibling workspace agent symlinks only", async () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), "aro-dev-host-stale-"));
+  const workspace = join(tempRoot, "workspace");
+  const targetDirectory = join(workspace, ".github", "agents");
+  const siblingSource = join(tempRoot, "aro-agents-for-copilot", "com.github.copilot", "agents");
+  const unrelated = join(tempRoot, "other");
+  mkdirSync(siblingSource, { recursive: true });
+  mkdirSync(targetDirectory, { recursive: true });
+  mkdirSync(unrelated, { recursive: true });
+  writeFileSync(join(siblingSource, "Live.agent.md"), "---\nname: Live\n---\n");
+  writeFileSync(join(unrelated, "Own.agent.md"), "---\nname: Own\n---\n");
+  writeFileSync(join(targetDirectory, "Regular.agent.md"), "user file\n");
+  symlinkSync(join(siblingSource, "Live.agent.md"), join(targetDirectory, "Live.agent.md"));
+  symlinkSync(
+    join(tempRoot, "removed-sibling", "com.github.copilot", "agents", "Gone.agent.md"),
+    join(targetDirectory, "Gone.agent.md"),
+  );
+  symlinkSync(join(unrelated, "Own.agent.md"), join(targetDirectory, "Own.agent.md"));
+  try {
+    const result = await cleanDevelopmentWorkspaceAgents({ workspacePath: workspace });
+    assert.deepEqual(result.removed.sort(), ["Gone.agent.md", "Live.agent.md"]);
+    assert.equal(readFileSync(join(targetDirectory, "Regular.agent.md"), "utf8"), "user file\n");
+    assert.equal(lstatSync(join(targetDirectory, "Own.agent.md")).isSymbolicLink(), true);
   } finally {
     rmSync(tempRoot, { recursive: true, force: true });
   }

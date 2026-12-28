@@ -114,9 +114,15 @@ test("Agent discovery sorts null domains without throwing", () => {
   }
 });
 
-test("Agent discovery keeps bundled system agent contributions exposure unverified", () => {
+test("Agent discovery keeps manifest and disk-only agents exposure unverified", () => {
   const extensionPath = fileURLToPath(new URL("..", import.meta.url));
-  const copilotHome = join(extensionPath, ".missing-copilot-home");
+  const tempRoot = mkdtempSync(join(tmpdir(), "aro-agent-exposure-"));
+  const copilotHome = join(tempRoot, "copilot");
+  mkdirSync(join(copilotHome, "agents"), { recursive: true });
+  writeFileSync(
+    join(copilotHome, "agents", "DiskOnly.agent.md"),
+    "---\nname: Disk Only\n---\n",
+  );
   const vscode = {
     extensions: {
       all: [{
@@ -126,6 +132,7 @@ test("Agent discovery keeps bundled system agent contributions exposure unverifi
           name: "tests-chat-participants",
           contributes: {
             chatParticipants: [{ path: "./agents/PreflightJudge.agent.md" }],
+            chatAgents: [{ path: "./package.json" }],
           },
         },
       }],
@@ -134,13 +141,19 @@ test("Agent discovery keeps bundled system agent contributions exposure unverifi
     workspace: { workspaceFolders: [] },
   };
 
-  const agents = getAgents(vscode, copilotHome);
-  const preflight = agents.find((agent) => agent.id === "PreflightJudge");
-  assert.ok(preflight);
-  assert.equal(preflight.sourceType, "Extension");
-  assert.equal(preflight.runtimeExposed, false);
-  assert.equal(preflight.runtimeExposureState, "unverified");
-  assert.equal(preflight.runtimeExposureEvidence, null);
+  try {
+    const agents = getAgents(vscode, copilotHome);
+    for (const id of ["PreflightJudge", "package.json", "DiskOnly"]) {
+      const agent = agents.find((candidate) => candidate.id === id);
+      assert.ok(agent, `missing discovered agent ${id}`);
+      assert.equal(agent.runtimeIdentityAvailable, false);
+      assert.equal(agent.runtimeExposed, false);
+      assert.equal(agent.runtimeExposureState, "unverified");
+      assert.equal(agent.runtimeExposureEvidence, null);
+    }
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
 });
 
 test("Agent names and domains tolerate missing, empty, and malformed values", () => {
@@ -984,20 +997,21 @@ test("Domain assignment rows collapse unranked detail into a warning tooltip and
   const unranked = renderRow(new Map());
   const detail = `${describeDomainEvidence(summarizeModelEvidence(model, "Code", []))}`;
   assert.match(detail, /Score unavailable \(evidence .+\) · confidence none · cost unavailable · latency unavailable/);
-  assert.ok(unranked.includes(`class="fact-chip capability-rank-chip tone-none" title="${detail}"`));
-  assert.ok(unranked.includes(`class="fact-chip-icon fact-chip-icon-rank" aria-hidden="true">—</span>Not ranked`));
-  assert.ok(unranked.includes(`class="fact-chip capability-score-chip capability-rank-warning tone-medium"`));
-  assert.ok(unranked.includes(`class="fact-chip-icon fact-chip-icon-warning" aria-hidden="true">⚠</span>`));
-  assert.ok(unranked.includes(`class="fact-chip capability-confidence-chip tone-none"`));
+  assert.ok(unranked.includes(`class="fact-chip capability-rank-chip capability-rank-warning tone-medium"`));
+  assert.ok(unranked.includes(`aria-hidden="true">—</span>`));
+  assert.ok(unranked.includes(`fact-chip-icon-warning" aria-hidden="true">⚠</span>`));
+  assert.doesNotMatch(unranked, /Not ranked|capability-score-chip|capability-cost-chip/);
+  assert.ok(unranked.includes(`class="fact-chip capability-confidence-chip tone-none is-neutral"`));
   assert.ok(unranked.includes(`class="fact-chip-icon fact-chip-icon-confidence" aria-hidden="true">◉</span>`));
-  assert.ok(unranked.includes(`class="fact-chip capability-cost-chip tone-none"`));
-  assert.ok(unranked.includes(`class="fact-chip-icon fact-chip-icon-dollar" aria-hidden="true">$</span>`));
+  assert.doesNotMatch(unranked, /capability-cost-chip|class="fact-chip-icon fact-chip-icon-dollar"/);
   assert.doesNotMatch(unranked, /capability-latency-chip/);
   assert.doesNotMatch(unranked, /fact-chip-dot/);
   assert.doesNotMatch(unranked, /Aro set it last|Aro-ranked domain assignment|✦/);
-  assert.equal(unranked.replace(/<[^>]*>/g, ""), `Code—Not ranked⚠◉$${detail}`);
-  assert.doesNotMatch(unranked, /<button/);
+  assert.equal(unranked.replace(/<[^>]*>/g, ""), `Code×—⚠◉${detail}`);
+  assert.equal(unranked.match(/<button/g)?.length, 1);
+  assert.match(unranked, /<button type="button" class="domain-chip-remove" data-remove-model-domain="Code" data-model-vendor="vendor" data-model-id="model"/);
   assert.match(source, /\.capability-rank-warning:focus-visible \{ outline: 1px solid var\(--accent\);/);
+  assert.match(source, /\.capability-rank-warning\.is-visually-hidden \{ position: absolute;[^}]*clip-path: inset\(50%\);/);
   assert.match(source, /\.capability-rank-tooltip \{ display: none;[^}]*color: var\(--vscode-foreground\); background: var\(--raised\); \}/);
   assert.match(source, /\.capability-rank-warning:focus-visible \+ \.capability-rank-tooltip \{ display: block; \}/);
 
@@ -1008,9 +1022,7 @@ test("Domain assignment rows collapse unranked detail into a warning tooltip and
   ));
   assert.ok(ranked.includes(`>50/100</span>`));
   assert.doesNotMatch(ranked, /fact-chip-icon-rank.*>/);
-  assert.ok(ranked.includes(`class="fact-chip capability-score-chip tone-medium"`));
-  assert.ok(ranked.includes(`class="fact-chip-icon fact-chip-icon-warning" aria-hidden="true">⚠</span>`));
-  assert.doesNotMatch(ranked, /capability-rank-warning|<"stale">|Rank/);
+  assert.doesNotMatch(ranked, /capability-score-chip|capability-cost-chip|capability-rank-warning|<"stale">|Rank/);
 
   const rarityFor = (rank, rankOf) => {
     const output = renderRow(new Map([["Code", [{
@@ -1098,10 +1110,11 @@ test("Domain assignment rows collapse unranked detail into a warning tooltip and
       evidenceState: "stale",
     }]]]));
     assert.ok(invalid.includes(
-      `class="fact-chip capability-rank-chip tone-none"`,
+      `class="fact-chip capability-rank-chip capability-rank-warning tone-medium"`,
     ));
     assert.doesNotMatch(invalid, /rarity-(?:poor|common|uncommon|rare|epic|legendary)/);
-    assert.ok(invalid.includes(`>—</span>Not ranked`));
+    assert.ok(invalid.includes(`aria-hidden="true">—</span>`));
+    assert.doesNotMatch(invalid, /Not ranked|capability-cost-chip|capability-score-chip/);
   }
 
   const scoredEntry = {
@@ -1121,11 +1134,23 @@ test("Domain assignment rows collapse unranked detail into a warning tooltip and
   assert.ok(scored.includes(
     `class="fact-chip capability-rank-chip rarity-uncommon" title="Uncommon rarity · Score 50/100" aria-label="Uncommon rarity · Score 50/100"`,
   ));
-  assert.ok(scored.includes(`class="fact-chip capability-score-chip tone-good"`));
-  assert.ok(scored.includes(`class="fact-chip-icon fact-chip-icon-check" aria-hidden="true">✓</span>`));
-  assert.ok(scored.includes(`class="fact-chip capability-confidence-chip tone-good"`));
+  assert.doesNotMatch(scored, /capability-score-chip|capability-cost-chip|fact-chip-icon-check/);
+  assert.ok(scored.includes(`class="fact-chip capability-confidence-chip tone-good is-neutral"`));
   assert.doesNotMatch(scored, /aria-label="User set it last|<span aria-hidden="true">✎|Rank #/);
   assert.doesNotMatch(source, /rarity-mythic|Mythic rarity/i);
+
+  // Exceptions stay visible: ranked score, warning status, low confidence.
+  assert.doesNotMatch(ranked, /capability-rank-chip[^"]*is-neutral/);
+  assert.doesNotMatch(ranked, /capability-score-chip[^"]*is-neutral/);
+  assert.doesNotMatch(scored, /capability-rank-chip[^"]*is-neutral/);
+  const lowConfidence = renderRow(new Map([["Code", [{ ...scoredEntry, confidence: 0.5 }]]]));
+  assert.ok(lowConfidence.includes(`class="fact-chip capability-confidence-chip tone-low"`));
+  assert.doesNotMatch(lowConfidence, /capability-confidence-chip[^"]*is-neutral/);
+  // Latency has a fixed neutral tone and stays in the row tooltip detail.
+  const latent = renderRow(new Map([["Code", [{ ...scoredEntry, latencyMs: 120 }]]]));
+  assert.ok(latent.includes(`class="fact-chip capability-latency-chip tone-medium is-neutral" title="Latency 120 ms"`));
+  assert.ok(latent.includes("Latency 120 ms"));
+  assert.match(source, /\.fact-chip\.is-neutral \{ display: none; \}/);
 });
 
 test("Capability page renders visible domain chips below Search on initial load", () => {
@@ -1220,7 +1245,7 @@ test("Routing Matrix renders one responsive candidate pool under each domain", (
     "utf8",
   );
 
-  assert.match(source, /sortedPolicyDomains\.map\(\(domain\) => \{[\s\S]*?const domainCard = /);
+  assert.match(source, /MODEL_POLICY_DOMAINS\.map\(\(domain\) => \{[\s\S]*?const domainCard = /);
   assert.match(source, /<section class="domain-pool" data-domain="\$\{escapeHtml\(domain\)\}">/);
   assert.match(
     source,
@@ -1572,7 +1597,7 @@ test("Capability cards preserve accessible stable sorting and model controls", (
   assert.match(source, /class="capability-runtime-status status-\$\{runtimeStatus\.tone\}"/);
   assert.match(source, /const assignmentChips = assigned\.length[\s\S]*?<div class="capability-card-chips">\$\{assignmentSummary\}/);
   assert.match(source, /\.capability-card-chips \{ display: grid; grid-template-columns: minmax\(0, 1fr\);[^}]*width: 100%; \}/);
-  assert.match(source, /\.capability-card-chips \.domain-score \{ display: grid; grid-template-columns: minmax\(86px, 1fr\) 78px 26px 26px 26px 26px;[^}]*align-items: center; gap: 6px; width: 100%;/);
+  assert.match(source, /\.capability-card-chips \.domain-score \{ display: grid; grid-template-columns: minmax\(86px, 1fr\) 78px 26px;[^}]*align-items: center; gap: 6px; width: 100%;/);
   assert.match(source, /\.fact-chip \{ display: inline-grid;/);
   assert.match(source, /\.fact-chip-icon \{ display: inline-grid;/);
   assert.match(source, /height: 26px/);
@@ -1615,13 +1640,10 @@ test("Capability cards preserve accessible stable sorting and model controls", (
   assert.doesNotMatch(source, /rarity-mythic|Mythic rarity/i);
   assert.doesNotMatch(source, /fact-chip-icon[^}]*border-radius:\s*50%|fact-chip-icon[^}]*background:/);
   assert.doesNotMatch(source, /fact-chip\.tone-(?:good|medium|low|none)[^}]*\.fact-chip-icon/);
-  assert.match(source, /@media \(max-width: 440px\)[\s\S]*?\.capability-card-chips \.domain-score \{ grid-template-columns: repeat\(6, minmax\(26px, 1fr\)\); row-gap: 5px; \}/);
-  assert.match(source, /@media \(max-width: 440px\)[\s\S]*?\.capability-card-chips \.domain-score > :nth-child\(1\) \{ grid-column: 1 \/ 5; grid-row: 1; \}/);
-  assert.match(source, /@media \(max-width: 440px\)[\s\S]*?\.capability-card-chips \.domain-score > :nth-child\(2\) \{ grid-column: 5 \/ 7; grid-row: 1; \}/);
-  assert.match(source, /@media \(max-width: 440px\)[\s\S]*?\.capability-card-chips \.domain-score > \.capability-score-chip:nth-child\(3\) \{ grid-column: 1; grid-row: 2; \}/);
-  assert.match(source, /@media \(max-width: 440px\)[\s\S]*?\.capability-card-chips \.domain-score > \.capability-confidence-chip:nth-child\(4\) \{ grid-column: 2; grid-row: 2; \}/);
-  assert.match(source, /@media \(max-width: 440px\)[\s\S]*?\.capability-card-chips \.domain-score > \.capability-cost-chip:nth-child\(5\) \{ grid-column: 3; grid-row: 2; \}/);
-  assert.match(source, /@media \(max-width: 440px\)[\s\S]*?\.capability-card-chips \.domain-score > \.capability-latency-chip:nth-child\(6\) \{ grid-column: 4; grid-row: 2; \}/);
+  assert.match(source, /@media \(max-width: 440px\)[\s\S]*?\.capability-card-chips \.domain-score \{ grid-template-columns: minmax\(86px, 1fr\) 78px 26px; row-gap: 5px; \}/);
+  assert.match(source, /@media \(max-width: 440px\)[\s\S]*?\.capability-card-chips \.domain-score > :nth-child\(1\) \{ grid-column: 1; grid-row: 1; \}/);
+  assert.match(source, /@media \(max-width: 440px\)[\s\S]*?\.capability-card-chips \.domain-score > :nth-child\(2\) \{ grid-column: 2; grid-row: 1; \}/);
+  assert.match(source, /@media \(max-width: 440px\)[\s\S]*?\.capability-card-chips \.domain-score > \.capability-confidence-chip:nth-child\(3\) \{ grid-column: 3; grid-row: 1; \}/);
   assert.doesNotMatch(source, /fact-chip-dot/);
   assert.match(source, /refreshedCostLabel/);
   assert.doesNotMatch(source, /Edit declarations|Remove declarations|remove-all-capabilities|"addCapability"|"updateCapability"|"deleteCapability"|No declarations|No capabilities declared/);
@@ -1658,9 +1680,9 @@ test("Capability cards place assignment chips below title metadata and use align
   assert.ok(assignmentEnd > assignmentStart);
   assert.match(
     header,
-    /capability-card-identity[\s\S]*model-name[\s\S]*model-meta[\s\S]*capability-card-state/,
+    /capability-card-identity[\s\S]*model-name-row[\s\S]*model-name[\s\S]*capability-runtime-status[\s\S]*model-meta[\s\S]*capability-card-state/,
   );
-  assert.match(header, /capability-card-state[\s\S]*data-enabled-model[\s\S]*capability-runtime-status/);
+  assert.match(header, /capability-card-state[\s\S]*\$\{domainAddPicker\}[\s\S]*data-enabled-model/);
   assert.doesNotMatch(header, /assignmentChips|capability-rank-chip|capability-score-chip|domain-score/);
   assert.match(assignment, /\$\{assignmentChips\}[\s\S]*renderModelSuitability/);
   assert.match(source, /\.capability-card-assignment \{ display: grid; gap: 7px;[^}]*margin-top: 9px; \}/);
@@ -1678,4 +1700,54 @@ test("Capability transfer preview uses assignment terminology without clear cont
 
   assert.doesNotMatch(transfer, /duplicate (?:capability|domain) declaration|declaration for model/i);
   assert.match(transfer, /domain capability assignment|domain assignment/i);
+});
+
+test("Models and Routing Matrix share the MODEL_POLICY_DOMAINS registry order", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+  assert.doesNotMatch(source, /domainTabNames|capabilityDomainNames|sortedPolicyDomains/);
+  assert.match(source, /getDomainTasks: \(\) => \[\.\.\.MODEL_POLICY_DOMAINS\]/);
+  assert.match(source, /const domainGroups = MODEL_POLICY_DOMAINS\.map\(/);
+  assert.match(source, /const capabilityDomainOptions = MODEL_POLICY_DOMAINS\s+\.map\(/);
+  assert.match(source, /data-matrix-domain-chip="\$\{escapeHtml\(domain\)\}"/);
+  assert.doesNotMatch(source, /MODEL_POLICY_DOMAINS[\s\S]{0,120}\.sort\(\(left, right\) => left\.localeCompare\(right\)\)/);
+});
+
+test("Model task-domain add and remove controls persist through saved capabilities", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+  const headerStart = source.indexOf('<header class="capability-card-header">');
+  const headerEnd = source.indexOf("</header>", headerStart);
+  const header = source.slice(headerStart, headerEnd);
+  const assignmentStart = source.indexOf('<div class="capability-card-assignment">', headerEnd);
+  const assignmentEnd = source.indexOf("${renderModelSuitability", assignmentStart);
+  const assignment = source.slice(assignmentStart, assignmentEnd);
+  assert.match(header, /model-name-row[\s\S]*model-name[\s\S]*capability-runtime-status[\s\S]*data-runtime-status/);
+  assert.match(header, /capability-card-state[\s\S]*\$\{domainAddPicker\}[\s\S]*data-enabled-model/);
+  assert.match(source, /\.model-name-row \{ display: flex;[^}]*align-items: center;/);
+  assert.match(source, /<details class="domain-add-menu"/);
+  assert.match(source, /<summary class="domain-add-summary"[^>]*>\+<\/summary>/);
+  assert.match(source, /<button type="button" class="domain-add-option" data-add-model-domain="\$\{escapeHtml\(domain\)\}" \$\{modelAttributes\}/);
+  assert.doesNotMatch(assignment, /domain-add|domainAddPicker|data-add-domain-select|Add<\/button>/);
+  assert.match(source, /class="domain-chip-remove" data-remove-model-domain="\$\{escapeHtml\(capability\.domain\)\}" data-model-vendor="\$\{escapeHtml\(model\.vendor \?\? ""\)\}" data-model-id="\$\{escapeHtml\(model\.id\)\}"[^>]*>×<\/button>/);
+  assert.match(source, /\.domain-chip-remove \{[^}]*margin-left: auto;/);
+  assert.match(source, /\.capability-card-chips \.pill\.capability \{ width: 100%; box-sizing: border-box; \}/);
+  assert.doesNotMatch(source, /<span class="field-label">Add task domain<\/span>|model-domain-editor|data-add-domain-select|class="domain-remove-button domain-chip"/);
+  assert.match(source, /domain: button\.dataset\.addModelDomain/);
+  assert.match(source, /type: "addModelDomain", vendor: button\.dataset\.modelVendor/);
+  assert.match(source, /type: "removeModelDomain", vendor: button\.dataset\.modelVendor/);
+  assert.match(source, /document\.addEventListener\("click", \(event\) =>[\s\S]*?if \(!menu\.contains\(event\.target\)\) menu\.removeAttribute\("open"\)/);
+  assert.match(source, /event\.key !== "Escape"[\s\S]*?menu\.removeAttribute\("open"\)/);
+  const handlerStart = source.indexOf('if (message?.type === "addModelDomain"');
+  const handlerEnd = source.indexOf('if (message?.type === "exportCapabilities"', handlerStart);
+  const handler = source.slice(handlerStart, handlerEnd);
+  assert.match(handler, /changeModelCapabilityDomain\(\{/);
+  assert.match(handler, /models: liveInventoryReady \? allModelOptions : \[\]/);
+  assert.match(handler, /if \(result\.changed\) \{\s+await context\.globalState\.update\(MODEL_CAPABILITIES_KEY, result\.capabilities\);\s+render\(\);/);
+  assert.doesNotMatch(handler, /draft|scopeDrafts|saveModelSettings/);
+  assert.match(source, /Saved assignments not in live inventory/);
 });

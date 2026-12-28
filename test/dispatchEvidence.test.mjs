@@ -192,8 +192,14 @@ test("no-domain candidate routes ready and dispatch evidence uses task policy", 
     confidence: 0.9,
   };
   const worker = {
-    candidateAgentId: "NoDomainWorker",
+    candidateAgentId: "vscode-agent-no-domain-worker",
     candidateAgentName: "Aro · No Domain Worker",
+    runtimeAttestation: {
+      runtimeAgentId: "vscode-agent-no-domain-worker",
+      runtimeAgentName: "Aro · No Domain Worker",
+      exposed: true,
+      source: "live-agent-inventory",
+    },
     domain: "Code",
     complexity,
     requiredTools: ["read"],
@@ -442,8 +448,14 @@ test("candidate domain mismatch is diagnostic without changing task policy or as
     extraExtensions: [mismatchExtension],
   });
   const preparation = await invoke("aroPrepareDispatch", {
-    candidateAgentId: "DomainMismatchWorker",
+    candidateAgentId: "vscode-agent-domain-mismatch-worker",
     candidateAgentName: "Aro · Domain Mismatch Worker",
+    runtimeAttestation: {
+      runtimeAgentId: "vscode-agent-domain-mismatch-worker",
+      runtimeAgentName: "Aro · Domain Mismatch Worker",
+      exposed: true,
+      source: "live-agent-inventory",
+    },
     domain: "Code",
     complexity: {
       scope: 4, dependencies: 4, uncertainty: 4, consequences: 4, verification: 4,
@@ -510,8 +522,14 @@ test("project assessment routing replays supplied evidence, collector, and block
     confidence: 0.9,
   };
   const assessment = {
-    candidateAgentId: "project-assessment-workers:ProjectAssessmentExpert",
+    candidateAgentId: "vscode-agent-project-assessment-expert",
     candidateAgentName: "Aro · Project Assessment Expert",
+    runtimeAttestation: {
+      runtimeAgentId: "vscode-agent-project-assessment-expert",
+      runtimeAgentName: "Aro · Project Assessment Expert",
+      exposed: true,
+      source: "live-agent-inventory",
+    },
     domain: "Architecture",
     complexity,
     requiredTools: [],
@@ -519,8 +537,14 @@ test("project assessment routing replays supplied evidence, collector, and block
     purpose: "planning",
   };
   const collector = {
-    candidateAgentId: "project-assessment-workers:ContextAndSchemaAuditor",
+    candidateAgentId: "vscode-agent-context-and-schema-auditor",
     candidateAgentName: "Aro · Context and Schema Auditor",
+    runtimeAttestation: {
+      runtimeAgentId: "vscode-agent-context-and-schema-auditor",
+      runtimeAgentName: "Aro · Context and Schema Auditor",
+      exposed: true,
+      source: "live-agent-inventory",
+    },
     domain: "Data",
     complexity,
     requiredTools: ["read", "search"],

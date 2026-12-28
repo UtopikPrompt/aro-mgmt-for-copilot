@@ -143,7 +143,7 @@ async function atomicReplace(staged, destination) {
   }
 }
 
-export async function prepareOverlay() {
+export async function prepareOverlay({ live = false } = {}) {
   const production = JSON.parse(
     await fs.readFile(path.join(repositoryRoot, "package.json"), "utf8"),
   );
@@ -166,7 +166,17 @@ export async function prepareOverlay() {
   } else {
     await fs.mkdir(developmentWorkspacePath);
   }
-  await prepareDevelopmentWorkspaceAgents();
+  await cleanDevelopmentWorkspaceAgents();
+  if (live) await prepareDevelopmentWorkspaceAgents({ agentsRepositoryPath });
+  const specialistContributions = live
+    ? await collectDevelopmentChatAgentContributions(agentsRepositoryPath)
+    : [];
+  if (specialistContributions.length) {
+    merged.contributes.chatAgents = [
+      ...(merged.contributes.chatAgents ?? []),
+      ...specialistContributions.map(({ path: agentPath }) => ({ path: agentPath })),
+    ];
+  }
   await fs.rm(staged, { recursive: true, force: true });
   try {
     await fs.mkdir(staged);
@@ -192,28 +202,14 @@ export async function prepareOverlay() {
         );
       }
     }
-    await fs.mkdir(path.join(staged, "specialist-agents"));
-    const specialistContributions = await collectDevelopmentChatAgentContributions(
-      agentsRepositoryPath,
-    );
-    const chatAgentContributions = [];
-    for (const contribution of specialistContributions) {
-      const filename = path.basename(contribution.path);
-      await fs.symlink(
-        contribution.source,
-        path.join(staged, "specialist-agents", filename),
-      );
-      chatAgentContributions.push({ path: contribution.path });
-    }
-    if (chatAgentContributions.length) {
-      merged.contributes.chatAgents = [
-        ...(merged.contributes.chatAgents ?? []),
-        ...chatAgentContributions,
-      ];
-      await fs.writeFile(
-        path.join(staged, "package.json"),
-        `${JSON.stringify(merged, null, 2)}\n`,
-      );
+    if (specialistContributions.length) {
+      await fs.mkdir(path.join(staged, "specialist-agents"));
+      for (const contribution of specialistContributions) {
+        await fs.symlink(
+          contribution.source,
+          path.join(staged, "specialist-agents", path.basename(contribution.path)),
+        );
+      }
     }
     await atomicReplace(staged, overlayPath);
   } catch (error) {
@@ -303,10 +299,8 @@ export async function prepareDevelopmentWorkspaceAgents({
 
 export async function cleanDevelopmentWorkspaceAgents({
   workspacePath = developmentWorkspacePath,
-  agentsRepositoryPath = path.resolve(repositoryRoot, "..", "aro-agents-for-copilot"),
 } = {}) {
   const targetDirectory = path.join(workspacePath, ".github", "agents");
-  const sourceDirectory = path.join(agentsRepositoryPath, "com.github.copilot", "agents");
   let entries;
   try {
     entries = await fs.readdir(targetDirectory, { withFileTypes: true });
@@ -318,18 +312,16 @@ export async function cleanDevelopmentWorkspaceAgents({
   for (const entry of entries) {
     if (!entry.isSymbolicLink()) continue;
     const target = path.join(targetDirectory, entry.name);
-    let realTarget;
-    try {
-      realTarget = await fs.realpath(target);
-    } catch {
-      continue;
-    }
-    const sourceTarget = path.join(sourceDirectory, entry.name);
-    if (path.resolve(realTarget) !== path.resolve(sourceTarget)) continue;
+    const linkTarget = path.resolve(targetDirectory, await fs.readlink(target));
+    if (!isSiblingAgentSourcePath(path.dirname(linkTarget))) continue;
     await fs.unlink(target);
     removed.push(entry.name);
   }
   return { removed };
+}
+
+function isSiblingAgentSourcePath(directory) {
+  return directory.endsWith(path.join(path.sep, "com.github.copilot", "agents"));
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === scriptPath) {
@@ -338,7 +330,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === scriptPath) {
     const target = await cleanOverlay();
     console.log(`Removed dev overlay: ${target}`);
   } else {
-    const target = await prepareOverlay();
-    console.log(`Prepared dev overlay: ${target}`);
+    const live = process.argv.includes("--live-regression");
+    const target = await prepareOverlay({ live });
+    console.log(`Prepared ${live ? "live regression " : ""}dev overlay: ${target}`);
   }
 }

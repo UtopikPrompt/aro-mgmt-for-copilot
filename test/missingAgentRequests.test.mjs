@@ -127,7 +127,7 @@ test("same coarse category does not merge unrelated missing-agent tasks", () => 
   assert.equal(normalizeMissingAgentRequestHistory([one, other]).length, 2);
 });
 
-test("Evolution migrates missing-agent records", () => {
+test("Evolution reads missing-agent records and seeds proposals from them", () => {
   const source = readFileSync(
     fileURLToPath(new URL("../src/extension.js", import.meta.url)),
     "utf8",
@@ -135,8 +135,8 @@ test("Evolution migrates missing-agent records", () => {
 
   assert.match(source, /async function openEvolution/);
   assert.match(source, /normalizeMissingAgentRequestStore\(/);
+  assert.match(source, /buildProposalSeedFromRequest\(request\)/);
   assert.match(source, /category: "Agent"/);
-  assert.match(source, /type: "New"/);
   assert.doesNotMatch(source, /aro-mgmt\.openRequests|aro-mgmt\.openAgentSkillsSuggestions/);
 });
 

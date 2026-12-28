@@ -19,7 +19,7 @@
       "args": [
         "--disable-extension=UtopikPrompt.agent-roster-for-copilot-chat",
         "--extensionDevelopmentPath=${userHome}/.cache/aro-mgmt-for-copilot/dev-host",
-        "--folder-uri=file://${userHome}/.cache/aro-mgmt-for-copilot/dev-workspace"
+        "${workspaceFolder}"
       ],
       "outFiles": [
         "${workspaceFolder}/src/**/*.js"

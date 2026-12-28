@@ -7,12 +7,21 @@
 ## Enablement
 
 Executable regression contributions remain absent from production
-`package.json`. Run `npm run dev:prepare`, then use F5. Preparation also links the sibling Aro
-Agents plugin workers into the isolated development workspace when that
-repository is present. The disposable overlay
+`package.json`. Run `npm run dev:prepare`, then use F5. The disposable overlay
 contributes the runner commands and the `aroCompleteRegressionAttempt`
 Language Model tool; it links the development host to the live source tree and
-does not enable an API proposal. `npm run dev:clean` removes the host.
+does not enable an API proposal. Normal preparation exposes only this
+repository's production chat agents (Aro, Generalist, PreflightJudge, and
+QualityJudge). It creates no sibling specialist-agents overlay and removes stale
+`.github/agents` symlinks that point at the sibling Aro Agents repository.
+`npm run dev:clean` removes the host.
+
+Live regression is explicit opt-in. Run `npm run dev:prepare:live` (or the
+**Aro Management: Prepare Live Regression Host** task, or the
+**Debug Aro Management Extension (live regression)** launch configuration), which
+passes `--live-regression`. That mode also links the sibling Aro Agents plugin
+workers into the isolated development workspace and contributes them as
+`./specialist-agents/*.agent.md` chat agents when that repository is present.
 
 Production contributes only **Regression status** under Operations and the
 non-executable `aro-mgmt.openRegressionStatus` status command.

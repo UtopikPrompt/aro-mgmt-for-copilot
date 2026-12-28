@@ -57,6 +57,10 @@ implemented. GitHub marker search and explicit refresh are read-only.
 Marketplace opens and plugin installation entry points require an explicit
 action. A future filing route requires separate authorization.
 
+**Current:** Evolution proposals are stored only in workspace state. Their
+upstream issue preview is built locally, and a GitHub draft opens only after a
+confirmed user action.
+
 **Current:** VS Code retains trust/confirmation for marketplace/plugin deep
 links. The extension does not persist GitHub tokens or request OAuth scopes.
 Authentication, rate-limit, offline, and not-found results preserve prior

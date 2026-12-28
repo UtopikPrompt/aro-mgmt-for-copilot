@@ -4226,22 +4226,9 @@ function getAgents(
     const skewed = group.length > 1 && versions.length > 1;
     for (const agent of group) {
       agent.runtimeIdentityAvailable = false;
-      const isCatalogDeclaredAroBundle =
-        CANONICAL_ARO_BUNDLE_AGENT_IDS.includes(agent.canonicalId);
-      if (agent.sourceType === "Extension" && !isCatalogDeclaredAroBundle) {
-        agent.runtimeIdentityAvailable = true;
-        agent.runtimeExposed = true;
-        agent.runtimeExposureState = "exposed";
-        agent.runtimeExposureEvidence = {
-          source: "extension-chat-agent-contribution",
-          runtimeAgentId: agent.runtimeId || agent.canonicalId,
-          runtimeAgentName: agent.canonicalName || agent.name,
-        };
-      } else {
-        agent.runtimeExposed = false;
-        agent.runtimeExposureState = "unverified";
-        agent.runtimeExposureEvidence = null;
-      }
+      agent.runtimeExposed = false;
+      agent.runtimeExposureState = "unverified";
+      agent.runtimeExposureEvidence = null;
       agent.canonicalSourceAvailable = group.some(
         (candidate) => candidate.sourceType === "Extension"
           && candidate.canonicalId === agent.canonicalId,

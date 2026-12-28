@@ -11,6 +11,15 @@
       "problemMatcher": []
     },
     {
+      "label": "Aro Management: Prepare Live Regression Host",
+      "type": "shell",
+      "command": "npm run dev:prepare:live",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": []
+    },
+    {
       "label": "Aro Management: Package",
       "type": "shell",
       "command": "npm run dev:package",

@@ -37,6 +37,19 @@ Subsequent candidates are obtained by adding every attempted exact
 other providers use `vendor/id`. Custom endpoints use
 `customendpoint/<provider-name>/<model-id>`.
 
+## Task domains
+
+**Current:** the canonical task domains are the `MODEL_POLICY_DOMAINS` registry,
+in that exact order. The Capabilities page and the Routing Matrix both list
+every registry domain in this order, including domains with no candidates yet.
+Routing lookups use only the domain passed in by the caller.
+
+**Current:** a model's domain assignments are edited per model in Capabilities.
+Adding a domain requires a model in live inventory; removing one is key-only and
+also works for saved entries whose model is no longer listed. Changes save
+immediately. Assignments never enable or disable a model and do not reorder
+explicit Routing Matrix candidates.
+
 ## Task complexity
 
 **Contract:** `aroPrepareDispatch` requires `complexity`: `scope`,

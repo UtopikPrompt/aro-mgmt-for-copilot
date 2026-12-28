@@ -565,7 +565,7 @@ test("Marketplace browse routes through the plugin view, never the Customization
   )?.[0];
 
   assert.ok(registration);
-  assert.match(registration, /ensureMarketplaceRegistered\(vscode\)/);
+  assert.doesNotMatch(registration, /ensureMarketplaceRegistered\(vscode\)/);
   assert.match(registration, /workbench\.action\.chat\.managePlugins/);
   assert.match(registration, /https:\/\/github\.com\/UtopikPrompt\/aro-marketplace/);
   assert.doesNotMatch(registration, /aiCustomization\.openMarketplace/);
@@ -647,8 +647,10 @@ test("Marketplace tree keeps plugin cards and exactly one Marketplace refresh", 
   assert.ok(marketplaceActions);
   assert.match(
     marketplaceActions,
-    /marketplaceRegisteredCache === true[\s\S]*Browse Aro's Marketplace[\s\S]*Add Aro's Marketplace/,
+    /Browse Aro's Marketplace[\s\S]*marketplaceRegisteredCache === true\s*\? null[\s\S]*Add Aro's Marketplace/,
   );
+  assert.doesNotMatch(extensionSource, /"Registered"|"Not registered"/);
+  assert.doesNotMatch(extensionSource, /marketplace\.description = marketplaceRegisteredCache/);
   assert.doesNotMatch(extensionSource, /Reinstall Agents|Reinstall Skills|Reinstall \/ Update Canvas|Checking Agents|Checking Skills|Checking Canvas/);
   assert.doesNotMatch(extensionSource, /Agents install unavailable|Skills install unavailable|Canvas install unavailable/);
   assert.match(extensionSource, /Use Browse Marketplace/);
@@ -662,7 +664,7 @@ test("Marketplace tree keeps plugin cards and exactly one Marketplace refresh", 
   assert.match(extensionSource, /accessibilityInformation = \{ label:/);
   assert.match(extensionSource, /aro-mgmt\.refreshMarketplaceStatus/);
   assert.doesNotMatch(extensionSource, /Refresh Agents status|Refresh Skills status|Refresh Canvas status/);
-  assert.match(extensionSource, /marketplaceRegisteredCache === true[\s\S]*marketplace\.description/);
+  assert.match(extensionSource, /"aro-mgmt\.addMarketplace", async \(\) => \{\s*const choice = await vscode\.window\.showWarningMessage\([\s\S]*?\{ modal: true \}[\s\S]*?if \(choice !== "Add"\) return;[\s\S]*?ensureMarketplaceRegistered\(vscode\)/);
   assert.doesNotMatch(extensionSource, /Copilot Chat plugin management is unavailable/);
   assert.match(extensionSource, /"Open Marketplace"[\s\S]*"Refresh"/);
   assert.doesNotMatch(extensionSource, /Update Aro Agents|Uninstall Aro Agents|Update Aro Skills|Uninstall Aro Skills/);

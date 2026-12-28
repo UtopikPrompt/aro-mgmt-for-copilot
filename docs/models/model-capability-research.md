@@ -12,9 +12,25 @@
 Capabilities UI. Declarations use stable detected provider and model identity;
 display names and provider aliases do not change the identity.
 
-**Contract:** a declaration affects capability metadata and capability-based
-dispatch context only. It does not enable or disable a model and does not
-change explicit Routing Matrix assignments.
+**Current:** each model card has **Add task domain** and **Remove** controls.
+Changes persist immediately to the saved capability state (no draft or Save).
+Models and the Routing Matrix list the same task domains in canonical
+`MODEL_POLICY_DOMAINS` registry order.
+
+**Contract:**
+
+- Add requires a model in the live inventory and a canonical domain. Adding a
+  domain the model already has is a silent no-op.
+- Remove is key-only (`vendor`, `id`, `domain`). It can remove a stale entry
+  whose model is no longer in live inventory. Unknown domains and malformed
+  model keys are rejected.
+- Saved entries for models absent from live inventory are kept until removed
+  explicitly. They are listed under "Saved assignments not in live inventory".
+- Entries with noncanonical domains are normalized away on the next write,
+  matching `normalizeModelCapabilities`.
+- A declaration affects capability metadata and capability-based
+  dispatch context only. It does not enable or disable a model and does not
+  change explicit Routing Matrix assignments.
 
 ## Domain benchmark suitability
 

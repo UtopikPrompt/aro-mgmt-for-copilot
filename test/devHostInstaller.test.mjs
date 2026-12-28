@@ -104,6 +104,7 @@ test("package scripts, tasks, and launch wiring preserve existing configuration"
   );
   assert.equal(manifest.scripts["dev:package"], "node scripts/dev-host/install.mjs --package-only");
   assert.equal(manifest.scripts["dev:install"], "node scripts/dev-host/install.mjs");
+  assert.equal(manifest.scripts["dev:prepare:live"], "node scripts/dev-host/prepare.mjs --live-regression");
   assert.equal(manifest.scripts.package, "vsce package --skip-license");
   assert.deepEqual(
     packageCommandArgs("/virtual/extension.vsix"),
@@ -118,10 +119,12 @@ test("package scripts, tasks, and launch wiring preserve existing configuration"
     label === "Aro Management: Package" && command === "npm run dev:package"));
   assert.ok(tasks.tasks.some(({ label, command }) =>
     label === "Aro Management: Install" && command === "npm run dev:install"));
+  assert.ok(tasks.tasks.some(({ label, command }) =>
+    label === "Aro Management: Prepare Live Regression Host" && command === "npm run dev:prepare:live"));
   const launch = JSON.parse(
     readFileSync(fileURLToPath(new URL(".vscode/launch.json", repositoryRoot)), "utf8"),
   );
-  assert.equal(launch.configurations.length, 3);
+  assert.equal(launch.configurations.length, 4);
   const install = launch.configurations.find(
     ({ name }) => name === "Install Aro Management Extension",
   );
@@ -136,13 +139,27 @@ test("package scripts, tasks, and launch wiring preserve existing configuration"
     [
       "Debug Aro Management Extension",
       "Debug Aro Management Extension (trace warnings)",
+      "Debug Aro Management Extension (live regression)",
     ],
   );
+  const liveLaunch = launch.configurations.find(
+    ({ name }) => name === "Debug Aro Management Extension (live regression)",
+  );
+  assert.equal(liveLaunch?.preLaunchTask, "Aro Management: Prepare Live Regression Host");
   assert.ok(
     launch.configurations
       .filter(({ type }) => type === "extensionHost")
       .every(({ type }) => type === "extensionHost"),
   );
+  for (const configuration of launch.configurations.filter(({ type }) => type === "extensionHost")) {
+    assert.equal(configuration.args.filter((argument) => argument === "${workspaceFolder}").length, 1);
+    assert.equal(configuration.args.at(-1), "${workspaceFolder}");
+    assert.equal(
+      configuration.args.some((argument) => argument.startsWith("--folder-uri")),
+      false,
+    );
+    assert.equal(JSON.stringify(configuration).includes("dev-workspace"), false);
+  }
   assert.equal(launch.configurations.some(({ command }) =>
     command === "npm run dev:install"), false);
 });

@@ -31,7 +31,9 @@ store without touching unrelated workspace state.
 The production manifest is the static release source. Executable regression
 contributions exist only in `scripts/dev-host/regression-contributions.json`;
 F5 prepares an atomic cache overlay with links to live source.
-`npm run dev:clean` removes it. The safe status command is present in both
+`npm run dev:clean` removes it. Explicit live regression uses
+`npm run dev:prepare:live` to additionally expose sibling specialist workers. The
+safe status command is present in both
 production and development manifests; it is not used to detect or activate the
 runner.
 
