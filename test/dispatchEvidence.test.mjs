@@ -49,7 +49,22 @@ function memento() {
   };
 }
 
-async function activateCoordinator({ extraExtensions = [], workspaceFolders = undefined } = {}) {
+const DEFAULT_RUNTIME_AGENTS = Object.freeze([
+  ["vscode-agent-generalist", "Aro · Generalist"],
+  ["vscode-agent-preflight-judge", "Aro · Preflight Judge"],
+  ["vscode-agent-quality-judge", "Aro · Quality Judge"],
+  ["vscode-agent-no-domain-worker", "Aro · No Domain Worker"],
+  ["vscode-agent-domain-mismatch-worker", "Aro · Domain Mismatch Worker"],
+  ["vscode-agent-project-assessment-expert", "Aro · Project Assessment Expert"],
+  ["vscode-agent-context-and-schema-auditor", "Aro · Context and Schema Auditor"],
+  ["vscode-agent-specification-reviewer", "Aro · Specification and Code Reviewer"],
+]);
+
+async function activateCoordinator({
+  extraExtensions = [],
+  workspaceFolders = undefined,
+  runtimeAgents = DEFAULT_RUNTIME_AGENTS,
+} = {}) {
   const tools = new Map();
   let modelInventorySelections = 0;
   const models = [["cheap", 1], ["costly", 9]].map(([id, price]) => ({
@@ -59,9 +74,26 @@ async function activateCoordinator({ extraExtensions = [], workspaceFolders = un
     id: `${manifest.publisher}.${manifest.name}`,
     extensionPath: root,
     packageJSON: manifest,
+    isActive: true,
+  };
+  const runtimeAgentTool = {
+    name: "agent",
+    description: "Invoke a live agent selected from the current host registry.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        agentId: {
+          oneOf: runtimeAgents.map(([runtimeAgentId, runtimeAgentName]) => ({
+            const: runtimeAgentId,
+            title: runtimeAgentName,
+          })),
+        },
+      },
+    },
   };
   const vscode = inert({
     lm: inert({
+      tools: [runtimeAgentTool],
       registerTool: (name, provider) => {
         tools.set(name, provider);
         return { dispose() {} };
@@ -135,10 +167,13 @@ test("catalog bundle candidates stay unverified and opaque Aro claims are fail-c
     dispatchKey: "bundled-generalist-unverified",
     purpose: "planning",
   });
-  assert.equal(canonical.status, "blocked");
-  assert.equal(canonical.reason, "runtime-exposure-unverified");
-  assert.equal(canonical.catalog.agents[0].runtimeExposed, false);
-  assert.equal(canonical.catalog.agents[0].runtimeExposureState, "unverified");
+  assert.equal(canonical.status, "ready");
+  assert.equal(canonical.catalog.agents[0].runtimeExposed, true);
+  assert.equal(canonical.catalog.agents[0].runtimeExposureState, "exposed");
+  assert.equal(
+    canonical.catalog.agents[0].runtimeExposureEvidence.source,
+    "language-model-agent-tool-schema",
+  );
 
   const aroOnlyClaim = await invoke("aroPrepareDispatch", {
     candidateAgentId: "vscode-agent-generalist",
@@ -156,7 +191,80 @@ test("catalog bundle candidates stay unverified and opaque Aro claims are fail-c
     },
   });
   assert.equal(aroOnlyClaim.status, "blocked");
-  assert.equal(aroOnlyClaim.reason, "opaque-runtime-id-attestation-required");
+  assert.equal(aroOnlyClaim.reason, "candidate-runtime-attestation-invalid");
+  assert.equal(aroOnlyClaim.candidate.name, "Aro · Generalist");
+  assert.equal(aroOnlyClaim.observedExposureCount, 3);
+  assert.match(aroOnlyClaim.nextAction, /exact host-exposed opaque ID/);
+});
+
+test("opaque dispatch fails closed when the live host inventory is unavailable", async () => {
+  const { invoke } = await activateCoordinator({ runtimeAgents: [] });
+  const canonical = await invoke("aroPrepareDispatch", {
+    candidateAgentId: "Generalist",
+    candidateAgentName: "Aro · Generalist",
+    domain: "Coordination",
+    complexity: {
+      scope: 2, dependencies: 1, uncertainty: 1,
+      consequences: 1, verification: 2, confidence: 0.8,
+    },
+    requiredTools: [],
+    dispatchKey: "active-canonical-without-opaque-inventory",
+    purpose: "planning",
+  });
+  assert.equal(canonical.status, "ready");
+  assert.equal(
+    canonical.catalog.agents[0].runtimeExposureEvidence.source,
+    "active-extension-chat-agent-contribution",
+  );
+  const result = await invoke("aroPrepareDispatch", {
+    candidateAgentId: "vscode-agent-generalist",
+    candidateAgentName: "Aro · Generalist",
+    domain: "Coordination",
+    complexity: {
+      scope: 2, dependencies: 1, uncertainty: 1,
+      consequences: 1, verification: 2, confidence: 0.8,
+    },
+    requiredTools: [],
+    dispatchKey: "opaque-live-inventory-unavailable",
+    purpose: "planning",
+  });
+  assert.equal(result.status, "blocked");
+  assert.equal(result.reason, "live-agent-inventory-unavailable");
+  assert.equal(result.observedExposureCount, 0);
+  assert.equal(result.inventory.available, false);
+  assert.equal(result.inventory.exactRuntimeExposureCount, 0);
+  assert.match(result.inventory.checkedAt, /^\d{4}-\d{2}-\d{2}T/);
+  assert.equal(result.runtimeAttestation.supplied, false);
+  assert.equal(result.catalog.agents.length, 0);
+  assert.match(result.nextAction, /host agent tool inventory/);
+});
+
+test("opaque host-picker attestation authorizes the exact catalog identity", async () => {
+  const { invoke } = await activateCoordinator({ runtimeAgents: [] });
+  const result = await invoke("aroPrepareDispatch", {
+    candidateAgentId: "vscode-agent-live-generalist",
+    candidateAgentName: "Aro · Generalist",
+    runtimeAttestation: {
+      runtimeAgentId: "vscode-agent-live-generalist",
+      runtimeAgentName: "Aro · Generalist",
+      exposed: true,
+      source: "live-agent-inventory",
+    },
+    domain: "Coordination",
+    complexity: {
+      scope: 2, dependencies: 1, uncertainty: 1,
+      consequences: 1, verification: 2, confidence: 0.8,
+    },
+    requiredTools: [],
+    dispatchKey: "opaque-live-host-picker-attestation",
+    purpose: "planning",
+  });
+  assert.equal(result.status, "ready", JSON.stringify(result));
+  assert.equal(result.catalog.agents[0].runtimeId, "vscode-agent-live-generalist");
+  assert.equal(
+    result.catalog.agents[0].runtimeExposureEvidence.source,
+    "live-agent-inventory",
+  );
 });
 
 test("no-domain candidate routes ready and dispatch evidence uses task policy", async () => {
@@ -633,7 +741,7 @@ test("project assessment routing replays supplied evidence, collector, and block
   assert.equal(mismatchedAttestation.status, "blocked");
   assert.equal(
     mismatchedAttestation.reason,
-    "opaque-runtime-id-attestation-required",
+    "candidate-runtime-attestation-invalid",
   );
 });
 
@@ -805,8 +913,11 @@ test("linked workspace identities remain unverified until exact live attestation
     planningMode: "competitive",
     planId: "regression-batch-orchestration-v3-preflight-1",
   });
-  assert.equal(unattestedOpaque.status, "blocked", JSON.stringify(unattestedOpaque));
-  assert.equal(unattestedOpaque.reason, "opaque-runtime-id-attestation-required");
+  assert.equal(unattestedOpaque.status, "ready", JSON.stringify(unattestedOpaque));
+  assert.equal(
+    unattestedOpaque.catalog.agents[0].runtimeExposureEvidence.runtimeAgentId,
+    "vscode-agent-specification-reviewer",
+  );
   const candidates = await invoke("aroPrepareDispatch", {
     candidateAgentId: "SpecificationAndCodeReviewer",
     candidateAgentName: "Aro · Specification and Code Reviewer",
@@ -818,11 +929,11 @@ test("linked workspace identities remain unverified until exact live attestation
     planningMode: "competitive",
     planId: "regression-batch-orchestration-v3-preflight-1",
   });
-  assert.equal(candidates.status, "blocked", JSON.stringify(candidates));
-  assert.equal(candidates.reason, "competitive-exposure-gate-failed");
-  for (const [candidateAgentId, candidateAgentName] of [
-    ["SpecificationAndCodeReviewer", "Aro · Specification and Code Reviewer"],
-    ["GeneralCodingSpecialist", "Aro · General Coding Specialist"],
+  assert.equal(candidates.status, "ready", JSON.stringify(candidates));
+  assert.equal(candidates.planningMode, "competitive");
+  for (const [candidateAgentId, candidateAgentName, exposed] of [
+    ["SpecificationAndCodeReviewer", "Aro · Specification and Code Reviewer", true],
+    ["GeneralCodingSpecialist", "Aro · General Coding Specialist", false],
   ]) {
     const preparation = await invoke("aroPrepareDispatch", {
       candidateAgentId,
@@ -833,8 +944,14 @@ test("linked workspace identities remain unverified until exact live attestation
       dispatchKey: `rp02-${candidateAgentId}`,
       purpose: "planning",
     });
-    assert.equal(preparation.status, "blocked", JSON.stringify(preparation));
-    assert.equal(preparation.reason, "runtime-exposure-unverified");
+    assert.equal(
+      preparation.status,
+      exposed ? "ready" : "blocked",
+      JSON.stringify(preparation),
+    );
+    if (!exposed) {
+      assert.equal(preparation.reason, "runtime-exposure-unverified");
+    }
     assert.equal(preparation.catalog.agents.length, 1);
     assert.equal(preparation.catalog.agents[0].name, candidateAgentName);
   }

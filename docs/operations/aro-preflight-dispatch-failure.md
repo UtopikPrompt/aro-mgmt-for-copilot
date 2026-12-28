@@ -1,7 +1,7 @@
 # Aro Preflight dispatch failure report
 
 - **Audience:** Aro maintainers and VS Code host integrators
-- **Status:** Investigation complete; implementation not started
+- **Status:** Fixed; exact host-picker attestation is required for opaque IDs
 - **Symptom:** An approved Preflight dispatch for
   `Aro · Preflight Judge` cannot transition to `ready`, so execution is blocked
   before repository mutation.
@@ -46,12 +46,11 @@ The implementation has two relevant blocking paths:
     display-name match ([`src/agentManager.js`](../../src/agentManager.js#L260),
     [`src/extension.js`](../../src/extension.js#L2121)).
 
-The current opaque-ID attestation response explicitly reports that no verified
-live agent inventory API is available
-([`src/extension.js`](../../src/extension.js#L2314)).
-Synthetic tests prove that matching attestation can prepare an opaque
-candidate, but they do not provide real host evidence
-([`test/dispatchEvidence.test.mjs`](../../test/dispatchEvidence.test.mjs#L548)).
+The extension host cannot enumerate opaque `vscode-agent-*` IDs through a
+stable public extension API. Those IDs are exposed to Aro in the live host
+agent picker. The previous coordinator and instructions failed to persist that
+exact host selection as `runtimeAttestation`, so a registered candidate was
+incorrectly reported as unavailable.
 
 The Preflight Judge is declared in the extension manifest and has the canonical
 frontmatter name
@@ -69,12 +68,16 @@ input ([`src/extension.js`](../../src/extension.js#L2328)).
 This safety behavior is correct, but it should be accompanied by actionable
 runtime diagnostics rather than a generic "could not expose" outcome.
 
-## Required fix
+## Implemented fix
 
-### 1. Add a verified live-exposure bridge
+### 1. Record verified live exposure
 
-Implement one host inventory adapter that returns exact, currently exposed
-agent records. A record must contain:
+When the host provides an opaque candidate, Aro records its exact ID and display
+name in `runtimeAttestation`. Active `chatAgents` extension contributions are
+separately recorded as live canonical IDs. The extension may additionally merge
+opaque records when the running API exposes an agent tool schema, but absence of
+that optional API does not invalidate host-picker attestation. Each record
+contains:
 
 - canonical agent ID;
 - exact display name;
@@ -82,26 +85,32 @@ agent records. A record must contain:
 - tool declarations or a declared unknown state;
 - exposure evidence source and timestamp.
 
-Do not infer exposure from extension manifest membership, `package.json`,
-catalog state, Memento state, or a previous successful dispatch.
+Do not infer exposure from extension manifest membership alone, `package.json`
+file presence, catalog state, Memento state, or a previous successful dispatch.
+Active extension contributions are accepted only while the extension reports
+`isActive: true`; inactive or disk-only contributions remain unverified.
 
 ### 2. Canonicalize once
 
 Resolve `{candidateAgentId, candidateAgentName, runtimeAttestation}` through
-one canonical resolver. Rejection classes must remain distinct:
+one canonical resolver. Rejection classes remain distinct:
 
 - `candidate-not-found`;
 - `candidate-name-mismatch`;
 - `candidate-ambiguous`;
-- `opaque-runtime-id-attestation-required`;
+- `live-agent-inventory-unavailable`;
+- `candidate-runtime-id-not-found`;
+- `candidate-runtime-attestation-invalid`;
 - `dispatch-key-conflict`.
 
 Do not alias the Preflight Judge to Generalist or another agent.
 
-### 3. Add live runtime identity evidence
+### 3. Require host runtime identity evidence
 
-For an opaque candidate, the host inventory must provide the exact matching
-opaque ID and display name. For a canonical candidate, the host inventory must
+For an opaque candidate, Aro must provide the exact ID and display name exposed
+by the current host agent picker, with `exposed: true` and
+`source: live-agent-inventory`. Catalog-derived IDs or inferred names are never
+accepted. For a canonical candidate, an active extension contribution must
 match the canonical ID and display name.
 
 `ready` must require:
@@ -110,7 +119,7 @@ match the canonical ID and display name.
 - exact name match;
 - exact ID namespace match;
 - required-tool coverage;
-- live exposure evidence or an explicitly supported, audited fallback.
+- live exposure evidence or an active extension contribution.
 
 ### 4. Improve the blocked response
 
@@ -118,9 +127,9 @@ A blocked response should include a sanitized diagnostic:
 
 - candidate canonical ID and name;
 - host/runtime namespace;
-- observed exposure count;
+- measured observed exposure count;
 - exact mismatch or missing-inventory reason;
-- extension activation state;
+- inventory source, availability, and check timestamp;
 - smallest next action.
 
 It must not include prompts, source content, diffs, credentials, personal data,
@@ -135,17 +144,14 @@ execution authorization is considered valid.
 
 ## Regression tests
 
-Add focused tests to `test/dispatchEvidence.test.mjs`:
+Focused tests in `test/dispatchEvidence.test.mjs` cover:
 
-1. canonical `PreflightJudge` plus `Aro · Preflight Judge` is `ready` only
-   when live exposure is verified;
-2. matching opaque runtime ID plus matching attestation is `ready`;
-3. missing opaque attestation is
-   `opaque-runtime-id-attestation-required`;
-4. mismatched opaque ID or name is
-   `opaque-runtime-id-attestation-required`;
-5. disk/catalog-only presence is `candidate-not-found` or an explicit
-   not-exposed diagnostic, never `ready`;
+1. active canonical `Generalist` plus `Aro · Generalist` is `ready`;
+2. matching opaque runtime ID plus exact host-picker attestation is `ready`;
+3. unavailable opaque inventory is `live-agent-inventory-unavailable`;
+4. mismatched caller attestation is
+   `candidate-runtime-attestation-invalid`;
+5. disk/catalog-only presence is explicitly unverified, never `ready`;
 6. Preflight and Quality Judge name/ID combinations cannot cross-match;
 7. ambiguous display names are `candidate-ambiguous`;
 8. exact repeated dispatch input remains idempotent;

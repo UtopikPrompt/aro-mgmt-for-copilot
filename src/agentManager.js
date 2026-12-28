@@ -191,6 +191,91 @@ function getExtensionChatAgentContributions(packageJson) {
     typeof entry?.path === "string" && entry.path.trim().length > 0);
 }
 
+function normalizeRuntimeInventoryAgent(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const runtimeAgentId = typeof value.runtimeAgentId === "string"
+    ? value.runtimeAgentId.trim()
+    : "";
+  const runtimeAgentName = typeof value.runtimeAgentName === "string"
+    ? value.runtimeAgentName.trim()
+    : "";
+  if (!/^vscode-agent-/i.test(runtimeAgentId)
+    || !runtimeAgentName
+    || value.exposed !== true) {
+    return null;
+  }
+  return {
+    runtimeAgentId,
+    runtimeAgentName,
+    exposed: true,
+  };
+}
+
+function collectRuntimeAgentChoices(schema, result = [], seen = new Set()) {
+  if (!schema || typeof schema !== "object" || seen.has(schema)) return result;
+  seen.add(schema);
+  if (Array.isArray(schema.oneOf) || Array.isArray(schema.anyOf)) {
+    for (const choice of [...(schema.oneOf ?? []), ...(schema.anyOf ?? [])]) {
+      if (choice && typeof choice.const === "string"
+        && typeof choice.title === "string") {
+        result.push({
+          runtimeAgentId: choice.const,
+          runtimeAgentName: choice.title,
+          exposed: true,
+        });
+      }
+    }
+  }
+  if (Array.isArray(schema.enum)) {
+    for (const [index, value] of schema.enum.entries()) {
+      if (typeof value === "string" && /^vscode-agent-/i.test(value)) {
+        result.push({
+          runtimeAgentId: value,
+          runtimeAgentName: Array.isArray(schema.enumNames)
+              && typeof schema.enumNames[index] === "string"
+            ? schema.enumNames[index]
+            : typeof schema.title === "string"
+              ? schema.title
+              : null,
+          exposed: true,
+        });
+      }
+    }
+  }
+  for (const child of Object.values(schema)) {
+    if (child && typeof child === "object") {
+      collectRuntimeAgentChoices(child, result, seen);
+    }
+  }
+  return result;
+}
+
+function getLiveRuntimeAgentInventory(vscode, checkedAt = new Date().toISOString()) {
+  const agents = [];
+  const tools = Array.isArray(vscode?.lm?.tools) ? vscode.lm.tools : [];
+  for (const tool of tools) {
+    const identity = `${tool?.name ?? ""} ${tool?.description ?? ""}`
+      .toLowerCase();
+    if (!/(^|\W)(agent|agents|subagent|subagents)(\W|$)/.test(identity)) {
+      continue;
+    }
+    for (const choice of collectRuntimeAgentChoices(tool?.inputSchema)) {
+      const normalized = normalizeRuntimeInventoryAgent(choice);
+      if (normalized) agents.push(normalized);
+    }
+  }
+  const normalizedAgents = [...new Map(agents.map((agent) => [
+    `${agent.runtimeAgentId}\0${agent.runtimeAgentName}`,
+    agent,
+  ])).values()];
+  return {
+    source: "language-model-agent-tool-schema",
+    available: normalizedAgents.length > 0,
+    checkedAt,
+    agents: normalizedAgents,
+  };
+}
+
 function createDiscoveredAgentIdentity(agent, {
   runtimeId = null,
   providerQualifiedId = null,
@@ -4121,6 +4206,18 @@ function getAgents(
         runtimeStatus: "Configured",
         sourceType: "Extension",
         extensionId,
+        runtimeIdentityAvailable: extension.isActive === true,
+        runtimeExposed: extension.isActive === true,
+        runtimeExposureState: extension.isActive === true
+          ? "exposed"
+          : "unverified",
+        runtimeExposureEvidence: extension.isActive === true
+          ? {
+            source: "active-extension-chat-agent-contribution",
+            runtimeAgentId: runtimeId,
+            runtimeAgentName: name,
+          }
+          : null,
       }, {
         runtimeId,
         providerQualifiedId: runtimeId,
@@ -4225,10 +4322,14 @@ function getAgents(
     )))];
     const skewed = group.length > 1 && versions.length > 1;
     for (const agent of group) {
-      agent.runtimeIdentityAvailable = false;
-      agent.runtimeExposed = false;
-      agent.runtimeExposureState = "unverified";
-      agent.runtimeExposureEvidence = null;
+      if (agent.runtimeExposed !== true) {
+        agent.runtimeIdentityAvailable = false;
+        agent.runtimeExposed = false;
+        agent.runtimeExposureState = agent.runtimeExposureState === "not-exposed"
+          ? "not-exposed"
+          : "unverified";
+        agent.runtimeExposureEvidence = null;
+      }
       agent.canonicalSourceAvailable = group.some(
         (candidate) => candidate.sourceType === "Extension"
           && candidate.canonicalId === agent.canonicalId,
@@ -4239,6 +4340,43 @@ function getAgents(
         .digest("hex")
         .slice(0, 12);
     }
+  }
+
+  const runtimeInventory = options.runtimeAgentInventory
+    ?? getLiveRuntimeAgentInventory(vscode);
+  for (const live of runtimeInventory?.agents ?? []) {
+    const runtimeAgent = normalizeRuntimeInventoryAgent(live);
+    if (!runtimeAgent) continue;
+    const matches = discoveredAgents.filter((agent) =>
+      agent?.name === runtimeAgent.runtimeAgentName
+      || agent?.canonicalName === runtimeAgent.runtimeAgentName);
+    if (matches.length !== 1) continue;
+    const agent = matches[0];
+    agent.runtimeIdentityAvailable = true;
+    agent.runtimeId = runtimeAgent.runtimeAgentId;
+    agent.providerQualifiedId = runtimeAgent.runtimeAgentId;
+    agent.aliases = [...new Set([
+      ...(Array.isArray(agent.aliases) ? agent.aliases : []),
+      runtimeAgent.runtimeAgentId,
+    ])];
+    agent.runtimeExposed = true;
+    agent.runtimeExposureState = "exposed";
+    agent.runtimeExposureEvidence = {
+      source: runtimeInventory.source ?? "live-agent-inventory",
+      runtimeAgentId: runtimeAgent.runtimeAgentId,
+      runtimeAgentName: runtimeAgent.runtimeAgentName,
+      checkedAt: runtimeInventory.checkedAt ?? null,
+    };
+  }
+  for (const agent of discoveredAgents) {
+    agent.runtimeInventoryEvidence = {
+      source: runtimeInventory?.source ?? "live-agent-inventory",
+      available: runtimeInventory?.available === true,
+      checkedAt: runtimeInventory?.checkedAt ?? null,
+      observedExposureCount: Array.isArray(runtimeInventory?.agents)
+        ? runtimeInventory.agents.length
+        : 0,
+    };
   }
 
   const deduplicatedAgents = deduplicateAgentIdentities(discoveredAgents);
@@ -4298,6 +4436,7 @@ module.exports = {
   DISPATCH_COMPLETION_TYPES,
   getAgentId,
   getExtensionChatAgentContributions,
+  getLiveRuntimeAgentInventory,
   getCanonicalAgentIdentityKey,
   getExactAgentIdentityMatches,
   resolveExactAgentIdentity,

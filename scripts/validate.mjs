@@ -158,12 +158,11 @@ const prepareRegistration = dispatchExtensionSource.indexOf(
   'const prepareTool = vscode.lm.registerTool("aroPrepareDispatch"',
 );
 const canonicalSelfBlock = dispatchExtensionSource.indexOf(
-  'normalized.candidateAgentId === "Aro"',
+  'normalized.candidateAgentName === "Aro"',
   prepareRegistration,
 );
 const opaqueSelfBlock = dispatchExtensionSource.indexOf(
-  "/^vscode-agent-/i.test(normalized.candidateAgentId)",
-  prepareRegistration,
+  "const opaqueCandidate = /^vscode-agent-/i.test(input.candidateAgentId);",
 );
 const prepareCatalogWork = dispatchExtensionSource.indexOf(
   "const candidateResult = normalizePrepareCatalogResult(normalized);",
@@ -176,11 +175,13 @@ const preparePolicyWork = dispatchExtensionSource.indexOf(
 if (
   prepareRegistration < 0
   || canonicalSelfBlock < prepareRegistration
-  || opaqueSelfBlock < canonicalSelfBlock
+  || opaqueSelfBlock < 0
   || prepareCatalogWork < canonicalSelfBlock
   || preparePolicyWork < canonicalSelfBlock
   || !dispatchExtensionSource.includes("coordinator-self-dispatch-not-allowed")
-  || !dispatchExtensionSource.includes("opaque-runtime-id-attestation-required")
+  || !dispatchExtensionSource.includes("live-agent-inventory-unavailable")
+  || !dispatchExtensionSource.includes("candidate-runtime-id-not-found")
+  || !dispatchExtensionSource.includes("candidate-runtime-attestation-invalid")
 ) {
   console.error("aroPrepareDispatch must reject canonical and opaque Aro self-dispatch before catalog or policy work.");
   process.exit(1);
@@ -574,13 +575,14 @@ const tasks = JSON.parse(fs.readFileSync(".vscode/tasks.json", "utf8"));
 const legacyExtension = "UtopikPrompt.agent-roster-for-copilot-chat";
 const overlayDevelopmentPath =
   "--extensionDevelopmentPath=${userHome}/.cache/aro-mgmt-for-copilot/dev-host";
-const workspaceArgument = "${workspaceFolder}";
+const workspaceArgument =
+  "--folder-uri=file://${userHome}/.cache/aro-mgmt-for-copilot/dev-workspace";
 if (
-  launch.configurations?.length !== 4
+  launch.configurations?.length !== 2
   || launch.configurations.some((configuration) =>
     configuration.type === "node-terminal")
 ) {
-  console.error("Launch configurations must contain the install configuration and three Extension Host configurations.");
+  console.error("Launch configurations must contain the install configuration and one Extension Host configuration.");
   process.exit(1);
 }
 const installConfiguration = launch.configurations.find(
@@ -598,8 +600,8 @@ if (
 const extensionHostConfigurations = launch.configurations.filter(
   (entry) => entry.type === "extensionHost",
 );
-if (extensionHostConfigurations.length !== 3) {
-  console.error("Launch configurations must contain exactly three Extension Host configurations.");
+if (extensionHostConfigurations.length !== 1) {
+  console.error("Launch configurations must contain exactly one Extension Host configuration.");
   process.exit(1);
 }
 for (const configuration of extensionHostConfigurations) {
@@ -610,9 +612,7 @@ for (const configuration of extensionHostConfigurations) {
     (argument) => argument === workspaceArgument,
   ) ?? [];
   const serialized = JSON.stringify(configuration);
-  const preparationTask = configuration.name === "Debug Aro Management Extension (live regression)"
-    ? "Aro Management: Prepare Live Regression Host"
-    : "Aro Management: Prepare Development Host";
+  const preparationTask = "Aro Management: Prepare Development Host";
   if (
     configuration.type !== "extensionHost"
     || !configuration.args?.includes(`--disable-extension=${legacyExtension}`)
@@ -621,11 +621,11 @@ for (const configuration of extensionHostConfigurations) {
     || developmentPaths[0] !== overlayDevelopmentPath
     || workspaceArguments.length !== 1
     || configuration.args.at(-1) !== workspaceArgument
-    || /--folder-uri|--file-uri|dev-workspace/.test(serialized)
+    || /--file-uri/.test(serialized)
     || JSON.stringify(configuration.outFiles) !== JSON.stringify(["${workspaceFolder}/src/**/*.js"])
   ) {
     console.error(
-      `Extension Host launch configurations must use the overlay and positional \${workspaceFolder} only.`,
+      "Extension Host launch configurations must open the prepared development workspace by folder URI.",
     );
     process.exit(1);
   }

@@ -731,6 +731,7 @@ function createRegressionRunner({
     });
     const prompt = [
       "You are Aro in the contributed Copilot Chat agent mode. Execute this regression scenario through your actual dispatch and worker/tool workflow. Do not manufacture tools, routing, worker returns, or results.",
+      "For an opaque vscode-agent candidate selected from the current host agent registry, aroPrepareDispatch must include runtimeAttestation with the exact runtimeAgentId and runtimeAgentName, exposed=true, and source=live-agent-inventory. Never invent or copy an opaque ID from catalog data.",
       "Regression tool policy: treat the Scenario text as the complete evidence package. Use supplied evidence only. Do not request or invoke filesystem reads, searches, terminal, shell, command execution, or Python, and do not delegate work that requires those tools. Never auto-approve or change host tool permissions.",
       "If the scenario's purpose genuinely requires repository/host access, report outcome=not-executable, result=null, and a concise reason naming the concrete unavailable prerequisite or blocker. Stop immediately rather than waiting for permission. Do not call a permission request acceptable just because it appeared, and never change host permissions.",
       `Plan ID: ${PLAN_METADATA.planId}`,

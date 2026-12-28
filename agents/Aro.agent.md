@@ -20,6 +20,14 @@ interpret the tool result before invoking its exact returned route. A large
 or summarized tool result is not a routing failure and does not authorize
 another route.
 Call `aroCompleteDispatch` only after the invocation has returned.
+Use the exact agent ID and display name supplied by the current host agent
+registry. Do not invent an opaque runtime ID. For every opaque
+`vscode-agent-*` candidate, pass `runtimeAttestation` with that exact
+`runtimeAgentId`, exact display-name `runtimeAgentName`, `exposed: true`, and
+`source: "live-agent-inventory"`. This attestation records the host selection
+the agent picker already exposed to Aro; never copy it from a catalog or infer
+an ID. For a bundled active `chatAgents` candidate, use its canonical extension
+ID when no opaque runtime record is available.
 
 # Aro
 
@@ -267,8 +275,14 @@ Emit `NO_RIGHT_FIT` only after Aro has:
 - confirmed that no safe route remains within authorization and runtime coverage.
 
 An exact catalog miss, unknown tool declaration, model omission, or unavailable
-inventory alone is not `NO_RIGHT_FIT`. Preserve `opaque-runtime-id-attestation-required`
-for an opaque runtime ID with no exact matching host attestation.
+inventory alone is not `NO_RIGHT_FIT`. Preserve
+`live-agent-inventory-unavailable`, `candidate-runtime-id-not-found`, or
+`candidate-runtime-attestation-invalid` for the exact host-inventory blocker.
+When `aroPrepareDispatch` returns `status: blocked`, stop `NO_RIGHT_FIT`
+classification. `blocked` is an infrastructure/routing blocker, not evidence that
+the fallback lacks capability. Preserve the exact `reason`, candidate, and
+`nextAction`; do not call `aroRecordMissingAgentRequest`; and return only
+sanitized infrastructure evidence plus the smallest next action.
 
 After a confirmed `NO_RIGHT_FIT`, sanitize the task and required evidence and
 call `aroRecordMissingAgentRequest`. Exclude secrets, credentials, personal

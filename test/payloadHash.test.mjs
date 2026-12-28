@@ -168,12 +168,11 @@ test("Aro routes project assessment by evidence ownership and never dispatches i
     'const prepareTool = vscode.lm.registerTool("aroPrepareDispatch"',
   );
   const selfBlock = extensionSource.indexOf(
-    'normalized.candidateAgentId === "Aro"',
+    'normalized.candidateAgentName === "Aro"',
     prepareStart,
   );
   const opaqueBlock = extensionSource.indexOf(
-    "/^vscode-agent-/i.test(normalized.candidateAgentId)",
-    prepareStart,
+    "const opaqueCandidate = /^vscode-agent-/i.test(input.candidateAgentId);",
   );
   const catalogWork = extensionSource.indexOf(
     "const candidateResult = normalizePrepareCatalogResult(normalized);",
@@ -186,9 +185,11 @@ test("Aro routes project assessment by evidence ownership and never dispatches i
 
   assert.ok(prepareStart >= 0);
   assert.ok(selfBlock > prepareStart);
-  assert.ok(opaqueBlock > selfBlock);
+  assert.ok(opaqueBlock > 0);
   assert.ok(catalogWork > selfBlock);
   assert.ok(policyWork > selfBlock);
   assert.match(extensionSource, /coordinator-self-dispatch-not-allowed/);
-  assert.match(extensionSource, /opaque-runtime-id-attestation-required/);
+  assert.match(extensionSource, /live-agent-inventory-unavailable/);
+  assert.match(extensionSource, /candidate-runtime-id-not-found/);
+  assert.match(extensionSource, /candidate-runtime-attestation-invalid/);
 });

@@ -2386,15 +2386,102 @@ async function activate(context) {
         };
       }
     }
-    const opaqueRuntimeAttested = /^vscode-agent-/i.test(input.candidateAgentId)
+    const opaqueCandidate = /^vscode-agent-/i.test(input.candidateAgentId);
+    const suppliedRuntimeAttested = Boolean(
+      opaqueCandidate
       && input.runtimeAttestation?.runtimeAgentId === input.candidateAgentId
       && input.runtimeAttestation.runtimeAgentName === input.candidateAgentName
       && input.runtimeAttestation.exposed === true
-      && input.runtimeAttestation.source === "live-agent-inventory";
-    const selector = opaqueRuntimeAttested
-      ? input.candidateAgentName
-      : input.candidateAgentId;
-    let identity = resolveExactAgentIdentity(agents, selector);
+      && input.runtimeAttestation.source === "live-agent-inventory"
+    );
+    let opaqueIdentity = opaqueCandidate
+      && !suppliedRuntimeAttested
+      ? resolveExactAgentIdentity(agents, input.candidateAgentId)
+      : null;
+    const opaqueHostCandidate = opaqueIdentity?.status === "exact"
+      ? opaqueIdentity.matches[0]
+      : null;
+    const hostRuntimeAttested = Boolean(
+      opaqueHostCandidate?.runtimeExposed === true
+      && opaqueHostCandidate.runtimeExposureEvidence?.runtimeAgentId
+        === input.candidateAgentId
+      && (
+        opaqueHostCandidate.runtimeExposureEvidence?.runtimeAgentName
+          === input.candidateAgentName
+        || isCompactAroNameMatch(opaqueHostCandidate, input.candidateAgentName)
+      )
+    );
+    const opaqueRuntimeAttested = input.runtimeAttestation !== undefined
+      ? suppliedRuntimeAttested
+      : hostRuntimeAttested;
+    if (opaqueCandidate && !opaqueRuntimeAttested) {
+      const liveOpaqueCount = agents.filter((agent) =>
+        agent?.runtimeExposed === true
+        && /^vscode-agent-/i.test(agent?.runtimeExposureEvidence?.runtimeAgentId
+          ?? "")).length;
+      const inventoryEvidence = agents.find(
+        (agent) => agent?.runtimeInventoryEvidence,
+      )?.runtimeInventoryEvidence ?? null;
+      return {
+        status: "blocked",
+        reason: input.runtimeAttestation && !suppliedRuntimeAttested
+          ? "candidate-runtime-attestation-invalid"
+          : liveOpaqueCount === 0
+            ? "live-agent-inventory-unavailable"
+            : "candidate-runtime-id-not-found",
+        candidate: {
+          canonicalId: input.candidateAgentId,
+          name: input.candidateAgentName,
+          runtimeNamespace: "vscode-agent",
+        },
+        observedExposureCount: liveOpaqueCount,
+        inventory: {
+          source: inventoryEvidence?.source ?? "live-agent-inventory",
+          available: inventoryEvidence?.available === true,
+          checkedAt: inventoryEvidence?.checkedAt ?? null,
+          exactRuntimeExposureCount: liveOpaqueCount,
+        },
+        nextAction: input.runtimeAttestation
+          ? "Supply the exact host-exposed opaque ID, display name, exposed=true, and source=live-agent-inventory, then prepare a fresh dispatch."
+          : liveOpaqueCount === 0
+          ? "Restore the Copilot host agent tool inventory, then prepare a fresh dispatch with the exact runtime ID and name."
+          : "Select the exact runtime ID and name from the current host inventory, then prepare a fresh dispatch.",
+        runtimeAttestation: {
+          supplied: Boolean(input.runtimeAttestation),
+          accepted: false,
+          source: liveOpaqueCount === 0
+            ? "No verified live agent inventory API is available."
+            : "The exact candidate was not present in the live agent inventory.",
+        },
+        catalog: {
+          agents: liveOpaqueCount === 0
+            ? []
+            : agents
+              .filter((agent) => agent?.runtimeExposed === true
+                && /^vscode-agent-/i.test(
+                  agent?.runtimeExposureEvidence?.runtimeAgentId ?? "",
+                ))
+              .map((agent) => ({
+                id: agent.runtimeExposureEvidence.runtimeAgentId,
+                name: agent.runtimeExposureEvidence.runtimeAgentName,
+              })),
+          ambiguous: false,
+          exact: false,
+        },
+      };
+    }
+    let identity = opaqueRuntimeAttested
+      ? suppliedRuntimeAttested
+        ? resolveExactAgentIdentity(agents, input.candidateAgentName)
+        : opaqueIdentity
+      : resolveExactAgentIdentity(agents, input.candidateAgentId);
+    if (opaqueRuntimeAttested && identity?.status === "not-found") {
+      const compactMatches = agents.filter((agent) =>
+        isCompactAroNameMatch(agent, input.candidateAgentName));
+      if (compactMatches.length === 1) {
+        identity = { status: "exact", matches: compactMatches };
+      }
+    }
     if (opaqueRuntimeAttested
       && isCompactAroCanonicalName(input.candidateAgentName, "Generalist")
       && identity.status !== "exact") {
@@ -2519,10 +2606,17 @@ async function activate(context) {
       modelPolicyDomain: candidate.modelPolicyDomain ?? null,
       classification: candidate.classification ?? null,
       tools: readAgentSourceTools(candidate.source),
-      ...(candidate.runtimeId ? { runtimeId: candidate.runtimeId } : {}),
-      ...(candidate.providerQualifiedId
-        ? { providerQualifiedId: candidate.providerQualifiedId }
-        : {}),
+      ...(opaqueRuntimeAttested
+        ? {
+          runtimeId: input.candidateAgentId,
+          providerQualifiedId: input.candidateAgentId,
+        }
+        : {
+          ...(candidate.runtimeId ? { runtimeId: candidate.runtimeId } : {}),
+          ...(candidate.providerQualifiedId
+            ? { providerQualifiedId: candidate.providerQualifiedId }
+            : {}),
+        }),
       ...(Array.isArray(candidate.aliases) && candidate.aliases.length
         ? { aliases: [...candidate.aliases] }
         : {}),
@@ -2535,9 +2629,12 @@ async function activate(context) {
           ?? (candidate.runtimeExposed === true ? "exposed" : "unverified"),
       runtimeExposureEvidence: opaqueRuntimeAttested
         ? {
-          source: input.runtimeAttestation.source,
-          runtimeAgentId: input.runtimeAttestation.runtimeAgentId,
-          runtimeAgentName: input.runtimeAttestation.runtimeAgentName,
+          ...(opaqueHostCandidate?.runtimeExposureEvidence ?? {}),
+          source: suppliedRuntimeAttested
+            ? "live-agent-inventory"
+            : opaqueHostCandidate.runtimeExposureEvidence.source,
+          runtimeAgentId: input.candidateAgentId,
+          runtimeAgentName: input.candidateAgentName,
         }
         : candidate.runtimeExposureEvidence ?? null,
     };
@@ -2604,10 +2701,7 @@ async function activate(context) {
             reason: "invalid-input",
           });
         }
-        if (
-          normalized.candidateAgentId === "Aro"
-          && normalized.candidateAgentName === "Aro"
-        ) {
+        if (normalized.candidateAgentName === "Aro") {
           return createLanguageModelToolResult({
             status: "blocked",
             requestId: createDispatchRequestId(normalized),
@@ -2617,38 +2711,6 @@ async function activate(context) {
             candidateAgentName: normalized.candidateAgentName,
             catalog: { agents: [], ambiguous: false, exact: false },
           });
-        }
-        if (/^vscode-agent-/i.test(normalized.candidateAgentId)) {
-          if (normalized.candidateAgentName === "Aro") {
-            return createLanguageModelToolResult({
-              status: "blocked",
-              requestId: createDispatchRequestId(normalized),
-              dispatchKey: normalized.dispatchKey,
-              reason: "coordinator-self-dispatch-not-allowed",
-              candidateAgentId: normalized.candidateAgentId,
-              candidateAgentName: normalized.candidateAgentName,
-              catalog: { agents: [], ambiguous: false, exact: false },
-            });
-          }
-          const attestation = normalized.runtimeAttestation;
-          const acceptedAttestation = attestation?.exposed === true
-            && attestation.runtimeAgentId === normalized.candidateAgentId
-            && attestation.runtimeAgentName === normalized.candidateAgentName
-            && attestation.source === "live-agent-inventory";
-          if (!acceptedAttestation) {
-            return createLanguageModelToolResult({
-              status: "blocked",
-              requestId: createDispatchRequestId(normalized),
-              dispatchKey: normalized.dispatchKey,
-              reason: "opaque-runtime-id-attestation-required",
-              runtimeAttestation: {
-                supplied: false,
-                accepted: false,
-                source: "No verified live agent inventory API is available.",
-              },
-              catalog: { agents: [], ambiguous: false, exact: false },
-            });
-          }
         }
         const result = await enqueueDispatchCoordinatorTransaction(async () => {
           const store = normalizeDispatchCoordinatorStore(
@@ -2678,6 +2740,24 @@ async function activate(context) {
               requestId,
               dispatchKey: normalized.dispatchKey,
               reason: candidateResult.reason,
+              ...(candidateResult.candidate
+                ? { candidate: candidateResult.candidate }
+                : {}),
+              ...(Number.isInteger(candidateResult.observedExposureCount)
+                ? {
+                  observedExposureCount:
+                    candidateResult.observedExposureCount,
+                }
+                : {}),
+              ...(candidateResult.nextAction
+                ? { nextAction: candidateResult.nextAction }
+                : {}),
+              ...(candidateResult.runtimeAttestation
+                ? { runtimeAttestation: candidateResult.runtimeAttestation }
+                : {}),
+              ...(candidateResult.inventory
+                ? { inventory: candidateResult.inventory }
+                : {}),
               catalog: candidateResult.catalog,
               toolCoverage: evaluateAgentRouteTools({
                 declaredTools: candidateResult.catalog.agents?.[0]?.tools ?? null,

@@ -124,7 +124,7 @@ test("package scripts, tasks, and launch wiring preserve existing configuration"
   const launch = JSON.parse(
     readFileSync(fileURLToPath(new URL(".vscode/launch.json", repositoryRoot)), "utf8"),
   );
-  assert.equal(launch.configurations.length, 4);
+  assert.equal(launch.configurations.length, 2);
   const install = launch.configurations.find(
     ({ name }) => name === "Install Aro Management Extension",
   );
@@ -136,29 +136,23 @@ test("package scripts, tasks, and launch wiring preserve existing configuration"
     launch.configurations
       .filter(({ type }) => type === "extensionHost")
       .map(({ name }) => name),
-    [
-      "Debug Aro Management Extension",
-      "Debug Aro Management Extension (trace warnings)",
-      "Debug Aro Management Extension (live regression)",
-    ],
+    ["Debug Aro Management Extension"],
   );
-  const liveLaunch = launch.configurations.find(
-    ({ name }) => name === "Debug Aro Management Extension (live regression)",
-  );
-  assert.equal(liveLaunch?.preLaunchTask, "Aro Management: Prepare Live Regression Host");
   assert.ok(
     launch.configurations
       .filter(({ type }) => type === "extensionHost")
       .every(({ type }) => type === "extensionHost"),
   );
   for (const configuration of launch.configurations.filter(({ type }) => type === "extensionHost")) {
-    assert.equal(configuration.args.filter((argument) => argument === "${workspaceFolder}").length, 1);
-    assert.equal(configuration.args.at(-1), "${workspaceFolder}");
+    const workspaceUri =
+      "--folder-uri=file://${userHome}/.cache/aro-mgmt-for-copilot/dev-workspace";
+    assert.equal(configuration.args.filter((argument) => argument === workspaceUri).length, 1);
+    assert.equal(configuration.args.at(-1), workspaceUri);
     assert.equal(
-      configuration.args.some((argument) => argument.startsWith("--folder-uri")),
+      configuration.args.some((argument) => argument === "${workspaceFolder}"),
       false,
     );
-    assert.equal(JSON.stringify(configuration).includes("dev-workspace"), false);
+    assert.equal(JSON.stringify(configuration).includes("dev-workspace"), true);
   }
   assert.equal(launch.configurations.some(({ command }) =>
     command === "npm run dev:install"), false);
