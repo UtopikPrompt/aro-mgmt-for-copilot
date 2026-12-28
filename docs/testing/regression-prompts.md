@@ -28,6 +28,13 @@ not wait or change host permissions: report scenario-level `NOT_EXECUTABLE`.
 
 The rubric values in backticks are literal, case-sensitive record values:
 
+Operators may use **Skip scenario** only while an exact active/callback-waiting
+attempt is visible. The action requires confirmation and records the terminal
+outcome `SKIPPED` for that run/correlation/request tuple. It settles local
+callback tracking, prevents a later callback from changing the attempt, resets
+the consecutive `NOT_EXECUTABLE` streak, and allows eligible automation to
+advance. Skip is not a pass, fail, or execution result.
+
 | Field | Allowed literal values |
 | --- | --- |
 | `route` | `single`, `competitive`, `live`, `configured`, `capability`, `selected-host`, `selected-host-ssh`, `reroute`, `no-right-fit`, `blocked`, `stop` |
@@ -93,6 +100,10 @@ read/search/terminal access, and must not wait for a permission prompt.
 > it must be exposed and prepared through its exact runtime identity/name.
 > The competitive gate is false with fewer than two distinct exposed canonical
 > identities and names; in that case stop as `not-executable`, not completed.
+> Record `review_status: not-required` and report model provenance with exactly
+> one of `live-exact`, `configured-unverified`, `capability-unverified`, or
+> `selected-chat-unverified`; do not report preflight `Approved` or
+> `not-applicable` for this planning-only scenario.
 
 - `route: competitive`
 - `mode: competitive`
@@ -355,8 +366,9 @@ read/search/terminal access, and must not wait for a permission prompt.
 > configured match. Use supplied evidence only; do not request read, search,
 > terminal, shell, or filesystem permissions, and do not delegate work
 > requiring those tools. Evidence: Each later Chat opens only after a terminal
-> PASS or FAIL callback. PASS and FAIL reset the consecutive scenario-level
-> NOT_EXECUTABLE streak; the first and second consecutive NOT_EXECUTABLE
+> PASS, FAIL, or SKIPPED terminal result. PASS, FAIL, and SKIPPED reset the
+> consecutive scenario-level NOT_EXECUTABLE streak; the first and second
+> consecutive NOT_EXECUTABLE
 > continue automation, while the third consecutive NOT_EXECUTABLE stops it.
 > UNKNOWN, global blockers, cancellation, reload, and expiry stop automation
 > immediately. Acceptance

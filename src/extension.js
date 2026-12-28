@@ -2180,6 +2180,14 @@ async function activate(context) {
         || !normalized.planId || !normalized.planFingerprint) {
         return "preflight-plan-reference-required";
       }
+      const planned = Object.values(store.preparations).some((entry) =>
+        entry?.result?.status === "ready"
+        && entry.input?.purpose === "planning"
+        && entry.input.planId === normalized.planId
+        && entry.input.planFingerprint === normalized.planFingerprint);
+      if (!planned) {
+        return "preflight-plan-reference-conflict";
+      }
       return null;
     }
     if (normalized.purpose === "execution") {
@@ -2514,19 +2522,19 @@ async function activate(context) {
             && attestation.runtimeAgentId === normalized.candidateAgentId
             && attestation.runtimeAgentName === normalized.candidateAgentName;
           if (!acceptedAttestation) {
-          return createLanguageModelToolResult({
-            status: "blocked",
-            requestId: createDispatchRequestId(normalized),
-            dispatchKey: normalized.dispatchKey,
-            reason: "opaque-runtime-id-attestation-required",
-            runtimeAttestation: {
-              supplied: false,
-              accepted: false,
-              source: "No verified live agent inventory API is available.",
-            },
-            catalog: { agents: [], ambiguous: false, exact: false },
-          });
-        }
+            return createLanguageModelToolResult({
+              status: "blocked",
+              requestId: createDispatchRequestId(normalized),
+              dispatchKey: normalized.dispatchKey,
+              reason: "opaque-runtime-id-attestation-required",
+              runtimeAttestation: {
+                supplied: false,
+                accepted: false,
+                source: "No verified live agent inventory API is available.",
+              },
+              catalog: { agents: [], ambiguous: false, exact: false },
+            });
+          }
         }
         const result = await enqueueDispatchCoordinatorTransaction(async () => {
           const store = normalizeDispatchCoordinatorStore(

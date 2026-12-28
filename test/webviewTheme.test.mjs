@@ -43,6 +43,8 @@ test("Regression runner uses plain outcome terminology and live recovery cues", 
   assert.match(regressionSource, /Could not run/);
   assert.match(regressionSource, /Stop tracking/);
   assert.match(regressionSource, /Mark result unknown/);
+  assert.match(regressionSource, /Skip scenario/);
+  assert.match(regressionSource, /Skip this active callback-waiting regression scenario/);
   assert.match(regressionSource, /role="alert"[\s\S]*aria-live="assertive"/);
   assert.match(regressionSource, /No regression runs yet/);
   assert.match(regressionSource, /Reset local regression state/);

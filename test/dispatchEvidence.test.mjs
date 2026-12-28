@@ -183,7 +183,7 @@ test("no-domain candidate routes ready and dispatch evidence uses task policy", 
   assert.equal(missing.status, "blocked");
 
   const planning = await invoke("aroPrepareDispatch",
-    { ...worker, dispatchKey: "plan", purpose: "planning" });
+    { ...worker, ...plan, dispatchKey: "plan", purpose: "planning" });
   assert.equal(planning.status, "ready", JSON.stringify(planning));
   assert.equal(planning.catalog.agents[0].modelPolicyDomain, null);
   assert.equal(planning.domain, "Code");
@@ -267,6 +267,26 @@ test("no-domain candidate routes ready and dispatch evidence uses task policy", 
   });
   assert.equal(duplicatePlanningCompletion.status, "recorded");
   assert.equal(duplicatePlanningCompletion.duplicate, true);
+
+  const missingReviewPhase = await invoke("aroPrepareDispatch", {
+    ...preflight,
+    ...plan,
+    dispatchKey: "preflight-missing-review-phase",
+    purpose: "preflight",
+  });
+  assert.equal(missingReviewPhase.status, "blocked");
+  assert.equal(missingReviewPhase.reason, "preflight-plan-reference-required");
+
+  const mismatchedPlanReference = await invoke("aroPrepareDispatch", {
+    ...preflight,
+    planId: "plan-not-prepared",
+    planFingerprint: "d".repeat(64),
+    dispatchKey: "preflight-mismatched-plan",
+    purpose: "preflight",
+    reviewPhase: "preflight",
+  });
+  assert.equal(mismatchedPlanReference.status, "blocked");
+  assert.equal(mismatchedPlanReference.reason, "preflight-plan-reference-conflict");
 
   const review = await invoke("aroPrepareDispatch", {
     ...preflight, ...plan, dispatchKey: "preflight", purpose: "preflight",
@@ -536,6 +556,64 @@ test("project assessment routing replays supplied evidence, collector, and block
   );
 });
 
+test("RP-03 preflight accepts only a prepared matching Generalist plan", async () => {
+  const { invoke } = await activateCoordinator();
+  const complexity = {
+    scope: 2, dependencies: 1, uncertainty: 1,
+    consequences: 2, verification: 2, confidence: 1,
+  };
+  const plan = {
+    planId: "rp03-operator-led-plan",
+    planFingerprint: "2".repeat(64),
+  };
+  const planning = await invoke("aroPrepareDispatch", {
+    candidateAgentId: "vscode-agent-generalist",
+    candidateAgentName: "Aro · Generalist",
+    runtimeAttestation: {
+      runtimeAgentId: "vscode-agent-generalist",
+      runtimeAgentName: "Aro · Generalist",
+      exposed: true,
+      source: "live-agent-inventory",
+    },
+    domain: "Code",
+    complexity,
+    requiredTools: [],
+    dispatchKey: "rp03-generalist-plan",
+    purpose: "planning",
+    planningMode: "single",
+    ...plan,
+  });
+  assert.equal(planning.status, "ready", JSON.stringify(planning));
+
+  const mismatch = await invoke("aroPrepareDispatch", {
+    candidateAgentId: "PreflightJudge",
+    candidateAgentName: "Aro · Preflight Judge",
+    domain: "Coordination",
+    complexity,
+    requiredTools: ["read"],
+    dispatchKey: "rp03-wrong-plan-reference",
+    purpose: "preflight",
+    reviewPhase: "preflight",
+    planId: "different-plan",
+    planFingerprint: "3".repeat(64),
+  });
+  assert.equal(mismatch.status, "blocked");
+  assert.equal(mismatch.reason, "preflight-plan-reference-conflict");
+
+  const preflight = await invoke("aroPrepareDispatch", {
+    candidateAgentId: "PreflightJudge",
+    candidateAgentName: "Aro · Preflight Judge",
+    domain: "Coordination",
+    complexity,
+    requiredTools: ["read"],
+    dispatchKey: "rp03-preflight",
+    purpose: "preflight",
+    reviewPhase: "preflight",
+    ...plan,
+  });
+  assert.equal(preflight.status, "ready", JSON.stringify(preflight));
+});
+
 test("linked workspace identities prepare two distinct RP-02 workers and exact Generalist fallback", async () => {
   const tempRoot = mkdtempSync(join(tmpdir(), "aro-rp02-workers-"));
   const sourceDirectory = join(tempRoot, "source");
@@ -572,6 +650,19 @@ test("linked workspace identities prepare two distinct RP-02 workers and exact G
     scope: 5, dependencies: 4, uncertainty: 5, consequences: 4, verification: 4,
     confidence: 0.9,
   };
+  const unattestedOpaque = await invoke("aroPrepareDispatch", {
+    candidateAgentId: "vscode-agent-specification-reviewer",
+    candidateAgentName: "Aro · Specification and Code Reviewer",
+    domain: "Code",
+    complexity,
+    requiredTools: ["read"],
+    dispatchKey: "rp02-unattested-exact-worker",
+    purpose: "planning",
+    planningMode: "competitive",
+    planId: "regression-batch-orchestration-v3-preflight-1",
+  });
+  assert.equal(unattestedOpaque.status, "blocked", JSON.stringify(unattestedOpaque));
+  assert.equal(unattestedOpaque.reason, "opaque-runtime-id-attestation-required");
   const candidates = await invoke("aroPrepareDispatch", {
     candidateAgentId: "SpecificationAndCodeReviewer",
     candidateAgentName: "Aro · Specification and Code Reviewer",

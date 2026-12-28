@@ -24,6 +24,8 @@ const {
   parseRegressionCatalog,
   REGRESSION_EVIDENCE_ONLY_POLICY,
   describeRegressionResultComparison,
+  normalizeObservedResult,
+  representativeObservedResult,
   RESULT_FIELDS,
 } = require("../src/regressionSchema.js");
 
@@ -41,10 +43,7 @@ const catalog = parseRegressionCatalog(readFileSync(catalogPath, "utf8"));
 const catalogSource = readFileSync(catalogPath, "utf8");
 
 function representativeExpectedResult(expected) {
-  return Object.fromEntries(Object.entries(expected).map(([field, values]) => [
-    field,
-    Array.isArray(values) ? values[0] : values,
-  ]));
+  return representativeObservedResult(expected);
 }
 
 function createStore() {
@@ -240,12 +239,17 @@ test("RP-02 competitive planning reports callback and read-only execution contra
     "selected-chat-unverified",
   ]);
 
-  const observed = {
-    ...representativeExpectedResult(rp02.expected),
+  const observed = representativeObservedResult(rp02.expected);
+  assert.deepEqual(observed, {
+    route: "competitive",
+    mode: "competitive",
     review_status: "not-required",
+    execution_evidence: "none",
     completion_ordering: "after-invocation-return",
-    model_verification: "configured-unverified",
-  };
+    worktree_preservation: "no-mutation",
+    model_verification: "live-exact",
+  });
+  assert.deepEqual(normalizeObservedResult(observed), observed);
   assert.equal(
     describeRegressionResultComparison(observed, rp02.expected).outcome,
     "PASS",
@@ -270,6 +274,45 @@ test("RP-02 competitive planning reports callback and read-only execution contra
     const comparison = describeRegressionResultComparison(obsolete, rp02.expected);
     assert.equal(comparison.outcome, "FAIL");
     assert.deepEqual(comparison.mismatches.map(({ field: mismatch }) => mismatch), [field]);
+  }
+});
+
+test("RP-02 callback scoring rejects obsolete review and model provenance fields", async () => {
+  const rp02 = catalog.entries.find(({ id }) => id === "RP-02");
+
+  for (const [field, obsoleteValue] of [
+    ["review_status", "Approved"],
+    ["model_verification", "not-applicable"],
+  ]) {
+    const harness = createHarness({
+      executeOverride: async (request, { complete }) => {
+        const result = {
+          ...representativeObservedResult(rp02.expected),
+          [field]: obsoleteValue,
+        };
+        const accepted = await complete({
+          runId: request.runId,
+          correlationId: request.correlationId,
+          requestId: request.requestId,
+          outcome: "completed",
+          reason: null,
+          result,
+        });
+        assert.equal(accepted.accepted, true);
+        assert.equal(accepted.outcome, "FAIL");
+        return undefined;
+      },
+    });
+
+    const batch = await harness.runner.createBatch({ catalogIds: ["RP-02"] });
+    await harness.runner.startBatchAutomation(batch.id, preflight());
+    await waitFor(async () => (await harness.runner.list()).at(-1)?.outcome === "FAIL");
+    const [run] = await harness.runner.list();
+    const mismatchEvent = run.events.find((event) => event.type === "completion");
+    assert.deepEqual(
+      mismatchEvent.comparison.mismatches.map(({ field: mismatch }) => mismatch),
+      [field],
+    );
   }
 });
 
@@ -451,6 +494,26 @@ test("callback validates exact IDs and result schema, then persists a scored res
       });
       assert.equal(rejected.accepted, false);
       assert.equal(rejected.reason, "active-correlation-not-found");
+      const wrongRun = await complete({
+        runId: "run-truncated-or-stale",
+        correlationId: request.correlationId,
+        requestId: request.requestId,
+        outcome: "completed",
+        reason: null,
+        result,
+      });
+      assert.equal(wrongRun.accepted, false);
+      assert.equal(wrongRun.reason, "active-correlation-not-found");
+      const wrongCorrelation = await complete({
+        runId: request.runId,
+        correlationId: "correlation-stale",
+        requestId: request.requestId,
+        outcome: "completed",
+        reason: null,
+        result,
+      });
+      assert.equal(wrongCorrelation.accepted, false);
+      assert.equal(wrongCorrelation.reason, "active-correlation-not-found");
       const invalid = await complete({
         runId: request.runId,
         correlationId: request.correlationId,
@@ -993,6 +1056,97 @@ test("callback expiry settles UNKNOWN and preserves the prior run without auto-a
   assert.equal(stored.events.at(-1).reason, "execution-window-expired");
   assert.equal((await harness.runner.getBatch(batch.id)).progress.nextCatalogId, null);
   assert.equal(harness.runner.automationStatus(), null);
+});
+
+test("Skip advances to the next scenario in an automated batch", async () => {
+  let executionCount = 0;
+  let firstRequest;
+  const harness = createHarness({
+    executeOverride: async (request, { complete }) => {
+      executionCount++;
+      if (executionCount === 1) {
+        firstRequest = request;
+        await request.callback;
+        return request.callback;
+      }
+      await complete({
+        runId: request.runId,
+        correlationId: request.correlationId,
+        requestId: request.requestId,
+        outcome: "completed",
+        reason: null,
+        result: representativeExpectedResult(
+          catalog.entries.find((entry) => entry.id === "RP-04").expected,
+        ),
+      });
+      return undefined;
+    },
+  });
+  const batch = await harness.runner.createBatch({ catalogIds: ["RP-03", "RP-04"] });
+  await harness.runner.startBatchAutomation(batch.id, preflight());
+  await waitFor(() => Boolean(firstRequest));
+
+  const [run] = await harness.runner.list();
+  const attempt = run.attempts.at(-1);
+  const skipped = await harness.runner.skip(
+    run.id,
+    attempt.correlationId,
+    attempt.requestId,
+  );
+  assert.equal(skipped.attempts.at(-1).terminalOutcome, "SKIPPED");
+
+  await waitFor(() => harness.runner.automationStatus() === null);
+  assert.equal(executionCount, 2);
+  const progress = (await harness.runner.getBatch(batch.id)).progress;
+  assert.deepEqual(progress.outcomes, [
+    { catalogId: "RP-03", outcome: "SKIPPED", scope: "scenario" },
+    { catalogId: "RP-04", outcome: "PASS" },
+  ]);
+});
+
+test("Skip settles the exact active callback as SKIPPED and rejects later callbacks", async () => {
+  let requestSignal;
+  let laterComplete;
+  const harness = createHarness({
+    executeOverride: async (request, { complete }) => {
+      requestSignal = request.signal;
+      laterComplete = complete;
+      await request.callback;
+      return request.callback;
+    },
+  });
+  await harness.stateStore.update("unrelated-state", { preserved: true });
+  const batch = await harness.runner.createBatch({ catalogIds: ["RP-01"] });
+  const started = await harness.runner.startBatchAutomation(batch.id, preflight());
+  assert.equal(started.outcome, "AWAITING_CALLBACK");
+  await waitFor(() => Boolean(requestSignal));
+  const [run] = await harness.runner.list();
+  const attempt = run.attempts.at(-1);
+
+  const wrongRequest = await harness.runner.skip(run.id, attempt.correlationId, "wrong-request");
+  assert.equal(wrongRequest, null);
+  const skipped = await harness.runner.skip(run.id, attempt.correlationId, attempt.requestId);
+
+  assert.equal(skipped.attempts.at(-1).terminalOutcome, "SKIPPED");
+  assert.equal(skipped.events.at(-1).type, "skipped");
+  assert.equal(skipped.events.at(-1).scope, "scenario");
+  assert.equal(skipped.events.at(-1).correlationId, attempt.correlationId);
+  assert.equal(skipped.events.at(-1).requestId, attempt.requestId);
+  assert.equal(requestSignal.aborted, true);
+  assert.equal((await harness.runner.getBatch(batch.id)).progress.consecutiveNotExecutable, 0);
+  assert.deepEqual(harness.stateStore.get("unrelated-state"), { preserved: true });
+
+  const later = await laterComplete({
+    runId: run.id,
+    correlationId: attempt.correlationId,
+    requestId: attempt.requestId,
+    outcome: "completed",
+    reason: null,
+    result: representativeExpectedResult(catalog.entries[0].expected),
+  });
+  assert.equal(later.accepted, false);
+  assert.equal(later.reason, "attempt-already-finalized");
+  assert.equal((await harness.runner.get(run.id)).attempts.at(-1).terminalOutcome, "SKIPPED");
 });
 
 test("local cancel records CANCELLED, aborts only local tracking, and preserves unrelated state", async () => {

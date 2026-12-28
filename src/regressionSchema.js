@@ -8,6 +8,7 @@ const REGRESSION_STATES = Object.freeze([
   "CANCELLING",
   "PASS",
   "FAIL",
+  "SKIPPED",
   "UNKNOWN",
   "BLOCKED",
   "CANCELLED",
@@ -16,6 +17,7 @@ const REGRESSION_STATES = Object.freeze([
 const REGRESSION_TERMINAL_OUTCOMES = Object.freeze([
   "PASS",
   "FAIL",
+  "SKIPPED",
   "UNKNOWN",
   "BLOCKED",
   "CANCELLED",
@@ -217,6 +219,25 @@ function normalizeObservedResult(value) {
   return result;
 }
 
+function representativeObservedResult(expected) {
+  if (!expected || typeof expected !== "object" || Array.isArray(expected)
+    || Object.keys(expected).length !== RESULT_FIELDS.length) {
+    return null;
+  }
+  const result = {};
+  for (const field of RESULT_FIELDS) {
+    const alternatives = Array.isArray(expected[field])
+      ? expected[field]
+      : [expected[field]];
+    if (!alternatives.length
+      || alternatives.some((value) => !RESULT_VALUES[field].includes(value))) {
+      return null;
+    }
+    result[field] = alternatives[0];
+  }
+  return normalizeObservedResult(result);
+}
+
 function describeRegressionResultComparison(observed, expected) {
   const normalized = normalizeObservedResult(observed);
   if (!normalized) return null;
@@ -251,6 +272,7 @@ module.exports = {
   RESULT_VALUES,
   canonicalFingerprint,
   parseRegressionCatalog,
+  representativeObservedResult,
   normalizeObservedResult,
   describeRegressionResultComparison,
 };

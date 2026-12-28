@@ -170,7 +170,7 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
   }
 
   function outcomeClass(outcome) {
-    return ["PASS", "FAIL", "UNKNOWN", "BLOCKED", "CANCELLED", "NOT_EXECUTABLE"]
+    return ["PASS", "FAIL", "SKIPPED", "UNKNOWN", "BLOCKED", "CANCELLED", "NOT_EXECUTABLE"]
       .includes(outcome) ? outcome.toLowerCase() : "pending";
   }
 
@@ -178,6 +178,7 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
     return {
       PASS: "Passed",
       FAIL: "Failed",
+      SKIPPED: "Skipped",
       UNKNOWN: "Unknown",
       BLOCKED: "Action needed",
       CANCELLED: "Cancelled",
@@ -197,6 +198,7 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
       CANCELLED: "Cancelled",
       PASS: "Complete",
       FAIL: "Complete",
+      SKIPPED: "Skipped",
       UNKNOWN: "Unknown",
       BLOCKED: "Action needed",
       NOT_EXECUTABLE: "Could not run",
@@ -429,7 +431,11 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
                   data-correlation="${escapeHtml(attempt.correlationId)}">Stop tracking</button>
                 <button class="action secondary" data-control="unknown"
                   data-run="${escapeHtml(scenarioRun.id)}"
-                  data-correlation="${escapeHtml(attempt.correlationId)}">Mark result unknown</button>`
+                  data-correlation="${escapeHtml(attempt.correlationId)}">Mark result unknown</button>
+                ${attempt.requestId ? `<button class="action secondary" data-control="skip"
+                  data-run="${escapeHtml(scenarioRun.id)}"
+                  data-correlation="${escapeHtml(attempt.correlationId)}"
+                  data-request="${escapeHtml(attempt.requestId)}">Skip scenario</button>` : ""}`
               : attempt ? "Complete; no more updates are expected"
                 : `<button class="action secondary" data-control="not-executable-before-start"
                    data-catalog="${escapeHtml(item.catalogId)}"
@@ -918,7 +924,7 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
     const selected = batchId ? await runner.getBatch(batchId) : null;
     const scenarioCount = selected?.progress.total ?? catalogIds?.length ?? 0;
     const confirmation = await vscode.window.showWarningMessage(
-      `Open Copilot Chat in Aro mode for ${scenarioCount} regression scenario${scenarioCount === 1 ? "" : "s"}? Complete any setup first. Use an isolated development profile so unrelated work is preserved. A scenario that could not run continues the batch; automation stops after 3 consecutive NOT_EXECUTABLE results. PASS or FAIL resets the streak.`,
+      `Open Copilot Chat in Aro mode for ${scenarioCount} regression scenario${scenarioCount === 1 ? "" : "s"}? Complete any setup first. Use an isolated development profile so unrelated work is preserved. A scenario that could not run continues the batch; automation stops after 3 consecutive NOT_EXECUTABLE results. PASS, FAIL, or SKIPPED resets the streak.`,
       { modal: true },
       "Start automated regression",
     );
@@ -981,7 +987,7 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
         throw error;
       }
       if (result?.accepted !== true
-        || !["AWAITING_CALLBACK", "PASS", "FAIL", "NOT_EXECUTABLE"].includes(result.outcome)) {
+        || !["AWAITING_CALLBACK", "PASS", "FAIL", "NOT_EXECUTABLE", "SKIPPED"].includes(result.outcome)) {
         throw new Error("Regression Chat handoff did not start or return a valid terminal result.");
       }
       if (result.outcome === "AWAITING_CALLBACK") {
@@ -1186,6 +1192,7 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
         const labels = {
           cancel: "Stop tracking",
           unknown: "Mark result unknown",
+          skip: "Skip scenario",
           "not-executable-before-start": "Mark as could not run",
         };
         const confirmation = await vscode.window.showWarningMessage(
@@ -1193,6 +1200,8 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
             ? "Stop tracking this regression locally? This does not stop Copilot Chat. Any later result will be ignored."
             : message.action === "unknown"
               ? "Mark this result as unknown because no completion was received? Copilot Chat may continue, but later updates will be ignored."
+            : message.action === "skip"
+              ? "Skip this active callback-waiting regression scenario? It will be recorded as SKIPPED, settled locally, and automation will advance if eligible."
             : `${labels[message.action]}?`,
           { modal: true },
           labels[message.action],
@@ -1202,6 +1211,8 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
           await runner.cancel(message.runId, message.correlationId);
         } else if (message.action === "unknown") {
           await runner.finalizeUnknown(message.runId, message.correlationId);
+        } else if (message.action === "skip") {
+          await runner.skip(message.runId, message.correlationId, message.requestId);
         } else if (message.action === "not-executable-before-start") {
           await runner.markScenarioNotExecutable(message.batchId, message.catalogId);
         }

@@ -24,7 +24,7 @@ const EXECUTION_ATTESTATIONS = Object.freeze({
   method: "callback-tool",
   hostObserved: true,
 });
-const AUTOMATION_ADVANCE_OUTCOMES = Object.freeze(["PASS", "FAIL", "NOT_EXECUTABLE"]);
+const AUTOMATION_ADVANCE_OUTCOMES = Object.freeze(["PASS", "FAIL", "NOT_EXECUTABLE", "SKIPPED"]);
 const MAX_CONSECUTIVE_NOT_EXECUTABLE = 3;
 
 function clone(value) {
@@ -114,7 +114,7 @@ function publicRun(run) {
         || attempt.state === "PREFLIGHT",
       outcome: summarizeAttempt(attempt),
       terminalState: attempt.terminalOutcome
-        ? ["PASS", "FAIL"].includes(attempt.terminalOutcome)
+        ? ["PASS", "FAIL", "SKIPPED"].includes(attempt.terminalOutcome)
           ? "COMPLETED"
           : attempt.terminalOutcome
         : "ACTIVE",
@@ -290,11 +290,11 @@ function createRegressionRunner({
     lastExecutionReport = {
       ...clone(extra),
       outcome: result?.outcome ?? "EXECUTION_FAILED",
-      accepted: ["PASS", "FAIL", "NOT_EXECUTABLE"].includes(result?.outcome),
+      accepted: ["PASS", "FAIL", "NOT_EXECUTABLE", "SKIPPED"].includes(result?.outcome),
       reason: result?.errors?.join(" ")
         || result?.reason
         || extra.reason
-        || (["PASS", "FAIL", "NOT_EXECUTABLE"].includes(result?.outcome)
+        || (["PASS", "FAIL", "NOT_EXECUTABLE", "SKIPPED"].includes(result?.outcome)
           ? "Regression execution completed."
           : "Regression execution did not complete."),
       activeCorrelationIds: currentActiveCorrelationIds(),
@@ -461,7 +461,7 @@ function createRegressionRunner({
       };
     });
     const completed = outcomes.filter(({ outcome }) =>
-      ["PASS", "FAIL", "NOT_EXECUTABLE"].includes(outcome)).length;
+      ["PASS", "FAIL", "NOT_EXECUTABLE", "SKIPPED"].includes(outcome)).length;
     let stopped = outcomes.find((item) =>
       ["CANCELLING", "UNKNOWN", "BLOCKED"].includes(item.outcome)
       || (item.outcome === "NOT_EXECUTABLE" && item.scope === "global"));
@@ -486,7 +486,7 @@ function createRegressionRunner({
         ?? null;
     const canStartAutomation = !stopped && activeCorrelationIds.length === 0
       && outcomes.every(({ outcome }) =>
-        ["NOT_STARTED", "PASS", "FAIL", "CANCELLED", "NOT_EXECUTABLE"].includes(outcome));
+        ["NOT_STARTED", "PASS", "FAIL", "SKIPPED", "CANCELLED", "NOT_EXECUTABLE"].includes(outcome));
     const executionReason = activeCorrelationIds.length
       ? `Handoff blocked while an active regression correlation is awaiting settlement (${activeCorrelationIds.join(", ")}).`
       : stopped
@@ -939,7 +939,7 @@ function createRegressionRunner({
           requestId,
         });
       }
-      if (["PASS", "FAIL", "NOT_EXECUTABLE"].includes(executionResult?.outcome)
+      if (["PASS", "FAIL", "NOT_EXECUTABLE", "SKIPPED"].includes(executionResult?.outcome)
         && executionResult?.accepted === true) {
         return reportExecution(executionResult);
       }
@@ -1085,7 +1085,7 @@ function createRegressionRunner({
       stopAutomation("copilot-chat-handoff-failed");
       return null;
     }
-    if (!["PASS", "FAIL", "NOT_EXECUTABLE"].includes(result?.outcome)) {
+    if (!["PASS", "FAIL", "NOT_EXECUTABLE", "SKIPPED"].includes(result?.outcome)) {
       stopAutomation("execution-not-terminal");
     }
     return result;
@@ -1153,7 +1153,7 @@ function createRegressionRunner({
           preflight: clone(preflight),
           explicitConfirmation: true,
         });
-        if (!["PASS", "FAIL", "NOT_EXECUTABLE"].includes(result?.outcome)) {
+        if (!["PASS", "FAIL", "NOT_EXECUTABLE", "SKIPPED"].includes(result?.outcome)) {
           stopAutomation("initial-execution-not-terminal");
         } else if (["UNKNOWN", "CANCELLED"].includes(result.outcome)) {
           stopAutomation(`initial-execution-${result.outcome.toLowerCase()}`);
@@ -1316,7 +1316,7 @@ function createRegressionRunner({
           if (batch.consecutiveNotExecutable >= MAX_CONSECUTIVE_NOT_EXECUTABLE) {
             batch.state = "NOT_EXECUTABLE";
           }
-        } else if (["PASS", "FAIL"].includes(outcome)) {
+        } else if (["PASS", "FAIL", "SKIPPED"].includes(outcome)) {
           batch.consecutiveNotExecutable = 0;
         }
         batch.updatedAt = now;
@@ -1386,13 +1386,15 @@ function createRegressionRunner({
     return result;
   }
 
-  async function finalizeAttempt({ runId, correlationId, action }) {
-    if (!["cancel", "unknown"].includes(action)) return null;
+  async function finalizeAttempt({ runId, correlationId, requestId, action }) {
+    if (!["cancel", "unknown", "skip"].includes(action)) return null;
     await initialization;
     const finalized = await transact(async () => {
       const store = readStore();
       const run = store.runs.find((candidate) => candidate.id === runId);
-      const attempt = run?.attempts.find((candidate) => candidate.correlationId === correlationId);
+      const attempt = run?.attempts.find((candidate) =>
+        candidate.correlationId === correlationId
+        && (requestId === undefined || candidate.requestId === requestId));
       if (!attempt || !["PREFLIGHT", "EXECUTING", "CANCELLING"]
         .includes(attempt.state)) {
         return null;
@@ -1413,6 +1415,30 @@ function createRegressionRunner({
             ? "user-cancelled-local-handoff-tracking"
             : "user-cancelled-local-tracking",
           hostObserved: false,
+        });
+      } else if (action === "skip") {
+        attempt.state = "SKIPPED";
+        attempt.terminalOutcome = "SKIPPED";
+        attempt.terminalAt = now;
+        attempt.recoverable = false;
+        attempt.outcomeScope = "scenario";
+        attempt.outcomeReason = "user-skipped-active-callback";
+        run.events.push({
+          id: createId("event"),
+          type: "skipped",
+          correlationId,
+          requestId: attempt.requestId,
+          recordedAt: now,
+          reason: "user-skipped-active-callback",
+          hostObserved: false,
+          scope: "scenario",
+          evidence: {
+            attestation: { ...EXECUTION_ATTESTATIONS, hostObserved: false },
+            checks: [{
+              name: "local-callback-settlement",
+              outcome: "skipped",
+            }],
+          },
         });
       } else {
         if (attempt.state === "CANCELLING") return null;
@@ -1435,15 +1461,33 @@ function createRegressionRunner({
       const batch = run.batchId
         ? store.batches.find((candidate) => candidate.id === run.batchId)
         : null;
-      if (batch) batch.updatedAt = now;
+      if (batch) {
+        if (action === "skip") batch.consecutiveNotExecutable = 0;
+        batch.updatedAt = now;
+      }
       await writeStore(store);
-      pendingExecutions.get(correlationId)?.controller?.abort();
+      const localExecution = pendingExecutions.get(correlationId);
+      if (action === "skip") {
+        localExecution?.resolveCallback?.({
+          accepted: true,
+          outcome: "SKIPPED",
+          correlationId,
+          requestId: attempt.requestId,
+          runId: run.id,
+          recorded: true,
+        });
+      }
+      localExecution?.controller?.abort();
       return publicRun(run);
     });
     if (finalized?.attempts.at(-1)?.correlationId === correlationId) {
       const outcome = finalized.attempts.at(-1).outcome;
       if (automation) {
-        stopAutomation(`terminal-${outcome.toLowerCase()}`);
+        if (outcome === "SKIPPED") {
+          void advanceAutomation(runId, "SKIPPED");
+        } else {
+          stopAutomation(`terminal-${outcome.toLowerCase()}`);
+        }
       }
     }
     return finalized;
@@ -1741,6 +1785,8 @@ function createRegressionRunner({
       finalizeAttempt({ runId, correlationId, action: "cancel" }),
     finalizeUnknown: (runId, correlationId) =>
       finalizeAttempt({ runId, correlationId, action: "unknown" }),
+    skip: (runId, correlationId, requestId) =>
+      finalizeAttempt({ runId, correlationId, requestId, action: "skip" }),
     markScenarioNotExecutable,
     list,
     settleExpiredExecutions,

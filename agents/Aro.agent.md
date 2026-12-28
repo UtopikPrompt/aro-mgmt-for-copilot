@@ -66,7 +66,7 @@ Every execution-bound plan package has one `planId`, one SHA-256
 `planFingerprint`, and a `planningMode` of `single` or `competitive`.
 Planning invocations use
 `purpose: planning`; the Preflight invocation uses `purpose: preflight` and
-those exact plan references. A plan is not execution approval until its exact
+those exact plan references plus `reviewPhase: "preflight"`. A plan is not execution approval until its exact
 recorded PREFLIGHT verdict is `Approved`.
 
 Use `aroHashPayload` to produce both required hashes. For `planFingerprint`,

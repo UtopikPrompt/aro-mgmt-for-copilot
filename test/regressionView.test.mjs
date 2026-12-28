@@ -833,6 +833,7 @@ test("running view shows waiting status with expiry and plain recovery actions",
       attempts: [{
         id: "attempt-private",
         correlationId: "correlation-private",
+        requestId: "request-private",
         state: "EXECUTING",
         expiresAt: "2026-01-01T00:30:00.000Z",
       }],
