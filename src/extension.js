@@ -5,6 +5,7 @@ const path = require("node:path");
 const extensionManifest = require("../package.json");
 const { isDeepStrictEqual } = require("node:util");
 const { collectDiagnostics } = require("./diagnostics");
+const { createDiagnosticsView } = require("./diagnosticsView");
 const {
   ARO_OPERATIONS_CSS,
   getAroProvenanceIcon,
@@ -567,6 +568,7 @@ async function activate(context) {
   const loadedActivationEvents = loadedManifest.activationEvents ?? [];
   const { createRegressionStatusView } = require("./regressionStatusView");
   const regressionStatusView = createRegressionStatusView({ vscode });
+  const diagnosticsView = createDiagnosticsView({ vscode });
   const regressionContributionIds = {
     openCommand: ["aro-mgmt", "openRegressionRunner"].join("."),
     runCommand: ["aro-mgmt", "runRegression"].join("."),
@@ -9788,6 +9790,7 @@ async function activate(context) {
         commandNode("Requests", "issue-opened", "aro-mgmt.openRequests", "Open Requests"),
         commandNode("Routing Insights", "graph", "aro-mgmt.openRoutingInsights", "Open Routing Insights"),
         commandNode("Judge Metrics", "graph", "aro-mgmt.openJudgeMetrics", "Open Judge Metrics"),
+        commandNode("Diagnostics", "bug", "aro-mgmt.openDiagnostics", "Open Diagnostics"),
       ];
       operationChildren.push(
         (() => {
@@ -10042,8 +10045,16 @@ async function activate(context) {
     vscode.commands.registerCommand("aro-mgmt.updateAroAgentMonitor", () =>
       vscode.commands.executeCommand("aro-mgmt.installAroAgentMonitor"),
     ),
-    vscode.commands.registerCommand("aro-mgmt.openDiagnostics", () => {
+    vscode.commands.registerCommand("aro-mgmt.openDiagnostics", async () => {
       refreshDiagnostics(true);
+      await diagnosticsView.show([
+        {
+          category: "Health/State",
+          status: "info",
+          summary: "Diagnostics collected",
+          timestamp: new Date().toISOString(),
+        },
+      ]);
     }),
     vscode.commands.registerCommand("aro-mgmt.runHealthCheck", async () => {
       const text = refreshDiagnostics(true);
