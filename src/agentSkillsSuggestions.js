@@ -193,8 +193,8 @@ function buildAgentSkillsSuggestionsHtml({
       <body>
         <main class="page">
           <header class="page-header">
-            <h1>Agent & Skill Suggestions</h1>
-            <p>Capabilities Aro suggests adding or updating.</p>
+            <h1>Aro Evolution</h1>
+            <p>Agent and skill proposals for adding or updating capabilities.</p>
           </header>
           <div class="tabs" role="tablist" aria-label="Suggestion category">
             <button class="tab" type="button" role="tab" aria-selected="${tab === "Agents"}" data-tab="Agents">Agents (${agents.length})</button>

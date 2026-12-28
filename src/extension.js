@@ -668,10 +668,9 @@ async function activate(context) {
   const treeChanges = new vscode.EventEmitter();
   let modelSettingsState = null;
   let agentCatalogState = null;
-  let agentSkillsSuggestionsState = null;
+  let evolutionState = null;
   let routingHealthState = null;
   let routingInsightsState = null;
-  let missingAgentRequestsState = null;
   let judgeMetricsState = null;
   modelInventorySettlementChanges.event(({ state }) => {
     if (state !== "SUCCEEDED" && state !== "REJECTED") return;
@@ -785,7 +784,7 @@ async function activate(context) {
           }
           treeChanges.fire();
           routingInsightsState?.refresh?.();
-          missingAgentRequestsState?.refresh?.();
+          evolutionState?.refresh?.();
           return {
             applied: true,
             repaired: true,
@@ -824,7 +823,7 @@ async function activate(context) {
       await context.workspaceState.update(MISSING_AGENT_REQUESTS_KEY, serialized);
       treeChanges.fire();
       routingInsightsState?.refresh?.();
-      missingAgentRequestsState?.refresh?.();
+      evolutionState?.refresh?.();
       return { applied: true, readOnly: false, records: next };
     });
   }
@@ -1462,8 +1461,8 @@ async function activate(context) {
         });
         if (mutation.readOnly) {
           const repairAvailable = mutation.validation === "malformed";
-          if (repairAvailable && typeof openMissingAgentRequests === "function") {
-            await openMissingAgentRequests();
+          if (repairAvailable && typeof openEvolution === "function") {
+            await openEvolution();
           }
           return createLanguageModelToolResult({
             recorded: false,
@@ -1486,11 +1485,11 @@ async function activate(context) {
           });
         }
         if (existingDuplicate) {
-          if (typeof openMissingAgentRequests === "function") {
-            await openMissingAgentRequests(existingDuplicate.id);
+          if (typeof openEvolution === "function") {
+            await openEvolution(existingDuplicate.id);
           }
           void vscode.window.showInformationMessage(
-            `Duplicate missing-agent request. The Requests panel was opened and refreshed; focus was requested: ${existingDuplicate.id}.`,
+            `Duplicate missing-agent request. Evolution was opened and refreshed; focus was requested: ${existingDuplicate.id}.`,
           );
           return createLanguageModelToolResult({
             recorded: false,
@@ -1503,14 +1502,14 @@ async function activate(context) {
             issueCreated: false,
             panelOpened: true,
             focusRequested: true,
-            message: "Duplicate NO_RIGHT_FIT request; the Requests panel was opened and refreshed; focus was requested.",
+            message: "Duplicate NO_RIGHT_FIT request; Evolution was opened and refreshed; focus was requested.",
           });
         }
-        if (typeof openMissingAgentRequests === "function") {
-          await openMissingAgentRequests(record.id);
+        if (typeof openEvolution === "function") {
+          await openEvolution(record.id);
         }
         void vscode.window.showInformationMessage(
-          `Missing-agent request recorded. The Requests panel was opened and refreshed; focus was requested: ${record.id}.`,
+          `Missing-agent request recorded. Evolution was opened and refreshed; focus was requested: ${record.id}.`,
         );
         return createLanguageModelToolResult({
           recorded: true,
@@ -1523,7 +1522,7 @@ async function activate(context) {
           issueCreated: false,
           panelOpened: true,
           focusRequested: true,
-          message: "NO_RIGHT_FIT request recorded; the Requests panel was opened and refreshed; focus was requested.",
+          message: "NO_RIGHT_FIT request recorded; Evolution was opened and refreshed; focus was requested.",
         });
       },
     });
@@ -3913,1474 +3912,7 @@ async function activate(context) {
   }
 
   async function openMissingAgentRequests(focusRecordId) {
-    if (missingAgentRequestsState?.panel) {
-      missingAgentRequestsState.panel.reveal(vscode.ViewColumn.Active);
-      if (typeof focusRecordId === "string") {
-        missingAgentRequestsState.focusRecordId = focusRecordId;
-      }
-      missingAgentRequestsState.refresh(focusRecordId);
-      return;
-    }
-    const panel = vscode.window.createWebviewPanel(
-      "aro-mgmt.requests",
-      "Requests",
-      vscode.ViewColumn.Active,
-      { enableScripts: true, retainContextWhenHidden: true },
-    );
-    let focusId = typeof focusRecordId === "string" ? focusRecordId : null;
-    let recoverySnapshot;
-    let repairedNotice = false;
-    const generatedDrafts = new Map();
-    const duplicateSearches = new Map();
-
-    function getHarnessToolOptions() {
-      const names = new Map();
-      const add = (value) => {
-        if (typeof value !== "string") return;
-        const name = value.trim();
-        if (name) names.set(name, name);
-      };
-
-      add("read");
-      add("search");
-      add("edit");
-      add("execute");
-      add("todo");
-      add("agent");
-      add("web");
-
-      for (const tool of vscode.lm?.tools ?? []) {
-        add(tool?.name);
-        add(tool?.toolReferenceName);
-      }
-
-      try {
-        for (const agent of discoverHostAgents()) {
-          for (const toolName of readAgentSourceTools(agent.source) ?? []) add(toolName);
-        }
-      } catch {
-        // Harness tool discovery remains the source of truth; agent definitions are supplemental.
-      }
-
-      return [...names.keys()].sort((left, right) => left.localeCompare(right));
-    }
-
-    function getRequestStore() {
-      return normalizeMissingAgentRequestStore(
-        context.workspaceState.get(MISSING_AGENT_REQUESTS_KEY, undefined),
-      );
-    }
-
-    function getRecords() {
-      return getRequestStore().records;
-    }
-
-    function buildIssueTarget(record) {
-      const draft = record.issueDraft ?? createMissingAgentLocalIssueDraft(record);
-      return { title: draft.title, body: buildMissingAgentIssueDraftBody(draft, record) };
-    }
-
-    async function generateIssueDraftWithModel(record) {
-      const fallback = createMissingAgentLocalIssueDraft(record);
-      let cancellation;
-      try {
-        const { models } = await refreshModelInventorySnapshot();
-        const model = models[0];
-        if (!model) throw new Error("No VS Code Chat model is available.");
-        cancellation = new vscode.CancellationTokenSource();
-        const response = await model.sendRequest(
-          [vscode.LanguageModelChatMessage.User(buildMissingAgentIssueGenerationPrompt(record))],
-          {},
-          cancellation.token,
-        );
-        let text = "";
-        for await (const chunk of response.text) {
-          text += typeof chunk === "string" ? chunk : chunk.value ?? "";
-        }
-        const validated = validateMissingAgentIssueDraft(text, record);
-        if (!validated) throw new Error("The model response did not match the strict issue schema.");
-        return {
-          draft: validated,
-          source: "ai",
-          message: "Schema-validated. Check before saving.",
-        };
-      } catch (error) {
-        return {
-          draft: fallback,
-          source: "fallback",
-          message: `Using the deterministic local fallback: ${error?.message ?? String(error)}`,
-        };
-      } finally {
-        cancellation?.dispose();
-      }
-    }
-
-    async function getActiveGitHubSession() {
-      if (typeof vscode.authentication?.getSession !== "function") return null;
-      let session;
-      try {
-        session = await vscode.authentication.getSession(
-          "github",
-          [],
-          { createIfNone: false },
-        );
-      } catch {
-        return null;
-      }
-      return session?.accessToken ? session : null;
-    }
-
-    async function searchGitHubIssueCandidates(record) {
-      const session = await getActiveGitHubSession();
-      const creator = normalizeGitHubCreatorLogin(
-        session?.account?.label ?? session?.account?.id ?? "",
-      );
-      const result = await searchGitHubIssueCandidatesByMarker(
-        record,
-        fetch,
-        session?.accessToken ?? "",
-      );
-      return {
-        candidates: result.candidates,
-        error: result.error,
-        creator,
-      };
-    }
-
-    async function getGitHubIssue(number) {
-      const session = await getActiveGitHubSession();
-      return getGitHubIssueByNumber(number, fetch, session?.accessToken ?? "");
-    }
-
-    function buildGitHubDraftUrl(record) {
-      const draft = record.issueDraft ?? createMissingAgentLocalIssueDraft(record);
-      return buildMissingAgentGitHubDraftUrl(draft, record);
-    }
-
-    async function persistIssueSyncFailure(record, syncResult, message) {
-      const checkedAt = new Date().toISOString();
-      if (!record.existingIssue) return;
-      await mutateMissingAgentRecords((latest) => {
-        const latestRecord = latest.find((item) => item.id === record.id);
-        if (!latestRecord?.existingIssue) return null;
-        const existingIssue = withMissingAgentIssueSyncFailure(
-          latestRecord.existingIssue,
-          syncResult,
-          message,
-          checkedAt,
-        );
-        if (!existingIssue) return null;
-        return latest.map((item) => item.id === record.id
-          ? normalizeMissingAgentRequest({ ...item, existingIssue, updatedAt: checkedAt })
-          : item);
-      }, { warnReadOnly: true });
-    }
-
-    async function persistRefreshedIssue(record, candidate, method) {
-      const checkedAt = new Date().toISOString();
-      const linked = record.existingIssue
-        ? refreshMissingAgentIssue(record.existingIssue, candidate, record, checkedAt)
-        : createMissingAgentSelectedIssue(candidate, record, method, checkedAt);
-      if (!linked) return false;
-      const mutation = await mutateMissingAgentRecords((latest) => {
-        const latestRecord = latest.find((item) => item.id === record.id);
-        if (!latestRecord) return null;
-        if (record.existingIssue
-          && latestRecord.existingIssue?.url !== record.existingIssue.url) return null;
-        return latest.map((item) => item.id === record.id
-          ? normalizeMissingAgentRequest({
-            ...item,
-            existingIssue: linked,
-            status: "duplicate",
-            updatedAt: checkedAt,
-          })
-          : item);
-      }, { warnReadOnly: true });
-      return mutation.applied;
-    }
-
-    function render() {
-      const rawRequestStore = context.workspaceState.get(
-        MISSING_AGENT_REQUESTS_KEY,
-        undefined,
-      );
-      const requestStore = normalizeMissingAgentRequestStore(rawRequestStore);
-      recoverySnapshot = requestStore.validation === "malformed"
-        ? structuredClone(rawRequestStore)
-        : undefined;
-      const records = requestStore.records;
-      const statusLabel = {
-        review: "Local · Recorded",
-        edited: "Local · Edited",
-        reviewed: "Local · Reviewed",
-        deferred: "Local · Deferred",
-        suppressed: "Local · Suppressed",
-        routed: "Local agent draft ready",
-        duplicate: "Local · Existing issue linked",
-        dismissed: "Local · No action",
-      };
-      const statusTone = {
-        review: "attention",
-        edited: "attention",
-        reviewed: "ready",
-        deferred: "info",
-        suppressed: "info",
-        routed: "ready",
-        duplicate: "ready",
-        dismissed: "info",
-      };
-      const rows = [...records].reverse().map((record) => {
-        const isFocus = focusId === record.id;
-        const selectedTools = new Set(record.requiredTools);
-        const toolOptions = [...new Set([...getHarnessToolOptions(), ...record.requiredTools])]
-          .sort((left, right) => left.localeCompare(right))
-          .map((tool) => `
-            <label class="tool-option">
-              <input type="checkbox" data-tool-checkbox="${escapeHtml(record.id)}" value="${escapeHtml(tool)}" ${selectedTools.has(tool) ? "checked" : ""}>
-              <code>${escapeHtml(tool)}</code>
-            </label>
-          `).join("");
-        const actionConfig = getMissingAgentRequestActions(
-          record.status,
-          record.existingIssue,
-        );
-        const actionLabels = {
-          review: "Edit",
-          file: "Open GitHub draft",
-          "create-local-agent": "Create local agent",
-          "check-github": "Check GitHub",
-          "paste-link": "Paste issue link",
-          refresh: "Check for updates",
-          "open-draft": "Open GitHub draft",
-          "open-existing": "Copy issue link",
-          restore: "Restore",
-          defer: "Later",
-          suppress: "Not needed",
-          "no-action": "Dismiss",
-          delete: "Delete",
-        };
-        const iconPaths = {
-          review: '<path d="m3.2 8 3 3 6.6-7"/>',
-          file: '<path d="M4 3h5l3 3v7H4z"/><path d="M9 3v3h3M6 9h4M6 11h4"/>',
-          "create-local-agent": '<path d="M4 2.5h6l2 2v9H4z"/><path d="M10 2.5v2h2M6 7h4M6 9h4M6 11h3"/>',
-          "open-draft": '<path d="M9 3h4v4"/><path d="m13 3-7 7"/><path d="M10 6H4v7h7v-3"/>',
-          "check-github": '<path d="M2 8h2l2-4 3 8 2-4h3"/><circle cx="8" cy="8" r="6"/>',
-          "paste-link": '<path d="M6 3h4v3H6z"/><path d="M5 4H3v9h10V4h-2"/>',
-          refresh: '<path d="M13 5V2h-3"/><path d="M13 2A6 6 0 1 0 14 9"/>',
-          "open-existing": '<path d="M9 3h4v4"/><path d="m13 3-7 7"/><path d="M10 6H4v7h7v-3"/>',
-          restore: '<path d="M5 3 2 6l3 3"/><path d="M2.5 6H9a4 4 0 1 1 0 8"/>',
-          defer: '<circle cx="8" cy="8" r="6"/><path d="M8 4v4l3 2"/>',
-          suppress: '<circle cx="8" cy="8" r="6"/><path d="m4 12 8-8"/>',
-          "no-action": '<path d="M3 8h10"/>',
-          delete: '<path d="M3 4h10M6 4V2h4v2M5 6v8h6V6"/>',
-        };
-        const actionButton = (action, primary = false) =>
-          `<button class="action${primary ? " primary" : ""}${action === "delete" ? " danger" : ""}" data-action="${escapeHtml(action)}" data-id="${escapeHtml(record.id)}"${requestStore.readOnly ? " disabled" : ""}>
-            <svg class="codicon codicon-${escapeHtml(action)}" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${iconPaths[action] ?? ""}</svg>
-            ${escapeHtml(actionLabels[action] ?? action)}
-          </button>`;
-        const primaryAction = actionButton(actionConfig.primary, true);
-        const explicitAdjacentAction = record.status === "reviewed"
-          ? actionConfig.secondary.find((action) =>
-            action === "file" || action === "refresh")
-          : record.status === "routed"
-            ? actionConfig.secondary.find((action) =>
-              action === "create-local-agent")
-            : null;
-        const secondaryActions = actionConfig.secondary
-          .filter((action) => action !== explicitAdjacentAction)
-          .map((action) => actionButton(action, false)).join("");
-        const draftPreview = buildIssueTarget(record).body;
-        const generatedDraftState = generatedDrafts.get(record.id);
-        const generatedDraft = generatedDraftState?.fingerprint
-          === createMissingAgentIssueDraftFingerprint(record)
-          ? generatedDraftState
-          : null;
-        const generatedBody = generatedDraft
-          ? buildMissingAgentIssueDraftBody(generatedDraft.draft, record)
-          : "";
-        const duplicateSearchState = duplicateSearches.get(record.id);
-        const duplicateSearch = normalizeMissingAgentDuplicateSearchState(
-          duplicateSearchState,
-          record,
-        );
-        const linkedIssue = record.existingIssue;
-        const candidateRows = duplicateSearch?.candidates?.map((candidate) => `
-          <label class="issue-candidate">
-            <input type="radio" name="issue-${escapeHtml(record.id)}" data-candidate-url="${escapeHtml(candidate.url)}" data-candidate-number="${candidate.number}">
-            <span><strong>#${candidate.number} · ${escapeHtml(candidate.title)}</strong><small>Creator: @${escapeHtml(candidate.creator)}</small></span>
-            <a href="${escapeHtml(candidate.url)}" data-url-copy="${escapeHtml(candidate.url)}">Copy URL</a>
-          </label>`).join("") ?? "";
-        return `
-          <section class="request ${isFocus ? "focus" : ""}" data-request-id="${escapeHtml(record.id)}" tabindex="-1">
-            <header class="request-summary">
-              <strong>${escapeHtml(record.suggestedRole)} · ${escapeHtml(record.requestedTask)}</strong>
-              <span class="status status-${statusTone[record.status] ?? "info"}" role="status" aria-live="polite"><span class="status-dot" aria-hidden="true"></span>${escapeHtml(statusLabel[record.status] ?? record.status)}</span>
-            </header>
-            <div class="request-content">
-              <div class="edit-form">
-                <label class="essential-field">Suggested agent name
-                  <input data-edit-role="${escapeHtml(record.id)}" maxlength="300" value="${escapeHtml(record.suggestedRole)}">
-                </label>
-                <label class="essential-field">Reusable agent responsibility
-                  <textarea data-edit-task="${escapeHtml(record.id)}" maxlength="500" placeholder="Describe a repeatable capability, not a one-off deliverable or example">${escapeHtml(record.requestedTask)}</textarea>
-                </label>
-                <label class="essential-field tools-field">Required tools
-                  <details class="tool-picker">
-                    <summary>${record.requiredTools.length
-            ? `${record.requiredTools.length} selected`
-            : "Choose tools"}</summary>
-                    <div class="tool-options">
-                      <div class="tool-combobox">
-                        <input class="tool-search" type="search" data-tool-search="${escapeHtml(record.id)}" placeholder="Search tools or enter an exact name" aria-label="Search tools or enter a custom tool name">
-                        <button class="action" type="button" data-add-custom-tool="${escapeHtml(record.id)}"${requestStore.readOnly ? " disabled" : ""}>Add / custom</button>
-                      </div>
-                      ${toolOptions}
-                    </div>
-                  </details>
-                  <input type="hidden" data-edit-tools="${escapeHtml(record.id)}" value="${escapeHtml(record.requiredTools.join(", "))}">
-                  <div class="selected-tools" data-selected-tools="${escapeHtml(record.id)}"></div>
-                </label>
-                <label class="essential-field">Scope / exclusions
-                  <textarea data-edit-scope-exclusions="${escapeHtml(record.id)}" maxlength="1000">${escapeHtml(record.scopeExclusions)}</textarea>
-                </label>
-                <label class="essential-field">Acceptance criteria
-                  <textarea data-edit-acceptance-criteria="${escapeHtml(record.id)}" maxlength="1000">${escapeHtml(record.acceptanceCriteria)}</textarea>
-                </label>
-              </div>
-              <div class="request-action-area">
-                <div class="action-group">${primaryAction}${explicitAdjacentAction
-                  ? actionButton(explicitAdjacentAction)
-                  : ""}</div>
-                <details class="action-overflow"${requestStore.readOnly ? " hidden" : ""}>
-                  <summary>More actions</summary>
-                  <div class="overflow-actions">
-                    <button class="action" data-action="edit" data-id="${escapeHtml(record.id)}"${requestStore.readOnly ? " disabled" : ""}>Save changes</button>
-                    ${secondaryActions}
-                  </div>
-                </details>
-              </div>
-              <details class="technical-details request-details">
-                <summary data-request-details-summary aria-expanded="false">More details</summary>
-                <div class="details-content">
-                  <div class="edit-form extra-fields">
-                    <label>Why it is needed (optional)
-                      <textarea data-edit-reason="${escapeHtml(record.id)}" maxlength="1000">${escapeHtml(record.reason)}</textarea>
-                    </label>
-                    <label>Supporting notes (optional)
-                      <textarea data-edit-evidence="${escapeHtml(record.id)}" maxlength="1500">${escapeHtml(record.evidence)}</textarea>
-                    </label>
-                  </div>
-                  <section class="draft-controls">
-                    <div>
-                      <strong>Help writing the draft</strong>
-                      <p class="muted">Generate a draft with VS Code Chat. Your saved request details will be sent after you confirm.</p>
-                    </div>
-                    <button class="action" type="button" data-generate-draft="${escapeHtml(record.id)}"${requestStore.readOnly ? " disabled" : ""}>Generate draft</button>
-                  </section>
-                  ${generatedDraft ? `
-                    <section class="draft-comparison">
-                      <div class="draft-heading">
-                        <strong>Draft preview</strong>
-                        <span class="muted">${escapeHtml(generatedDraft.message)}</span>
-                      </div>
-                      <div class="diff-grid">
-                        <div><h2>Current draft</h2><pre>${escapeHtml(draftPreview)}</pre></div>
-                        <div><h2>Proposed draft</h2><pre>${escapeHtml(generatedBody)}</pre></div>
-                      </div>
-                      <button class="action" type="button" data-save-generated="${escapeHtml(record.id)}"${requestStore.readOnly ? " disabled" : ""}>Save preview</button>
-                    </section>` : ""}
-                  <section class="duplicate-check">
-                    <div>
-                      <strong>Check for an existing issue</strong>
-                      <p class="muted">Search the target repository using this request's exact marker. Nothing is linked automatically.</p>
-                    </div>
-                    ${duplicateSearch?.creator
-            ? `<p class="muted">Active GitHub account: @${escapeHtml(duplicateSearch.creator)}</p>`
-            : ""}
-                    <button class="action" type="button" data-search-duplicates="${escapeHtml(record.id)}"${requestStore.readOnly ? " disabled" : ""}>Check GitHub</button>
-                    ${duplicateSearch ? `
-                      <div class="duplicate-result">
-                        ${duplicateSearch.error
-                ? `<p class="notice error">${escapeHtml(duplicateSearch.error)}</p>`
-                : candidateRows
-                  ? `<div class="issue-candidates">${candidateRows}</div><button class="action" type="button" data-link-selected="${escapeHtml(record.id)}">Link selected issue</button>`
-                  : '<p class="notice">No matching issue found.</p>'}
-                      </div>` : ""}
-                  </section>
-                  <dl class="preview">
-                    <div class="detail-card"><dt>Target</dt><dd>${escapeHtml(record.targetRepository)}</dd></div>
-                    <div class="detail-card"><dt>Routing attempts</dt><dd>${escapeHtml(record.attemptedSpecialists.join(", ") || "Unknown")}</dd></div>
-                    <div class="detail-card"><dt>Specialists searched</dt><dd>${escapeHtml(record.searchedSpecialists.join(", ") || "Unknown")}</dd></div>
-                    <div class="detail-card"><dt>Linked issue</dt><dd>${linkedIssue
-            ? `<button class="text-action" type="button" data-copy-linked="${escapeHtml(record.id)}">Copy #${linkedIssue.number} URL</button>
-                       <p>${escapeHtml(linkedIssue.title)}<br>
-                       <span class="muted">Creator: @${escapeHtml(linkedIssue.creator)} · ${escapeHtml(linkedIssue.issueState)} · Last checked ${escapeHtml(linkedIssue.lastCheckedAt)}</span></p>
-                       ${linkedIssue.syncResult !== "ok"
-            ? `<p class="notice error">${escapeHtml(linkedIssue.syncError || linkedIssue.syncResult)}</p>`
-            : ""}`
-            : "None"}</dd></div>
-                    <div class="detail-card"><dt>Privacy protection</dt><dd>${escapeHtml(record.privacy.redactions.join(", ") || "No sensitive categories detected")}</dd></div>
-                    <div class="detail-card"><dt>Request marker</dt><dd><code>${escapeHtml(getMissingAgentRequestMarker(record))}</code></dd></div>
-                    <div class="detail-card"><dt>Request source</dt><dd><pre>${escapeHtml(draftPreview)}</pre></dd></div>
-                    <div class="detail-card"><dt>Validation</dt><dd>${requestStore.readOnly
-            ? "Unavailable for this newer data version."
-            : requestStore.quarantine.length
-              ? `${requestStore.quarantine.length} invalid item(s) preserved locally.`
-              : "Valid"}</dd></div>
-                  </dl>
-                </div>
-              </details>
-            </div>
-          </section>`;
-      }).join("");
-
-      panel.webview.html = `<!doctype html>
-        <html lang="en">
-          <head>
-            <meta charset="utf-8">
-            <meta name="viewport" content="width=device-width, initial-scale=1.0">
-            <style>
-              ${ARO_OPERATIONS_CSS}
-              :root { color-scheme: light dark; --border: var(--vscode-panel-border); --muted: var(--vscode-descriptionForeground); --raised: var(--vscode-editorWidget-background); }
-              * { box-sizing: border-box; }
-              body { margin: 0; color: var(--vscode-foreground); background: var(--vscode-editor-background); font: 13px/1.45 var(--vscode-font-family); }
-              .topbar { min-height: 48px; display: flex; align-items: center; padding: 8px 20px; border-bottom: 1px solid var(--border); color: var(--muted); }
-              .page { width: min(1120px, 100%); margin: 0 auto; padding: 24px; }
-              h1 { margin: 0 0 4px; font-size: 21px; } h2 { margin: 0; font-size: 15px; }
-              .requests-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-              p { margin: 4px 0; } .muted { color: var(--muted); }
-              .notice { padding: 10px 12px; border: 1px solid var(--border); border-left: 3px solid var(--vscode-focusBorder); border-radius: 4px; color: var(--muted); background: var(--raised); }
-              .request { margin-top: 14px; border: 1px solid var(--border); border-radius: 5px; background: var(--raised); overflow: visible; }
-              .request.focus { border-left: 3px solid var(--vscode-focusBorder); }
-              .request-summary { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 12px; border-bottom: 1px solid var(--border); }
-              .request-summary > strong { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-              .request-content { padding: 0 12px 12px; border-top: 1px solid var(--border); }
-              .status { align-self: start; padding: 3px 7px; border: 1px solid var(--border); border-radius: 999px; color: var(--muted); white-space: nowrap; }
-              .status.status-ready { color: var(--vscode-testing-iconPassed, var(--vscode-charts-green)); }
-              .status.status-attention { color: var(--vscode-testing-iconQueued, var(--vscode-editorWarning-foreground)); }
-              .status.status-info { color: var(--vscode-progressBar-background, var(--vscode-charts-blue)); }
-              .preview { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 12px 0 0; }
-              .preview .detail-card { min-width: 0; padding: 9px 10px; border: 1px solid var(--border); border-radius: 4px; background: var(--vscode-editor-background); }
-              .detail-card pre { max-height: 220px; overflow: auto; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-              dt { color: var(--muted); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .03em; }
-              dd { margin: 4px 0 0; color: var(--vscode-foreground); overflow-wrap: anywhere; }
-              code { overflow-wrap: anywhere; }
-              .edit-form { display: grid; grid-template-columns: minmax(180px, .8fr) minmax(240px, 1.4fr); gap: 10px 12px; padding: 12px 0; }
-              .edit-form label { display: grid; gap: 4px; min-width: 0; }
-              .edit-form .tools-field, .extra-fields label { grid-column: 1 / -1; }
-              .extra-fields { grid-template-columns: 1fr; padding: 0; }
-              .tool-picker { border: 1px solid var(--vscode-input-border); border-radius: 3px; background: var(--vscode-input-background); }
-              .tool-picker summary { padding: 7px 8px; cursor: pointer; }
-              .tool-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 8px; max-height: 260px; overflow: auto; padding: 7px 8px 9px; border-top: 1px solid var(--border); }
-              .tool-combobox { grid-column: 1 / -1; position: sticky; top: 0; z-index: 1; display: flex; gap: 6px; padding-bottom: 3px; background: var(--vscode-input-background); }
-              .tool-search { min-width: 0; }
-              .tool-option { display: flex !important; grid-template-columns: none !important; align-items: center; gap: 6px !important; margin: 0 !important; }
-              .tool-option input { width: auto; min-height: auto; margin: 0; }
-              .selected-tools { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
-              .tool-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border: 1px solid var(--border); border-radius: 999px; color: var(--muted); }
-              .tool-chip button { padding: 0; border: 0; color: inherit; background: none; cursor: pointer; }
-              .technical-details { margin-top: 12px; border-top: 1px solid var(--border); color: var(--muted); }
-              .technical-details > summary { padding: 10px 0; color: var(--vscode-foreground); font-weight: 600; cursor: pointer; }
-              .technical-details:focus-within > summary { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
-              .details-content { padding-bottom: 2px; }
-              .draft-controls, .duplicate-check { display: grid; grid-template-columns: minmax(240px, 1fr) auto; align-items: end; gap: 10px; margin-top: 10px; padding: 10px; border: 1px solid var(--border); border-radius: 4px; background: var(--vscode-editor-background); }
-              .duplicate-check { grid-template-columns: minmax(240px, 1fr) minmax(150px, 240px) auto; }
-              .duplicate-check label { display: grid; gap: 4px; }
-              .duplicate-result { grid-column: 1 / -1; }
-              .draft-comparison { margin-top: 10px; padding: 10px; border: 1px solid var(--border); border-radius: 4px; background: var(--vscode-editor-background); }
-              .draft-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
-              .diff-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-              .diff-grid h2 { margin: 8px 0 4px; color: var(--muted); font-size: 12px; }
-              .diff-grid pre, .issue-candidates { max-height: 300px; overflow: auto; margin: 0 0 8px; padding: 9px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--vscode-foreground); background: var(--vscode-textCodeBlock-background); }
-              .issue-candidates { display: grid; gap: 6px; }
-              .issue-candidate { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 7px; border: 1px solid var(--border); border-radius: 3px; }
-              .issue-candidate small { display: block; color: var(--muted); }
-              .text-action { padding: 0; border: 0; background: none; color: var(--vscode-textLink-foreground); cursor: pointer; }
-              .notice.error { border-left-color: var(--vscode-errorForeground); }
-              .request-action-area { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 2px; }
-              .action-group, .overflow-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-              .action-group { min-width: 0; }
-              .action-overflow { position: relative; }
-              .action-overflow > summary { min-height: 30px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 4px; cursor: pointer; list-style: none; }
-              .overflow-actions { position: absolute; right: 0; z-index: 3; min-width: 180px; margin-top: 4px; padding: 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--raised); box-shadow: 0 5px 14px rgba(0,0,0,.25); }
-              .overflow-actions .action { width: 100%; justify-content: flex-start; }
-              .action { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 6px 12px; border: 0; border-radius: 4px; cursor: pointer; background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); }
-              .action.primary { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
-              .action.danger { background: transparent; color: var(--vscode-errorForeground); border: 1px solid var(--vscode-inputValidation-errorBorder, var(--vscode-errorForeground)); }
-              .action:disabled, button:disabled { cursor: not-allowed; opacity: .6; }
-              .repair-state { display: grid; gap: 12px; max-width: 520px; padding: 22px; border: 1px solid var(--border); border-radius: 5px; background: var(--raised); }
-              .repair-state h1 { margin: 0; }
-              .repair-actions { display: flex; gap: 8px; }
-              .codicon { width: 14px; height: 14px; flex: 0 0 auto; }
-              input, textarea { width: 100%; min-height: 30px; padding: 7px 8px; border: 1px solid var(--vscode-input-border); border-radius: 3px; background: var(--vscode-input-background); color: var(--vscode-input-foreground); font: inherit; }
-              input:focus-visible, textarea:focus-visible, button:focus-visible, summary:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
-              textarea { min-height: 72px; resize: vertical; }
-              @media (max-width: 760px) { .page { padding: 17px 14px; } .preview, .edit-form, .draft-controls, .duplicate-check, .diff-grid { grid-template-columns: 1fr; } .tool-options { grid-template-columns: 1fr; } .request-summary { align-items: flex-start; } .request-summary > strong { white-space: normal; } .overflow-actions { min-width: min(220px, 80vw); } }
-              @media (max-width: 440px) { .page { padding: 14px 10px; } .request-action-area { align-items: stretch; flex-direction: column; } .request-action-area > * { width: 100%; } .request-action-area .primary, .action-overflow > summary { width: 100%; justify-content: center; } .overflow-actions { position: static; width: 100%; } }
-            </style>
-          </head>
-          <body>
-            <header class="topbar">Aro Management</header>
-            <main class="page">
-              ${requestStore.validation === "malformed"
-                ? `<section class="repair-state" tabindex="-1" role="alert" aria-live="assertive">
-                    <h1>Requests need repair</h1>
-                    <p>The saved Requests data is not in a supported format; repair will preserve it separately before creating an empty request list.</p>
-                    <div class="repair-actions">
-                      <button class="action primary" id="repair-requests">Repair requests</button>
-                      <button class="action" id="cancel-repair">Cancel</button>
-                    </div>
-                  </section>`
-                : `<div class="requests-heading">
-                    <h1>Requests</h1>
-                    <button class="action danger" id="delete-all-missing-agent-requests"${requestStore.readOnly || records.length === 0 ? " disabled" : ""}>
-                      Delete All
-                    </button>
-                  </div>
-                  ${repairedNotice ? '<p class="notice">Repaired. Refresh the request.</p>' : ""}
-                  ${requestStore.readOnly
-                    ? `<p class="notice">${escapeHtml(requestStore.reason)} ${escapeHtml(requestStore.action)}</p>`
-                    : ""}
-                  ${rows || '<p class="notice" role="status">No requests yet. Run an Aro task that needs a specialist; if no specialist fits, this page will collect the next step for you.</p>'}`}
-            </main>
-            <script>
-              const vscode = acquireVsCodeApi();
-              const dirtyForms = new Set();
-              function showActionError(button, message) {
-                const host = button?.closest(".request") ?? button?.closest(".page");
-                if (!host) {
-                  document.body?.append(message);
-                  return;
-                }
-                let notice = host.querySelector(".action-notice");
-                if (!notice) {
-                  notice = document.createElement("p");
-                  notice.className = "notice error action-notice";
-                  notice.setAttribute("role", "alert");
-                  host.append(notice);
-                }
-                notice.textContent = message;
-              }
-              document.querySelectorAll("[data-request-details-summary]").forEach((summary) => {
-                const details = summary.parentElement;
-                summary.setAttribute("aria-expanded", String(details?.open ?? false));
-                summary.addEventListener("click", (event) => {
-                  event.preventDefault();
-                  if (!details) return;
-                  details.open = !details.open;
-                  summary.setAttribute("aria-expanded", String(details.open));
-                });
-                details?.addEventListener("toggle", () => {
-                  summary.setAttribute("aria-expanded", String(details.open));
-                });
-              });
-              const focusedRequest = document.querySelector(".repair-state, .request.focus");
-              if (focusedRequest) {
-                focusedRequest.scrollIntoView({ block: "center" });
-                focusedRequest.focus({ preventScroll: true });
-              }
-              document.getElementById("repair-requests")?.addEventListener("click", () => {
-                vscode.postMessage({ type: "repairMissingAgentRequests" });
-              });
-              document.getElementById("cancel-repair")?.addEventListener("click", () => {
-                vscode.postMessage({ type: "cancelMissingAgentRepair" });
-              });
-              document.getElementById("delete-all-missing-agent-requests")?.addEventListener("click", (event) => {
-                if (event.currentTarget.disabled) return;
-                vscode.postMessage({ type: "deleteAllMissingAgentRequests" });
-              });
-              function selectedFor(id) {
-                return [...document.querySelectorAll('[data-tool-checkbox="' + id + '"]:checked')]
-                  .map((item) => item.value)
-                  .filter(Boolean);
-              }
-              function syncTools(id) {
-                const selected = [...new Set(selectedFor(id))].sort();
-                const hidden = document.querySelector('[data-edit-tools="' + id + '"]');
-                if (hidden) hidden.value = selected.join(", ");
-                const picker = document.querySelector('[data-tool-checkbox="' + id + '"]')?.closest(".tool-picker");
-                const summary = picker?.querySelector("summary");
-                if (summary) summary.textContent = selected.length ? selected.length + " selected" : "Choose tools";
-                const chips = document.querySelector('[data-selected-tools="' + id + '"]');
-                if (chips) {
-                  chips.innerHTML = "";
-                  selected.forEach((tool) => {
-                    const chip = document.createElement("span");
-                    chip.className = "tool-chip";
-                    const label = document.createElement("span");
-                    label.textContent = tool;
-                    const remove = document.createElement("button");
-                    remove.type = "button";
-                    remove.textContent = "Remove";
-                    remove.setAttribute("aria-label", "Remove " + tool);
-                    remove.addEventListener("click", () => {
-                      const checkbox = [...document.querySelectorAll('[data-tool-checkbox="' + id + '"]')]
-                        .find((item) => item.value === tool);
-                      if (checkbox) checkbox.checked = false;
-                      dirtyForms.add(id);
-                      syncTools(id);
-                    });
-                    chip.append(label, remove);
-                    chips.append(chip);
-                  });
-                }
-              }
-              document.querySelectorAll("[data-tool-checkbox]").forEach((checkbox) => {
-                checkbox.addEventListener("change", () => {
-                  const id = checkbox.dataset.toolCheckbox;
-                  dirtyForms.add(id);
-                  syncTools(id);
-                });
-              });
-              document.querySelectorAll("[data-tool-search]").forEach((search) => {
-                search.addEventListener("input", () => {
-                  const query = search.value.trim().toLowerCase();
-                  search.closest(".tool-options").querySelectorAll(".tool-option").forEach((option) => {
-                    option.hidden = query && !option.textContent.toLowerCase().includes(query);
-                  });
-                });
-              });
-              document.querySelectorAll("[data-add-custom-tool]").forEach((button) => {
-                button.addEventListener("click", () => {
-                  const id = button.dataset.addCustomTool;
-                  const input = document.querySelector('[data-tool-search="' + id + '"]');
-                  const value = input?.value.trim();
-                  if (!value) return;
-                  const options = input.closest(".edit-form").querySelector(".tool-options");
-                  let checkbox = [...options.querySelectorAll("[data-tool-checkbox]")]
-                    .find((item) => item.value.toLowerCase() === value.toLowerCase());
-                  if (!checkbox) {
-                    const label = document.createElement("label");
-                    label.className = "tool-option";
-                    checkbox = document.createElement("input");
-                    checkbox.type = "checkbox";
-                    checkbox.dataset.toolCheckbox = id;
-                    checkbox.value = value;
-                    const code = document.createElement("code");
-                    code.textContent = value;
-                    label.append(checkbox, code);
-                    options.append(label);
-                    checkbox.addEventListener("change", () => {
-                      dirtyForms.add(id);
-                      syncTools(id);
-                    });
-                  }
-                  checkbox.checked = true;
-                  input.value = "";
-                  dirtyForms.add(id);
-                  syncTools(id);
-                });
-              });
-              document.querySelectorAll(".edit-form input, .edit-form textarea").forEach((field) => {
-                field.addEventListener("input", () => {
-                  const host = field.closest(".request");
-                  const id = host?.dataset.requestId;
-                  if (id) dirtyForms.add(id);
-                });
-              });
-              document.querySelectorAll("[data-selected-tools]").forEach((element) =>
-                syncTools(element.dataset.selectedTools));
-              document.querySelectorAll("[data-generate-draft]").forEach((button) => {
-                button.addEventListener("click", () => {
-                  const id = button.dataset.generateDraft;
-                  if (!id) {
-                    showActionError(button, "This request is missing its identifier. Refresh Requests and try again.");
-                    return;
-                  }
-                  if (dirtyForms.has(id)) {
-                    showActionError(button, "Save the form edits before generating. Only saved request fields are sent to the model.");
-                    return;
-                  }
-                  button.disabled = true;
-                  button.textContent = "Generating…";
-                  vscode.postMessage({ type: "generateMissingAgentIssueDraft", id });
-                });
-              });
-              document.querySelectorAll("[data-save-generated]").forEach((button) => {
-                button.addEventListener("click", () => {
-                  const id = button.dataset.saveGenerated;
-                  if (!id) {
-                    showActionError(button, "This preview is missing its request identifier. Refresh Requests and generate it again.");
-                    return;
-                  }
-                  vscode.postMessage({ type: "saveGeneratedMissingAgentIssueDraft", id });
-                });
-              });
-              document.querySelectorAll("[data-search-duplicates]").forEach((button) => {
-                button.addEventListener("click", () => {
-                  const id = button.dataset.searchDuplicates;
-                  if (!id) {
-                    showActionError(button, "This request is missing its identifier. Refresh Requests and try again.");
-                    return;
-                  }
-                  button.disabled = true;
-                  button.textContent = "Checking GitHub…";
-                  vscode.postMessage({ type: "searchMissingAgentDuplicates", id });
-                });
-              });
-              document.querySelectorAll("[data-link-selected]").forEach((button) => {
-                button.addEventListener("click", () => {
-                  const id = button.dataset.linkSelected;
-                  if (dirtyForms.has(id)) {
-                    showActionError(button, "Save the form edits before selecting a candidate. Refresh the marker search for the saved request.");
-                    return;
-                  }
-                  const selected = document.querySelector('[data-request-id="' + id + '"] input[data-candidate-url]:checked');
-                  if (!selected) {
-                    showActionError(button, "Select one candidate first.");
-                    return;
-                  }
-                  vscode.postMessage({
-                    type: "selectMissingAgentIssueCandidate",
-                    id,
-                    url: selected.dataset.candidateUrl,
-                    number: Number(selected.dataset.candidateNumber)
-                  });
-                });
-              });
-              document.querySelectorAll("[data-url-copy]").forEach((link) => {
-                link.addEventListener("click", (event) => {
-                  event.preventDefault();
-                  vscode.postMessage({ type: "copyMissingAgentCandidateUrl", id: link.closest(".request").dataset.requestId, url: link.dataset.urlCopy });
-                });
-              });
-              document.querySelectorAll("[data-copy-linked]").forEach((button) => {
-                button.addEventListener("click", () => {
-                  vscode.postMessage({ type: "copyMissingAgentSelectedUrl", id: button.dataset.copyLinked });
-                });
-              });
-              document.querySelectorAll("[data-action]").forEach((button) => {
-                button.addEventListener("click", (event) => {
-                  event.preventDefault();
-                  const id = button.dataset.id;
-                  const action = button.dataset.action;
-                  const wouldDiscard = action !== "edit" && dirtyForms.has(id);
-                  if (action === "edit") {
-                    const requestedTask = document.querySelector('[data-edit-task="' + id + '"]')?.value;
-                    const reason = document.querySelector('[data-edit-reason="' + id + '"]')?.value;
-                    const suggestedRole = document.querySelector('[data-edit-role="' + id + '"]')?.value;
-                    const evidence = document.querySelector('[data-edit-evidence="' + id + '"]')?.value;
-                    const requiredTools = document.querySelector('[data-edit-tools="' + id + '"]')?.value;
-                    const scopeExclusions = document.querySelector('[data-edit-scope-exclusions="' + id + '"]')?.value;
-                    const acceptanceCriteria = document.querySelector('[data-edit-acceptance-criteria="' + id + '"]')?.value;
-                    if ([requestedTask, reason, suggestedRole, evidence, requiredTools,
-                      scopeExclusions, acceptanceCriteria]
-                      .some((value) => typeof value !== "string")) {
-                      showActionError(button, "The editable request fields could not be read. Refresh Requests and try Save changes again.");
-                      return;
-                    }
-                    if ([suggestedRole, requestedTask, requiredTools,
-                      scopeExclusions, acceptanceCriteria]
-                      .some((value) => !value.trim())
-                      || !requiredTools.split(",").some((tool) => tool.trim())) {
-                      showActionError(button, "Complete all five essential fields before saving changes.");
-                      return;
-                    }
-                    vscode.postMessage({
-                      type: "editMissingAgentRequest",
-                      id,
-                      requestedTask,
-                      reason,
-                      suggestedRole,
-                      evidence,
-                      requiredTools,
-                      scopeExclusions,
-                      acceptanceCriteria
-                    });
-                    return;
-                  }
-                  vscode.postMessage({
-                    type: action === "create-local-agent"
-                      ? "createLocalAgentFromMissingAgentRequest"
-                      : action === "open-existing"
-                      ? "openExistingMissingAgentIssue"
-                      : action === "open-draft"
-                        ? "openMissingAgentIssueDraft"
-                      : action === "check-github"
-                        ? "checkMissingAgentGitHub"
-                      : action === "paste-link"
-                        ? "pasteMissingAgentIssueLink"
-                      : action === "refresh"
-                        ? "refreshMissingAgentIssue"
-                        : action === "no-action"
-                          ? "dismissMissingAgentRequest"
-                          : action === "restore"
-                            ? "restoreMissingAgentRequest"
-                            : action === "review"
-                              ? "reviewMissingAgentRequest"
-                              : action === "defer"
-                                ? "deferMissingAgentRequest"
-                                : action === "suppress"
-                                  ? "suppressMissingAgentRequest"
-                                  : action === "delete"
-                                    ? "deleteMissingAgentRequest"
-                                    : "fileMissingAgentRequest",
-                    id,
-                    url: button.dataset.url,
-                    discardUnsavedEdits: wouldDiscard
-                  });
-                });
-              });
-            </script>
-          </body>
-        </html>`;
-    }
-
-    panel.webview.onDidReceiveMessage(async (message) => {
-      if (message?.type === "cancelMissingAgentRepair") {
-        panel.dispose?.();
-        return;
-      }
-      if (message?.type === "repairMissingAgentRequests") {
-        const expectedSnapshot = recoverySnapshot;
-        if (expectedSnapshot === undefined
-          || typeof vscode.window?.showWarningMessage !== "function") {
-          return;
-        }
-        let confirmation;
-        try {
-          confirmation = await vscode.window.showWarningMessage(
-            "Repair Requests? The original raw state will be preserved under quarantine backup key(s), then the live request list will be replaced with an empty supported version.",
-            { modal: true },
-            "Repair",
-            "Cancel",
-          );
-        } catch {
-          return;
-        }
-        if (confirmation !== "Repair") return;
-        let mutation;
-        try {
-          mutation = await mutateMissingAgentRecords(null, {
-            repairSnapshot: expectedSnapshot,
-          });
-        } catch {
-          render();
-          void vscode.window.showWarningMessage(
-            "Requests could not be repaired. The live request store was left in place; refresh and check it again.",
-          );
-          return;
-        }
-        if (!mutation.applied) {
-          render();
-          void vscode.window.showWarningMessage(
-            mutation.stale
-              ? "Requests changed while repair was pending. The live request store was not reset; check the refreshed panel again."
-              : "Requests could not be repaired. The live request store was left in place; refresh and check it again.",
-          );
-          return;
-        }
-        repairedNotice = true;
-        render();
-        void vscode.window.showInformationMessage("Repaired. Refresh the request.");
-        return;
-      }
-      if (message?.type === "deleteAllMissingAgentRequests") {
-        if (typeof vscode.window?.showWarningMessage !== "function") return;
-        const requestStore = getRequestStore();
-        if (requestStore.readOnly || requestStore.records.length === 0) {
-          render();
-          return;
-        }
-        let confirmation;
-        try {
-          confirmation = await vscode.window.showWarningMessage(
-            "Delete all local missing-agent requests? This does not delete or change any GitHub issues.",
-            { modal: true },
-            "Delete All",
-            "Cancel",
-          );
-        } catch {
-          return;
-        }
-        if (confirmation !== "Delete All") return;
-        const mutation = await mutateMissingAgentRecords(() => [], {
-          warnReadOnly: true,
-        });
-        if (!mutation.applied) {
-          render();
-          void vscode.window.showWarningMessage(
-            mutation.readOnly
-              ? "Missing-agent requests could not be deleted because the saved data is read-only."
-              : "Missing-agent requests could not be deleted. Refresh Requests and try again.",
-          );
-          return;
-        }
-        focusId = null;
-        generatedDrafts.clear();
-        duplicateSearches.clear();
-        repairedNotice = false;
-        render();
-        void vscode.window.showInformationMessage(
-          "Deleted all local missing-agent requests. GitHub issues were not changed.",
-        );
-        return;
-      }
-      const requestMessageTypes = new Set([
-        "generateMissingAgentIssueDraft",
-        "saveGeneratedMissingAgentIssueDraft",
-        "searchMissingAgentDuplicates",
-        "selectMissingAgentIssueCandidate",
-        "copyMissingAgentCandidateUrl",
-        "copyMissingAgentSelectedUrl",
-        "reviewMissingAgentRequest",
-        "editMissingAgentRequest",
-        "deferMissingAgentRequest",
-        "suppressMissingAgentRequest",
-        "restoreMissingAgentRequest",
-        "dismissMissingAgentRequest",
-        "deleteMissingAgentRequest",
-        "openExistingMissingAgentIssue",
-        "createLocalAgentFromMissingAgentRequest",
-        "fileMissingAgentRequest",
-        "openMissingAgentIssueDraft",
-        "checkMissingAgentGitHub",
-        "pasteMissingAgentIssueLink",
-        "refreshMissingAgentIssue",
-      ]);
-      if (!requestMessageTypes.has(message?.type)) return;
-      if (typeof message.id !== "string" || !message.id) {
-        void vscode.window.showWarningMessage(
-          "The request action could not start because its request identifier is missing. Refresh Requests and try again.",
-        );
-        return;
-      }
-      const current = getRecords();
-      const found = current.find((record) => record.id === message.id);
-      if (!found) {
-        void vscode.window.showWarningMessage(
-          "That request is no longer available. Refresh Requests and run the action again on the current item.",
-        );
-        return;
-      }
-      const now = new Date().toISOString();
-      if (getRequestStore().readOnly) {
-        void vscode.window.showWarningMessage(
-          "This Requests data version is read-only. Close the panel, update Aro Management, and reopen Requests before running the action again.",
-        );
-        return;
-      }
-      const actionNamesByMessage = {
-        reviewMissingAgentRequest: "review",
-        editMissingAgentRequest: "edit",
-        deferMissingAgentRequest: "defer",
-        suppressMissingAgentRequest: "suppress",
-        restoreMissingAgentRequest: "restore",
-        dismissMissingAgentRequest: "no-action",
-        deleteMissingAgentRequest: "delete",
-        openExistingMissingAgentIssue: "open-existing",
-        createLocalAgentFromMissingAgentRequest: "create-local-agent",
-        fileMissingAgentRequest: "file",
-        openMissingAgentIssueDraft: "open-draft",
-        checkMissingAgentGitHub: "check-github",
-        pasteMissingAgentIssueLink: "paste-link",
-        refreshMissingAgentIssue: "refresh",
-      };
-      const requestedAction = actionNamesByMessage[message.type];
-      const actionConfig = getMissingAgentRequestActions(
-        found.status,
-        found.existingIssue,
-      );
-      if (requestedAction
-        && requestedAction !== "edit"
-        && requestedAction !== actionConfig.primary
-        && !actionConfig.secondary.includes(requestedAction)) {
-        void vscode.window.showWarningMessage(
-          "That action is no longer available for the current request state. Refresh Requests and choose an action shown for the updated status.",
-        );
-        return;
-      }
-      if (message.discardUnsavedEdits) {
-        if (typeof vscode.window?.showWarningMessage !== "function") {
-          void vscode.window.showErrorMessage?.(
-            "Unsaved request edits could not be confirmed. Save the edits first or reload Requests.",
-          );
-          return;
-        }
-        const confirmation = await vscode.window.showWarningMessage(
-          "Discard the unsaved request edits and continue with this action?",
-          { modal: true },
-          "Discard and continue",
-          "Cancel",
-        );
-        if (confirmation !== "Discard and continue") {
-          render();
-          return;
-        }
-      }
-
-      if (message.type === "generateMissingAgentIssueDraft") {
-        if (typeof vscode.window?.showWarningMessage !== "function") {
-          void vscode.window.showErrorMessage?.(
-            "Draft generation could not be confirmed in this environment. No request data was sent.",
-          );
-          render();
-          return;
-        }
-        const confirmation = await vscode.window.showWarningMessage(
-          "Send only the saved Requested task, Suggested role, Required tools, Reason, and Evidence to the selected VS Code Chat model? The model will only return a local preview and cannot create or submit an issue.",
-          { modal: true },
-          "Generate draft",
-          "Cancel",
-        );
-        if (confirmation !== "Generate draft") {
-          render();
-          return;
-        }
-        const fingerprint = createMissingAgentIssueDraftFingerprint(found);
-        const generated = await generateIssueDraftWithModel(found);
-        const latest = getRecords().find((record) => record.id === found.id);
-        if (!latest || createMissingAgentIssueDraftFingerprint(latest) !== fingerprint) {
-          generatedDrafts.delete(found.id);
-          void vscode.window.showWarningMessage(
-            "The draft preview is stale because the saved request changed. Generate a new preview.",
-          );
-          return;
-        }
-        generatedDrafts.set(found.id, { ...generated, fingerprint });
-        render();
-        void vscode.window.showInformationMessage(
-          generated.source === "ai"
-            ? "Generated a schema-validated local preview. No issue was created."
-            : "AI generation failed; prepared the deterministic local fallback. No issue was created.",
-        );
-        return;
-      }
-      if (message.type === "saveGeneratedMissingAgentIssueDraft") {
-        const generated = generatedDrafts.get(message.id);
-        const mutation = await mutateMissingAgentRecords(async (latest) => {
-          const latestRecord = latest.find((record) => record.id === message.id);
-          if (!latestRecord) return null;
-          const validated = generated?.fingerprint
-            === createMissingAgentIssueDraftFingerprint(latestRecord)
-            ? validateMissingAgentIssueDraft(generated?.draft, latestRecord)
-            : null;
-          if (!validated) return null;
-          return latest.map((record) => record.id === message.id
-            ? normalizeMissingAgentRequest({
-              ...record,
-              issueDraft: validated,
-              status: "reviewed",
-              reviewedAt: record.reviewedAt ?? now,
-              updatedAt: now,
-            })
-            : record);
-        }, { warnReadOnly: true });
-        if (!mutation.applied) {
-          void vscode.window.showWarningMessage("The generated preview is no longer valid for these saved fields.");
-          return;
-        }
-        generatedDrafts.delete(message.id);
-        void vscode.window.showInformationMessage("Saved the reviewed preview locally. No issue was created.");
-        return;
-      }
-      if (message.type === "searchMissingAgentDuplicates"
-        || message.type === "checkMissingAgentGitHub") {
-        if (typeof vscode.window?.showWarningMessage !== "function") {
-          void vscode.window.showErrorMessage?.(
-            "The read-only GitHub check could not be confirmed in this environment. No request was made.",
-          );
-          render();
-          return;
-        }
-        const confirmation = await vscode.window.showWarningMessage(
-          "Check GitHub for this request's exact marker? Nothing will be linked, created, or changed automatically.",
-          { modal: true },
-          "Check GitHub",
-          "Cancel",
-        );
-        if (confirmation !== "Check GitHub") {
-          render();
-          return;
-        }
-        const fingerprint = createMissingAgentDuplicateSearchFingerprint(found);
-        const result = await searchGitHubIssueCandidates(found);
-        const latest = getRecords().find((record) => record.id === found.id);
-        if (!latest
-          || fingerprint !== createMissingAgentDuplicateSearchFingerprint(
-            latest,
-          )) {
-          duplicateSearches.delete(found.id);
-          void vscode.window.showWarningMessage(
-            "The search results are stale because the saved request changed. Search again.",
-          );
-          return;
-        }
-        const normalizedResult = normalizeMissingAgentDuplicateSearchState(
-          { ...result, fingerprint },
-          found,
-        );
-        if (!normalizedResult) {
-          duplicateSearches.delete(found.id);
-          render();
-          return;
-        }
-        duplicateSearches.set(found.id, normalizedResult);
-        render();
-        return;
-      }
-      if (message.type === "pasteMissingAgentIssueLink") {
-        const rawUrl = await vscode.window.showInputBox({
-          title: "Paste the GitHub issue link",
-          prompt: `Use the canonical ${NO_RIGHT_FIT_TARGET_REPOSITORY} issue URL.`,
-          placeHolder: `https://github.com/${NO_RIGHT_FIT_TARGET_REPOSITORY}/issues/123`,
-          ignoreFocusOut: true,
-        });
-        if (rawUrl === undefined) return;
-        const canonical = normalizeCanonicalGitHubIssueUrl(rawUrl);
-        if (!canonical) {
-          void vscode.window.showWarningMessage(
-            "Paste the exact canonical issue URL with no query, fragment, or trailing slash.",
-          );
-          return;
-        }
-        const result = await getGitHubIssue(canonical.number);
-        if (!result.ok) {
-          void vscode.window.showWarningMessage(result.error);
-          return;
-        }
-        const applied = await persistRefreshedIssue(found, result.data, "pasted_link");
-        if (!applied) {
-          void vscode.window.showWarningMessage(
-            "The issue link could not be saved. Nothing was changed; try again.",
-          );
-          return;
-        }
-        duplicateSearches.delete(found.id);
-        void vscode.window.showInformationMessage(
-          "Linked the pasted GitHub issue. GitHub was not changed.",
-        );
-        return;
-      }
-      if (message.type === "refreshMissingAgentIssue") {
-        if (!found.existingIssue) return;
-        const result = await getGitHubIssue(found.existingIssue.number);
-        if (!result.ok) {
-          await persistIssueSyncFailure(found, result.result, result.error);
-          render();
-          void vscode.window.showWarningMessage(result.error);
-          return;
-        }
-        const applied = await persistRefreshedIssue(found, result.data, found.existingIssue.linkMethod);
-        if (!applied) {
-          await persistIssueSyncFailure(
-            found,
-            "error",
-            "GitHub returned issue data that did not match the saved link.",
-          );
-          render();
-          void vscode.window.showWarningMessage(
-            "The saved issue link did not match the GitHub response. The prior link is unchanged.",
-          );
-          return;
-        }
-        render();
-        void vscode.window.showInformationMessage("GitHub issue details checked.");
-        return;
-      }
-      if (message.type === "selectMissingAgentIssueCandidate") {
-        if (typeof message.url !== "string"
-          || !Number.isInteger(message.number)) {
-          duplicateSearches.delete(message.id);
-          render();
-          void vscode.window.showWarningMessage(
-            "The selected GitHub candidate is incomplete. Check GitHub again and select a current candidate.",
-          );
-          return;
-        }
-        const mutation = await mutateMissingAgentRecords(async (latest) => {
-          const latestRecord = latest.find((record) => record.id === message.id);
-          if (!latestRecord) return null;
-          const state = normalizeMissingAgentDuplicateSearchState(
-            duplicateSearches.get(message.id),
-            latestRecord,
-          );
-          const candidate = state?.candidates.find((entry) =>
-            entry.url === message.url && entry.number === Number(message.number));
-          if (!candidate) return null;
-          return latest.map((record) => record.id === message.id
-            ? normalizeMissingAgentRequest({
-              ...record,
-              existingIssue: candidate,
-              status: "duplicate",
-              updatedAt: now,
-            })
-            : record);
-        }, { warnReadOnly: true });
-        if (!mutation.applied) {
-          duplicateSearches.delete(message.id);
-          render();
-          void vscode.window.showWarningMessage(
-            "The selected candidate is stale or no longer matches the saved request marker. Check GitHub again.",
-          );
-          return;
-        }
-        duplicateSearches.delete(message.id);
-        void vscode.window.showInformationMessage("Linked the selected marker match locally. GitHub was not changed.");
-        return;
-      }
-      if (message.type === "copyMissingAgentCandidateUrl") {
-        const state = normalizeMissingAgentDuplicateSearchState(
-          duplicateSearches.get(found.id),
-          found,
-        );
-        const candidate = state?.candidates?.find((entry) => entry.url === message.url);
-        if (!candidate) {
-          void vscode.window.showWarningMessage(
-            "That candidate is no longer available. Check GitHub again before copying its URL.",
-          );
-          return;
-        }
-        await vscode.env.clipboard.writeText(candidate.url);
-        return;
-      }
-      if (message.type === "copyMissingAgentSelectedUrl") {
-        if (!found.existingIssue) {
-          void vscode.window.showWarningMessage(
-            "This request does not have a locally linked issue. Refresh Requests and try again.",
-          );
-          return;
-        }
-        await vscode.env.clipboard.writeText(found.existingIssue.url);
-        void vscode.window.showInformationMessage("Copied the locally selected issue URL. GitHub was not changed.");
-        return;
-      }
-      if (message.type === "reviewMissingAgentRequest") {
-        await mutateMissingAgentRecords((latest) => {
-          const latestRecord = latest.find((record) => record.id === message.id);
-          if (!latestRecord) return null;
-          const actionConfig = getMissingAgentRequestActions(
-            latestRecord.status,
-            latestRecord.existingIssue,
-          );
-          if (actionConfig?.primary !== "review"
-            && !actionConfig?.secondary.includes("review")) return null;
-          return latest.map((record) => record.id === message.id
-            ? normalizeMissingAgentRequest({
-              ...record,
-              status: "reviewed",
-              reviewedAt: now,
-              updatedAt: now,
-            })
-            : record);
-        }, { warnReadOnly: true });
-        return;
-      }
-      if (message.type === "editMissingAgentRequest") {
-        if (["requestedTask", "suggestedRole", "requiredTools",
-          "scopeExclusions", "acceptanceCriteria"]
-          .some((field) => typeof message[field] !== "string")) {
-          void vscode.window.showWarningMessage(
-            "The request changes were incomplete, so nothing was saved. Refresh Requests and submit all editable fields again.",
-          );
-          return;
-        }
-        if (["reason", "evidence"].some((field) =>
-          message[field] !== undefined && typeof message[field] !== "string")) {
-          void vscode.window.showWarningMessage(
-            "The optional request notes were invalid, so nothing was saved.",
-          );
-          return;
-        }
-        if ([message.suggestedRole, message.requestedTask, message.scopeExclusions,
-          message.acceptanceCriteria]
-          .some((field) => !field.trim())
-          || !message.requiredTools.split(",").some((tool) => tool.trim())) {
-          void vscode.window.showWarningMessage(
-            "Complete all five essential fields. Nothing was saved.",
-          );
-          return;
-        }
-        generatedDrafts.delete(message.id);
-        duplicateSearches.delete(message.id);
-        await mutateMissingAgentRecords((latest) => latest.some(
-          (record) => record.id === message.id,
-        ) ? latest.map((record) => record.id === message.id
-            ? normalizeMissingAgentRequest({
-              ...record,
-              requestedTask: typeof message.requestedTask === "string" ? message.requestedTask : record.requestedTask,
-              reason: typeof message.reason === "string" ? message.reason : record.reason,
-              suggestedRole: typeof message.suggestedRole === "string" ? message.suggestedRole : record.suggestedRole,
-              evidence: typeof message.evidence === "string" ? message.evidence : record.evidence,
-              scopeExclusions: typeof message.scopeExclusions === "string"
-                ? message.scopeExclusions
-                : record.scopeExclusions,
-              acceptanceCriteria: typeof message.acceptanceCriteria === "string"
-                ? message.acceptanceCriteria
-                : record.acceptanceCriteria,
-              requiredTools: typeof message.requiredTools === "string"
-                ? message.requiredTools.split(",").map((tool) => tool.trim()).filter(Boolean)
-                : record.requiredTools,
-              dedupKey: "",
-              status: "edited",
-              reviewedAt: null,
-              updatedAt: now,
-            })
-            : record) : null, { warnReadOnly: true });
-        return;
-      }
-      if (message.type === "deferMissingAgentRequest") {
-        await mutateMissingAgentRecords((latest) => latest.some(
-          (record) => record.id === message.id,
-        ) ? latest.map((record) => record.id === message.id
-          ? normalizeMissingAgentRequest({ ...record, status: "deferred", deferredAt: now, updatedAt: now })
-          : record) : null, { warnReadOnly: true });
-        return;
-      }
-      if (message.type === "suppressMissingAgentRequest") {
-        await mutateMissingAgentRecords((latest) => latest.some(
-          (record) => record.id === message.id,
-        ) ? latest.map((record) => record.id === message.id
-          ? normalizeMissingAgentRequest({ ...record, status: "suppressed", suppressedAt: now, updatedAt: now })
-          : record) : null, { warnReadOnly: true });
-        return;
-      }
-      if (message.type === "restoreMissingAgentRequest") {
-        await mutateMissingAgentRecords((latest) => latest.some(
-          (record) => record.id === message.id,
-        ) ? latest.map((record) => record.id === message.id
-          ? normalizeMissingAgentRequest({ ...record, status: "review", updatedAt: now })
-          : record) : null, { warnReadOnly: true });
-        return;
-      }
-      if (message.type === "dismissMissingAgentRequest") {
-        await mutateMissingAgentRecords((latest) => latest.some(
-          (record) => record.id === message.id,
-        ) ? latest.map((record) => record.id === message.id
-          ? normalizeMissingAgentRequest({ ...record, status: "dismissed", updatedAt: now })
-          : record) : null, { warnReadOnly: true });
-        return;
-      }
-      if (message.type === "deleteMissingAgentRequest") {
-        if (typeof vscode.window?.showWarningMessage !== "function") return;
-        let confirmation;
-        try {
-          confirmation = await vscode.window.showWarningMessage(
-            "Delete this local missing-agent request? This does not delete or change any GitHub issue.",
-            { modal: true },
-            "Delete",
-          );
-        } catch {
-          return;
-        }
-        if (confirmation !== "Delete") return;
-        await mutateMissingAgentRecords((latest) => latest.some(
-          (record) => record.id === message.id,
-        ) ? latest.filter((record) => record.id !== message.id) : null, {
-          warnReadOnly: true,
-        });
-        void vscode.window.showInformationMessage("Deleted the local missing-agent request. GitHub issues were not changed.");
-        return;
-      }
-      if (message.type === "openExistingMissingAgentIssue") {
-        if (!found.existingIssue) return;
-        await vscode.env.clipboard.writeText(found.existingIssue.url);
-        await mutateMissingAgentRecords((latest) => {
-          const latestRecord = latest.find((record) => record.id === message.id);
-          if (!latestRecord?.existingIssue) return null;
-          return latest.map((record) => record.id === message.id
-          ? normalizeMissingAgentRequest({ ...record, status: "duplicate", updatedAt: now })
-          : record);
-        }, { warnReadOnly: true });
-        void vscode.window.showInformationMessage(
-          "Copied the locally selected issue URL. No GitHub refresh or mutation was performed.",
-        );
-        return;
-      }
-      if (message.type === "createLocalAgentFromMissingAgentRequest") {
-        await vscode.commands.executeCommand("workbench.action.chat.open", {
-          mode: "agent",
-          query: buildCreateAgentPrompt(found),
-          isPartialQuery: false,
-        });
-        void vscode.window.showInformationMessage(
-          "Started local agent creation from this request. No GitHub action was performed.",
-        );
-        return;
-      }
-      if (message.type === "fileMissingAgentRequest") {
-        const draftUrl = buildGitHubDraftUrl(found);
-        if (!draftUrl) {
-          void vscode.window.showWarningMessage("The saved request marker is invalid.");
-          return;
-        }
-        if (found.existingIssue) {
-          await vscode.env.clipboard.writeText(found.existingIssue.url);
-          await mutateMissingAgentRecords((latest) => {
-            const latestRecord = latest.find((record) => record.id === message.id);
-            if (!latestRecord?.existingIssue) return null;
-            return latest.map((record) => record.id === message.id
-              ? normalizeMissingAgentRequest({
-                ...record,
-                status: "duplicate",
-                updatedAt: now,
-              })
-              : record);
-          }, { warnReadOnly: true });
-          void vscode.window.showInformationMessage(
-            "Copied the locally selected issue match. No verification, refresh, or mutation was performed.",
-          );
-          return;
-        }
-        await mutateMissingAgentRecords((latest) => {
-          const latestRecord = latest.find((record) => record.id === message.id);
-          if (!latestRecord || latestRecord.existingIssue) return null;
-          return latest.map((record) => record.id === message.id
-            ? normalizeMissingAgentRequest({
-              ...record,
-              status: "routed",
-              reviewedAt: record.reviewedAt ?? now,
-              routedAt: now,
-              updatedAt: now,
-            })
-            : record);
-        }, { warnReadOnly: true });
-        await vscode.env.openExternal(vscode.Uri.parse(draftUrl));
-        void vscode.window.showInformationMessage(
-          "Opened a browser draft. Check and submit it on GitHub; this extension did not create an issue.",
-        );
-        return;
-      }
-      if (message.type === "openMissingAgentIssueDraft") {
-        if (["suppressed", "deferred", "dismissed"].includes(found.status)) return;
-        const draftUrl = buildGitHubDraftUrl(found);
-        if (!draftUrl) return;
-        await vscode.env.openExternal(vscode.Uri.parse(draftUrl));
-        await mutateMissingAgentRecords((latest) => {
-          const latestRecord = latest.find((record) => record.id === message.id);
-          if (!latestRecord || ["suppressed", "deferred", "dismissed"].includes(latestRecord.status)) {
-            return null;
-          }
-          return latest.map((record) => record.id === message.id
-            ? normalizeMissingAgentRequest({
-              ...record,
-              status: "routed",
-              reviewedAt: record.reviewedAt ?? now,
-              routedAt: record.routedAt ?? now,
-              updatedAt: now,
-            })
-            : record);
-        }, { warnReadOnly: true });
-        void vscode.window.showInformationMessage(
-          "Opened the saved issue draft in the browser. GitHub has not been changed by the extension.",
-        );
-        return;
-      }
-    });
-
-    missingAgentRequestsState = {
-      panel,
-      focusRecordId: focusId,
-      refresh(nextFocusId) {
-        if (typeof nextFocusId === "string") focusId = nextFocusId;
-        render();
-      },
-    };
-    panel.onDidDispose(() => {
-      if (missingAgentRequestsState?.panel === panel) missingAgentRequestsState = null;
-    });
-    render();
+    await openEvolution(focusRecordId);
   }
 
   function modelScoreSummary(candidate) {
@@ -5391,20 +3923,29 @@ async function activate(context) {
     return `${rank} · ${score}`;
   }
 
-  async function openAgentSkillsSuggestions() {
-    if (agentSkillsSuggestionsState?.panel) {
-      agentSkillsSuggestionsState.panel.reveal(vscode.ViewColumn.Active);
-      agentSkillsSuggestionsState.refresh();
+  async function openEvolution(focusRecordId) {
+    if (evolutionState?.panel) {
+      evolutionState.panel.reveal(vscode.ViewColumn.Active);
+      if (typeof focusRecordId === "string" && focusRecordId.trim()) {
+        evolutionState.uiState.activeTab = "Agents";
+        evolutionState.uiState.selectedId = focusRecordId;
+        evolutionState.uiState.detailOpen = true;
+        void context.workspaceState.update(
+          "aro-mgmt.evolution",
+          evolutionState.uiState,
+        );
+      }
+      evolutionState.refresh();
       return;
     }
     const panel = vscode.window.createWebviewPanel(
-      "aro-mgmt.agentskillssuggestions",
-      "Agent & Skill Suggestions",
+      "aro-mgmt.evolution",
+      "Aro Evolution",
       vscode.ViewColumn.Active,
       { enableScripts: true, retainContextWhenHidden: true },
     );
     const persisted = context.workspaceState.get(
-      "aro-mgmt.agentSkillsSuggestions",
+      "aro-mgmt.evolution",
       createAgentSkillsSuggestionState(),
     );
     let uiState = {
@@ -5457,7 +3998,7 @@ async function activate(context) {
 
     async function persistState() {
       await context.workspaceState.update(
-        "aro-mgmt.agentSkillsSuggestions",
+        "aro-mgmt.evolution",
         uiState,
       );
     }
@@ -5515,9 +4056,9 @@ async function activate(context) {
           placeHolder: `Choose a local scope for ${suggestion.name}`,
         });
         if (choice?.label === "Workspace" || choice?.label === "User") {
-          await openMissingAgentRequests(suggestion.id);
+          await openEvolution(suggestion.id);
           void vscode.window.showInformationMessage(
-            `Local ${choice.label.toLowerCase()} scope selected. Complete the local agent definition workflow in the Requests panel.`,
+            `Local ${choice.label.toLowerCase()} scope selected. Complete the local agent definition workflow in Evolution.`,
           );
         }
         return;
@@ -5543,10 +4084,10 @@ async function activate(context) {
     });
 
     refresh();
-    agentSkillsSuggestionsState = { panel, refresh, uiState };
+    evolutionState = { panel, refresh, uiState };
     panel.onDidDispose(() => {
-      if (agentSkillsSuggestionsState?.panel === panel) {
-        agentSkillsSuggestionsState = null;
+      if (evolutionState?.panel === panel) {
+        evolutionState = null;
       }
     });
   }
@@ -5786,7 +4327,7 @@ async function activate(context) {
               <header class="page-head">
                 <div><h1>Routing Insights</h1><p class="subtle">See how Aro routes work and which models have performed well.</p></div>
                 <div>
-                  <button class="action" id="open-requests">Requests (${missingAgentSummary.total})</button>
+                  <button class="action" id="open-evolution">Evolution (${missingAgentSummary.total})</button>
                 </div>
               </header>
               ${modelInventoryStatus === "pending"
@@ -5826,7 +4367,7 @@ async function activate(context) {
               })}
               <section class="section">
                 <div class="section-head"><h2>Missing-agent requests</h2></div>
-                <p class="notice">Requests remain here until you edit or dismiss them. This page can prepare a request, but it never creates an issue automatically.</p>
+                <p class="notice">Evolution proposals remain here until you edit or dismiss them. This page prepares proposals, but it never creates an issue automatically.</p>
                 <div class="table-wrap"><table>
                   <thead><tr><th>Suggested role / task</th><th>Dedup key</th><th>Status</th><th>Target</th></tr></thead>
                   <tbody>${missingAgentRows || '<tr><td colspan="4"><span role="status">No missing-agent requests yet. When Aro needs a specialist that is not available, the request will appear here.</span></td></tr>'}</tbody>
@@ -5846,8 +4387,8 @@ async function activate(context) {
             <script>
               const vscode = acquireVsCodeApi();
               ${QUALITY_EVIDENCE_SCRIPT}
-              document.getElementById("open-requests")?.addEventListener("click", () => {
-                vscode.postMessage({ type: "openRequests" });
+              document.getElementById("open-evolution")?.addEventListener("click", () => {
+                vscode.postMessage({ type: "openEvolution" });
               });
               document.getElementById("refresh-inventory")?.addEventListener("click", () => {
                 vscode.postMessage({ type: "refreshInventory" });
@@ -5867,8 +4408,8 @@ async function activate(context) {
     }
 
     panel.webview.onDidReceiveMessage(async (message) => {
-      if (message.type !== "openRequests") return;
-      await openMissingAgentRequests();
+      if (message.type !== "openEvolution") return;
+      await openEvolution();
     });
 
     panel.webview.onDidReceiveMessage(async (message) => {
@@ -6525,15 +5066,18 @@ async function activate(context) {
               @media (max-width: 760px) { .tool-list { grid-template-columns: 1fr; } }
               @media (max-width: 640px) { .header { flex-direction: column; align-items: flex-start; } }
               @media (max-width: 640px) { .outcome-heading { flex-direction: column; align-items: flex-start; gap: 6px; } }
-              .banner { margin-bottom: 20px; padding: 14px; border: 1px solid var(--vscode-panel-border); border-radius: 4px; }
-              .banner.status-healthy { border-left: 4px solid var(--vscode-testing-iconPassed, var(--vscode-charts-green)); background: var(--vscode-editorWidget-background); }
-              .banner.status-limited { border-left: 4px solid var(--vscode-testing-iconQueued, var(--vscode-editorWarning-foreground)); background: var(--vscode-editorWidget-background); }
-              .banner.status-error { border-left: 4px solid var(--vscode-testing-iconFailed, var(--vscode-errorForeground)); background: var(--vscode-editorWidget-background); }
-              .banner.status-checking { border-left: 4px solid var(--vscode-progressBar-background, var(--vscode-charts-blue)); background: var(--vscode-editorWidget-background); }
-              .banner.status-unknown { border-left: 4px solid var(--vscode-progressBar-background, var(--vscode-charts-blue)); background: var(--vscode-editorWidget-background); }
-              .banner-label { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
-              .banner-label strong { font-size: 1.1em; }
-              .banner-detail { margin: 0; color: var(--vscode-descriptionForeground); font-size: 0.95em; }
+              .status-summary { display: flex; align-items: baseline; gap: 8px; min-width: 0; margin: 0 0 16px; padding: 7px 10px; border: 1px solid var(--vscode-panel-border); border-radius: 4px; color: var(--vscode-descriptionForeground); background: transparent; }
+              .status-summary-label { display: inline-flex; align-items: center; flex: 0 0 auto; gap: 2px; }
+              .status-summary-label strong { color: var(--vscode-foreground); font-size: 12px; font-weight: 600; }
+              .status-summary-detail { min-width: 0; margin: 0; font-size: 12px; overflow-wrap: anywhere; }
+              .status-summary.status-healthy .status-dot { background: var(--vscode-testing-iconPassed, var(--vscode-charts-green)); }
+              .status-summary.status-limited .status-dot { background: var(--vscode-testing-iconQueued, var(--vscode-editorWarning-foreground)); }
+              .status-summary.status-error .status-dot { background: var(--vscode-testing-iconFailed, var(--vscode-errorForeground)); }
+              .status-summary.status-checking .status-dot,
+              .status-summary.status-unknown .status-dot { background: var(--vscode-progressBar-background, var(--vscode-charts-blue)); }
+              @media (max-width: 640px) {
+                .status-summary { align-items: flex-start; flex-direction: column; gap: 3px; }
+              }
               .section-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 10px; }
               .section-head h2 { margin-bottom: 2px; }
               .next-actions { margin-top: 12px; padding: 12px; background: var(--vscode-panel-background); border: 1px solid var(--vscode-panel-border); border-radius: 3px; border-left: 2px solid var(--vscode-editorWarning-foreground); }
@@ -6549,13 +5093,13 @@ async function activate(context) {
                 <div><h1>Health</h1><p>See which models are available, whether Aro can route requests, and what happened in recent activity.</p></div>
                 <button class="action" id="routing-insights">View routing details</button>
               </header>
-              <!-- Improvement 1: Overall health banner -->
-              <section class="banner status-${overallHealthState.status}" aria-labelledby="health-banner-label" role="status">
-                <div class="banner-label">
+              <!-- Compact overall status; detailed routing assessments remain in the cards below. -->
+              <section class="status-summary status-${overallHealthState.status}" aria-labelledby="health-status-label" role="status">
+                <div class="status-summary-label">
                   <span class="status-dot" aria-hidden="true"></span>
-                  <strong id="health-banner-label">${escapeHtml(overallHealthState.label)}</strong>
+                  <strong id="health-status-label">${escapeHtml(overallHealthState.label)}</strong>
                 </div>
-                <p class="banner-detail">${escapeHtml(overallHealthDetail)}</p>
+                <p class="status-summary-detail">${escapeHtml(overallHealthDetail)}</p>
               </section>
               <!-- Improvement 2: Troubleshooting sequence: Available models/routing impact first -->
               <section class="panel services" aria-labelledby="provider-inventory-heading">
@@ -9955,8 +8499,7 @@ async function activate(context) {
       ]);
       const operationChildren = [
         commandNode("Health", "pulse", "aro-mgmt.openRoutingHealth", "Open Health"),
-        commandNode("Suggestions", "sparkle", "aro-mgmt.openAgentSkillsSuggestions", "Open Agent & Skill Suggestions"),
-        commandNode("Requests", "issue-opened", "aro-mgmt.openRequests", "Open Requests"),
+        commandNode("Evolution", "sparkle", "aro-mgmt.openEvolution", "Open Aro Evolution"),
         commandNode("Routing Insights", "graph", "aro-mgmt.openRoutingInsights", "Open Routing Insights"),
         commandNode("Judge Metrics", "graph", "aro-mgmt.openJudgeMetrics", "Open Judge Metrics"),
         commandNode("Diagnostics", "bug", "aro-mgmt.openDiagnostics", "Open Diagnostics"),
@@ -10105,8 +8648,8 @@ async function activate(context) {
       openModelSettings({ ...selection, section: "capabilities" })),
     vscode.commands.registerCommand("aro-mgmt.openAgentCatalog", openAgentCatalog),
     vscode.commands.registerCommand(
-      "aro-mgmt.openAgentSkillsSuggestions",
-      openAgentSkillsSuggestions,
+      "aro-mgmt.openEvolution",
+      openEvolution,
     ),
     vscode.commands.registerCommand("aro-mgmt.addMarketplace", async () => {
       try {
@@ -10150,7 +8693,7 @@ async function activate(context) {
     }),
     vscode.commands.registerCommand("aro-mgmt.openRoutingHealth", openRoutingHealth),
     vscode.commands.registerCommand("aro-mgmt.openRoutingInsights", openRoutingInsights),
-    vscode.commands.registerCommand("aro-mgmt.openRequests", openMissingAgentRequests),
+    vscode.commands.registerCommand("aro-mgmt.openEvolution", openEvolution),
     vscode.commands.registerCommand("aro-mgmt.openJudgeMetrics", openJudgeMetrics),
     vscode.commands.registerCommand("aro-mgmt.installAroAgents", async () => {
       const support = await detectPluginSupport(vscode);

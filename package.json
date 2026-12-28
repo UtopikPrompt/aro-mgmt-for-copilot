@@ -36,7 +36,6 @@
     "onCommand:aro-mgmt.openModelSettings",
     "onCommand:aro-mgmt.openModelCapabilities",
     "onCommand:aro-mgmt.openAgentCatalog",
-    "onCommand:aro-mgmt.openAgentSkillsSuggestions",
     "onCommand:aro-mgmt.addMarketplace",
     "onCommand:aro-mgmt.openMarketplace",
     "onCommand:aro-mgmt.installAroAgents",
@@ -46,7 +45,7 @@
     "onCommand:aro-mgmt.refreshMarketplaceStatus",
     "onCommand:aro-mgmt.openRoutingHealth",
     "onCommand:aro-mgmt.openRoutingInsights",
-    "onCommand:aro-mgmt.openRequests",
+    "onCommand:aro-mgmt.openEvolution",
     "onCommand:aro-mgmt.openJudgeMetrics",
     "onCommand:aro-mgmt.openRegressionStatus"
   ],
@@ -165,8 +164,8 @@
         "icon": "$(organization)"
       },
       {
-        "command": "aro-mgmt.openAgentSkillsSuggestions",
-        "title": "Aro Management: Open Agent & Skill Suggestions",
+        "command": "aro-mgmt.openEvolution",
+        "title": "Aro Management: Open Evolution",
         "icon": "$(sparkle)"
       },
       {
@@ -178,11 +177,6 @@
         "command": "aro-mgmt.openRoutingInsights",
         "title": "Aro Management: Open Routing Insights",
         "icon": "$(graph)"
-      },
-      {
-        "command": "aro-mgmt.openRequests",
-        "title": "Aro Management: Open Requests",
-        "icon": "$(issue-opened)"
       },
       {
         "command": "aro-mgmt.openJudgeMetrics",

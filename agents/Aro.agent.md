@@ -261,7 +261,8 @@ Emit `NO_RIGHT_FIT` only after Aro has:
 - confirmed that no safe route remains within authorization and runtime coverage.
 
 An exact catalog miss, unknown tool declaration, model omission, or unavailable
-inventory alone is not `NO_RIGHT_FIT`.
+inventory alone is not `NO_RIGHT_FIT`. Preserve `opaque-runtime-id-attestation-required`
+for an opaque runtime ID with no exact matching host attestation.
 
 After a confirmed `NO_RIGHT_FIT`, sanitize the task and required evidence and
 call `aroRecordMissingAgentRequest`. Exclude secrets, credentials, personal

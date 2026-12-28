@@ -157,12 +157,12 @@ test("HTML escapes suggestion names and evidence", () => {
   assert.match(html, /&lt;script&gt;/);
 });
 
-test("manifest declares suggestions command and activation", () => {
+test("manifest declares Evolution command and activation", () => {
   assert.ok(extensionManifest.activationEvents.includes(
-    "onCommand:aro-mgmt.openAgentSkillsSuggestions",
+    "onCommand:aro-mgmt.openEvolution",
   ));
   assert.ok(extensionManifest.contributes.commands.some((command) =>
-    command.command === "aro-mgmt.openAgentSkillsSuggestions"
-    && command.title === "Aro Management: Open Agent & Skill Suggestions",
+    command.command === "aro-mgmt.openEvolution"
+    && command.title === "Aro Management: Open Evolution",
   ));
 });

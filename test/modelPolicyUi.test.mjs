@@ -633,9 +633,10 @@ test("Health view uses plain-language provider and routing copy with technical d
   assert.match(health, /Routing impact<\/span>/);
   assert.match(health, /<span>Aro connection<\/span>/);
   assert.doesNotMatch(health, /Historical execution proof does not establish/);
-  assert.match(health, /<section class="banner status-\$\{overallHealthState\.status\}/);
+  assert.match(health, /<section class="status-summary status-\$\{overallHealthState\.status\}/);
   assert.match(health, /overallHealthState\.label/);
   assert.match(health, /overallHealthDetail/);
+  assert.doesNotMatch(health, /class="banner\b|\.banner\s*\{/);
 });
 
 test("Health view adds restrained semantic status colors and dots", () => {
@@ -660,6 +661,9 @@ test("Health view adds restrained semantic status colors and dots", () => {
   assert.doesNotMatch(health, /gradient\s*\(/);
   assert.match(health, /<span class="status-dot" aria-hidden="true"><\/span>/);
   assert.match(health, /@media \(max-width: 640px\)/);
+  assert.match(health, /\.status-summary \{[^}]*padding: 7px 10px/);
+  assert.match(health, /\.status-summary-detail \{[^}]*font-size: 12px/);
+  assert.doesNotMatch(health, /\.status-summary[^}]*border-left:|\.status-summary[^}]*font-size:\s*(?:1\.[1-9]|[2-9])/);
 });
 
 test("Health view gives rookie service, tool, outcome, and empty-state copy", () => {
@@ -771,7 +775,7 @@ test("Routing completion refreshes Routing Insights and Routing Health", () => {
   );
 });
 
-test("Requests use clear status and next-step empty-state copy", () => {
+test("Evolution uses clear proposal and next-step empty-state copy", () => {
   const source = readFileSync(
     fileURLToPath(new URL("../src/extension.js", import.meta.url)),
     "utf8",
@@ -779,13 +783,13 @@ test("Requests use clear status and next-step empty-state copy", () => {
   const start = source.indexOf("async function openMissingAgentRequests");
   const end = source.indexOf("async function openRoutingInsights()", start);
   assert.ok(start >= 0 && end > start);
-  const requests = source.slice(start, end);
+  const evolution = source.slice(start, end);
 
-  assert.match(requests, /routed: "Local agent draft ready"/);
-  assert.doesNotMatch(requests, /Local draft ready/);
-  assert.match(requests, /role="status" aria-live="polite"/);
-  assert.match(requests, /No requests yet/);
-  assert.match(requests, /Run an Aro task that needs a specialist/);
+  assert.match(evolution, /async function openEvolution/);
+  assert.match(evolution, /Aro Evolution/);
+  assert.match(evolution, /Agents/);
+  assert.match(evolution, /Skills/);
+  assert.doesNotMatch(evolution, /openAgentSkillsSuggestions|openRequests|Agent & Skill Suggestions/);
 });
 
 test("Model Policy UI does not render the Routing Matrix assignment conflict alert", () => {

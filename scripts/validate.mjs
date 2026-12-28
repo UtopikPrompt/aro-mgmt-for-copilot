@@ -43,7 +43,7 @@ const requiredCommands = [
   "aro-mgmt.openAgentCatalog",
   "aro-mgmt.openRoutingHealth",
   "aro-mgmt.openRoutingInsights",
-  "aro-mgmt.openRequests",
+  "aro-mgmt.openEvolution",
   "aro-mgmt.openRegressionStatus",
 ];
 const requiredTools = [
@@ -483,7 +483,7 @@ for (const command of requiredCommands) {
 for (const activationEvent of [
   "onCommand:aro-mgmt.openRoutingHealth",
   "onCommand:aro-mgmt.openRoutingInsights",
-  "onCommand:aro-mgmt.openRequests",
+  "onCommand:aro-mgmt.openEvolution",
   "onLanguageModelTool:aroRecordMissingAgentRequest",
   "onLanguageModelTool:aroHashPayload",
   "onLanguageModelTool:aroPrepareDispatch",

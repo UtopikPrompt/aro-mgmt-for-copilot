@@ -13,7 +13,7 @@
 3. Note whether the active window is local or remote; do not compare it with a
    different host's profile.
 4. Use the narrowest relevant view: Agents, Model Policy, Routing Health,
-   Routing Insights, or Requests.
+   Routing Insights, or Evolution.
 
 ## Common symptoms
 
@@ -25,8 +25,8 @@
 | Requested model differs from resolved identity | Requested argument is not proof of resolution | Record only verified resolution evidence; do not synthesize identity |
 | Health check fails | Copilot Chat is missing or inactive | Install/activate the required extension, then rerun |
 | Native Aro plugin says Unknown | Native Agent Plugins cannot be inventoried through VS Code extension metadata | Follow the plugin's own confirmed state; Unknown is not proof of absence |
-| Requests page is read-only for future schema | Store is newer than this extension supports | Use a compatible extension or inspect state without mutation |
-| Requests page reports malformed state | Current schema is unavailable or malformed | Use **Repair requests** only after confirming preservation; the original is quarantined before reset |
+| Evolution page is read-only for future schema | Store is newer than this extension supports | Use a compatible extension or inspect state without mutation |
+| Evolution page reports malformed state | Current schema is unavailable or malformed | Use **Repair requests** only after confirming preservation; the original is quarantined before reset |
 | Marketplace registration is uncertain | Detection reads settings and explicit global confirmation | Use the click-gated Marketplace action; no installation occurs from detection |
 
 ## No-data-loss rules

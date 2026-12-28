@@ -40,7 +40,7 @@ Labels used by the documentation:
 - [Diagnostics and health](operations/diagnostics-and-health.md)
 - [Troubleshooting](operations/troubleshooting.md)
 
-## Requests, trust, and validation
+## Evolution, trust, and validation
 
 - [Missing-agent requests](requests/missing-agent-requests.md)
 - [Privacy and security](security/privacy-and-security.md)

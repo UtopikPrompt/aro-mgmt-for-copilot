@@ -2528,7 +2528,7 @@ function normalizeMissingAgentRequestStore(value) {
   const action = validation === "future"
     ? "Use an extension version that supports this future schema, or inspect the stored state manually. No data was changed, reset, or migrated."
     : validation === "malformed"
-      ? "Use Repair requests in the Requests panel to preserve the raw state and replace the live store with an empty current-version envelope. No data was changed, reset, or migrated."
+      ? "Use Repair evolution in the Aro Evolution panel to preserve the raw state and replace the live proposal store with an empty current-version envelope. No data was changed, reset, or migrated."
       : null;
   return {
     schemaVersion: hasCurrentVersion || isEmptyInitialization

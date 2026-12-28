@@ -42,7 +42,7 @@
       "regressionView.js",
       "regressionStatusView.js",
       "webviewTheme.js",
-      "missingAgentRequests.js",
+      "missingAgentEvolution.js",
       "modelRouting.js"
     ],
     "extensionEntry": "src/extension.js",
@@ -56,7 +56,7 @@
       "domainScore.test.mjs",
       "domainSuitability.test.mjs",
       "marketplaceActions.test.mjs",
-      "missingAgentRequests.test.mjs",
+      "missingAgentEvolution.test.mjs",
       "modelPolicyUi.test.mjs",
       "modelRouting.test.mjs",
       "payloadHash.test.mjs",
@@ -80,14 +80,14 @@
     "package": "vsce package --skip-license"
   },
   "feature": {
-    "name": "Tabbed Agents & Skills Suggestions UI",
+    "name": "Tabbed Agents & Skills Evolution UI",
     "purpose": "Discoverable interface for browsing, installing, and managing available Agents and Skills",
-    "scope": "GREENFIELD - New feature (no existing Suggestions UI in codebase)"
+    "scope": "GREENFIELD - New feature (no existing Evolution UI in codebase)"
   },
   "panelDefinition": {
-    "command": "aro-mgmt.openAgentSkillsSuggestions",
+    "command": "aro-mgmt.openAgentSkillsEvolution",
     "panelId": "aro-mgmt.agentskillssuggestions",
-    "title": "Agent & Skill Suggestions"
+    "title": "Aro Evolution"
   },
   "existingPanels": {
     "openAgentCatalog": {
@@ -95,7 +95,7 @@
       "purpose": "Agent discovery and classification",
       "pattern": "Agent grid with filtering"
     },
-    "openMissingAgentRequests": {
+    "openMissingAgentEvolution": {
       "line": 3908,
       "purpose": "Missing-agent request tracking and GitHub integration",
       "pattern": "Form with detail panel and GitHub workflow"
@@ -126,13 +126,13 @@
       "name": "Panel & Tabs & Cards",
       "duration": "1-2 weeks",
       "objectives": [
-        "Create webview panel (openAgentSkillsSuggestions function)",
+        "Create webview panel (openAgentSkillsEvolution function)",
         "Implement tab switching (Agents | Skills tabs)",
         "Render card grids with status indicators and [New]/[Updated] badges",
         "Handle card clicks and quick action buttons"
       ],
       "acceptanceCriteria": ["AC-001", "AC-002", "AC-003", "AC-004", "AC-005", "AC-006", "AC-007", "AC-008", "AC-009", "AC-010", "AC-011", "AC-012", "AC-013"],
-      "codeLocation": "src/extension.js ~line 3920 (after openMissingAgentRequests)"
+      "codeLocation": "src/extension.js ~line 3920 (after openMissingAgentEvolution)"
     },
     "phase2": {
       "name": "Detail Panel",
@@ -194,17 +194,17 @@
       "additions": {
         "stateVariable": {
           "location": "after line 667",
-          "code": "let agentSkillsSuggestionsState = null;"
+          "code": "let agentSkillsEvolutionState = null;"
         },
         "function": {
-          "name": "openAgentSkillsSuggestions()",
-          "location": "~line 3920 (after openMissingAgentRequests)",
+          "name": "openAgentSkillsEvolution()",
+          "location": "~line 3920 (after openMissingAgentEvolution)",
           "size": "800-1000 LOC",
-          "pattern": "Identical to openAgentCatalog/openMissingAgentRequests"
+          "pattern": "Identical to openAgentCatalog/openMissingAgentEvolution"
         },
         "commandRegistration": {
-          "location": "~line 9980 (after openRequests registration)",
-          "code": "vscode.commands.registerCommand('aro-mgmt.openAgentSkillsSuggestions', openAgentSkillsSuggestions)"
+          "location": "~line 9980 (after openEvolution registration)",
+          "code": "vscode.commands.registerCommand('aro-mgmt.openAgentSkillsEvolution', openAgentSkillsEvolution)"
         }
       },
       "patternsToReuse": [
@@ -220,16 +220,16 @@
       "additions": [
         {
           "section": "activationEvents",
-          "add": "\"onCommand:aro-mgmt.openAgentSkillsSuggestions\""
+          "add": "\"onCommand:aro-mgmt.openAgentSkillsEvolution\""
         },
         {
           "section": "commands",
-          "add": "{ \"command\": \"aro-mgmt.openAgentSkillsSuggestions\", \"title\": \"Aro Management: Open Agent & Skill Suggestions\", \"icon\": \"$(sparkle)\" }"
+          "add": "{ \"command\": \"aro-mgmt.openAgentSkillsEvolution\", \"title\": \"Aro Management: Open Aro Evolution\", \"icon\": \"$(sparkle)\" }"
         }
       ]
     },
     "tests": {
-      "path": "test/agentSkillsSuggestions.test.mjs",
+      "path": "test/agentSkillsEvolution.test.mjs",
       "status": "NEW FILE",
       "size": "700-900 LOC",
       "framework": "node:test, node:assert (matches existing pattern)",
@@ -237,7 +237,7 @@
     },
     "unchanged": [
       "openAgentCatalog() [line 3601]",
-      "openMissingAgentRequests() [line 3908]",
+      "openMissingAgentEvolution() [line 3908]",
       "openRoutingInsights() [line 5387]",
       "All existing commands, state keys, routing logic"
     ]
@@ -246,13 +246,13 @@
     {
       "id": "AC-001",
       "category": "Panel",
-      "requirement": "Panel opens via aro-mgmt.openAgentSkillsSuggestions command",
+      "requirement": "Panel opens via aro-mgmt.openAgentSkillsEvolution command",
       "phase": 1
     },
     {
       "id": "AC-002",
       "category": "Panel",
-      "requirement": "Panel title is 'Agent & Skill Suggestions'",
+      "requirement": "Panel title is 'Aro Evolution'",
       "phase": 1
     },
     {
@@ -384,14 +384,14 @@
     {
       "id": "AC-024",
       "category": "Quality",
-      "requirement": "No regression: Existing Requests panel unchanged, all existing tests pass",
+      "requirement": "No regression: Existing Evolution panel unchanged, all existing tests pass",
       "phase": 6
     }
   ],
   "exclusions": {
     "preserved": [
       "openAgentCatalog() [line 3601] - unchanged",
-      "openMissingAgentRequests() [line 3908] - unchanged",
+      "openMissingAgentEvolution() [line 3908] - unchanged",
       "openRoutingInsights() [line 5387] - unchanged",
       "openRoutingHealth() [line 5848] - unchanged",
       "openJudgeMetrics() [line 6538] - unchanged",
@@ -402,7 +402,7 @@
     ],
     "noBreakingChanges": true,
     "backwardCompatible": true,
-    "affectedFiles": ["src/extension.js", "package.json", "test/agentSkillsSuggestions.test.mjs (new)"]
+    "affectedFiles": ["src/extension.js", "package.json", "test/agentSkillsEvolution.test.mjs (new)"]
   },
   "blockers": [
     {
@@ -423,7 +423,7 @@
     {
       "blocker": "GitHub rate limiting strategy",
       "description": "How to handle GitHub API rate limits for fetching stars, forks, issues",
-      "dependency": "Define caching and retry strategy (reference openMissingAgentRequests pattern)"
+      "dependency": "Define caching and retry strategy (reference openMissingAgentEvolution pattern)"
     },
     {
       "blocker": "Detail panel data refresh",
@@ -435,8 +435,8 @@
     "commands": {
       "runAllTests": "npm test",
       "runLinting": "npm run lint",
-      "runNewTests": "npm test -- test/agentSkillsSuggestions.test.mjs",
-      "runRegressionTests": "npm test -- test/modelPolicyUi.test.mjs test/missingAgentRequests.test.mjs test/regressionView.test.mjs"
+      "runNewTests": "npm test -- test/agentSkillsEvolution.test.mjs",
+      "runRegressionTests": "npm test -- test/modelPolicyUi.test.mjs test/missingAgentEvolution.test.mjs test/regressionView.test.mjs"
     },
     "coverage": {
       "target": "≥80% new code",

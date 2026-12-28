@@ -127,36 +127,26 @@ test("same coarse category does not merge unrelated missing-agent tasks", () => 
   assert.equal(normalizeMissingAgentRequestHistory([one, other]).length, 2);
 });
 
-test("Requests UI and dashboard read the normalized deduplicated store", () => {
+test("Evolution migrates missing-agent records", () => {
   const source = readFileSync(
     fileURLToPath(new URL("../src/extension.js", import.meta.url)),
     "utf8",
   );
-  const panelStart = source.indexOf("async function openMissingAgentRequests");
-  const panelEnd = source.indexOf("function modelScoreSummary", panelStart);
-  const panelSource = source.slice(panelStart, panelEnd);
 
-  assert.match(panelSource, /normalizeMissingAgentRequestStore\(/);
-  assert.match(source, /\[\.\.\.missingAgentRequests\]\.reverse/);
-  assert.match(source.slice(source.indexOf("const missingAgentRequestTool"), panelStart),
-    /deduplication\.record/);
+  assert.match(source, /async function openEvolution/);
+  assert.match(source, /normalizeMissingAgentRequestStore\(/);
+  assert.match(source, /category: "Agent"/);
+  assert.match(source, /type: "New"/);
+  assert.doesNotMatch(source, /aro-mgmt\.openRequests|aro-mgmt\.openAgentSkillsSuggestions/);
 });
 
-test("Requests UI offers confirmed delete-all clearing and refreshes the empty state", () => {
+test("Evolution does not expose a separate Requests panel", () => {
   const source = readFileSync(
     fileURLToPath(new URL("../src/extension.js", import.meta.url)),
     "utf8",
   );
-  const panelStart = source.indexOf("async function openMissingAgentRequests");
-  const panelEnd = source.indexOf("function modelScoreSummary", panelStart);
-  const panelSource = source.slice(panelStart, panelEnd);
 
-  assert.match(panelSource, /id="delete-all-missing-agent-requests"/);
-  assert.match(panelSource, /requests-heading.*justify-content: space-between/s);
-  assert.match(panelSource, /type: "deleteAllMissingAgentRequests"/);
-  assert.match(panelSource, /Delete all local missing-agent requests\?/);
-  assert.match(panelSource, /confirmation !== "Delete All"/);
-  assert.match(panelSource, /mutateMissingAgentRecords\(\(\) => \[\]/);
-  assert.match(panelSource, /Deleted all local missing-agent requests/);
-  assert.match(panelSource, /No requests yet/);
+  assert.doesNotMatch(source, /createWebviewPanel\(\s*"aro-mgmt\.requests"/);
+  assert.doesNotMatch(source, /commandNode\("Requests"/);
+  assert.match(source, /commandNode\("Evolution"/);
 });

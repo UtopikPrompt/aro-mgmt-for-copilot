@@ -3,7 +3,7 @@
 - **Audience:** Users, maintainers, and reviewers of `NO_RIGHT_FIT` outcomes.
 - **Owner:** Aro Management maintainers.
 - **Status:** Current.
-- **Source of truth:** `src/agentManager.js` and the Requests UI in `src/extension.js`.
+- **Source of truth:** `src/agentManager.js` and the Evolution UI in `src/extension.js`.
 - **Related links:** [Technical overview](../technical-overview.md#missing-agent-requests), [Privacy and security](../security/privacy-and-security.md), [Approved execution flow](../approved-execution-flow.md#7-reroutes-and-reporting), [Roadmap](../self-improvement-roadmap.md).
 
 ## Creation
@@ -22,7 +22,7 @@ separate. Recording and opening/refocusing the panel are reported separately.
 
 ## Store contract
 
-**Current:** `aro-mgmt.missingAgentRequests.v1` contains schema 2:
+**Current:** `aro-mgmt.missingAgentEvolution.v1` contains schema 2:
 
 ```json
 {
