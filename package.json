@@ -68,7 +68,7 @@
       "aro-logo": {
         "description": "Aro",
         "default": {
-          "fontPath": "./resources/fonts/aro.woff",
+          "fontPath": "./resources/fonts/robot-icon-v5.woff",
           "fontCharacter": "\\f101"
         }
       }

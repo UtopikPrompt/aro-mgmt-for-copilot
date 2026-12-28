@@ -8,6 +8,117 @@ function escapeHtml(value) {
     .replaceAll('"', "&quot;");
 }
 
+function formatFailureValue(value) {
+  if (typeof value === "string") return value;
+  if (value === undefined) return "not recorded";
+  if (value === null) return "null";
+  if (Array.isArray(value)) {
+    return value.length === 1 ? formatFailureValue(value[0]) : `[${value.map(formatFailureValue).join(", ")}]`;
+  }
+  if (typeof value === "object") {
+    try {
+      return JSON.stringify(value);
+    } catch {
+      return String(value);
+    }
+  }
+  return String(value);
+}
+
+function formatFailureDiagnostic(scenarioRun, batchId, catalogTitle) {
+  const attempt = scenarioRun?.attempts?.at(-1);
+  const matchingEvent = [...(scenarioRun?.events ?? [])].reverse().find((candidate) =>
+    candidate.correlationId === attempt?.correlationId
+    && ["completion", "handoff-not-executable", "execution-not-executable", "scenario-not-executable"].includes(candidate.type))
+    ?? [...(scenarioRun?.events ?? [])].reverse().find((candidate) =>
+      ["completion", "handoff-not-executable", "execution-not-executable", "scenario-not-executable"].includes(candidate.type));
+  const event = matchingEvent;
+  const outcome = attempt?.terminalOutcome ?? event?.outcome ?? "UNKNOWN";
+  const scope = attempt?.outcomeScope ?? event?.scope ?? "unknown";
+  const recordedReason = event?.reason
+    ?? attempt?.outcomeReason
+    ?? attempt?.terminalReason
+    ?? attempt?.latestReason
+    ?? (outcome === "NOT_EXECUTABLE"
+      ? "No recorded execution blocker."
+      : "No recorded failure reason.");
+  const lines = [
+    outcome === "NOT_EXECUTABLE"
+      ? "Aro regression could not run"
+      : "Aro regression failure",
+    `Scenario: ${scenarioRun?.catalogId ?? "unknown"}${catalogTitle ? ` — ${catalogTitle}` : scenarioRun?.title ? ` — ${scenarioRun.title}` : ""}`,
+    `Run ID: ${scenarioRun?.id ?? "unknown"}`,
+    `Batch ID: ${batchId ?? scenarioRun?.batchId ?? "unknown"}`,
+    `Outcome: ${outcome}`,
+  ];
+  if (outcome === "NOT_EXECUTABLE") {
+    lines.push(`Scope: ${scope}`);
+    lines.push(`Correlation ID: ${attempt?.correlationId ?? event?.correlationId ?? "not recorded"}`);
+    lines.push(`Request ID: ${attempt?.requestId ?? "not recorded"}`);
+    const activeAttempts = (scenarioRun?.attempts ?? []).filter((candidate) =>
+      ["PREFLIGHT", "EXECUTING", "CANCELLING"].includes(candidate.state));
+    lines.push(activeAttempts.length
+      ? `Active callback/correlation/request IDs: ${activeAttempts.map((candidate) =>
+        `${candidate.correlationId ?? "unknown"} / ${candidate.requestId ?? "unknown"}`).join(", ")}`
+      : "Active callback/correlation/request IDs: none (attempt terminal)");
+    lines.push(`Execution reason: ${recordedReason}`);
+  }
+  if (outcome === "FAIL") {
+    const expected = event?.expectedResult;
+    const observed = event?.result;
+    const mismatches = event?.comparison?.mismatches ?? [];
+    const mismatchFields = mismatches.length
+      ? [...new Set(mismatches.map(({ field }) => field).filter(Boolean))]
+      : [];
+    lines.push(`Mismatch fields: ${mismatchFields.length ? mismatchFields.join(", ") : "none recorded"}`);
+    lines.push("Expected vs observed:");
+    if (mismatchFields.length) {
+      for (const field of mismatchFields) {
+        const mismatch = mismatches.find((candidate) => candidate.field === field);
+        const expectedValue = mismatch?.expected ?? expected?.[field];
+        const observedValue = mismatch?.observed ?? observed?.[field];
+        lines.push(`- ${field}: expected=${formatFailureValue(expectedValue)}; observed=${formatFailureValue(observedValue)}`);
+      }
+    } else if (expected && observed) {
+      const fields = [...new Set([...Object.keys(expected), ...Object.keys(observed)])];
+      for (const field of fields) {
+        lines.push(`- ${field}: expected=${formatFailureValue(expected[field])}; observed=${formatFailureValue(observed[field])}`);
+      }
+      lines.push("- No structured mismatch fields were recorded; the values above are not a confirmed mismatch.");
+    } else {
+      lines.push("- No comparable expected/observed payload was recorded.");
+    }
+  }
+  const checks = event?.evidence?.checks ?? [];
+  lines.push("Evidence/check outcomes:");
+  if (checks.length) {
+    for (const check of checks) {
+      lines.push(`- ${check.name}: ${check.outcome}`);
+    }
+  } else if (scenarioRun?.preflight) {
+    for (const [name, value] of Object.entries(scenarioRun.preflight)) {
+      if (typeof value === "boolean" || typeof value === "string") {
+        lines.push(`- preflight.${name}: ${value}`);
+      }
+    }
+  } else {
+    lines.push("- No additional structured checks were recorded.");
+  }
+  if (outcome === "NOT_EXECUTABLE") {
+    lines.push("Next-step diagnosis:");
+    if (scope === "scenario") {
+      lines.push("- Resolve the recorded execution blocker, then rerun this scenario. Later scenarios may remain eligible.");
+    } else if (scope === "global") {
+      lines.push("- Resolve the global handoff or preflight blocker, then start a fresh batch or retry the handoff.");
+    } else {
+      lines.push("- Inspect callback and Chat availability, resolve the recorded blocker, and rerun; do not treat this as PASS or FAIL.");
+    }
+  } else {
+    lines.push(`Recorded failure reason: ${recordedReason}`);
+  }
+  return lines.join("\n");
+}
+
 function createRegressionView({ vscode, context, runner, runCommandId }) {
   let panel = null;
   let selectedBatchId = null;
@@ -182,12 +293,45 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
           && executionReport.scope === "global"))
       ? executionReport.reason
       : null;
-    function failureDetails(scenarioRun) {
+    function outcomeDetails(scenarioRun, outcome) {
       const attempt = scenarioRun?.attempts.at(-1);
       const event = [...(scenarioRun?.events ?? [])].reverse().find((candidate) =>
         candidate.correlationId === attempt?.correlationId
-        && candidate.type === "completion"
-        && candidate.outcome === "FAIL");
+        && (candidate.type === "completion"
+          || ["handoff-not-executable", "execution-not-executable", "scenario-not-executable"].includes(candidate.type)));
+      if (outcome !== "FAIL" && outcome !== "NOT_EXECUTABLE") return "";
+      if (outcome === "NOT_EXECUTABLE") {
+        const scope = attempt?.outcomeScope ?? event?.scope ?? "unknown";
+        const reason = event?.reason
+          ?? attempt?.outcomeReason
+          ?? attempt?.terminalReason
+          ?? attempt?.latestReason
+          ?? "No recorded execution blocker.";
+        const checks = event?.evidence?.checks ?? [];
+        const active = ["PREFLIGHT", "EXECUTING", "CANCELLING"].includes(attempt?.state);
+        const nextStep = scope === "scenario"
+          ? "Resolve the blocker, then rerun this scenario."
+          : scope === "global"
+            ? "Resolve the global blocker, then start a fresh batch or retry the handoff."
+            : "Inspect callback and Chat availability, then rerun.";
+        return `
+          <details class="failure-details">
+            <summary>Could not run details</summary>
+            <p><strong>Reason:</strong> ${escapeHtml(reason)}</p>
+            <p><strong>Scope:</strong> ${escapeHtml(scope)}</p>
+            <p><strong>Correlation ID:</strong> <code>${escapeHtml(attempt?.correlationId ?? event?.correlationId ?? "not recorded")}</code></p>
+            <p><strong>Request ID:</strong> <code>${escapeHtml(attempt?.requestId ?? "not recorded")}</code></p>
+            <p><strong>Active callback:</strong> ${active ? "active, awaiting settlement" : "none; attempt is terminal"}</p>
+            <p><strong>Evidence:</strong> ${escapeHtml(checks.length
+              ? checks.map((check) => `${check.name}: ${check.outcome}`).join("; ")
+              : "No additional structured checks were recorded.")}</p>
+            <p><strong>Next step:</strong> ${escapeHtml(nextStep)}</p>
+            <button class="action secondary" type="button"
+              data-action="copy-failure"
+              data-run="${escapeHtml(scenarioRun?.id ?? "")}"
+              data-batch="${escapeHtml(scenarioRun?.batchId ?? "")}">Copy failure details</button>
+          </details>`;
+      }
       const expected = event?.expectedResult;
       const observed = event?.result;
       const mismatches = event?.comparison?.mismatches ?? [];
@@ -229,6 +373,10 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
               </table></div>`
             : '<p class="muted">No comparable expected/observed payload was recorded.</p>'}
           <p class="muted">Evidence: ${escapeHtml(evidence)} The callback records Aro’s structured result, not the Chat transcript.</p>
+          <button class="action secondary" type="button"
+            data-action="copy-failure"
+            data-run="${escapeHtml(scenarioRun?.id ?? "")}"
+            data-batch="${escapeHtml(scenarioRun?.batchId ?? "")}">Copy failure details</button>
         </details>`;
     }
 
@@ -271,7 +419,9 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
             </td>
             <td><span class="outcome ${outcomeClass(outcome)}">${escapeHtml(
               outcomeLabel(outcome),
-            )}</span>${outcome === "FAIL" ? failureDetails(scenarioRun) : ""}</td>
+            )}</span>${["FAIL", "NOT_EXECUTABLE"].includes(outcome)
+              ? outcomeDetails(scenarioRun, outcome)
+              : ""}</td>
             <td>${escapeHtml(stateLabel(attempt?.state ?? "NOT_STARTED"))}</td>
             <td>${controllable ? `<span class="muted">Waiting for Aro to finish. Refresh by ${escapeHtml(attempt.expiresAt ?? "the execution deadline")}.</span>
                 <br><button class="action secondary" data-control="cancel"
@@ -327,7 +477,12 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
               : value,
           )}</div>`).join("")}</td>
       </tr>`).join("");
-    const batchRows = batches.map((batch) => `
+    const batchRows = batches.map((batch) => {
+      const batchRuns = runs.filter((run) => run.batchId === batch.id);
+      const deleteBlocked = Boolean(automationStatus?.batchId === batch.id
+        || batchRuns.some((run) => run.attempts.some((attempt) =>
+          ["PREFLIGHT", "EXECUTING", "CANCELLING"].includes(attempt.state))));
+      return `
       <article class="batch-card ${batch.id === selectedBatchId ? "selected" : ""}">
         <button class="batch-row" type="button"
           aria-expanded="${batch.id === expandedBatchId}"
@@ -340,18 +495,24 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
           <span class="run-progress">${batch.progress.completed}/${batch.progress.total} complete</span>
           <span aria-hidden="true">${batch.id === expandedBatchId ? "−" : "+"}</span>
         </button>
-        ${batch.progress.executionEligibility?.eligible
+        <div class="toolbar">
+          ${batch.progress.executionEligibility?.eligible
           && batch.progress.outcomes.some(({ outcome, scope }) =>
             outcome === "CANCELLED"
             || (outcome === "NOT_EXECUTABLE" && scope !== "global"))
-          ? `<div class="toolbar"><button class="action secondary"
+          ? `<button class="action secondary"
               data-action="rerun-batch"
-              data-batch="${escapeHtml(batch.id)}">Start again</button></div>`
+              data-batch="${escapeHtml(batch.id)}">Start again</button>`
           : ""}
+          <button class="action secondary" data-action="delete-batch"
+            data-batch="${escapeHtml(batch.id)}"
+            ${deleteBlocked ? 'disabled title="Stop or settle active automation before deleting this run."' : ""}>Delete run</button>
+        </div>
         ${batch.id === expandedBatchId
           ? `<div id="run-results-${escapeHtml(batch.id)}" class="run-results">${scenarioTable(batch)}</div>`
           : ""}
-      </article>`).join("");
+      </article>`;
+    }).join("");
     panel.webview.html = `<!doctype html>
       <html>
         <head>
@@ -636,6 +797,20 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
                 batchId: button.dataset.batch,
               });
             }));
+            document.querySelectorAll("[data-action='delete-batch']").forEach((button) => button.addEventListener("click", () => {
+              if (button.disabled) return;
+              vscode.postMessage({
+                type: "deleteBatch",
+                batchId: button.dataset.batch,
+              });
+            }));
+            document.querySelectorAll("[data-action='copy-failure']").forEach((button) => button.addEventListener("click", () => {
+              vscode.postMessage({
+                type: "copyFailure",
+                runId: button.dataset.run,
+                batchId: button.dataset.batch,
+              });
+            }));
             document.querySelectorAll("[data-action='reset']").forEach((button) => button.addEventListener("click", () => {
               vscode.postMessage({ type: "resetState" });
             }));
@@ -702,7 +877,7 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
                 }
                 return;
               }
-              if (!["executionError", "resetResult"].includes(data?.type)) return;
+              if (!["executionError", "resetResult", "deleteResult"].includes(data?.type)) return;
               const status = document.getElementById("execution-status");
               if (!status) return;
               status.hidden = false;
@@ -716,9 +891,16 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
                   AWAITING_CALLBACK: "Waiting for result",
                   RESET_RESULT: "State reset",
                   RESET_FAILED: "Could not reset state",
+                  DELETE_COMPLETED: "Run deleted",
+                  DELETE_BLOCKED: "Deletion blocked",
+                  DELETE_FAILED: "Could not delete run",
                   EXECUTION_FAILED: "Run failed",
                 };
-                const heading = data.type === "resetResult" ? "Regression state" : "Latest result";
+                const heading = data.type === "resetResult"
+                  ? "Regression state"
+                  : data.type === "deleteResult"
+                    ? "Regression run"
+                    : "Latest result";
                 const message = (outcomeLabels[data.outcome] || "Update") + ": " + data.message;
                 renderRecoveryStatus(status, heading, message);
             });
@@ -890,6 +1072,79 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
           selectedBatchId: message.batchId,
           expandedBatchId: message.expandedBatchId,
         });
+        return;
+      }
+      if (message.type === "copyFailure") {
+        if (!message.runId) return;
+        try {
+          let scenarioRun = typeof runner.get === "function"
+            ? await runner.get(message.runId)
+            : null;
+          if (!scenarioRun) {
+            scenarioRun = (await runner.list()).find((run) => run.id === message.runId) ?? null;
+          }
+          if (!scenarioRun) {
+            void vscode.window.showErrorMessage("The persisted scenario run could not be found.");
+            return;
+          }
+          const catalogEntry = currentCatalog().entries.find((entry) =>
+            entry.id === scenarioRun.catalogId);
+          const diagnostic = formatFailureDiagnostic(
+            scenarioRun,
+            message.batchId,
+            catalogEntry?.title ?? scenarioRun.title,
+          );
+          await vscode.env.clipboard.writeText(diagnostic);
+          void vscode.window.showInformationMessage(
+            "Failure details copied to the clipboard for Aro Chat.",
+          );
+        } catch (error) {
+          void vscode.window.showErrorMessage(
+            `Could not copy regression failure details: ${error?.message || "unknown reason"}`,
+          );
+        }
+        return;
+      }
+      if (message.type === "deleteBatch") {
+        if (!message.batchId) return;
+        const batch = await runner.getBatch?.(message.batchId);
+        const confirmation = await vscode.window.showWarningMessage(
+          `Delete this persisted regression run${batch ? ` (${batch.progress.completed}/${batch.progress.total} complete)` : ""}? Its batch and scenario results will be removed while unrelated workspace state is preserved.`,
+          { modal: true },
+          "Delete regression run",
+        );
+        if (confirmation !== "Delete regression run") return;
+        try {
+          const result = await runner.deleteBatch(message.batchId);
+          if (result.accepted) {
+            if (selectedBatchId === message.batchId) selectedBatchId = null;
+            if (expandedBatchId === message.batchId) expandedBatchId = null;
+            void vscode.window.showInformationMessage(
+              "Regression run deleted. Unrelated workspace state was preserved.",
+            );
+          } else {
+            void vscode.window.showErrorMessage(
+              result.reason || "The regression run could not be deleted.",
+            );
+          }
+          await panel?.webview.postMessage({
+            type: "deleteResult",
+            message: result.reason,
+            outcome: result.outcome,
+            activeCorrelationIds: result.activeCorrelationIds ?? [],
+          });
+        } catch (error) {
+          void vscode.window.showErrorMessage(
+            `Regression run deletion failed: ${error?.message || "unknown reason"}`,
+          );
+          await panel?.webview.postMessage({
+            type: "deleteResult",
+            message: error?.message || "Regression run deletion failed.",
+            outcome: "DELETE_FAILED",
+            activeCorrelationIds: [],
+          });
+        }
+        await render();
         return;
       }
       if (message.type === "resetState") {

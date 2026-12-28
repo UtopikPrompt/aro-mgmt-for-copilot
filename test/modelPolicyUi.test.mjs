@@ -492,13 +492,14 @@ test("Live model inventory status is exposed in the VS Code status bar, outside 
     "utf8",
   );
 
-  assert.match(source, /createStatusBarItem\([\s\S]*?vscode\.StatusBarAlignment\.Left[\s\S]*?10000/);
+  assert.match(source, /createStatusBarItem\(\s*"aro-mgmt\.modelInventory",\s*vscode\.StatusBarAlignment\.Right,\s*1000000/);
   assert.match(source, /modelInventoryStatusBar\.command = "aro-mgmt\.openModelSettings"/);
   assert.match(source, /const aroStatusIcon = "\$\(aro-logo\)"/);
   assert.match(source, /\$\{aroStatusIcon\} Checking/);
   assert.match(source, /\$\{aroStatusIcon\} Live/);
   assert.match(source, /\$\{aroStatusIcon\} Pending/);
   assert.match(source, /\$\{aroStatusIcon\} Unavailable/);
+  assert.match(source, /accessibilityInformation[\s\S]*Aro model inventory:/);
   assert.match(source, /modelInventorySettlementChanges\.event\(updateModelInventoryStatusBar\)/);
 });
 

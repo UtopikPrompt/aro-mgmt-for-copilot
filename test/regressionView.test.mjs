@@ -122,6 +122,8 @@ async function renderHarness({
   let disposeHandler = null;
   let executionResult = null;
   const postedMessages = [];
+  const copiedTexts = [];
+  const informationMessages = [];
   const webviewMessageHandlers = new Set();
   const webviewState = { ...savedWebviewState };
   const webview = {
@@ -167,6 +169,22 @@ async function renderHarness({
       return created;
     },
     getBatch: async (id) => batches.find((candidate) => candidate.id === id) ?? null,
+    get: async (id) => runs.find((candidate) => candidate.id === id) ?? null,
+    deleteBatch: async (id) => {
+      const index = batches.findIndex((candidate) => candidate.id === id);
+      if (index >= 0) batches.splice(index, 1);
+      for (let runIndex = runs.length - 1; runIndex >= 0; runIndex -= 1) {
+        if (runs[runIndex].batchId === id) runs.splice(runIndex, 1);
+      }
+      return {
+        accepted: index >= 0,
+        outcome: index >= 0 ? "DELETE_COMPLETED" : "DELETE_FAILED",
+        reason: index >= 0
+          ? "The regression run and its scenario results were deleted."
+          : "The regression run no longer exists.",
+        activeCorrelationIds: [],
+      };
+    },
     listBatches: async () => batches,
     list: async () => runs,
     lastExecutionResult: () => executionResult,
@@ -178,6 +196,16 @@ async function renderHarness({
         createWebviewPanel: () => panel,
         showWarningMessage,
         showErrorMessage() {},
+        showInformationMessage(message) {
+          informationMessages.push(message);
+        },
+      },
+      env: {
+        clipboard: {
+          async writeText(text) {
+            copiedTexts.push(text);
+          },
+        },
       },
       commands: {
         executeCommand,
@@ -194,6 +222,8 @@ async function renderHarness({
     webviewState,
     view,
     postedMessages,
+    copiedTexts,
+    informationMessages,
     send: (message) => messageHandler(message),
     setExecutionResult: (result) => { executionResult = result; },
     addWebviewMessageHandler: (handler) => webviewMessageHandlers.add(handler),
@@ -608,13 +638,111 @@ test("expanded FAIL row offers persisted expected, observed, mismatch, and callb
   assert.match(report, /not the Chat transcript/);
 });
 
-test("failure details are only rendered for FAIL outcomes", async () => {
-  const html = await renderView({ batches: [batch({ completed: 1 })] });
+test("expanded FAIL row exposes Copy failure details and copies a concise persisted diagnostic", async () => {
+  const currentBatch = batch({ completed: 3 });
+  const harness = await renderHarness({
+    batches: [currentBatch],
+    runs: [{
+      id: "run-failed-copy",
+      batchId: currentBatch.id,
+      catalogId: "RP-02",
+      title: "Scenario 2",
+      attempts: [{
+        id: "attempt-failed-copy",
+        correlationId: "correlation-failed-copy",
+        state: "FAIL",
+        terminalReason: "Completion callback rejected the observed route.",
+      }],
+      events: [{
+        type: "completion",
+        correlationId: "correlation-failed-copy",
+        outcome: "FAIL",
+        reason: "The route result did not match catalog expectations.",
+        expectedResult: { route: ["single", "live"], status: "ready" },
+        result: { route: "competitive", status: "ready" },
+        comparison: {
+          mismatches: [{
+            field: "route",
+            expected: ["single", "live"],
+            observed: "competitive",
+          }],
+        },
+        evidence: {
+          checks: [
+            { name: "callback-attestation", outcome: "passed" },
+            { name: "worktree-preserved", outcome: "failed" },
+          ],
+        },
+      }],
+    }],
+  });
 
-  assert.doesNotMatch(html, /<details class="failure-details">/);
+  await harness.send({
+    type: "toggleRun",
+    batchId: currentBatch.id,
+    expandedBatchId: currentBatch.id,
+  });
+  assert.match(harness.webview.html,
+    /data-action="copy-failure"[\s\S]*?data-run="run-failed-copy"[\s\S]*?>Copy failure details<\/button>/);
+
+  await harness.send({
+    type: "copyFailure",
+    runId: "run-failed-copy",
+    batchId: currentBatch.id,
+  });
+
+  assert.equal(harness.copiedTexts.length, 1);
+  const text = harness.copiedTexts[0];
+  assert.match(text, /Scenario: RP-02 — Scenario 2/);
+  assert.match(text, new RegExp(`Run ID: run-failed-copy`));
+  assert.match(text, new RegExp(`Batch ID: ${currentBatch.id}`));
+  assert.match(text, /Mismatch fields: route/);
+  assert.match(text, /route: expected=\[?single, live\]?; observed=competitive/);
+  assert.match(text, /callback-attestation: passed/);
+  assert.match(text, /worktree-preserved: failed/);
+  assert.match(text, /Recorded failure reason: The route result did not match catalog expectations\./);
+  assert.ok(harness.informationMessages.some((message) =>
+    /Failure details copied/.test(message)));
 });
 
-test("expanded NOT_EXECUTABLE row shows its stored concise reason without failure details", async () => {
+test("FAIL copy never invents a mismatch when comparison payload is missing", async () => {
+  const currentBatch = batch({ completed: 3 });
+  const harness = await renderHarness({
+    batches: [currentBatch],
+    runs: [{
+      id: "run-fail-no-comparison",
+      batchId: currentBatch.id,
+      catalogId: "RP-02",
+      title: "Scenario 2",
+      attempts: [{
+        id: "attempt-fail-no-comparison",
+        correlationId: "correlation-fail-no-comparison",
+        state: "FAIL",
+        terminalOutcome: "FAIL",
+        terminalReason: "Callback was terminal but omitted comparison details.",
+      }],
+      events: [{
+        type: "completion",
+        correlationId: "correlation-fail-no-comparison",
+        outcome: "FAIL",
+        reason: "Callback was terminal but omitted comparison details.",
+        evidence: { checks: [] },
+      }],
+    }],
+  });
+  await harness.send({
+    type: "copyFailure",
+    runId: "run-fail-no-comparison",
+    batchId: currentBatch.id,
+  });
+  const text = harness.copiedTexts[0];
+  assert.match(text, /Outcome: FAIL/);
+  assert.match(text, /Mismatch fields: none recorded/);
+  assert.match(text, /No comparable expected\/observed payload was recorded/);
+  assert.doesNotMatch(text, /Observed values differ|fields differ/i);
+});
+
+test("expanded NOT_EXECUTABLE row exposes details and copies its execution diagnostic", async () => {
   const currentBatch = batch({ completed: 3 });
   currentBatch.progress.outcomes[1].outcome = "PASS";
   const reason = "Aro's Preflight Judge tool is not exposed in this Chat session.";
@@ -627,14 +755,25 @@ test("expanded NOT_EXECUTABLE row shows its stored concise reason without failur
       attempts: [{
         id: "attempt-blocked",
         correlationId: "correlation-blocked",
+        requestId: "request-blocked",
         state: "NOT_EXECUTABLE",
+        terminalOutcome: "NOT_EXECUTABLE",
+        outcomeScope: "scenario",
         outcomeReason: reason,
       }],
       events: [{
         type: "completion",
         correlationId: "correlation-blocked",
+        requestId: "request-blocked",
         outcome: "NOT_EXECUTABLE",
         reason,
+        scope: "scenario",
+        evidence: {
+          checks: [
+            { name: "aro-regression-completion-callback", outcome: "passed" },
+            { name: "required-preflight-tool", outcome: "unavailable" },
+          ],
+        },
       }],
     }],
   });
@@ -648,7 +787,32 @@ test("expanded NOT_EXECUTABLE row shows its stored concise reason without failur
   assert.match(visible, /Could not run/);
   assert.match(visible, /Scenario 3/);
   assert.match(visible, new RegExp(reason.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
-  assert.doesNotMatch(visible, /<details class="failure-details">/);
+  assert.match(visible, /<details class="failure-details">/);
+  assert.match(visible, /Could not run details/);
+  assert.match(visible, /Scope:<\/strong> scenario/);
+  assert.match(visible, /correlation-blocked/);
+  assert.match(visible, /request-blocked/);
+  assert.match(visible, /required-preflight-tool: unavailable/);
+  assert.match(visible, /data-action="copy-failure"[\s\S]*?>Copy failure details<\/button>/);
+
+  await harness.send({
+    type: "copyFailure",
+    runId: "run-blocked",
+    batchId: currentBatch.id,
+  });
+  assert.equal(harness.copiedTexts.length, 1);
+  const text = harness.copiedTexts[0];
+  assert.match(text, /Aro regression could not run/);
+  assert.match(text, /Outcome: NOT_EXECUTABLE/);
+  assert.match(text, /Scope: scenario/);
+  assert.match(text, /Correlation ID: correlation-blocked/);
+  assert.match(text, /Request ID: request-blocked/);
+  assert.match(text, /Active callback\/correlation\/request IDs: none \(attempt terminal\)/);
+  assert.match(text, /Execution reason: Aro's Preflight Judge tool is not exposed/);
+  assert.match(text, /aro-regression-completion-callback: passed/);
+  assert.match(text, /required-preflight-tool: unavailable/);
+  assert.match(text, /Next-step diagnosis:/);
+  assert.doesNotMatch(text, /Mismatch fields:.*route/);
 });
 
 test("running view shows waiting status with expiry and plain recovery actions", async () => {
@@ -1071,6 +1235,30 @@ test("run expansion renders one results table only inside the Runs tab", async (
   assert.equal((previous.match(/id="run-results-/g) ?? []).length, 1);
   assert.equal((previous.match(/<th>Scenario<\/th><th>Outcome<\/th>/g) ?? []).length, 1);
   assert.equal((harness.webview.html.match(/id="run-results-/g) ?? []).length, 1);
+});
+
+test("each run card exposes a confirmed Delete run control and deletion refreshes empty state", async () => {
+  const first = batch({ completed: 2 });
+  first.id = "batch-delete-first";
+  const harness = await renderHarness({
+    batches: [first],
+    showWarningMessage: async (message, options, action) =>
+      action === "Delete regression run" ? "Delete regression run" : "Start automated regression",
+  });
+
+  assert.match(runsPanel(harness.webview.html),
+    /data-action="delete-batch"[\s\S]*?data-batch="batch-delete-first"[\s\S]*?>Delete run<\/button>/);
+
+  await harness.send({
+    type: "deleteBatch",
+    batchId: first.id,
+  });
+
+  assert.match(harness.webview.html, /No regression runs yet/);
+  assert.doesNotMatch(harness.webview.html, /batch-delete-first/);
+  assert.equal(harness.postedMessages.some((message) =>
+    message.type === "deleteResult"
+    && message.outcome === "DELETE_COMPLETED"), true);
 });
 
 test("real Regression runner renders non-empty webview root content", async () => {

@@ -157,6 +157,7 @@ export async function prepareOverlay() {
   } else {
     await fs.mkdir(developmentWorkspacePath);
   }
+  await prepareDevelopmentWorkspaceAgents();
   await fs.rm(staged, { recursive: true, force: true });
   try {
     await fs.mkdir(staged);
@@ -184,9 +185,77 @@ export async function cleanOverlay() {
   return overlayPath;
 }
 
+export async function prepareDevelopmentWorkspaceAgents({
+  workspacePath = developmentWorkspacePath,
+  agentsRepositoryPath = path.resolve(repositoryRoot, "..", "aro-agents-for-copilot"),
+} = {}) {
+  const sourceDirectory = path.join(agentsRepositoryPath, "com.github.copilot", "agents");
+  try {
+    await fs.access(sourceDirectory);
+  } catch (error) {
+    if (error.code === "ENOENT") return { prepared: false, linked: [] };
+    throw error;
+  }
+  const targetDirectory = path.join(workspacePath, ".github", "agents");
+  await fs.mkdir(targetDirectory, { recursive: true });
+  const entries = await fs.readdir(sourceDirectory, { withFileTypes: true });
+  const linked = [];
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith(".agent.md")) continue;
+    const source = path.join(sourceDirectory, entry.name);
+    const target = path.join(targetDirectory, entry.name);
+    let existing;
+    try {
+      existing = await fs.lstat(target);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+    if (existing && (!existing.isSymbolicLink())) continue;
+    if (existing?.isSymbolicLink()) await fs.unlink(target);
+    await fs.symlink(source, target);
+    linked.push(entry.name);
+  }
+  return { prepared: true, linked };
+}
+
+export async function cleanDevelopmentWorkspaceAgents({
+  workspacePath = developmentWorkspacePath,
+  agentsRepositoryPath = path.resolve(repositoryRoot, "..", "aro-agents-for-copilot"),
+} = {}) {
+  const targetDirectory = path.join(workspacePath, ".github", "agents");
+  const sourceDirectory = path.join(agentsRepositoryPath, "com.github.copilot", "agents");
+  let entries;
+  try {
+    entries = await fs.readdir(targetDirectory, { withFileTypes: true });
+  } catch (error) {
+    if (error.code === "ENOENT") return { removed: [] };
+    throw error;
+  }
+  const removed = [];
+  for (const entry of entries) {
+    if (!entry.isSymbolicLink()) continue;
+    const target = path.join(targetDirectory, entry.name);
+    let realTarget;
+    try {
+      realTarget = await fs.realpath(target);
+    } catch {
+      continue;
+    }
+    const sourceTarget = path.join(sourceDirectory, entry.name);
+    if (path.resolve(realTarget) !== path.resolve(sourceTarget)) continue;
+    await fs.unlink(target);
+    removed.push(entry.name);
+  }
+  return { removed };
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === scriptPath) {
-  const target = process.argv.includes("--clean")
-    ? await cleanOverlay()
-    : await prepareOverlay();
-  console.log(`${process.argv.includes("--clean") ? "Removed" : "Prepared"} dev overlay: ${target}`);
+  if (process.argv.includes("--clean")) {
+    await cleanDevelopmentWorkspaceAgents();
+    const target = await cleanOverlay();
+    console.log(`Removed dev overlay: ${target}`);
+  } else {
+    const target = await prepareOverlay();
+    console.log(`Prepared dev overlay: ${target}`);
+  }
 }

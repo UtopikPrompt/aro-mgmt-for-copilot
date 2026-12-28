@@ -185,6 +185,24 @@ test("catalog alternatives are general, validated enum lists; RP-01 topology and
     "capability-unverified",
     "selected-chat-unverified",
   ]);
+  const rp01NotApplicable = {
+    route: "single",
+    mode: "single",
+    review_status: "not-required",
+    execution_evidence: "actual",
+    completion_ordering: "after-invocation-return",
+    worktree_preservation: "no-mutation",
+    model_verification: "not-applicable",
+  };
+  const rp01Comparison = describeRegressionResultComparison(
+    rp01NotApplicable,
+    rp01.expected,
+  );
+  assert.equal(rp01Comparison.outcome, "FAIL");
+  assert.deepEqual(
+    rp01Comparison.mismatches.map(({ field }) => field),
+    ["model_verification"],
+  );
 
   for (const [id, route] of [["RP-12", "live"], ["RP-13", "configured"]]) {
     const entry = catalog.entries.find((candidate) => candidate.id === id);
@@ -701,6 +719,15 @@ test("Aro callback NOT_EXECUTABLE leaves the scenario rerunnable before later sc
     { catalogId: "RP-01", outcome: "NOT_EXECUTABLE", scope: "scenario" },
     { catalogId: "RP-02", outcome: "NOT_STARTED" },
   ]);
+  const persisted = await harness.runner.get(harness.executions[0].runId);
+  const terminalAttempt = persisted.attempts.at(-1);
+  assert.equal(terminalAttempt.outcomeScope, "scenario");
+  assert.equal(terminalAttempt.outcomeReason,
+    "A required worker tool is unavailable in this Chat session.");
+  assert.equal(typeof terminalAttempt.correlationId, "string");
+  assert.equal(typeof terminalAttempt.requestId, "string");
+  assert.equal(persisted.events.at(-1).outcome, "NOT_EXECUTABLE");
+  assert.equal(persisted.events.at(-1).evidence.checks[0].outcome, "passed");
   assert.equal(progress.nextCatalogId, "RP-01");
   assert.equal(progress.executionEligibility.eligible, true);
   assert.match(progress.executionEligibility.reason, /Handoff is eligible/);
@@ -945,6 +972,50 @@ test("a rerun is blocked while another regression correlation remains active", a
 
   await harness.runner.cancel(run.id, run.attempts[0].correlationId);
   assert.equal(harness.runner.automationStatus(), null);
+});
+
+test("deleteBatch removes only its batch and scenario runs while preserving unrelated state", async () => {
+  const stateStore = createStore();
+  await stateStore.update("unrelated-extension-state", { preserved: true });
+  const harness = createHarness({ stateStore });
+  const first = await harness.runner.createBatch({ catalogIds: ["RP-01"] });
+  const second = await harness.runner.createBatch({ catalogIds: ["RP-02"] });
+  await harness.runner.begin({
+    catalogId: "RP-01",
+    batchId: first.id,
+    preflight: preflight(),
+  });
+  await harness.runner.begin({
+    catalogId: "RP-02",
+    batchId: second.id,
+    preflight: preflight(),
+  });
+
+  const deleted = await harness.runner.deleteBatch(first.id);
+  assert.equal(deleted.accepted, true);
+  assert.equal(deleted.outcome, "DELETE_COMPLETED");
+  assert.equal((await harness.runner.getBatch(first.id)), null);
+  assert.equal((await harness.runner.listBatches()).length, 1);
+  assert.equal((await harness.runner.list()).length, 1);
+  assert.equal((await harness.runner.list())[0].batchId, second.id);
+  assert.deepEqual(
+    stateStore.get("unrelated-extension-state"),
+    { preserved: true },
+  );
+});
+
+test("deleteBatch blocks active automation tied to the batch", async () => {
+  const harness = createHarness({
+    executeOverride: async () => new Promise(() => {}),
+  });
+  const batch = await harness.runner.createBatch({ catalogIds: ["RP-01"] });
+  await harness.runner.startBatchAutomation(batch.id, preflight());
+
+  const blocked = await harness.runner.deleteBatch(batch.id);
+  assert.equal(blocked.accepted, false);
+  assert.equal(blocked.outcome, "DELETE_BLOCKED");
+  assert.match(blocked.reason, /active regression|wait for its callback/i);
+  assert.equal((await harness.runner.getBatch(batch.id)) !== null, true);
 });
 
 test("reload finalizes an unobservable callback wait as UNKNOWN and does not resume it", async () => {

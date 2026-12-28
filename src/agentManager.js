@@ -234,6 +234,15 @@ function resolveExactAgentIdentity(agents, selector) {
   };
 }
 
+function isApprovedDispatchAliasMatch(candidateAgentId, candidate) {
+  return (
+    (candidateAgentId === "code-review"
+      && candidate?.canonicalId === "SpecificationAndCodeReviewer")
+    || (candidateAgentId === "general-purpose"
+      && candidate?.canonicalId === "GeneralCodingSpecialist")
+  );
+}
+
 function normalizeAgentClassificationRecord(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const status = AGENT_CLASSIFICATION_STATUSES.includes(value.status)
@@ -3985,6 +3994,11 @@ function getAgents(
         const id = getAgentId(entry.name);
         if (!id) continue;
         const name = getAgentDisplayName(parseAgentName(source, id), id);
+        const aliasAdditions = id === "SpecificationAndCodeReviewer"
+          ? ["code-review"]
+          : id === "GeneralCodingSpecialist"
+            ? ["general-purpose"]
+            : [];
         const provider = root.provider;
         const runtimeId = null;
         const slashAlias = `${provider}/${id}`;
@@ -4010,6 +4024,7 @@ function getAgents(
             `VS Code Synced Data/${id}`,
             `VS Code Synced Data:${id}`,
             `${provider}:${id}`,
+            ...aliasAdditions,
           ],
         }));
       }
@@ -4101,6 +4116,7 @@ module.exports = {
   getAgentId,
   getExactAgentIdentityMatches,
   resolveExactAgentIdentity,
+  isApprovedDispatchAliasMatch,
   evaluateAgentRouteTools,
   normalizeDispatchPrepareInput,
   normalizeDispatchRuntimeAttestation,

@@ -717,6 +717,7 @@ function createRegressionRunner({
       controller,
       promise: null,
       handoffStarted: false,
+      batchId: batchId ?? null,
     });
     const prompt = [
       "You are Aro in the contributed Copilot Chat agent mode. Execute this regression scenario through your actual dispatch and worker/tool workflow. Do not manufacture tools, routing, worker returns, or results.",
@@ -873,10 +874,17 @@ function createRegressionRunner({
               id: createId("event"),
               type: "handoff-not-executable",
               correlationId,
+              requestId,
               recordedAt: blockedAt,
               reason,
               hostObserved: false,
               scope: "global",
+              evidence: {
+                checks: [{
+                  name: "copilot-chat-handoff",
+                  outcome: "failed",
+                }],
+              },
             });
             store.activeCorrelationId = null;
             run.updatedAt = blockedAt;
@@ -947,10 +955,17 @@ function createRegressionRunner({
             id: createId("event"),
             type: "execution-not-executable",
             correlationId,
+            requestId,
             recordedAt: settledAt,
             reason,
             hostObserved: false,
             scope,
+            evidence: {
+              checks: [{
+                name: "regression-execution",
+                outcome: "not-executable",
+              }],
+            },
           });
           store.activeCorrelationId = null;
           run.updatedAt = settledAt;
@@ -1432,6 +1447,7 @@ function createRegressionRunner({
         state: "NOT_EXECUTABLE",
         terminalOutcome: "NOT_EXECUTABLE",
         outcomeScope: "scenario",
+        outcomeReason: reason,
         terminalAt: now,
         completionMethod: "user-attested-control",
         planMetadata: { ...PLAN_METADATA },
@@ -1452,10 +1468,17 @@ function createRegressionRunner({
         id: createId("event"),
         type: "scenario-not-executable",
         correlationId,
+        requestId: attempt.requestId,
         recordedAt: now,
         reason,
         scope: "scenario",
         hostObserved: false,
+        evidence: {
+          checks: [{
+            name: "user-attested-not-executable",
+            outcome: "confirmed",
+          }],
+        },
       });
       run.updatedAt = now;
       if (!existing) store.runs.push(run);
@@ -1522,6 +1545,67 @@ function createRegressionRunner({
         outcome: "RESET_COMPLETED",
         activeCorrelationIds: [],
         reason: lastExecutionReport.reason,
+      };
+    });
+  }
+
+  async function deleteBatch(batchId) {
+    await initialization;
+    ensureWritable();
+    await settleExpiredExecutions();
+    if (typeof batchId !== "string" || !batchId.trim()) {
+      return {
+        accepted: false,
+        outcome: "DELETE_FAILED",
+        reason: "A regression batch ID is required.",
+        activeCorrelationIds: currentActiveCorrelationIds(),
+      };
+    }
+    return transact(async () => {
+      const store = readStore();
+      const batch = store.batches.find((candidate) => candidate.id === batchId);
+      if (!batch) {
+        return {
+          accepted: false,
+          outcome: "DELETE_FAILED",
+          reason: "The regression run no longer exists.",
+          activeCorrelationIds: currentActiveCorrelationIds(),
+        };
+      }
+      const tiedActiveRuns = store.runs.filter((run) =>
+        run.batchId === batchId);
+      const tiedActiveAttempts = tiedActiveRuns.flatMap((run) =>
+        run.attempts.filter((attempt) =>
+          ["PREFLIGHT", "EXECUTING", "CANCELLING"].includes(attempt.state)));
+      const tiedPending = [...pendingExecutions.values()].some((pending) =>
+        pending.batchId === batchId);
+      if (automation?.batchId === batchId
+        || tiedPending
+        || tiedActiveAttempts.length) {
+        return {
+          accepted: false,
+          outcome: "DELETE_BLOCKED",
+          reason: "Stop the active regression or wait for its callback before deleting this run.",
+          activeCorrelationIds: tiedActiveAttempts.map((attempt) =>
+            attempt.correlationId),
+        };
+      }
+      store.batches = store.batches.filter((candidate) =>
+        candidate.id !== batchId);
+      store.runs = store.runs.filter((run) => run.batchId !== batchId);
+      await writeStore(store);
+      memory = clone(store);
+      lastExecutionReport = {
+        accepted: true,
+        outcome: "DELETE_COMPLETED",
+        reason: "The regression run and its scenario results were deleted.",
+        activeCorrelationIds: [],
+      };
+      return {
+        accepted: true,
+        outcome: "DELETE_COMPLETED",
+        reason: lastExecutionReport.reason,
+        activeCorrelationIds: [],
       };
     });
   }
@@ -1611,6 +1695,7 @@ function createRegressionRunner({
     begin,
     startBatchAutomation,
     resetRegressionState,
+    deleteBatch,
     complete,
     cancel: (runId, correlationId) =>
       finalizeAttempt({ runId, correlationId, action: "cancel" }),

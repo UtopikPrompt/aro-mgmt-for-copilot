@@ -12,6 +12,10 @@ const require = createRequire(import.meta.url);
 const root = fileURLToPath(new URL("..", import.meta.url));
 const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const { QUALITY_EVIDENCE_KEY } = require("../src/qualityEvidence.js");
+const {
+  isApprovedDispatchAliasMatch,
+  resolveExactAgentIdentity,
+} = require("../src/agentManager.js");
 
 // Stands in for any VS Code API the coordinator does not depend on.
 function inert(overrides = {}) {
@@ -527,5 +531,42 @@ test("project assessment routing replays supplied evidence, collector, and block
   assert.equal(
     mismatchedAttestation.reason,
     "opaque-runtime-id-attestation-required",
+  );
+});
+
+test("approved code-review and general-purpose aliases resolve exact workers", () => {
+  const codeReviewer = {
+    id: "SpecificationAndCodeReviewer",
+    canonicalId: "SpecificationAndCodeReviewer",
+    name: "Specification and Code Reviewer",
+    aliases: ["code-review"],
+  };
+  const generalCoding = {
+    id: "GeneralCodingSpecialist",
+    canonicalId: "GeneralCodingSpecialist",
+    name: "General Coding Specialist",
+    aliases: ["general-purpose"],
+  };
+  const agents = [codeReviewer, generalCoding];
+
+  assert.equal(
+    resolveExactAgentIdentity(agents, "code-review").status,
+    "exact",
+  );
+  assert.equal(
+    isApprovedDispatchAliasMatch("code-review", codeReviewer),
+    true,
+  );
+  assert.equal(
+    resolveExactAgentIdentity(agents, "general-purpose").status,
+    "exact",
+  );
+  assert.equal(
+    isApprovedDispatchAliasMatch("general-purpose", generalCoding),
+    true,
+  );
+  assert.equal(
+    isApprovedDispatchAliasMatch("code-review", generalCoding),
+    false,
   );
 });

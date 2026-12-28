@@ -7,7 +7,9 @@
 ## Enablement
 
 Executable regression contributions remain absent from production
-`package.json`. Run `npm run dev:prepare`, then use F5. The disposable overlay
+`package.json`. Run `npm run dev:prepare`, then use F5. Preparation also links the sibling Aro
+Agents plugin workers into the isolated development workspace when that
+repository is present. The disposable overlay
 contributes the runner commands and the `aroCompleteRegressionAttempt`
 Language Model tool; it links the development host to the live source tree and
 does not enable an API proposal. `npm run dev:clean` removes the host.

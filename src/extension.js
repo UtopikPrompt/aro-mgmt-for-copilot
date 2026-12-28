@@ -62,6 +62,7 @@ const {
   createDispatchRequestId,
   normalizeDispatchCoordinatorStore,
   resolveExactAgentIdentity,
+  isApprovedDispatchAliasMatch,
   getAgents,
   groupAgentsByDomain,
   groupAgentsByProvider,
@@ -303,6 +304,21 @@ async function activate(context) {
   function readCurrentModelInventorySnapshot(value) {
     if (activeModelInventoryGeneration) {
       if (activeModelInventoryGeneration.state === "PENDING_LATE_ALLOWED") {
+        const cached = readStoredModelInventorySnapshot(value);
+        if (cached.inventoryStatus === "cached-fresh"
+          && terminalModelInventoryGeneration?.state === "SUCCEEDED"
+          && terminalModelInventoryGeneration.result?.snapshot?.checkedAt
+            === cached.inventoryCheckedAt) {
+          return {
+            ...cached,
+            modelsSource: "live",
+            models: cached.models.map((identity) =>
+              terminalModelInventoryGeneration.result.models.find((model) =>
+                model?.vendor === identity.vendor && model?.id === identity.id,
+              ) ?? identity,
+            ),
+          };
+        }
         return {
           inventoryStatus: "pending",
           inventoryState: "PENDING_LATE_ALLOWED",
@@ -494,8 +510,9 @@ async function activate(context) {
     return waitForModelPolicyInventory(generation.operation, token);
   }
   const modelInventoryStatusBar = vscode.window.createStatusBarItem(
-    vscode.StatusBarAlignment.Left,
-    10000,
+    "aro-mgmt.modelInventory",
+    vscode.StatusBarAlignment.Right,
+    1000000,
   );
   const aroStatusIcon = "$(aro-logo)";
   modelInventoryStatusBar.command = "aro-mgmt.openModelSettings";
@@ -507,28 +524,47 @@ async function activate(context) {
     );
     if (activeModelInventoryGeneration?.state === "ACTIVE") {
       modelInventoryStatusBar.text = `${aroStatusIcon} Checking`;
+      modelInventoryStatusBar.accessibilityInformation = {
+        label: "Aro model inventory: checking",
+        role: "button",
+      };
       modelInventoryStatusBar.tooltip =
         "Checking the VS Code live language-model inventory.";
     } else if (activeModelInventoryGeneration?.state === "PENDING_LATE_ALLOWED"
       || inventory.inventoryStatus === "pending") {
       modelInventoryStatusBar.text = `${aroStatusIcon} Pending`;
+      modelInventoryStatusBar.accessibilityInformation = {
+        label: "Aro model inventory: pending",
+        role: "button",
+      };
       modelInventoryStatusBar.tooltip =
         "The live language-model inventory is still pending.";
     } else if (inventory.inventoryStatus === "cached-fresh"
       || terminalModelInventoryGeneration?.state === "SUCCEEDED") {
-      const count = Array.isArray(inventory.models) ? inventory.models.length : 0;
-      modelInventoryStatusBar.text = `${aroStatusIcon} Live${count ? ` (${count})` : ""}`;
+      modelInventoryStatusBar.text = `${aroStatusIcon} Live`;
+      modelInventoryStatusBar.accessibilityInformation = {
+        label: "Aro model inventory: live",
+        role: "button",
+      };
       modelInventoryStatusBar.tooltip =
         "Live VS Code language-model inventory is available.";
     } else if (terminalModelInventoryGeneration?.state === "REJECTED"
       || inventory.inventoryStatus === "unavailable") {
       modelInventoryStatusBar.text = `${aroStatusIcon} Unavailable`;
+      modelInventoryStatusBar.accessibilityInformation = {
+        label: "Aro model inventory: unavailable",
+        role: "button",
+      };
       modelInventoryStatusBar.tooltip =
         inventory.reason
           ? `Live inventory unavailable: ${inventory.reason}`
           : "Live VS Code language-model inventory is unavailable.";
     } else {
       modelInventoryStatusBar.text = `${aroStatusIcon} Not live`;
+      modelInventoryStatusBar.accessibilityInformation = {
+        label: "Aro model inventory: not live",
+        role: "button",
+      };
       modelInventoryStatusBar.tooltip =
         "The live language-model inventory has not been confirmed.";
     }
@@ -2108,6 +2144,17 @@ async function activate(context) {
     const approved = Object.values(store.preparations).find((entry) =>
       entry?.result?.status === "ready"
       && entry.result.routeFingerprint === approval.approvedModelRouteFingerprint)?.result;
+    if (approved && !approved.modelArgument) {
+      delete result.modelArgument;
+      delete result.selectionMatrixApplied;
+      delete result.selectionMode;
+      delete result.selectionDegraded;
+      delete result.selectionLabel;
+      delete result.selectionReason;
+      result.modelOmissionReason =
+        approved.modelOmissionReason ?? "preflight-approved-selected-chat-route";
+      return;
+    }
     if (!approved?.modelArgument || !result.modelArgument) return;
     const stillEligible = (result.policy?.candidates ?? []).some((candidate) =>
       candidate.modelArgument === approved.modelArgument);
@@ -2238,7 +2285,11 @@ async function activate(context) {
       };
     }
     const candidate = identity.matches[0];
-    if (candidate.name !== input.candidateAgentName) {
+    const approvedAliasMatch = isApprovedDispatchAliasMatch(
+      input.candidateAgentId,
+      candidate,
+    );
+    if (candidate.name !== input.candidateAgentName && !approvedAliasMatch) {
       return {
         status: "blocked",
         reason: "candidate-name-mismatch",
@@ -3207,26 +3258,9 @@ async function activate(context) {
             moreCandidatesAvailable: false,
           });
         }
-        if (activationModelInventoryRefreshPromise) {
-          try {
-            await activationModelInventoryRefreshPromise;
-          } catch {
-            // The activation refresh is best-effort; retain and read any prior snapshot.
-          }
-        }
         let inventory = readCurrentModelInventorySnapshot(
           context.workspaceState.get(MODEL_INVENTORY_SNAPSHOT_KEY),
         );
-        if (!isLiveModelInventory(inventory)) {
-          try {
-            await refreshModelInventorySnapshot();
-          } catch {
-            // A policy-time refresh is best-effort; retain and read any prior snapshot.
-          }
-          inventory = readCurrentModelInventorySnapshot(
-            context.workspaceState.get(MODEL_INVENTORY_SNAPSHOT_KEY),
-          );
-        }
         if (!isLiveModelInventory(inventory)) {
           const unavailableMetadata = {
             domain: resolvePolicyDomain(input.domain),

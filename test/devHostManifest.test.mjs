@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { mergeManifests } from "../scripts/dev-host/prepare.mjs";
+import {
+  mergeManifests,
+  prepareDevelopmentWorkspaceAgents,
+} from "../scripts/dev-host/prepare.mjs";
 
 const repositoryRoot = new URL("../", import.meta.url);
 const productionManifest = JSON.parse(
@@ -42,4 +47,41 @@ test("regression callback is development-only and requires no API proposal", () 
   ]);
   assert.deepEqual(callback.inputSchema.properties.reason.type, ["string", "null"]);
   assert.equal(callback.inputSchema.properties.reason.maxLength, 500);
+});
+
+test("development workspace links sibling specialist agents for live discovery", async () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), "aro-dev-host-"));
+  const workspace = join(tempRoot, "workspace");
+  const agentsRepository = join(tempRoot, "aro-agents-for-copilot");
+  const sourceDirectory = join(
+    agentsRepository,
+    "com.github.copilot",
+    "agents",
+  );
+  mkdirSync(sourceDirectory, { recursive: true });
+  writeFileSync(
+    join(sourceDirectory, "SpecificationAndCodeReviewer.agent.md"),
+    "---\nname: \"Specification and Code Reviewer\"\n---\n",
+  );
+  writeFileSync(
+    join(sourceDirectory, "GeneralCodingSpecialist.agent.md"),
+    "---\nname: \"General Coding Specialist\"\n---\n",
+  );
+  try {
+    const result = await prepareDevelopmentWorkspaceAgents({
+      workspacePath: workspace,
+      agentsRepositoryPath: agentsRepository,
+    });
+    assert.equal(result.prepared, true);
+    assert.deepEqual(result.linked.sort(), [
+      "GeneralCodingSpecialist.agent.md",
+      "SpecificationAndCodeReviewer.agent.md",
+    ]);
+    assert.equal(
+      readFileSync(join(workspace, ".github", "agents", "SpecificationAndCodeReviewer.agent.md"), "utf8"),
+      "---\nname: \"Specification and Code Reviewer\"\n---\n",
+    );
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
 });

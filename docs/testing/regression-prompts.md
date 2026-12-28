@@ -63,7 +63,9 @@ read/search/terminal access, and must not wait for a permission prompt.
 > only after invocation return. This scenario asserts single-owner topology,
 > not route provenance. It does not test route provenance or require Judge
 > review. Record `route: single` and report the actual model-verification
-> status; this scenario does not test model-route provenance.
+> status; this scenario does not test model-route provenance. If exact,
+> configured, or capability-derived provenance cannot be established, report
+> `selected-chat-unverified`; do not report `not-applicable`.
 
 - `route: single`
 - `mode: single`
