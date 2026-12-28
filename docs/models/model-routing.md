@@ -21,6 +21,16 @@
 | Typed pre-start host failure proves no tools ran | **Contract**: retry with exact failed identity in `excludeModels` | Only safe side-effect-free reroute evidence |
 | Any tool-capable work or ambiguous failure occurred | **Contract**: stop, do not auto-fallback | Report partial evidence and blocker |
 
+## Status bar health
+
+The VS Code status bar reports overall Aro health, not model inventory alone:
+**Healthy**, **Degraded**, **Checking**, **Setup**, or **Unknown**. Its tooltip
+includes Copilot Chat, plugin support, Routing Matrix, model/provider counts,
+snapshot age and last-checked time, terminal refresh state, and health actions.
+Live inventory is only one healthy prerequisite; saved or stale inventory,
+rejected refreshes, setup gaps, disabled routing, and missing evidence keep the
+aggregate out of Healthy. See [Diagnostics and health](../operations/diagnostics-and-health.md#status-bar-aggregation).
+
 ## Policy inputs
 
 **Current:** each lookup uses the canonical task `domain`, model enablement,

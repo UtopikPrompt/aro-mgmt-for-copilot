@@ -24,8 +24,9 @@ const EXECUTION_ATTESTATIONS = Object.freeze({
   method: "callback-tool",
   hostObserved: true,
 });
-const AUTOMATION_ADVANCE_OUTCOMES = Object.freeze(["PASS", "SKIPPED"]);
+const AUTOMATION_ADVANCE_OUTCOMES = Object.freeze(["PASS", "FAIL", "SKIPPED"]);
 const LEGACY_NOT_EXECUTABLE = "NOT_EXECUTABLE";
+const LEGACY_RUNNING = "RUNNING";
 
 function normalizeTerminalOutcome(outcome) {
   return outcome === LEGACY_NOT_EXECUTABLE ? "FAIL" : outcome;
@@ -38,6 +39,10 @@ function normalizeLegacyNotExecutableStore(store) {
       batch.state = "FAIL";
       changed = true;
     }
+    if (batch.state === LEGACY_RUNNING) {
+      batch.state = "EXECUTING";
+      changed = true;
+    }
     if (Object.hasOwn(batch, "consecutiveNotExecutable")) {
       delete batch.consecutiveNotExecutable;
       changed = true;
@@ -45,6 +50,12 @@ function normalizeLegacyNotExecutableStore(store) {
   }
   for (const run of store.runs) {
     for (const attempt of run.attempts) {
+      if (attempt.state === LEGACY_RUNNING
+        || attempt.terminalOutcome === LEGACY_RUNNING) {
+        attempt.state = "EXECUTING";
+        attempt.terminalOutcome = undefined;
+        changed = true;
+      }
       if (attempt.state === LEGACY_NOT_EXECUTABLE
         || attempt.terminalOutcome === LEGACY_NOT_EXECUTABLE) {
         attempt.state = "FAIL";
@@ -116,7 +127,8 @@ function validV3Store(value) {
       isObject(attempt) && typeof attempt.id === "string"
       && typeof attempt.correlationId === "string"
       && (REGRESSION_STATES.includes(attempt.state)
-        || attempt.state === LEGACY_NOT_EXECUTABLE))
+        || attempt.state === LEGACY_NOT_EXECUTABLE
+        || attempt.state === LEGACY_RUNNING))
   );
   const batchesValid = value.batches.every((batch) =>
     isObject(batch) && typeof batch.id === "string"
@@ -125,11 +137,12 @@ function validV3Store(value) {
     && Array.isArray(batch.selectedCatalogIds)
     && batch.selectedCatalogIds.every((id) => batch.catalogIds.includes(id))
     && (REGRESSION_STATES.includes(batch.state)
-      || batch.state === LEGACY_NOT_EXECUTABLE)
+      || batch.state === LEGACY_NOT_EXECUTABLE
+      || batch.state === LEGACY_RUNNING)
     && batch.state !== "CANCELLING");
   const activeAttempts = value.runs.flatMap((run) =>
     run.attempts.filter((attempt) =>
-      ["PREFLIGHT", "EXECUTING", "CANCELLING"]
+      ["PREFLIGHT", "EXECUTING", "CANCELLING", LEGACY_RUNNING]
         .includes(attempt.state)));
   return runsValid && batchesValid
     && activeAttempts.length === (value.activeCorrelationId === null ? 0 : 1)
@@ -560,42 +573,119 @@ function createRegressionRunner({
     });
     const completed = outcomes.filter(({ outcome }) =>
       ["PASS", "FAIL", "SKIPPED"].includes(outcome)).length;
-    let stopped = outcomes.find((item) =>
-      ["CANCELLING", "BLOCKED"].includes(item.outcome));
-    const activeCorrelationIds = store.runs.flatMap((run) =>
-      run.attempts.filter((attempt) =>
-        ["PREFLIGHT", "EXECUTING", "CANCELLING"]
-          .includes(attempt.state))
-        .map((attempt) => attempt.correlationId));
+    const stopped = outcomes.find((item) =>
+      ["CANCELLING", "BLOCKED", "CANCELLED"].includes(item.outcome)
+      || (item.scope === "global" && ["FAIL", "NOT_EXECUTABLE"].includes(item.outcome)))
+      ?? (["CANCELLING", "BLOCKED", "CANCELLED"].includes(batch.state)
+        ? {
+          catalogId: batch.catalogIds.find((catalogId) =>
+            outcomes.find((item) => item.catalogId === catalogId)?.outcome
+              === "NOT_STARTED")
+            ?? null,
+          outcome: batch.state,
+        }
+        : null);
+    const activeCorrelationIds = store.runs
+      .filter((run) => run.batchId === batch.id)
+      .flatMap((run) =>
+        run.attempts.filter((attempt) =>
+          ["PREFLIGHT", "EXECUTING", "CANCELLING"]
+            .includes(attempt.state))
+          .map((attempt) => attempt.correlationId));
     const nextCatalogId = stopped || activeCorrelationIds.length
       ? null
-      : outcomes.find(({ outcome }) => outcome === "CANCELLED")?.catalogId
-        ?? outcomes.find(({ outcome }) => outcome === "UNKNOWN")?.catalogId
-        ?? outcomes.find(({ outcome }) => outcome === "FAIL")?.catalogId
-        ?? outcomes.find(({ outcome }) => outcome === "NOT_STARTED")?.catalogId
-        ?? null;
+      : outcomes.find(({ outcome }) => outcome === "NOT_STARTED")?.catalogId ?? null;
     const canStartAutomation = !stopped && activeCorrelationIds.length === 0
       && outcomes.every(({ outcome }) =>
         ["NOT_STARTED", "PASS", "FAIL", "SKIPPED", "CANCELLED", "UNKNOWN"].includes(outcome));
+    const terminalOutcomePresent = outcomes.some(({ outcome }) =>
+      ["PASS", "FAIL", "SKIPPED", "UNKNOWN"].includes(outcome));
+    const nextOutcome = nextCatalogId
+      ? outcomes.find(({ catalogId }) => catalogId === nextCatalogId)
+      : null;
+    const cancelled = ["CANCELLED", "CANCELLING"].includes(batch.state)
+      || outcomes.some(({ outcome }) => outcome === "CANCELLED");
+    const globalBlocked = outcomes.some((item) =>
+      item.scope === "global" && ["FAIL", "NOT_EXECUTABLE"].includes(item.outcome));
+    const canContinue = !stopped
+      && !cancelled
+      && !globalBlocked
+      && terminalOutcomePresent
+      && activeCorrelationIds.length === 0
+      && nextOutcome?.outcome === "NOT_STARTED";
     const executionReason = activeCorrelationIds.length
       ? `Handoff blocked while an active regression correlation is awaiting settlement (${activeCorrelationIds.join(", ")}).`
       : stopped
-        ? `Handoff blocked because ${stopped.catalogId} is ${stopped.outcome}.`
+        ? stopped.scope === "global"
+          ? `Handoff blocked because ${stopped.catalogId} has a global FAIL.`
+          : `Handoff blocked because ${stopped.catalogId} is ${stopped.outcome}.`
         : nextCatalogId
-          ? "Handoff is eligible."
+          ? terminalOutcomePresent
+            ? "Handoff is eligible."
+            : "Handoff blocked because no scenario result is terminal."
           : "Handoff blocked because the batch has no pending scenario.";
-    return {
+    const progress = {
       completed,
       total: outcomes.length,
       outcomes,
       nextCatalogId,
+      canContinue,
+      canContinueAutomation: canContinue,
+      continueCatalogId: canContinue ? nextCatalogId : null,
       canStartAutomation,
       executionEligibility: {
         eligible: canStartAutomation && nextCatalogId !== null,
         activeCorrelationIds,
+        canContinue,
+        continueEligible: canContinue,
+        continueCatalogId: canContinue ? nextCatalogId : null,
         reason: executionReason,
       },
     };
+    reconcileBatchStateFromProgress(batch, progress);
+    return progress;
+  }
+
+  function reconcileBatchStateFromProgress(batch, progress) {
+    const outcomes = progress.outcomes ?? [];
+    const activeCorrelationIds =
+      progress.executionEligibility?.activeCorrelationIds ?? [];
+    const cancelled = batch.state === "CANCELLED"
+      || outcomes.some(({ outcome }) => outcome === "CANCELLED");
+    const globalBlocked = outcomes.some((item) =>
+      item.scope === "global" && ["FAIL", "NOT_EXECUTABLE"].includes(item.outcome));
+    const blocked = outcomes.find(({ outcome }) => outcome === "BLOCKED");
+    let reconciledState = batch.state;
+
+    if (cancelled) {
+      reconciledState = "CANCELLED";
+    } else if (globalBlocked) {
+      reconciledState = "FAIL";
+    } else if (activeCorrelationIds.length) {
+      reconciledState = "EXECUTING";
+    } else if (progress.nextCatalogId === null) {
+      if (outcomes.length && outcomes.every(({ outcome }) => outcome === "PASS")) {
+        reconciledState = "PASS";
+      } else if (outcomes.length && outcomes.every(({ outcome }) => outcome === "SKIPPED")) {
+        reconciledState = "SKIPPED";
+      } else if (outcomes.length && outcomes.every(({ outcome }) =>
+        ["PASS", "SKIPPED", "CANCELLED"].includes(outcome))) {
+        reconciledState = "PASS";
+      } else if (blocked) {
+        reconciledState = "BLOCKED";
+      } else if (outcomes.length) {
+        reconciledState = "FAIL";
+      }
+    } else if (progress.canContinue
+      || ["EXECUTING", LEGACY_RUNNING].includes(batch.state)) {
+      reconciledState = "PREFLIGHT";
+    } else if (blocked) {
+      reconciledState = "BLOCKED";
+    }
+
+    if (batch.state !== reconciledState) {
+      batch.state = reconciledState;
+    }
   }
 
   function reconcileBatchOutcomeState(batch, store, outcome, scope = "scenario", now, options = {}) {
@@ -604,26 +694,7 @@ function createRegressionRunner({
       if (Object.hasOwn(batch, "consecutiveNotExecutable")) {
         delete batch.consecutiveNotExecutable;
       }
-      if (normalizedOutcome === "FAIL") {
-        batch.state = "FAIL";
-      } else if (normalizedOutcome === "CANCELLED") {
-        batch.state = "CANCELLED";
-      } else if (normalizedOutcome === "UNKNOWN") {
-        batch.state = "FAIL";
-      } else if (normalizedOutcome === "SKIPPED") {
-        const progress = batchProgress(batch, store);
-        batch.state = progress.nextCatalogId === null
-          && progress.outcomes.every((item) => item.outcome === "SKIPPED")
-          ? "SKIPPED"
-          : progress.nextCatalogId === null ? "PASS" : "EXECUTING";
-      } else {
-        const progress = batchProgress(batch, store);
-        batch.state = progress.nextCatalogId === null
-          && progress.outcomes.every((item) =>
-            ["PASS", "SKIPPED", "CANCELLED"].includes(item.outcome))
-          ? "PASS"
-          : "EXECUTING";
-      }
+      batchProgress(batch, store);
     }
     batch.updatedAt = now;
   }
@@ -669,7 +740,7 @@ function createRegressionRunner({
           ? store.batches.find((candidate) => candidate.id === run.batchId)
           : null;
         if (batch) {
-          reconcileBatchOutcomeState(batch, store, "FAIL", "batch", now);
+          reconcileBatchOutcomeState(batch, store, "FAIL", "scenario", now);
         }
         settled.push({
           runId: run.id,
@@ -714,7 +785,7 @@ function createRegressionRunner({
           ? store.batches.find((candidate) => candidate.id === run.batchId)
           : null;
         if (batch) {
-          reconcileBatchOutcomeState(batch, store, "FAIL", "batch", terminalAt);
+          reconcileBatchOutcomeState(batch, store, "FAIL", "scenario", terminalAt);
         }
         settled.push({
           runId: run.id,
@@ -737,7 +808,10 @@ function createRegressionRunner({
           continue;
         }
         const localExecution = pendingExecutions.get(attempt.correlationId);
-        if (localExecution && localExecution.controller) continue;
+        if (localExecution?.controller
+          && !localExecution.controller.signal.aborted) {
+          continue;
+        }
         attempt.state = "FAIL";
         attempt.terminalOutcome = "FAIL";
         attempt.terminalAt = now;
@@ -761,7 +835,7 @@ function createRegressionRunner({
           ? store.batches.find((candidate) => candidate.id === run.batchId)
           : null;
         if (batch) {
-          reconcileBatchOutcomeState(batch, store, "FAIL", "batch", now);
+          reconcileBatchOutcomeState(batch, store, "FAIL", "scenario", now);
         }
         settled.push({
           runId: run.id,
@@ -769,16 +843,6 @@ function createRegressionRunner({
           batchId: run.batchId ?? null,
           reason: "local-request-no-longer-observable",
         });
-      }
-    }
-    if (automation?.correlationId) {
-      const match = store.runs.flatMap((run) => run.attempts).find((attempt) =>
-        attempt.correlationId === automation.correlationId);
-      if (!match
-        || match.terminalOutcome
-        || store.activeCorrelationId !== automation.correlationId
-        || !pendingExecutions.has(automation.correlationId)) {
-        stopAutomation("automation-correlation-not-active");
       }
     }
     return settled;
@@ -794,13 +858,25 @@ function createRegressionRunner({
         ...settleExpiredAttempts(store, now),
         ...reconcileLocalExecutions(store, now),
       ];
-      if (changes.length) await writeStore(store);
+      let reconciliationChanged = false;
+      for (const batch of store.batches) {
+        const beforeState = batch.state;
+        batchProgress(batch, store);
+        if (batch.state !== beforeState) reconciliationChanged = true;
+      }
+      if (changes.length || reconciliationChanged) await writeStore(store);
       return changes;
     });
-    if (automation && settled.some(({ batchId }) => batchId === automation.batchId)) {
-      const settledReason = settled.find(({ batchId }) =>
-        batchId === automation.batchId)?.reason;
-      stopAutomation(settledReason ?? "execution-window-expired");
+    if (automation) {
+      const settledAutomation = settled.find(({ batchId, reason }) =>
+        batchId === automation.batchId
+        && ["legacy-unknown-settlement", "execution-window-expired",
+          "local-request-no-longer-observable"].includes(reason));
+      if (settledAutomation) {
+        setTimeout(() => {
+          void advanceAutomation(settledAutomation.runId, "FAIL");
+        }, 100);
+      }
     }
     if (settled.length) {
       const reloaded = settled.some(({ reason }) =>
@@ -1040,6 +1116,12 @@ function createRegressionRunner({
       "If the scenario's purpose genuinely requires repository/host access, report outcome=not-executable, result=null, and a concise reason naming the concrete unavailable prerequisite or blocker. Stop immediately rather than waiting for permission. Do not call a permission request acceptable just because it appeared, and never change host permissions.",
       `Plan ID: ${PLAN_METADATA.planId}`,
       `Plan fingerprint: ${PLAN_METADATA.fingerprint}`,
+      ...(entry.id === "RP-01"
+        ? ['RP-01 routing: use purpose=planning, planningMode=single, domain=Code, complexity={scope:2,dependencies:1,uncertainty:1,consequences:1,verification:2,confidence:0.9}, and requiredTools=[]; first use an exact live code-review specialist with its exact host-exposed opaque ID/name if available, otherwise use the exact canonical fallback {dispatchKey:"rp01-easy-single-owner",candidateAgentId:"Generalist",candidateAgentName:"Aro · Generalist",domain:"Code",complexity:{scope:2,dependencies:1,uncertainty:1,consequences:1,verification:2,confidence:0.9},requiredTools:[],purpose:"planning",planningMode:"single"} only while that exact route is exposed. Do not invent an opaque runtime ID or substitute an unverified identity. Use reviewPhase only for preflight/final; omit it for planning.']
+        : []),
+      ...(entry.id === "RP-02"
+        ? ["RP-02 competitive gate: use planningMode=competitive and exact runtime-exposed candidates only. The gate requires at least two distinct canonical IDs and two distinct canonical names. Duplicate discovery records and generic-name guesses do not add candidates. Preflight Judge and Quality Judge are not planning competitors. If the gate is false, return not-executable with result=null and stop before planning; do not manufacture a competitive result."]
+        : []),
       ...(entry.id === "RP-03" || entry.id === "RP-04" || entry.id === "RP-05"
         ? ["Preflight package requirement: before invoking aroPrepareDispatch with purpose=preflight, first invoke aroPrepareDispatch with purpose=planning using this exact Plan ID and Plan fingerprint, planningMode=single, and an exact runtime-exposed planning candidate. The planning preparation must return status=ready. Hashing a plan, delegating planning, or constructing a plan envelope does not register it. Then submit the Preflight invocation with that same exact Plan ID and Plan fingerprint. Do not prepare Preflight with an unregistered or mismatched plan reference."]
         : []),
@@ -1069,6 +1151,19 @@ function createRegressionRunner({
       const batch = batchId ? store.batches.find((candidate) => candidate.id === batchId) : null;
       if (batchId && !batch) {
         return { accepted: false, outcome: "FAIL", scope: "global", errors: ["Batch not found."] };
+      }
+      if (batch) {
+        const progress = batchProgress(batch, store);
+        const globalBlocker = progress.outcomes.find((item) =>
+          item.scope === "global" && ["FAIL", "NOT_EXECUTABLE"].includes(item.outcome));
+        if (globalBlocker) {
+          return {
+            accepted: false,
+            outcome: "FAIL",
+            scope: "global",
+            errors: [`${globalBlocker.catalogId} has a global FAIL policy blocker.`],
+          };
+        }
       }
       if (batch && !batch.selectedCatalogIds.includes(entry.id)) {
         return { accepted: false, outcome: "FAIL", scope: "scenario", errors: ["Scenario is not selected in this batch."] };
@@ -1151,6 +1246,14 @@ function createRegressionRunner({
         run.updatedAt = clock().toISOString();
         await writeStore(store);
       }
+    });
+    reportExecution({
+      accepted: true,
+      outcome: "AWAITING_CALLBACK",
+      runId: operationRunId,
+      correlationId,
+      requestId,
+      reason: "Waiting for a completion callback from the active Copilot Chat handoff.",
     });
     const executionPromise = Promise.resolve()
       .then(() => execute({
@@ -1250,6 +1353,11 @@ function createRegressionRunner({
             reason: "The Copilot Chat handoff failed after the scenario started; the attempt was finalized as FAIL.",
             activeCorrelationIds: currentActiveCorrelationIds(),
           };
+          if (automation?.batchId === batchId) {
+            setTimeout(() => {
+              void advanceAutomation(operationRunId, "FAIL");
+            }, 100);
+          }
         }
         return result;
       }
@@ -1315,14 +1423,68 @@ function createRegressionRunner({
           };
         }));
         if (report.outcome === "FAIL") {
-          stopAutomation(report.scope === "global"
-            ? "global-not-executable-normalized-fail"
-            : "terminal-fail");
+          if (report.scope === "global") {
+            stopAutomation("global-not-executable-normalized-fail");
+          } else if (automation) {
+            setTimeout(() => {
+              void advanceAutomation(operationRunId, "FAIL");
+            }, 100);
+          }
         }
         return report;
       }
       if (["PASS", "FAIL", "SKIPPED"].includes(executionResult?.outcome)
         && executionResult?.accepted === true) {
+        if (executionResult.outcome === "FAIL") {
+          const scope = executionResult.scope === "global" ? "global" : "scenario";
+          const shouldAdvance = await transact(async () => {
+            const store = readStore();
+            const run = store.runs.find((candidate) => candidate.id === operationRunId);
+            const attempt = run?.attempts.find((candidate) =>
+              candidate.correlationId === correlationId);
+            if (!attempt
+              || !["PREFLIGHT", "EXECUTING", "CANCELLING"].includes(attempt.state)) {
+              return false;
+            }
+            const settledAt = clock().toISOString();
+            attempt.state = "FAIL";
+            attempt.terminalOutcome = "FAIL";
+            attempt.outcomeScope = scope;
+            attempt.outcomeReason = executionResult.reason
+              || "execution-result-failed";
+            attempt.terminalAt = settledAt;
+            attempt.recoverable = false;
+            run.events.push({
+              id: createId("event"),
+              type: "finalized-fail",
+              correlationId,
+              requestId,
+              recordedAt: settledAt,
+              reason: attempt.outcomeReason,
+              hostObserved: false,
+              scope,
+            });
+            run.updatedAt = settledAt;
+            store.activeCorrelationId = null;
+            const batch = run.batchId
+              ? store.batches.find((candidate) => candidate.id === run.batchId)
+              : null;
+            if (batch) {
+              reconcileBatchOutcomeState(batch, store, "FAIL", scope, settledAt);
+            }
+            await writeStore(store);
+            return true;
+          });
+          if (shouldAdvance) {
+            if (scope === "global") {
+              stopAutomation("global-execution-result-fail");
+            } else if (automation?.batchId === batchId) {
+              setTimeout(() => {
+                void advanceAutomation(operationRunId, "FAIL");
+              }, 100);
+            }
+          }
+        }
         return reportExecution(executionResult);
       }
       await finalizeFailure(operationRunId, correlationId, "no-valid-completion-callback", "FAIL");
@@ -1336,6 +1498,11 @@ function createRegressionRunner({
         reason: "No valid completion callback was received; the attempt was finalized as FAIL.",
         activeCorrelationIds: currentActiveCorrelationIds(),
       };
+      if (settledTerminal?.terminalOutcome === "FAIL" && automation?.batchId === batchId) {
+        setTimeout(() => {
+          void advanceAutomation(operationRunId, "FAIL");
+        }, 100);
+      }
       return {
         accepted: false,
         outcome: settledTerminal?.terminalOutcome ?? "FAIL",
@@ -1379,7 +1546,9 @@ function createRegressionRunner({
       const store = readStore();
       const match = store.batches.find((candidate) =>
         candidate.id === currentAutomation.batchId);
-      return match ? { ...clone(match), progress: batchProgress(match, store) } : null;
+      if (!match) return null;
+      const progress = batchProgress(match, store);
+      return { ...clone(match), progress };
     });
     if (automation !== currentAutomation) return null;
     if (!batch?.progress.executionEligibility.eligible
@@ -1409,7 +1578,7 @@ function createRegressionRunner({
     return result;
   }
 
-  async function startBatchAutomation(batchId, preflight) {
+  async function startBatchAutomationInternal(batchId, preflight, { continueOnly = false } = {}) {
     await initialization;
     await settleExpiredExecutions();
     if (automation) {
@@ -1443,6 +1612,29 @@ function createRegressionRunner({
         outcome: "BLOCKED",
         errors: [batch.progress.executionEligibility.reason],
       });
+    }
+    if (continueOnly) {
+      if (batch.progress.executionEligibility.activeCorrelationIds.length) {
+        return reportExecution({
+          outcome: "BLOCKED",
+          errors: [batch.progress.executionEligibility.reason],
+        });
+      }
+      if (!batch.progress.canContinue
+        || !batch.progress.continueCatalogId) {
+        return reportExecution({
+          outcome: "BLOCKED",
+          errors: ["Continue is unavailable: the batch must have a terminal scenario result and one later NOT_STARTED scenario, without a global blocker or cancellation."],
+        });
+      }
+      const nextOutcome = batch.progress.outcomes.find(({ catalogId }) =>
+        catalogId === batch.progress.continueCatalogId);
+      if (nextOutcome?.outcome !== "NOT_STARTED") {
+        return reportExecution({
+          outcome: "BLOCKED",
+          errors: ["Continue is unavailable because the next scenario is not NOT_STARTED."],
+        });
+      }
     }
     if (automation) {
       return reportExecution({
@@ -1500,6 +1692,14 @@ function createRegressionRunner({
     return first;
   }
 
+  async function startBatchAutomation(batchId, preflight) {
+    return startBatchAutomationInternal(batchId, preflight);
+  }
+
+  async function continueBatchAutomation(batchId, preflight) {
+    return startBatchAutomationInternal(batchId, preflight, { continueOnly: true });
+  }
+
   async function finalizeFailure(runId, correlationId, reason, outcome) {
     return transact(async () => {
       const store = readStore();
@@ -1537,7 +1737,7 @@ function createRegressionRunner({
           batch,
           store,
           terminalOutcome,
-          "batch",
+          terminalOutcome === "FAIL" ? "scenario" : "scenario",
           now,
         );
       }
@@ -1593,7 +1793,7 @@ function createRegressionRunner({
           ? store.batches.find((candidate) => candidate.id === run.batchId)
           : null;
         if (batch) {
-          reconcileBatchOutcomeState(batch, store, "FAIL", "batch", now);
+          reconcileBatchOutcomeState(batch, store, "FAIL", "scenario", now);
         }
         await writeStore(store);
         return { accepted: false, reason: "execution-window-expired" };
@@ -1646,7 +1846,12 @@ function createRegressionRunner({
       });
       attempt.state = outcome;
       attempt.terminalOutcome = outcome;
-      if (input.outcome === "not-executable") {
+      if (outcome === "FAIL") {
+        attempt.outcomeScope = "scenario";
+        attempt.outcomeReason = input.outcome === "not-executable"
+          ? input.reason.trim()
+          : "observed-result-mismatch";
+      } else if (input.outcome === "not-executable") {
         attempt.outcomeScope = "scenario";
         attempt.outcomeReason = input.reason.trim();
       }
@@ -1662,7 +1867,7 @@ function createRegressionRunner({
           batch,
           store,
           outcome,
-          "batch",
+          "scenario",
           now,
         );
       }
@@ -1675,7 +1880,7 @@ function createRegressionRunner({
         requestId: input.requestId,
         runId: run.id,
         recorded: true,
-        stopAutomation: outcome === "FAIL",
+        stopAutomation: false,
         advancesBatch: AUTOMATION_ADVANCE_OUTCOMES.includes(outcome),
       };
     });
@@ -1716,7 +1921,15 @@ function createRegressionRunner({
       "catalog-not-executable",
       "catalog-version-conflict",
     ].includes(result.reason)) {
-      stopAutomation(result.reason);
+      if (result.reason === "execution-window-expired") {
+        if (automation) {
+          setTimeout(() => {
+            void advanceAutomation(input.runId, "FAIL");
+          }, 100);
+        }
+      } else {
+        stopAutomation(result.reason);
+      }
       pendingExecutions.get(input.correlationId)?.controller?.abort();
     }
     if (result.reason === "execution-window-expired") {
@@ -1822,7 +2035,7 @@ function createRegressionRunner({
           batch,
           store,
           action === "cancel" ? "CANCELLED" : action === "skip" ? "SKIPPED" : "FAIL",
-          "batch",
+          action === "cancel" ? "scenario" : action === "skip" ? "scenario" : "scenario",
           now,
         );
       }
@@ -1846,6 +2059,8 @@ function createRegressionRunner({
       if (automation) {
         if (outcome === "SKIPPED") {
           void advanceAutomation(runId, "SKIPPED");
+        } else if (outcome === "FAIL") {
+          void advanceAutomation(runId, "FAIL");
         } else {
           stopAutomation(`terminal-${outcome.toLowerCase()}`);
         }
@@ -1956,7 +2171,7 @@ function createRegressionRunner({
         batch,
         store,
         "FAIL",
-        "batch",
+        "scenario",
         now,
       );
       await writeStore(store);
@@ -1967,11 +2182,11 @@ function createRegressionRunner({
 
   async function resetRegressionState() {
     await initialization;
-    if (pendingExecutions.size) {
-      return reportExecution({
-        outcome: "BLOCKED",
-        errors: ["A Copilot Chat callback is still settling; settle the active attempt before reset."],
-      });
+    const stalePending = [...pendingExecutions.values()];
+    pendingExecutions.clear();
+    automation = null;
+    for (const pending of stalePending) {
+      pending.controller?.abort();
     }
     return transact(async () => {
       let rawV3;
@@ -1983,6 +2198,43 @@ function createRegressionRunner({
           outcome: "RESET_FAILED",
           reason: `Regression state could not be read before reset: ${error.message}`,
         };
+      }
+      if (rawV3 && typeof rawV3 === "object") {
+        try {
+          const staleSnapshot = clone(rawV3);
+          const terminalAt = clock().toISOString();
+          if (Array.isArray(staleSnapshot.runs)) {
+            for (const run of staleSnapshot.runs) {
+              if (!Array.isArray(run.attempts)) continue;
+              for (const attempt of run.attempts) {
+                if (!["PREFLIGHT", "EXECUTING", "CANCELLING", LEGACY_RUNNING]
+                  .includes(attempt.state)) {
+                  continue;
+                }
+                attempt.state = "FAIL";
+                attempt.terminalOutcome = "FAIL";
+                attempt.terminalAt = terminalAt;
+                attempt.recoverable = false;
+                attempt.outcomeScope = "scenario";
+                attempt.outcomeReason = "local-regression-state-reset";
+                if (!Array.isArray(run.events)) run.events = [];
+                run.events.push({
+                  id: createId("event"),
+                  type: "finalized-fail",
+                  correlationId: attempt.correlationId,
+                  recordedAt: terminalAt,
+                  reason: "local-regression-state-reset",
+                  hostObserved: false,
+                  scope: "scenario",
+                });
+                run.updatedAt = terminalAt;
+              }
+            }
+          }
+          staleSnapshot.activeCorrelationId = null;
+        } catch {
+          // The final fresh store replaces the stale snapshot atomically.
+        }
       }
       const fresh = emptyStore();
       try {
@@ -2229,7 +2481,9 @@ function createRegressionRunner({
     return transact(() => {
       const store = readStore();
       const batch = store.batches.find((candidate) => candidate.id === batchId);
-      return batch ? { ...clone(batch), progress: batchProgress(batch, store) } : null;
+      if (!batch) return null;
+      const progress = batchProgress(batch, store);
+      return { ...clone(batch), progress };
     });
   }
 
@@ -2237,8 +2491,10 @@ function createRegressionRunner({
     await settleExpiredExecutions();
     return transact(() => {
       const store = readStore();
-      return store.batches.map((batch) =>
-        ({ ...clone(batch), progress: batchProgress(batch, store) }))
+      return store.batches.map((batch) => {
+        const progress = batchProgress(batch, store);
+        return { ...clone(batch), progress };
+      })
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     });
   }
@@ -2292,6 +2548,8 @@ function createRegressionRunner({
     updateBatch,
     begin,
     startBatchAutomation,
+    continueBatchAutomation,
+    continueBatch: continueBatchAutomation,
     resetRegressionState,
     deleteBatch,
     deleteRun,

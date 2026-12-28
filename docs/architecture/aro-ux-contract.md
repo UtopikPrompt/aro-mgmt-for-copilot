@@ -107,7 +107,7 @@ The contract applies to every Management page and surface, including:
 - **Requests:** missing-agent and NO_RIGHT_FIT records, local review state,
   outbound preview, search, and issue-draft actions.
 - **Regression:** catalog status, live attempt state, callback/expiry state,
-  PASS/FAIL/CANCELLED/NOT_EXECUTABLE outcomes, and setup guidance.
+  PASS/FAIL/CANCELLED outcomes, and setup guidance.
 - **Marketplace:** source, installation, update, reinstall, and plugin status.
 - **Diagnostics:** collection, host, plugin, workspace, inventory, policy,
   and health evidence.

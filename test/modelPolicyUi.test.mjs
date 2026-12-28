@@ -34,6 +34,7 @@ const {
   renderAroProvenanceIcon,
 } = require("../src/webviewTheme.js");
 const { collectDiagnostics } = require("../src/diagnostics.js");
+const { aggregateAroHealth } = require("../src/healthStatus.js");
 
 test("Agent discovery tolerates null and partial workspace folders", () => {
   const tempRoot = mkdtempSync(join(tmpdir(), "aro-workspace-folders-"));
@@ -531,21 +532,171 @@ test("Agent domains have no inherited or live-inventory provenance setters", () 
   assert.match(extensionSource, /classification\.setLastBy === "aro"/);
 });
 
-test("Live model inventory status is exposed in the VS Code status bar, outside Aro pages", () => {
+test("Aro overall health is exposed in the VS Code status bar with inventory evidence", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+  const healthSource = readFileSync(
+    fileURLToPath(new URL("../src/healthStatus.js", import.meta.url)),
+    "utf8",
+  );
+
+  assert.match(source, /createStatusBarItem\(\s*"aro-mgmt\.modelInventory",\s*vscode\.StatusBarAlignment\.Right,\s*1000000/);
+  assert.match(source, /modelInventoryStatusBar\.command = "aro-mgmt\.openControlCenter"/);
+  assert.match(source, /const aroStatusIcon = "\$\(aro-logo\)"/);
+  assert.match(healthSource, /return "Healthy"/);
+  assert.match(healthSource, /return "Degraded"/);
+  assert.match(healthSource, /return "Checking"/);
+  assert.match(healthSource, /return "Setup"/);
+  assert.match(healthSource, /return "Unknown"/);
+  assert.match(source, /accessibilityInformation[\s\S]*Aro Health:/);
+  assert.match(source, /\$\{aroStatusIcon\} \${healthState}/);
+  assert.match(source, /formatModelInventoryAge/);
+  assert.match(source, /modelCount.*providerCount/);
+  assert.match(source, /Terminal refresh:/);
+  assert.match(source, /Inventory: (?:checking|fallback|stale|live|rejected|unavailable|unknown)/);
+  assert.match(source, /\[Open Aro Health\]\(command:aro-mgmt\.openRoutingHealth\)/);
+  assert.match(source, /\[Open Control Center\]\(command:aro-mgmt\.openControlCenter\)/);
+  assert.match(source, /\[Refresh inventory\]\(command:aro-mgmt\.refreshModelInventory\)/);
+  assert.match(source, /vscode\.commands\.registerCommand\("aro-mgmt\.refreshModelInventory"/);
+  assert.match(source, /modelInventorySettlementChanges\.event\(updateModelInventoryStatusBar\)/);
+});
+
+test("Aro health aggregation reports Healthy, Degraded, Checking, Setup, and Unknown behavior", () => {
+  const liveInventory = {
+    inventoryStatus: "cached-fresh",
+    modelsSource: "live",
+    models: [{ vendor: "provider", id: "model" }],
+  };
+  const enabled = {
+    copilotPresent: true,
+    copilotActive: true,
+    pluginSupport: "enabled",
+    routingEnabled: true,
+  };
+
+  assert.equal(aggregateAroHealth({ ...enabled, inventory: liveInventory }), "Healthy");
+  assert.equal(aggregateAroHealth({
+    ...enabled,
+    inventory: liveInventory,
+    routingEnabled: false,
+  }), "Degraded");
+  assert.equal(aggregateAroHealth({
+    ...enabled,
+    inventory: liveInventory,
+    inventoryState: "SUCCEEDED",
+    activeGeneration: { state: "ACTIVE" },
+  }), "Checking");
+  assert.equal(aggregateAroHealth({
+    ...enabled,
+    inventory: { inventoryStatus: "pending" },
+  }), "Checking");
+  assert.equal(aggregateAroHealth({
+    ...enabled,
+    copilotPresent: false,
+    inventory: liveInventory,
+  }), "Setup");
+  assert.equal(aggregateAroHealth({
+    ...enabled,
+    copilotActive: false,
+    inventory: liveInventory,
+  }), "Setup");
+  assert.equal(aggregateAroHealth({
+    ...enabled,
+    pluginSupport: "disabled",
+    inventory: liveInventory,
+  }), "Setup");
+  assert.equal(aggregateAroHealth({
+    ...enabled,
+    pluginSupport: "unknown",
+    inventory: liveInventory,
+  }), "Unknown");
+  assert.equal(aggregateAroHealth({
+    ...enabled,
+    inventory: { inventoryStatus: "unavailable" },
+  }), "Degraded");
+});
+
+test("Aro health aggregation treats normal saved fallback and missing plugin support conservatively", () => {
+  const base = {
+    copilotPresent: true,
+    copilotActive: true,
+    pluginSupport: "enabled",
+    routingEnabled: true,
+  };
+  const savedFallback = {
+    inventoryStatus: "cached-fresh",
+    modelsSource: "identity-snapshot",
+    models: [{ vendor: "provider", id: "configured" }],
+  };
+  const rejectedRefresh = {
+    inventoryStatus: "cached-fresh",
+    modelsSource: "identity-snapshot",
+    models: [{ vendor: "provider", id: "configured" }],
+  };
+
+  assert.equal(aggregateAroHealth({ ...base, inventory: savedFallback }), "Degraded");
+  assert.equal(aggregateAroHealth({
+    ...base,
+    inventory: rejectedRefresh,
+    terminalGeneration: { state: "REJECTED" },
+  }), "Degraded");
+  assert.equal(aggregateAroHealth({
+    ...base,
+    pluginSupport: null,
+    inventory: savedFallback,
+  }), "Unknown");
+  assert.equal(aggregateAroHealth({
+    ...base,
+    pluginSupport: undefined,
+    inventory: savedFallback,
+  }), "Unknown");
+});
+
+test("Status bar tooltip always includes model and provider counts, including zero counts", () => {
   const source = readFileSync(
     fileURLToPath(new URL("../src/extension.js", import.meta.url)),
     "utf8",
   );
 
-  assert.match(source, /createStatusBarItem\(\s*"aro-mgmt\.modelInventory",\s*vscode\.StatusBarAlignment\.Right,\s*1000000/);
-  assert.match(source, /modelInventoryStatusBar\.command = "aro-mgmt\.openModelSettings"/);
-  assert.match(source, /const aroStatusIcon = "\$\(aro-logo\)"/);
-  assert.match(source, /\$\{aroStatusIcon\} Checking/);
-  assert.match(source, /\$\{aroStatusIcon\} Live/);
-  assert.match(source, /\$\{aroStatusIcon\} Pending/);
-  assert.match(source, /\$\{aroStatusIcon\} Unavailable/);
-  assert.match(source, /accessibilityInformation[\s\S]*Aro model inventory:/);
-  assert.match(source, /modelInventorySettlementChanges\.event\(updateModelInventoryStatusBar\)/);
+  assert.match(source, /\$\{modelCount\} model\$\{modelCount === 1 \? "" : "s"\} · \$\{providerCount\} provider/);
+  assert.match(source, /\$\{aroStatusIcon\} \$\{healthState\}/);
+});
+
+test("Status bar tooltip exposes stale snapshot evidence", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+
+  assert.match(source, /cached-stale/);
+  assert.match(source, /Inventory: stale/);
+  assert.match(source, /Last checked:/);
+  assert.match(source, /formatModelInventoryAge\(snapshotAge\)/);
+});
+
+test("Status bar tooltip exposes fallback evidence after a rejected live refresh with saved inventory", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+
+  assert.match(source, /terminalModelInventoryGeneration\?\.state === "REJECTED"/);
+  assert.match(source, /Inventory: fallback/);
+  assert.match(source, /Terminal refresh: \${refreshState}/);
+});
+
+test("Status bar tooltip distinguishes rejected refresh from unavailable inventory", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+
+  assert.match(source, /terminalModelInventoryGeneration\?\.state === "REJECTED"/);
+  assert.match(source, /Inventory: rejected/);
+  assert.match(source, /Inventory: unavailable/);
+  assert.match(source, /\[Refresh inventory\]\(command:aro-mgmt\.refreshModelInventory\)/);
 });
 
 test("Routing Matrix navigation refreshes absent or stale inventory once and preserves cached inventory", () => {

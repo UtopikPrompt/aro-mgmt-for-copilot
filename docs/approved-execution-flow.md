@@ -238,6 +238,14 @@ to Aro with supporting evidence and required follow-up. Non-approved verdicts
 do not authorize retry, plan switching, rerouting, or scope change. Aro reports
 the smallest correctable request, and `Approved` selects exactly one plan.
 
+An `Approved` verdict authorizes execution of the complete approved plan,
+including every in-scope step, required check, validation, and cleanup. It does
+not end the orchestration. Aro must continue through execution and final review
+when required until every approved item is complete or an exact blocker prevents
+the next bounded step. Reroutes retain the uncompleted plan remainder; partial
+results, worker descriptions, or Preflight approval alone do not prove overall
+completion.
+
 ## 4. Model and worker routing
 
 Aro selects only a worker currently exposed by the runtime. Catalog entries,
@@ -256,6 +264,19 @@ Model resolution follows this precedence:
 2. an exact configured candidate;
 3. an exact locally known capability identity; then
 4. the active selected-Chat host model when no modeled candidate qualifies.
+
+## 4a. Sole dispatcher and direct worker execution
+
+Aro is the sole dispatcher. Every worker, including `Aro · Generalist` and the
+Judges, must execute its assigned work directly and must never invoke agent,
+subagent, delegation, worker, or agent-creation tools or create nested agents.
+Aro includes that instruction in every dispatch. Missing capability produces a
+`REROUTE` back to Aro rather than nested delegation.
+
+This is instruction-level enforcement, not a claim about tool filtering.
+Generalist keeps `tools: [ "*" ]` for broad last-resort coverage; the wildcard
+does not exclude an `agent` tool. Aro must reject and flag any nested dispatch
+as a policy violation rather than accept its result as completed work.
 
 Configured and capability-derived fallback is degraded and unverified. It may
 be dispatched only with its exact returned `modelArgument`; it must not be
@@ -306,6 +327,9 @@ The approved specialist executes only the one approved plan and reports actual
 results, side effects, validation, and gaps. Aro never claims completion while
 the invocation is running and never substitutes direct inspection for the
 worker's returned evidence.
+Completion requires coverage of every approved plan item and every required
+check. Aro does not report completion from Preflight approval or partial
+worker coverage alone.
 
 `aroCompleteDispatch` is called only after the corresponding worker or Judge
 invocation has actually returned. Aro supplies the explicit

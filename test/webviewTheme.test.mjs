@@ -22,6 +22,9 @@ test("Aro Operations webviews share a VS Code theme and accessibility foundation
   assert.match(themeSource, /--vscode-foreground/);
   assert.match(themeSource, /prefers-reduced-motion/);
   assert.match(themeSource, /:where\(button, input, select, textarea, summary, \[tabindex\]\):focus-visible/);
+  assert.match(themeSource, /--vscode-button-secondaryHoverBackground/);
+  assert.match(themeSource, /border: 1px solid var\(--vscode-button-border/);
+  assert.match(themeSource, /button:disabled, \.action:disabled/);
   assert.match(themeSource, /@media \(max-width: 760px\)/);
   assert.match(themeSource, /\.notice/);
   assert.match(themeSource, /\.table-wrap/);
@@ -40,7 +43,8 @@ test("Regression setup status has plain next steps and accessible live status", 
 
 test("Regression runner uses plain outcome terminology and live recovery cues", () => {
   assert.match(regressionSource, /Loading regression runs/);
-  assert.match(regressionSource, /Could not run/);
+  assert.match(regressionSource, /Failed/);
+  assert.match(regressionSource, /play-icon[\s\S]*▶/);
   assert.match(regressionSource, /Stop tracking/);
   assert.match(regressionSource, /Mark result failed/);
   assert.match(regressionSource, /Skip scenario/);
@@ -50,6 +54,18 @@ test("Regression runner uses plain outcome terminology and live recovery cues", 
   assert.match(regressionSource, /Reset local regression state/);
   assert.match(regressionSource, /BLOCKED: "Action needed"/);
   assert.doesNotMatch(regressionSource, /BLOCKED: "Blocked"/);
+});
+
+test("Regression action controls have classic button surfaces and semantic button elements", () => {
+  assert.match(regressionSource, /\.action \{/);
+  assert.match(regressionSource, /border: 1px solid var\(--vscode-button-border/);
+  assert.match(regressionSource, /border-radius: 4px/);
+  assert.match(regressionSource, /padding: 7px 12px/);
+  assert.match(regressionSource, /\.action:hover:not\(:disabled\)/);
+  assert.match(regressionSource, /\.action:active:not\(:disabled\)/);
+  assert.match(regressionSource, /\.action:disabled/);
+  assert.match(regressionSource, /\.tab:focus-visible, \.batch-row:focus-visible, \.action:focus-visible/);
+  assert.doesNotMatch(regressionSource, /<button(?![^>]*\btype="button")[^>]*>/);
 });
 
 test("Operations webviews consume the shared theme without changing Routing Matrix", () => {

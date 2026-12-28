@@ -43,8 +43,9 @@ execute it carries `outcome: "not-executable"`, `result: null`, and a concise
 actionable blocker reason. The extension validates the active ID tuple and
 result schema, compares completed results to the catalog, and persists the
 resulting PASS or FAIL. A missing or invalid callback never becomes a passing
-result. A Chat command that fails before Aro is handed off is persisted as a
-global NOT_EXECUTABLE blocker; once the request has been handed off, missing or
+result. A legacy `NOT_EXECUTABLE` callback or handoff is normalized immediately
+to terminal FAIL. A Chat command that fails before Aro is handed off is
+persisted as a global FAIL; once the request has been handed off, missing or
 invalid callback data fails the started attempt at its deadline; it settles as
 FAIL with the execution-window-expired reason.
 
@@ -77,26 +78,29 @@ Copilot Chat response. Local cancellation remains terminal CANCELLED. A callback
 arriving after cancellation, expiry, reload, or another terminal decision is rejected.
 
 The compact view keeps overview and scenario outcomes visible, shows stored
-blocker reasons for NOT_EXECUTABLE, and renders expected/observed field
-comparisons only when a FAIL exists. It does not display chronological event
-logs or batch JSON. An active EXECUTING attempt remains visibly in progress and
+failure reasons, and renders expected/observed field comparisons only for FAIL.
+It does not display chronological event logs or batch JSON. An active EXECUTING attempt remains visibly in progress and
 offers a status refresh action.
 
 The initial batch has one confirmation; any manual setup must be completed
-before this point. PASS and FAIL advance the batch and reset the consecutive
-scenario-level NOT_EXECUTABLE streak to zero. Scenario-level NOT_EXECUTABLE
-results continue automation for the first and second consecutive occurrence;
-automation stops after the third consecutive NOT_EXECUTABLE result. Callback
-FAIL and explicit CANCELLED stop their automation; reload and expiry settle
-the started scenario as FAIL and leave the scenario rerunnable. Global
-NOT_EXECUTABLE blockers stop immediately. The runner never advances on a
+before this point. PASS advances the batch. Scenario FAIL also advances to the
+next pending scenario and leaves the failed scenario retryable. Explicit
+CANCELLED remains an automation blocker. Global FAIL and global
+NOT_EXECUTABLE remain policy blockers. Reload and expiry settle the started
+scenario as FAIL and leave it rerunnable. Handoff failures and manual failed
+settlements are terminal FAIL. The runner never advances on a
 presumed Chat response or on a timeout.
 
-Batch state follows the settled terminal outcome: PASS, FAIL, SKIPPED,
-CANCELLED, or NOT_EXECUTABLE is retained for a terminal batch;
+The view also exposes **Continue** for a paused or otherwise eligible batch
+after at least one scenario has reached a terminal result. Continue is blocked
+while an active callback is pending and starts only the first later
+`NOT_STARTED` scenario; it does not rerun or reset terminal scenarios. It is
+hidden and unavailable when the batch is complete, cancelled, or globally
+blocked. Individual scenario **Start again** and batch retry controls remain
+available independently for rerun behavior.
+
+Batches expose PASS, FAIL, SKIPPED, and CANCELLED as terminal public outcomes;
 EXECUTING or PREFLIGHT is retained while work remains eligible to continue.
-Manual `NOT_EXECUTABLE` controls use the same consecutive-streak counter and
-three-strike stop as callback completions.
 
 State is written only under `aro-mgmt.regressionRuns.v3`. A malformed value is
 preserved read-only until the user explicitly resets that one key. Accepted

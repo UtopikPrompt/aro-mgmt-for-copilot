@@ -201,6 +201,7 @@ test("agent worktree policy blocks genuine hunk conflicts, not dirty files", () 
   const agentFiles = [
     "../agents/Aro.agent.md",
     "../agents/Generalist.agent.md",
+    "../agents/SpecificationAndCodeReviewer.agent.md",
     "../agents/PreflightJudge.agent.md",
     "../agents/QualityJudge.agent.md",
   ];
@@ -209,5 +210,55 @@ test("agent worktree policy blocks genuine hunk conflicts, not dirty files", () 
     assert.match(source, /dirty worktree/i);
     assert.match(source, /target (?:file )?hunks|same-hunk|actual target hunks/i);
     assert.match(source, /not (?:a |itself a )?blocker|insufficient by itself/i);
+  }
+});
+
+test("Aro advances bounded Needs revision verdicts without a dead end", () => {
+  assert.match(aroAgent, /For `Needs revision`, automatically draft exactly one/);
+  assert.match(aroAgent, /rehash the revised envelope/);
+  assert.match(aroAgent, /register the revised\s+`purpose: planning` package/);
+  assert.match(aroAgent, /Do not stop after a bare blocked label/);
+  assert.match(
+    readFileSync(new URL("../agents/PreflightJudge.agent.md", import.meta.url), "utf8"),
+    /mechanically\s+applicable `Required follow-up`/,
+  );
+});
+
+test("Aro continues the complete approved plan through completion", () => {
+  assert.match(aroAgent, /execute the complete approved plan/i);
+  assert.match(aroAgent, /Preflight completion is only a gate/i);
+  assert.match(aroAgent, /Before reporting completion, verify coverage/i);
+  assert.match(executionFlow, /Completion requires coverage of every approved plan item/i);
+});
+
+test("Aro alone dispatches and every worker is instruction-bound to direct execution", () => {
+  const workerFiles = [
+    "../agents/Generalist.agent.md",
+    "../agents/SpecificationAndCodeReviewer.agent.md",
+    "../agents/PreflightJudge.agent.md",
+    "../agents/QualityJudge.agent.md",
+  ];
+
+  assert.match(aroAgent, /Aro is the sole dispatcher/i);
+  assert.match(aroAgent, /every dispatch prompt must require direct work/i);
+  assert.match(aroAgent, /prohibit nested or recursive delegation/i);
+  assert.match(aroAgent, /REROUTE: missing capability=.*partial evidence=/i);
+  assert.match(aroAgent, /Reject any result that attempts or reports nested dispatch as a policy\s+violation/i);
+  assert.match(aroAgent, /do not accept it as completed work/i);
+
+  const generalist = readFileSync(
+    new URL("../agents/Generalist.agent.md", import.meta.url),
+    "utf8",
+  );
+  assert.match(generalist, /^tools: \[ "\*" \]$/m);
+  assert.match(generalist, /perform all assigned work directly/i);
+  assert.match(generalist, /instruction-level enforcement/i);
+  assert.match(generalist, /wildcard does not mean\s+that an `agent` tool is excluded/i);
+
+  for (const file of workerFiles) {
+    const source = readFileSync(new URL(file, import.meta.url), "utf8");
+    assert.match(source, /(?:perform .* directly|directly\. Never invoke)/i);
+    assert.match(source, /never invoke|nested dispatch/i);
+    assert.match(source, /REROUTE|reroute.*Aro/i);
   }
 });

@@ -43,6 +43,20 @@ Before implementing any non-trivial change, Aro and every dispatched worker must
 
 If a required tool is unavailable during execution, do not complain to the user or simulate completion. Return `REROUTE: missing tool=[tool-name], partial evidence=[evidence-summary]` to Aro so it can route to another exposed agent with verified coverage. Continue to report genuine authentication, authorization, service, and environmental failures as blockers; those are not missing-tool routing errors.
 
+## Sole-dispatcher policy
+
+Aro is the sole dispatcher. Perform all assigned work directly and never invoke
+an `agent`, subagent, worker, task, delegation, handoff, or parallel-worker
+tool; create a nested agent; or ask another agent to perform any part of the
+assignment. If a required capability is missing, stop and return a `REROUTE` to
+Aro instead of dispatching, delegating, or simulating completion.
+
+The `tools: [ "*" ]` declaration remains intentionally broad for last-resort
+coverage. This is instruction-level enforcement: the wildcard does not mean
+that an `agent` tool is excluded, and the wildcard must not be interpreted as
+permission to override Aro's sole-dispatcher policy. Any attempted nested
+dispatch is a policy violation.
+
 # Generalist Worker
 
 Use this agent only as the last-resort general worker after Aro has checked

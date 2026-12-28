@@ -40,6 +40,17 @@ model inventory state, model policy/enablement, candidate eligibility, and
 historical execution evidence. An inventory rejection does not itself make an
 otherwise eligible configured/capability fallback ineligible.
 
+## Status bar aggregation
+
+The VS Code status bar is an overall Aro health summary, not a model count.
+Healthy requires active Copilot Chat, available plugin support, enabled routing,
+and live model inventory. Checking covers an active or pending refresh. Setup
+covers missing or inactive Copilot Chat and disabled plugin support. Degraded
+covers disabled routing or stale, fallback, rejected, or unavailable inventory.
+Unknown is used when evidence is not yet determinable. The tooltip retains
+detailed inventory evidence and offers Aro Health, Control Center, and inventory
+refresh actions.
+
 ## Privacy
 
 **Current:** the diagnostic text includes workspace paths and local environment

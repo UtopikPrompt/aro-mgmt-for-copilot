@@ -19,6 +19,7 @@ const MANAGEMENT_EXTENSION_ID = "UtopikPrompt.aro-mgmt-for-copilot";
 const CANONICAL_ARO_BUNDLE_AGENT_IDS = Object.freeze([
   "Aro",
   "Generalist",
+  "SpecificationAndCodeReviewer",
   "PreflightJudge",
   "QualityJudge",
 ]);
@@ -254,11 +255,6 @@ function getLiveRuntimeAgentInventory(vscode, checkedAt = new Date().toISOString
   const agents = [];
   const tools = Array.isArray(vscode?.lm?.tools) ? vscode.lm.tools : [];
   for (const tool of tools) {
-    const identity = `${tool?.name ?? ""} ${tool?.description ?? ""}`
-      .toLowerCase();
-    if (!/(^|\W)(agent|agents|subagent|subagents)(\W|$)/.test(identity)) {
-      continue;
-    }
     for (const choice of collectRuntimeAgentChoices(tool?.inputSchema)) {
       const normalized = normalizeRuntimeInventoryAgent(choice);
       if (normalized) agents.push(normalized);
@@ -389,12 +385,19 @@ function isApprovedDispatchAliasMatch(candidateAgentId, candidate) {
   return (
     (candidateAgentId === "code-review"
       && candidate?.canonicalId === "SpecificationAndCodeReviewer")
+    || ((candidateAgentId === "SpecificationAndCodeReviewer"
+      || candidateAgentId === "Aro · Specification and Code Reviewer"
+      || candidateAgentId === "Specification and Code Reviewer"
+      || compactCandidate === "arospecificationandcodereviewer"
+      || compactCandidate === "specificationandcodereviewer")
+      && candidate?.canonicalId === "SpecificationAndCodeReviewer")
     || (candidateAgentId === "general-purpose"
       && candidate?.canonicalId === "GeneralCodingSpecialist")
     || ((candidateAgentId === "Generalist"
       || candidateAgentId === "Aro · Generalist")
       && candidate?.canonicalId === "Generalist")
-    || (compactCandidate === "arogeneralist"
+    || ((compactCandidate === "arogeneralist"
+      || compactCandidate === "generalist")
       && candidate?.canonicalId === "Generalist")
     || (compactCandidate === "aropreflightjudge"
       && candidate?.canonicalId === "PreflightJudge")
@@ -412,16 +415,25 @@ function evaluateCompetitiveCandidateGate(candidates) {
   const seenNames = new Set();
   for (const candidate of candidates) {
     if (candidate?.runtimeExposed !== true) continue;
-    const id = candidate.canonicalId || candidate.id;
-    const name = candidate.canonicalName || candidate.name;
+    const id = typeof candidate.canonicalId === "string" && candidate.canonicalId.trim()
+      ? candidate.canonicalId.trim()
+      : typeof candidate.id === "string" && candidate.id.trim()
+        ? candidate.id.trim()
+        : null;
+    const name = typeof candidate.canonicalName === "string"
+      && candidate.canonicalName.trim()
+      ? candidate.canonicalName.trim()
+      : typeof candidate.name === "string" && candidate.name.trim()
+        ? candidate.name.trim()
+        : null;
     if (id === "Aro"
       || id === "PreflightJudge"
       || id === "QualityJudge") continue;
-    if (typeof id !== "string" || !id.trim()
-      || typeof name !== "string" || !name.trim()) continue;
-    if (seenIds.has(id) || seenNames.has(name)) continue;
+    if (!id || !name) continue;
+    const normalizedName = name.toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (!normalizedName || seenIds.has(id) || seenNames.has(normalizedName)) continue;
     seenIds.add(id);
-    seenNames.add(name);
+    seenNames.add(normalizedName);
     distinct.push({ id, name });
   }
   return {
@@ -766,14 +778,32 @@ function normalizeDispatchPrepareInput(input) {
   );
   const domain = resolveModelPolicyDomain(input.domain);
   const complexity = normalizeComplexity(input.complexity);
-  const requiredTools = normalizeDispatchRequiredTools(input.requiredTools);
+  const requiredTools = input.requiredTools === undefined
+    ? []
+    : normalizeDispatchRequiredTools(input.requiredTools);
   const excludeModels = normalizeDispatchExcludedModels(input.excludeModels);
+  const purpose = input.purpose === undefined
+    ? "planning"
+    : normalizeDispatchPurpose(input.purpose);
   const reviewPhase = input.reviewPhase === undefined
-    ? undefined
+    ? purpose === "preflight" || purpose === "final"
+      ? purpose
+      : undefined
+    : purpose === "planning"
+      && ["not-applicable", "not-required"].includes(input.reviewPhase)
+      ? undefined
     : ["preflight", "final"].includes(input.reviewPhase)
       ? input.reviewPhase
       : null;
-  const purpose = normalizeDispatchPurpose(input.purpose);
+  const reviewPhaseMatchesPurpose = purpose === "planning"
+    ? reviewPhase === undefined
+    : purpose === "preflight"
+      ? reviewPhase === "preflight"
+      : purpose === "execution"
+        ? reviewPhase === undefined || reviewPhase === "preflight"
+        : purpose === "final"
+          ? reviewPhase === "final"
+          : false;
   const planningMode = input.planningMode === undefined
     ? "single"
     : normalizePlanningMode(input.planningMode);
@@ -793,7 +823,7 @@ function normalizeDispatchPrepareInput(input) {
   if (!dispatchKey || !candidateAgentId || !candidateAgentName || !domain
     || !complexity || requiredTools === null || excludeModels === null
     || runtimeAttestation === null
-    || reviewPhase === null || !purpose || !planningMode
+    || reviewPhase === null || !reviewPhaseMatchesPurpose || !purpose || !planningMode
     || planId === null || planFingerprint === null
     || preflightApprovalRequestId === null || workerCompletionRequestId === null
     || workerResultHash === null) {
@@ -3436,6 +3466,7 @@ const MISCELLANEOUS_DOMAIN = "Miscellaneous";
 
 const SPECIAL_DOMAINS = {
   Aro: "Coordination",
+  SpecificationAndCodeReviewer: "Code",
   PreflightJudge: "Coordination",
   QualityJudge: "Coordination",
   AgentOptimizer: "Coordination",
@@ -4353,12 +4384,39 @@ function getAgents(
 
   const runtimeInventory = options.runtimeAgentInventory
     ?? getLiveRuntimeAgentInventory(vscode);
+  const liveMatchedCanonicalIds = new Set();
   for (const live of runtimeInventory?.agents ?? []) {
     const runtimeAgent = normalizeRuntimeInventoryAgent(live);
     if (!runtimeAgent) continue;
-    const matches = discoveredAgents.filter((agent) =>
-      agent?.name === runtimeAgent.runtimeAgentName
+    const exactMatches = discoveredAgents.filter((agent) =>
+      agent?.runtimeId === runtimeAgent.runtimeAgentId
+      || agent?.providerQualifiedId === runtimeAgent.runtimeAgentId
+      || (Array.isArray(agent?.aliases)
+        && agent.aliases.includes(runtimeAgent.runtimeAgentId))
+      || agent?.name === runtimeAgent.runtimeAgentName
       || agent?.canonicalName === runtimeAgent.runtimeAgentName);
+    const compactName = runtimeAgent.runtimeAgentName
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, "");
+    const aliasCompactNames = new Set([
+      compactName,
+      compactName.startsWith("aro") ? compactName.slice(3) : `aro${compactName}`,
+    ]);
+    const compactMatches = exactMatches.length
+      ? []
+      : discoveredAgents.filter((agent) => {
+        const candidateName = agent?.canonicalName ?? agent?.name;
+        if (typeof candidateName !== "string") return false;
+        const compactCandidateName = candidateName
+          .toLowerCase()
+          .replace(/[^a-z0-9]/g, "");
+        return aliasCompactNames.has(compactCandidateName)
+          || compactCandidateName.startsWith("aro")
+          && aliasCompactNames.has(compactCandidateName.slice(3));
+      });
+    const matches = deduplicateAgentIdentityMatches(
+      exactMatches.length ? exactMatches : compactMatches,
+    );
     if (matches.length !== 1) continue;
     const agent = matches[0];
     agent.runtimeIdentityAvailable = true;
@@ -4376,6 +4434,33 @@ function getAgents(
       runtimeAgentName: runtimeAgent.runtimeAgentName,
       checkedAt: runtimeInventory.checkedAt ?? null,
     };
+    if (agent.canonicalId) liveMatchedCanonicalIds.add(agent.canonicalId);
+  }
+  if (runtimeInventory?.available === true) {
+    for (const agent of discoveredAgents) {
+      if (agent.sourceType !== "Extension"
+        || !agent.canonicalId
+        || liveMatchedCanonicalIds.has(agent.canonicalId)) continue;
+      if (agent.canonicalId === "Generalist"
+        && agent.runtimeExposureEvidence?.source
+          === "active-extension-chat-agent-contribution") {
+        continue;
+      }
+      agent.runtimeIdentityAvailable = false;
+      agent.runtimeId = null;
+      agent.providerQualifiedId = null;
+      agent.aliases = (Array.isArray(agent.aliases) ? agent.aliases : [])
+        .filter((alias) => !/^vscode-agent-/i.test(alias));
+      agent.runtimeExposed = false;
+      agent.runtimeExposureState = "not-exposed";
+      agent.runtimeExposureEvidence = {
+        source: runtimeInventory.source ?? "live-agent-inventory",
+        runtimeAgentId: null,
+        runtimeAgentName: agent.canonicalName ?? agent.name,
+        checkedAt: runtimeInventory.checkedAt ?? null,
+        reason: "canonical-agent-not-present-in-live-agent-inventory",
+      };
+    }
   }
   for (const agent of discoveredAgents) {
     agent.runtimeInventoryEvidence = {

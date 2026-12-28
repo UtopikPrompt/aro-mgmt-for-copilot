@@ -33,6 +33,11 @@ test("aro-mgmt.openJudgeMetrics is activated, contributed, and registered", () =
   assert.equal(registeredCommandIds.filter((id) => id === command).length, 1);
 });
 
+test("regression run command wires batch Continue to the runner", () => {
+  assert.match(extensionSource, /\["continueBatchAutomation", "continueBatch"\]\.includes\(options\?\.action\)/);
+  assert.match(extensionSource, /regressionRunner\.continueBatchAutomation\(/);
+});
+
 test("routing toggle is activated, contributed, and registered", () => {
   const command = "aro-mgmt.toggleRoutingEnabled";
   assert.ok(packageJson.activationEvents.includes(`onCommand:${command}`));

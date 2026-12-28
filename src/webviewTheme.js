@@ -19,7 +19,7 @@ const ARO_OPERATIONS_CSS = `
   button, input, select, textarea { font: inherit; }
   button {
     min-height: 30px;
-    border: 1px solid transparent;
+    border: 1px solid var(--vscode-button-border, var(--vscode-contrastBorder, var(--vscode-button-background)));
     border-radius: 4px;
     padding: 6px 12px;
     cursor: pointer;
@@ -29,9 +29,24 @@ const ARO_OPERATIONS_CSS = `
   button.secondary, .action.secondary {
     color: var(--vscode-button-secondaryForeground);
     background: var(--vscode-button-secondaryBackground);
+    border-color: var(--vscode-button-border, var(--vscode-contrastBorder, var(--vscode-button-secondaryBackground)));
   }
-  button:hover, .action:hover { background: var(--vscode-button-hoverBackground, var(--vscode-button-background)); }
-  button:disabled, .action:disabled { cursor: not-allowed; opacity: 0.55; }
+  button:hover:not(:disabled), .action:hover:not(:disabled) {
+    background: var(--vscode-button-hoverBackground, var(--vscode-button-background));
+  }
+  button.secondary:hover:not(:disabled), .action.secondary:hover:not(:disabled) {
+    background: var(--vscode-button-secondaryHoverBackground, var(--vscode-button-secondaryBackground));
+  }
+  button:active:not(:disabled), .action:active:not(:disabled) {
+    border-color: var(--vscode-focusBorder);
+  }
+  button:disabled, .action:disabled {
+    cursor: not-allowed;
+    color: var(--vscode-disabledForeground, var(--vscode-button-secondaryForeground));
+    background: var(--vscode-button-secondaryBackground);
+    border-color: var(--vscode-button-border, var(--vscode-contrastBorder, var(--vscode-button-secondaryBackground)));
+    opacity: 0.55;
+  }
   :where(button, input, select, textarea, summary, [tabindex]):focus-visible {
     outline: 2px solid var(--vscode-focusBorder);
     outline-offset: 2px;

@@ -27,6 +27,12 @@ const developmentFragment = JSON.parse(
 test("regression callback is development-only and requires no API proposal", () => {
   assert.equal(Object.hasOwn(productionManifest, "enabledApiProposals"), false);
   assert.equal(Object.hasOwn(developmentFragment, "enabledApiProposals"), false);
+  assert.ok(
+    productionManifest.contributes.chatAgents.some(
+      ({ path: agentPath }) =>
+        agentPath === "./agents/SpecificationAndCodeReviewer.agent.md",
+    ),
+  );
   const developmentManifest = mergeManifests(productionManifest, developmentFragment);
   assert.equal(Object.hasOwn(developmentManifest, "enabledApiProposals"), false);
   assert.equal(Object.hasOwn(productionManifest, "enabledApiProposals"), false);

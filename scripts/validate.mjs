@@ -58,12 +58,14 @@ const requiredTools = [
 const requiredAgents = [
   { path: "./agents/Aro.agent.md", when: undefined },
   { path: "./agents/Generalist.agent.md", when: undefined },
+  { path: "./agents/SpecificationAndCodeReviewer.agent.md", when: undefined },
   { path: "./agents/PreflightJudge.agent.md", when: undefined },
   { path: "./agents/QualityJudge.agent.md", when: undefined },
 ];
 const requiredAgentDomains = {
   "./agents/Aro.agent.md": "Coordination",
   "./agents/Generalist.agent.md": "Coordination",
+  "./agents/SpecificationAndCodeReviewer.agent.md": "Code",
   "./agents/PreflightJudge.agent.md": "Coordination",
   "./agents/QualityJudge.agent.md": "Coordination",
 };
@@ -73,6 +75,18 @@ const modelPolicyTool = tools.find((entry) => entry.name === "aroGetModelPolicy"
 const aroAgent = fs.readFileSync("./agents/Aro.agent.md", "utf8");
 const preflightJudgeAgent = fs.readFileSync("./agents/PreflightJudge.agent.md", "utf8");
 const qualityJudgeAgent = fs.readFileSync("./agents/QualityJudge.agent.md", "utf8");
+const specificationAndCodeReviewerAgent =
+  fs.readFileSync("./agents/SpecificationAndCodeReviewer.agent.md", "utf8");
+if (
+  !/^name:\s*"Aro · Specification and Code Reviewer"/m
+    .test(specificationAndCodeReviewerAgent)
+  || /tools:\s*\[[^\]]*(?:edit|execute|delegate)/i
+    .test(specificationAndCodeReviewerAgent)
+  || !specificationAndCodeReviewerAgent.includes("Never invoke an agent")
+) {
+  console.error("Specification and Code Reviewer must be a real read-only planning/review specialist.");
+  process.exit(1);
+}
 if (
   !/^name:\s*"Aro · Preflight Judge"/m.test(preflightJudgeAgent)
   || !/^name:\s*"Aro · Quality Judge"/m.test(qualityJudgeAgent)
@@ -309,10 +323,12 @@ if (
     "candidateAgentName",
     "domain",
     "complexity",
-    "requiredTools",
-    "purpose",
-    "planningMode",
   ])
+  || prepareTool.inputSchema?.properties?.requiredTools?.default !== undefined
+  && JSON.stringify(prepareTool.inputSchema?.properties?.requiredTools?.default)
+    !== JSON.stringify([])
+  || prepareTool.inputSchema?.properties?.purpose?.default !== "planning"
+  || prepareTool.inputSchema?.properties?.planningMode?.default !== "single"
   || JSON.stringify(prepareTool.inputSchema?.properties?.domain?.enum)
   !== JSON.stringify(MODEL_POLICY_DOMAINS)
   || JSON.stringify(prepareTool.inputSchema?.properties?.purpose?.enum)
@@ -525,6 +541,7 @@ for (const path of [
   "src/agentManager.js",
   "agents/Aro.agent.md",
   "agents/Generalist.agent.md",
+  "agents/SpecificationAndCodeReviewer.agent.md",
   "agents/PreflightJudge.agent.md",
   "agents/QualityJudge.agent.md",
   "resources/aro-wireframe.svg",

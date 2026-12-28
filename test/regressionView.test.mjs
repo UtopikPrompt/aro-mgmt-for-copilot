@@ -26,7 +26,7 @@ function batch({ completed = 0, eligible = true, reason = null } = {}) {
       canStartAutomation: eligible,
       outcomes: entries.slice(0, completed).map((entry, index) => ({
         catalogId: entry.id,
-        outcome: index === 1 ? "FAIL" : index === 2 ? "NOT_EXECUTABLE" : "PASS",
+        outcome: index === 1 ? "FAIL" : index === 2 ? "FAIL" : "PASS",
       })),
       executionEligibility: {
         eligible,
@@ -112,6 +112,8 @@ async function renderHarness({
   batches = [],
   runs = [],
   savedWebviewState = {},
+  automationStatus = null,
+  executionResult = null,
   executeCommand = async () => ({
     accepted: true,
     outcome: "AWAITING_CALLBACK",
@@ -120,7 +122,7 @@ async function renderHarness({
 } = {}) {
   let messageHandler = null;
   let disposeHandler = null;
-  let executionResult = null;
+  let runnerAutomationStatus = automationStatus;
   const postedMessages = [];
   const copiedTexts = [];
   const informationMessages = [];
@@ -155,7 +157,7 @@ async function renderHarness({
       writable: true,
       readOnlyReason: null,
     }),
-    automationStatus: () => null,
+    automationStatus: () => runnerAutomationStatus,
     settleExpiredExecutions: async () => {},
     createBatch: async ({ catalogIds }) => {
       const created = batch({ completed: 0 });
@@ -184,6 +186,18 @@ async function renderHarness({
           : "The regression run no longer exists.",
         activeCorrelationIds: [],
       };
+    },
+    resetRegressionState: async () => {
+      batches.splice(0);
+      runs.splice(0);
+      runnerAutomationStatus = null;
+      executionResult = {
+        accepted: true,
+        outcome: "RESET_COMPLETED",
+        reason: "A fresh writable v3 regression store was initialized.",
+        activeCorrelationIds: [],
+      };
+      return executionResult;
     },
     listBatches: async () => batches,
     list: async () => runs,
@@ -368,7 +382,7 @@ test("runner readiness is based on the local catalog, not a private model reques
     batches: [batch()],
   });
 
-  assert.match(harness.webview.html, />\s*Start run\s*</);
+  assert.match(harness.webview.html, /<span class="play-icon"[^>]*>▶<\/span>Start run/);
   assert.match(harness.webview.html, /Copilot Chat/i);
   assert.doesNotMatch(harness.webview.html, /selectChatModels|model-unavailable/);
 });
@@ -452,6 +466,42 @@ test("confirmed start immediately publishes observable execution progress", asyn
   await start;
 });
 
+test("Continue sends the batch Continue action and opens the next pending scenario", async () => {
+  let release;
+  let commandOptions;
+  const currentBatch = batch({ completed: 1, eligible: true, reason: "Handoff is eligible." });
+  currentBatch.progress.nextCatalogId = "RP-02";
+  currentBatch.progress.continueCatalogId = "RP-02";
+  currentBatch.progress.canContinue = true;
+  currentBatch.progress.outcomes = [
+    { catalogId: "RP-01", outcome: "PASS" },
+    { catalogId: "RP-02", outcome: "NOT_STARTED" },
+  ];
+  const execution = new Promise((resolve) => { release = resolve; });
+  const harness = await renderHarness({
+    batches: [currentBatch],
+    executeCommand: async (_command, options) => {
+      commandOptions = options;
+      return execution;
+    },
+  });
+
+  const continued = harness.send({
+    type: "continueBatch",
+    batchId: currentBatch.id,
+    catalogId: "RP-02",
+  });
+  await waitFor(() => commandOptions !== undefined);
+  release({ accepted: true, outcome: "AWAITING_CALLBACK" });
+  await continued;
+
+  assert.equal(commandOptions.action, "continueBatchAutomation");
+  assert.equal(commandOptions.batchId, currentBatch.id);
+  assert.ok(harness.postedMessages.some((message) =>
+    message.type === "executionProgress"
+    && /next NOT_STARTED scenario/i.test(message.message)));
+});
+
 test("confirmed new run switches to Runs and stays expanded while Chat handoff is pending", async () => {
   let release;
   let commandOptions;
@@ -515,20 +565,19 @@ test("rendered Start run click confirms, starts execution, and shows exact failu
     executeCommand: async (_command, options) => {
       commandOptions = options;
       harness.setExecutionResult({
-        accepted: true,
-        outcome: "NOT_EXECUTABLE",
+        accepted: false,
+        outcome: "FAIL",
         scope: "global",
         reason: failure,
       });
-      return { accepted: true, outcome: "NOT_EXECUTABLE" };
+      return { accepted: false, outcome: "FAIL", reason: failure, scope: "global" };
     },
   });
   const rendered = renderWebviewScript(harness);
 
   await rendered.clickStart();
   await waitFor(() => commandOptions !== undefined);
-  await waitFor(() => rendered.status.textContent.includes("Opening Copilot Chat"));
-  await waitFor(() => harness.webview.html.includes(failure));
+  await waitFor(() => rendered.status.textContent.includes(failure));
 
   assert.equal(confirmations, 1);
   assert.equal(harness.webviewState.activeTab, "runs");
@@ -536,8 +585,8 @@ test("rendered Start run click confirms, starts execution, and shows exact failu
   assert.match(commandOptions.batchId, /^batch-created-/);
   assert.equal(harness.webviewState.selectedBatchId, commandOptions.batchId);
   assert.equal(harness.webviewState.expandedBatchId, commandOptions.batchId);
-  assert.ok(harness.webview.html.includes("<strong>Action needed</strong>"));
-  assert.ok(harness.webview.html.includes(failure));
+  assert.match(rendered.status.textContent, /Action needed:|Latest result:/);
+  assert.ok(rendered.status.textContent.includes(failure));
   assert.ok(harness.postedMessages.some((message) =>
     message.type === "executionProgress"));
 });
@@ -555,10 +604,9 @@ test("default regression view lists concise runs and keeps scenario tables colla
   const visible = runsPanel(html);
 
   assert.match(html, /<h1 id="overview-title">Regression<\/h1>/);
-  assert.match(start, />\s*Start run\s*</);
+  assert.match(start, /<span class="play-icon"[^>]*>▶<\/span>Start run/);
   assert.match(visible, /<strong>1<\/strong><span>Passed<\/span>/);
-  assert.match(visible, /<strong>1<\/strong><span>Failed<\/span>/);
-  assert.match(visible, /<strong>1<\/strong><span>Could not run<\/span>/);
+  assert.match(visible, /<strong>2<\/strong><span>Failed<\/span>/);
   assert.match(visible, /3\/20 complete/);
   assert.match(visible, /Runs/);
   assert.match(visible, /batch-newest/);
@@ -742,7 +790,7 @@ test("FAIL copy never invents a mismatch when comparison payload is missing", as
   assert.doesNotMatch(text, /Observed values differ|fields differ/i);
 });
 
-test("expanded NOT_EXECUTABLE row exposes details and copies its execution diagnostic", async () => {
+test("expanded FAIL row exposes details and copies its execution diagnostic", async () => {
   const currentBatch = batch({ completed: 3 });
   currentBatch.progress.outcomes[1].outcome = "PASS";
   const reason = "Aro's Preflight Judge tool is not exposed in this Chat session.";
@@ -756,8 +804,8 @@ test("expanded NOT_EXECUTABLE row exposes details and copies its execution diagn
         id: "attempt-blocked",
         correlationId: "correlation-blocked",
         requestId: "request-blocked",
-        state: "NOT_EXECUTABLE",
-        terminalOutcome: "NOT_EXECUTABLE",
+        state: "FAIL",
+        terminalOutcome: "FAIL",
         outcomeScope: "scenario",
         outcomeReason: reason,
       }],
@@ -765,7 +813,7 @@ test("expanded NOT_EXECUTABLE row exposes details and copies its execution diagn
         type: "completion",
         correlationId: "correlation-blocked",
         requestId: "request-blocked",
-        outcome: "NOT_EXECUTABLE",
+        outcome: "FAIL",
         reason,
         scope: "scenario",
         evidence: {
@@ -784,14 +832,11 @@ test("expanded NOT_EXECUTABLE row exposes details and copies its execution diagn
   });
   const visible = harness.webview.html;
 
-  assert.match(visible, /Could not run/);
+  assert.match(visible, />Failed<\/span>/);
   assert.match(visible, /Scenario 3/);
   assert.match(visible, new RegExp(reason.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
   assert.match(visible, /<details class="failure-details">/);
-  assert.match(visible, /Could not run details/);
-  assert.match(visible, /Scope:<\/strong> scenario/);
-  assert.match(visible, /correlation-blocked/);
-  assert.match(visible, /request-blocked/);
+  assert.match(visible, /Failure details/);
   assert.match(visible, /required-preflight-tool: unavailable/);
   assert.match(visible, /data-action="copy-failure"[\s\S]*?>Copy failure details<\/button>/);
 
@@ -802,16 +847,11 @@ test("expanded NOT_EXECUTABLE row exposes details and copies its execution diagn
   });
   assert.equal(harness.copiedTexts.length, 1);
   const text = harness.copiedTexts[0];
-  assert.match(text, /Aro regression could not run/);
-  assert.match(text, /Outcome: NOT_EXECUTABLE/);
-  assert.match(text, /Scope: scenario/);
-  assert.match(text, /Correlation ID: correlation-blocked/);
-  assert.match(text, /Request ID: request-blocked/);
-  assert.match(text, /Active callback\/correlation\/request IDs: none \(attempt terminal\)/);
-  assert.match(text, /Execution reason: Aro's Preflight Judge tool is not exposed/);
+  assert.match(text, /Aro regression failure/);
+  assert.match(text, /Outcome: FAIL/);
+  assert.match(text, /Recorded failure reason: Aro's Preflight Judge tool is not exposed/);
   assert.match(text, /aro-regression-completion-callback: passed/);
   assert.match(text, /required-preflight-tool: unavailable/);
-  assert.match(text, /Next-step diagnosis:/);
   assert.doesNotMatch(text, /Mismatch fields:.*route/);
 });
 
@@ -844,7 +884,7 @@ test("running view shows waiting status with expiry and plain recovery actions",
 
   assert.match(
     visible,
-    /id="startRegression"[\s\S]*?disabled>\s*Start run\s*</,
+    /id="startRegression"[\s\S]*?disabled>\s*<span class="play-icon"[^>]*>▶<\/span>Start run/,
   );
   assert.match(visible, /Waiting for Aro to finish/i);
   assert.match(visible, /2026-01-01T00:30:00\.000Z/);
@@ -854,7 +894,6 @@ test("running view shows waiting status with expiry and plain recovery actions",
     visible.replace(/<[^>]+>/g, " "),
     /correlation-private|attempt-private/,
   );
-  assert.doesNotMatch(visible, />Start run</);
 });
 
 test("active EXECUTING status remains visible and offers a refresh action without local cancellation", async () => {
@@ -888,6 +927,90 @@ test("active EXECUTING status remains visible and offers a refresh action withou
   assert.doesNotMatch(visible, />Stop tracking<\/button>/);
 });
 
+test("paused batch with a terminal result offers Continue only for the next NOT_STARTED scenario", async () => {
+  const currentBatch = batch({ completed: 1, eligible: true, reason: "Handoff is eligible." });
+  currentBatch.progress.nextCatalogId = "RP-02";
+  currentBatch.progress.continueCatalogId = "RP-02";
+  currentBatch.progress.canContinue = true;
+  currentBatch.progress.outcomes = [
+    { catalogId: "RP-01", outcome: "PASS" },
+    { catalogId: "RP-02", outcome: "NOT_STARTED" },
+  ];
+  const html = await renderView({
+    batches: [currentBatch],
+  });
+  const visible = defaultView(html);
+
+  assert.match(
+    visible,
+    /data-action="continue-batch"[\s\S]*?data-catalog="RP-02"[\s\S]*?<span class="play-icon"[^>]*>▶<\/span>Continue/,
+  );
+});
+
+test("stale RUNNING batch with a terminal result and no callback offers Continue", async () => {
+  const currentBatch = batch({ completed: 2, eligible: true, reason: "Handoff is eligible." });
+  currentBatch.state = "RUNNING";
+  currentBatch.progress.nextCatalogId = "RP-03";
+  currentBatch.progress.continueCatalogId = "RP-03";
+  currentBatch.progress.canContinue = true;
+  currentBatch.progress.outcomes = [
+    { catalogId: "RP-01", outcome: "PASS" },
+    { catalogId: "RP-02", outcome: "PASS" },
+    { catalogId: "RP-03", outcome: "NOT_STARTED" },
+  ];
+  const html = await renderView({
+    batches: [currentBatch],
+  });
+  const visible = defaultView(html);
+
+  assert.match(
+    visible,
+    /data-action="continue-batch"[\s\S]*?data-catalog="RP-03"[\s\S]*?<span class="play-icon"[^>]*>▶<\/span>Continue/,
+  );
+  assert.doesNotMatch(visible, /Waiting for Aro/i);
+});
+
+test("Continue is hidden for active callbacks, complete batches, global blockers, and cancellation", async () => {
+  const activeBatch = batch({ completed: 1, eligible: false, reason: "Active callback." });
+  activeBatch.progress.nextCatalogId = null;
+  activeBatch.progress.canContinue = false;
+  activeBatch.progress.executionEligibility.activeCorrelationIds = ["correlation-active"];
+  activeBatch.progress.outcomes = [
+    { catalogId: "RP-01", outcome: "PASS" },
+  ];
+
+  const completeBatch = batch({ completed: 20, eligible: false, reason: "Batch complete." });
+  completeBatch.progress.completed = 20;
+  completeBatch.progress.nextCatalogId = null;
+  completeBatch.progress.canContinue = false;
+  completeBatch.progress.executionEligibility.eligible = false;
+  completeBatch.progress.outcomes = entries.map((entry) => ({
+    catalogId: entry.id,
+    outcome: "PASS",
+  }));
+
+  const globalBatch = batch({ completed: 1, eligible: false, reason: "Global blocker." });
+  globalBatch.progress.nextCatalogId = null;
+  globalBatch.progress.canContinue = false;
+  globalBatch.progress.outcomes = [
+    { catalogId: "RP-01", outcome: "FAIL", scope: "global" },
+    { catalogId: "RP-02", outcome: "NOT_STARTED" },
+  ];
+
+  const cancelledBatch = batch({ completed: 1, eligible: false, reason: "Cancelled." });
+  cancelledBatch.state = "CANCELLED";
+  cancelledBatch.progress.nextCatalogId = null;
+  cancelledBatch.progress.canContinue = false;
+  cancelledBatch.progress.outcomes = [
+    { catalogId: "RP-01", outcome: "CANCELLED" },
+  ];
+
+  const html = await renderView({
+    batches: [activeBatch, completeBatch, globalBatch, cancelledBatch],
+  });
+  assert.doesNotMatch(defaultView(html), /data-action="continue-batch"/);
+});
+
 test("reloaded stale active state is not presented as a stoppable request", async () => {
   const currentBatch = batch({ completed: 1 });
   currentBatch.progress.executionEligibility.activeCorrelationIds = ["correlation-stale"];
@@ -913,6 +1036,76 @@ test("reloaded stale active state is not presented as a stoppable request", asyn
   assert.doesNotMatch(visible, />Stop tracking<\/button>/);
   assert.match(visible, /<strong>Action needed<\/strong>/);
   assert.match(visible, /active regression correlation is awaiting settlement/i);
+});
+
+test("reset from stale EXECUTING state clears batches and reports RESET_COMPLETED", async () => {
+  const staleBatch = batch({ completed: 1 });
+  staleBatch.progress.nextCatalogId = null;
+  staleBatch.progress.canContinue = false;
+  staleBatch.progress.executionEligibility.activeCorrelationIds = ["correlation-stale"];
+  staleBatch.progress.executionEligibility.eligible = false;
+  staleBatch.progress.executionEligibility.reason =
+    "Handoff blocked while an active regression correlation is awaiting settlement.";
+  const staleRun = {
+    id: "run-stale",
+    batchId: staleBatch.id,
+    catalogId: "RP-02",
+    title: "Scenario 2",
+    attempts: [{
+      id: "attempt-stale",
+      correlationId: "correlation-stale",
+      state: "EXECUTING",
+    }],
+    events: [],
+  };
+  const batches = [staleBatch];
+  const runs = [staleRun];
+  const harness = await renderHarness({
+    batches,
+    runs,
+    savedWebviewState: {
+      selectedBatchId: staleBatch.id,
+      expandedBatchId: staleBatch.id,
+    },
+    automationStatus: {
+      active: true,
+      cancellable: true,
+      correlationId: "correlation-stale",
+      batchId: staleBatch.id,
+    },
+    showWarningMessage: async () => "Reset regression state",
+  });
+
+  const resetScript = renderWebviewScript(harness);
+  await harness.send({ type: "resetState" });
+
+  assert.deepEqual(batches, []);
+  assert.deepEqual(runs, []);
+  assert.equal(harness.webviewState.selectedBatchId ?? null, null);
+  assert.equal(harness.webviewState.expandedBatchId ?? null, null);
+  assert.equal(resetScript.status.hidden, true);
+  assert.equal(resetScript.startButton.disabled, false);
+  assert.equal(resetScript.startButton.dataset.enabled, "true");
+  await resetScript.settle();
+  const resetMessage = harness.postedMessages.find((message) =>
+    message.type === "resetResult");
+  assert.ok(resetMessage);
+  assert.equal(resetMessage.outcome, "RESET_COMPLETED");
+  assert.deepEqual(resetMessage.activeCorrelationIds, []);
+  assert.doesNotMatch(harness.webview.html, /Waiting for Aro/i);
+  assert.doesNotMatch(harness.webview.html, /correlation-stale/);
+  assert.doesNotMatch(defaultView(harness.webview.html), /class="running-status"/);
+  assert.doesNotMatch(defaultView(harness.webview.html), /<strong>Action needed<\/strong>/);
+  assert.doesNotMatch(defaultView(harness.webview.html), /State reset/);
+  assert.deepEqual(
+    [...harness.postedMessages].reverse().find((message) =>
+      message.type === "selectionState"),
+    {
+      type: "selectionState",
+      selectedBatchId: null,
+      expandedBatchId: null,
+    },
+  );
 });
 
 test("FAIL scenario exposes retry eligibility instead of handoff-blocked cancellation", async () => {
@@ -943,8 +1136,8 @@ test("FAIL scenario exposes retry eligibility instead of handoff-blocked cancell
 
   assert.doesNotMatch(visible, /Handoff blocked because RP-02 is FAIL/);
   assert.doesNotMatch(visible, /<strong>Action needed<\/strong>/);
-  assert.match(visible, /id="startRegression"[\s\S]*?data-enabled="true"[\s\S]*?>\s*Start run\s*</);
-  assert.match(visible, />Start again<\/button>/);
+  assert.match(visible, /id="startRegression"[\s\S]*?data-enabled="true"[\s\S]*?<span class="play-icon"[^>]*>▶<\/span>Start run/);
+  assert.match(visible, /<span class="play-icon"[^>]*>▶<\/span>Start again<\/button>/);
 });
 
 test("locally cancelled scenario exposes retry eligibility instead of handoff-blocked cancellation", async () => {
@@ -974,17 +1167,89 @@ test("locally cancelled scenario exposes retry eligibility instead of handoff-bl
   const visible = defaultView(html);
 
   assert.doesNotMatch(visible, /Handoff blocked because RP-02 is CANCELLED/);
-  assert.match(visible, /id="startRegression"[\s\S]*?data-enabled="true"[\s\S]*?>\s*Start run\s*</);
-  assert.match(visible, />Start again<\/button>/);
+  assert.match(visible, /id="startRegression"[\s\S]*?data-enabled="true"[\s\S]*?<span class="play-icon"[^>]*>▶<\/span>Start run/);
+  assert.match(visible, /<span class="play-icon"[^>]*>▶<\/span>Start again<\/button>/);
 });
 
-test("NOT_EXECUTABLE scenario exposes Start again without exposing stale failure blocking", async () => {
+test("cancelled and aborted callback state does not disable New run or retain executionError", async () => {
+  const cancelledBatch = batch({ completed: 0, eligible: false, reason: "Handoff blocked because RP-01 is CANCELLED." });
+  cancelledBatch.state = "CANCELLED";
+  cancelledBatch.progress.nextCatalogId = null;
+  cancelledBatch.progress.canContinue = false;
+  cancelledBatch.progress.executionEligibility.activeCorrelationIds = [];
+  cancelledBatch.progress.outcomes = [{
+    catalogId: "RP-01",
+    outcome: "CANCELLED",
+  }];
+  const cancellation = {
+    accepted: false,
+    outcome: "CALLBACK_CANCELLED",
+    settleReason: "cancelled",
+    reason: "Local callback tracking was cancelled; no callback result was claimed.",
+    activeCorrelationIds: [],
+  };
+  const html = await renderView({
+    batches: [cancelledBatch],
+    runs: [{
+      id: "run-cancelled",
+      batchId: cancelledBatch.id,
+      catalogId: "RP-01",
+      attempts: [{
+        id: "attempt-cancelled",
+        correlationId: "correlation-cancelled",
+        state: "CANCELLED",
+        terminalOutcome: "CANCELLED",
+      }],
+      events: [],
+    }],
+    executionResult: cancellation,
+  });
+  const visible = defaultView(html);
+
+  assert.match(visible, /id="startRegression"[\s\S]*?data-enabled="true"[\s\S]*?<span class="play-icon"[^>]*>▶<\/span>Start run/);
+  assert.doesNotMatch(visible, /Handoff blocked because RP-01 is CANCELLED/);
+  assert.doesNotMatch(visible, /Local callback tracking was cancelled/i);
+  assert.doesNotMatch(visible, />Stop tracking<\/button>/);
+  assert.doesNotMatch(visible, /class="running-status"/);
+
+  const harness = await renderHarness({
+    batches: [cancelledBatch],
+    runs: [{
+      id: "run-cancelled",
+      batchId: cancelledBatch.id,
+      catalogId: "RP-01",
+      attempts: [{
+        id: "attempt-cancelled",
+        correlationId: "correlation-cancelled",
+        state: "CANCELLED",
+        terminalOutcome: "CANCELLED",
+      }],
+      events: [],
+    }],
+    executionResult: cancellation,
+  });
+  const rendered = renderWebviewScript(harness);
+
+  await harness.send({
+    type: "executionError",
+    outcome: "CALLBACK_CANCELLED",
+    settleReason: "cancelled",
+    message: cancellation.reason,
+  });
+
+  assert.equal(rendered.status.hidden, true);
+  assert.equal(rendered.startButton.disabled, false);
+  assert.equal(rendered.startButton.dataset.enabled, "true");
+  assert.doesNotMatch(rendered.status.textContent, /callback tracking was cancelled/i);
+});
+
+test("FAIL scenario exposes Start again without exposing stale failure blocking", async () => {
   const currentBatch = batch({ completed: 1, eligible: true, reason: "Handoff is eligible." });
   currentBatch.progress.completed = 1;
   currentBatch.progress.nextCatalogId = "RP-04";
   currentBatch.progress.outcomes = [{
     catalogId: "RP-04",
-    outcome: "NOT_EXECUTABLE",
+    outcome: "FAIL",
   }];
   const html = await renderView({
     batches: [currentBatch],
@@ -996,22 +1261,22 @@ test("NOT_EXECUTABLE scenario exposes Start again without exposing stale failure
       attempts: [{
         id: "attempt-not-executable",
         correlationId: "correlation-not-executable",
-        state: "NOT_EXECUTABLE",
-        terminalOutcome: "NOT_EXECUTABLE",
+        state: "FAIL",
+        terminalOutcome: "FAIL",
         outcomeReason: "A required preflight check is unavailable.",
       }],
       events: [{
         type: "completion",
         correlationId: "correlation-not-executable",
-        outcome: "NOT_EXECUTABLE",
+        outcome: "FAIL",
         reason: "A required preflight check is unavailable.",
       }],
     }],
   });
   const visible = defaultView(html);
 
-  assert.doesNotMatch(visible, /Handoff blocked because RP-04 is NOT_EXECUTABLE/);
-  assert.match(visible, />Start again<\/button>/);
+  assert.doesNotMatch(visible, /Handoff blocked because RP-04 is FAIL/);
+  assert.match(visible, /<span class="play-icon"[^>]*>▶<\/span>Start again<\/button>/);
 });
 
 test("blocked view exposes the reason and only essential recovery actions", async () => {
@@ -1034,7 +1299,7 @@ test("expanding a prior run reveals its scenario table and selection survives re
     id: "batch-previous",
     updatedAt: "2026-01-01T00:00:00.000Z",
   };
-  previousBatch.progress.outcomes[1].outcome = "NOT_EXECUTABLE";
+  previousBatch.progress.outcomes[1].outcome = "FAIL";
   const latestBatch = {
     ...batch({ completed: 4 }),
     id: "batch-latest",
@@ -1048,7 +1313,7 @@ test("expanding a prior run reveals its scenario table and selection survives re
     attempts: [{
       id: "attempt-blocked",
       correlationId: "correlation-blocked",
-      state: "NOT_EXECUTABLE",
+      state: "FAIL",
       outcomeReason: "Required judge tool is unavailable.",
     }],
     events: [],
@@ -1071,7 +1336,7 @@ test("expanding a prior run reveals its scenario table and selection survives re
     /<th>Scenario<\/th><th>Outcome<\/th><th>State<\/th><th>Controls<\/th>/,
   );
   assert.match(harness.webview.html, /Complete; no more updates are expected/);
-  assert.match(harness.webview.html, /Could not run/);
+  assert.match(harness.webview.html, />Failed<\/span>/);
   assert.doesNotMatch(harness.webview.html, /Progress data/i);
   assert.match(harness.webview.html, /aria-expanded="true"/);
   assert.match(
@@ -1309,7 +1574,7 @@ test("real Regression runner renders non-empty webview root content", async () =
     ),
     execute: async () => ({
       accepted: false,
-      outcome: "NOT_EXECUTABLE",
+      outcome: "FAIL",
       reason: "Execution is not part of this render test.",
     }),
   });

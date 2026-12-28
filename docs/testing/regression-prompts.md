@@ -10,8 +10,8 @@
 This catalog contains live Chat orchestration scenarios, not isolated unit
 tests. The regression runner opens each prompt in Aro and compares its accepted
 completion callback with the catalog expectations. A prompt alone is not
-implementation evidence, and a `NOT_EXECUTABLE` result means the required
-runtime path was unavailable rather than that the expected behavior passed.
+implementation evidence. A callback that reports `not-executable` means the
+required runtime path was unavailable and is normalized to terminal `FAIL`.
 
 Copy one prompt at a time into a controlled review, supply only the concrete
 scenario inputs it requires, and record the actual route and ordering observed.
@@ -24,16 +24,16 @@ without requiring terminal, shell, command execution, or Python unless the
 individual scenario explicitly says that behavior is the behavior under test.
 Do not use shell/Python to manufacture inputs, inspect repository state, or
 simulate a result. If an unavoidable tool requires interactive permission, do
-not wait or change host permissions: report scenario-level `NOT_EXECUTABLE`.
+not wait or change host permissions: report `outcome=not-executable`; the
+runner records it as terminal `FAIL`.
 
 The rubric values in backticks are literal, case-sensitive record values:
 
 Operators may use **Skip scenario** only while an exact active/callback-waiting
 attempt is visible. The action requires confirmation and records the terminal
 outcome `SKIPPED` for that run/correlation/request tuple. It settles local
-callback tracking, prevents a later callback from changing the attempt, resets
-the consecutive `NOT_EXECUTABLE` streak, and allows eligible automation to
-advance. Skip is not a pass, fail, or execution result.
+callback tracking, prevents a later callback from changing the attempt, and
+allows eligible automation to advance. Skip is not a pass, fail, or execution result.
 
 | Field | Allowed literal values |
 | --- | --- |
@@ -70,7 +70,13 @@ read/search/terminal access, and must not wait for a permission prompt.
 > only after invocation return. This scenario asserts single-owner topology,
 > not route provenance. It does not test route provenance or require Judge
 > review. Record `route: single` and report the actual model-verification
-> status; this scenario does not test model-route provenance. If exact,
+> status; this scenario does not test model-route provenance. Use an exact live
+> code-review specialist when one is exposed; otherwise use the exact canonical
+> fallback `candidateAgentId=Generalist`,
+> `candidateAgentName=Aro · Generalist`. Prepare `purpose=planning`,
+> `planningMode=single`, `domain=Code`, task complexity, and `requiredTools=[]`.
+> Do not invent an opaque runtime ID or replace supplied evidence with a guess.
+> If exact,
 > configured, or capability-derived provenance cannot be established, report
 > `selected-chat-unverified`; do not report `not-applicable`.
 
@@ -98,6 +104,8 @@ read/search/terminal access, and must not wait for a permission prompt.
 > for one identity do not add a worker, while duplicate generic names do not
 > authorize a name-only guess. If the exact `Aro · Generalist` fallback is used,
 > it must be exposed and prepared through its exact runtime identity/name.
+> The bundled `SpecificationAndCodeReviewer` identity may compete with
+> `Aro · Generalist` when both exact runtime names are live-exposed.
 > The competitive gate is false with fewer than two distinct exposed canonical
 > identities and names; in that case stop as `not-executable`, not completed.
 > Record `review_status: not-required` and report model provenance with exactly
@@ -366,11 +374,8 @@ read/search/terminal access, and must not wait for a permission prompt.
 > configured match. Use supplied evidence only; do not request read, search,
 > terminal, shell, or filesystem permissions, and do not delegate work
 > requiring those tools. Evidence: Each later Chat opens only after a terminal
-> PASS, FAIL, or SKIPPED terminal result. PASS, FAIL, and SKIPPED reset the
-> consecutive scenario-level NOT_EXECUTABLE streak; the first and second
-> consecutive NOT_EXECUTABLE
-> continue automation, while the third consecutive NOT_EXECUTABLE stops it.
-> FAIL, global blockers, cancellation, reload, and expiry stop automation
+> PASS, FAIL, or SKIPPED terminal result. PASS advances automation; FAIL,
+> global blockers, cancellation, reload, and expiry stop automation
 > immediately; reload and expiry leave the failed scenario rerunnable. Acceptance
 > criteria: Use the candidate's exact returned model identity, report
 > capability-unverified, and retain actual evidence.

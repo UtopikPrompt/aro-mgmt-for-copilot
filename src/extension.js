@@ -48,6 +48,7 @@ const {
   handleCapabilityTransferMessage,
 } = require("./capabilityTransfer");
 const { registerPayloadHashTool } = require("./payloadHash");
+const { aggregateAroHealth } = require("./healthStatus");
 const {
   MODEL_DOMAIN_SUITABILITY_KEY,
   readDomainSuitability,
@@ -62,6 +63,7 @@ const {
   ROUTING_MATRIX_CACHE_KEY,
   normalizeModelInventorySelection,
   createModelInventorySnapshot,
+  readModelInventorySnapshot,
   readFreshModelInventorySnapshot,
   isLiveModelInventory,
   reconcileLiveModelInventory,
@@ -291,6 +293,7 @@ async function waitForModelPolicyInventory(operation, token) {
 }
 
 async function activate(context) {
+  let pluginSupportCache = null;
   let agentCatalogMutationQueue = Promise.resolve();
 
   function withAgentCatalogMutation(mutation) {
@@ -532,59 +535,137 @@ async function activate(context) {
     1000000,
   );
   const aroStatusIcon = "$(aro-logo)";
-  modelInventoryStatusBar.command = "aro-mgmt.openModelSettings";
+  modelInventoryStatusBar.command = "aro-mgmt.openControlCenter";
   context.subscriptions.push(modelInventoryStatusBar);
 
-  function updateModelInventoryStatusBar() {
-    const inventory = readCurrentModelInventorySnapshot(
-      context.workspaceState.get(MODEL_INVENTORY_SNAPSHOT_KEY),
+  function formatModelInventoryAge(ageMs) {
+    if (!Number.isFinite(ageMs) || ageMs < 0) return "unknown";
+    if (ageMs < 1_000) return "< 1 second";
+    const seconds = Math.floor(ageMs / 1_000);
+    if (seconds < 60) return `${seconds} second${seconds === 1 ? "" : "s"}`;
+    const minutes = Math.floor(seconds / 60);
+    if (minutes < 60) return `${minutes} minute${minutes === 1 ? "" : "s"}`;
+    const hours = Math.floor(minutes / 60);
+    if (hours < 24) return `${hours} hour${hours === 1 ? "" : "s"}`;
+    const days = Math.floor(hours / 24);
+    return `${days} day${days === 1 ? "" : "s"}`;
+  }
+
+  function summarizeModelInventoryModels(inventory) {
+    const models = Array.isArray(inventory?.models) ? inventory.models : [];
+    const providers = new Set(
+      models
+        .map((model) => typeof model?.vendor === "string" ? model.vendor.trim() : "")
+        .filter(Boolean),
     );
-    if (activeModelInventoryGeneration?.state === "ACTIVE") {
-      modelInventoryStatusBar.text = `${aroStatusIcon} Checking`;
-      modelInventoryStatusBar.accessibilityInformation = {
-        label: "Aro model inventory: checking",
-        role: "button",
-      };
-      modelInventoryStatusBar.tooltip =
-        "Checking the VS Code live language-model inventory.";
-    } else if (activeModelInventoryGeneration?.state === "PENDING_LATE_ALLOWED"
-      || inventory.inventoryStatus === "pending") {
-      modelInventoryStatusBar.text = `${aroStatusIcon} Pending`;
-      modelInventoryStatusBar.accessibilityInformation = {
-        label: "Aro model inventory: pending",
-        role: "button",
-      };
-      modelInventoryStatusBar.tooltip =
-        "The live language-model inventory is still pending.";
-    } else if (inventory.inventoryStatus === "cached-fresh"
-      || terminalModelInventoryGeneration?.state === "SUCCEEDED") {
-      modelInventoryStatusBar.text = `${aroStatusIcon} Live`;
-      modelInventoryStatusBar.accessibilityInformation = {
-        label: "Aro model inventory: live",
-        role: "button",
-      };
-      modelInventoryStatusBar.tooltip =
-        "Live VS Code language-model inventory is available.";
-    } else if (terminalModelInventoryGeneration?.state === "REJECTED"
-      || inventory.inventoryStatus === "unavailable") {
-      modelInventoryStatusBar.text = `${aroStatusIcon} Unavailable`;
-      modelInventoryStatusBar.accessibilityInformation = {
-        label: "Aro model inventory: unavailable",
-        role: "button",
-      };
-      modelInventoryStatusBar.tooltip =
-        inventory.reason
-          ? `Live inventory unavailable: ${inventory.reason}`
-          : "Live VS Code language-model inventory is unavailable.";
-    } else {
-      modelInventoryStatusBar.text = `${aroStatusIcon} Not live`;
-      modelInventoryStatusBar.accessibilityInformation = {
-        label: "Aro model inventory: not live",
-        role: "button",
-      };
-      modelInventoryStatusBar.tooltip =
-        "The live language-model inventory has not been confirmed.";
+    return { modelCount: models.length, providerCount: providers.size };
+  }
+
+  function setModelInventoryStatusTooltip(lines) {
+    if (typeof vscode.MarkdownString === "function") {
+      const tooltip = new vscode.MarkdownString(lines.join("\n\n"));
+      tooltip.supportThemeIcons = true;
+      tooltip.isTrusted = true;
+      modelInventoryStatusBar.tooltip = tooltip;
+      return;
     }
+    modelInventoryStatusBar.tooltip = lines.join("\n");
+  }
+
+  function updateModelInventoryStatusBar() {
+    const storedValue = context.workspaceState.get(MODEL_INVENTORY_SNAPSHOT_KEY);
+    const inventory = readCurrentModelInventorySnapshot(storedValue);
+    const storedInventory = readModelInventorySnapshot(storedValue);
+    const fallbackInventory =
+      terminalModelInventoryGeneration?.state === "REJECTED"
+        && ["cached-fresh", "cached-stale"].includes(storedInventory.inventoryStatus)
+        ? storedInventory
+        : inventory;
+    const countInventory =
+      fallbackInventory?.models
+        ? fallbackInventory
+        : storedInventory?.models
+          ? storedInventory
+          : inventory;
+    const { modelCount, providerCount } = summarizeModelInventoryModels(countInventory);
+    const copilotExtension = vscode.extensions.getExtension("GitHub.copilot-chat");
+    const copilotPresent = Boolean(copilotExtension);
+    const copilotActive = copilotPresent ? copilotExtension.isActive !== false : false;
+    const pluginSupportStatus = pluginSupportCache?.status ?? null;
+    let routingEnabled = true;
+    try {
+      routingEnabled = isModelPolicyEnabled(getModelPolicy());
+    } catch {
+      routingEnabled = false;
+    }
+    const healthState = aggregateAroHealth({
+      copilotPresent,
+      copilotActive,
+      pluginSupport: pluginSupportStatus,
+      inventory,
+      activeGeneration: activeModelInventoryGeneration,
+      terminalGeneration: terminalModelInventoryGeneration,
+      routingEnabled,
+    });
+
+    modelInventoryStatusBar.text = `${aroStatusIcon} ${healthState}`;
+    const snapshotCheckedAt = inventory.inventoryCheckedAt
+      ?? storedInventory.inventoryCheckedAt
+      ?? fallbackInventory.inventoryCheckedAt;
+    const snapshotAge = inventory.inventoryAgeMs
+      ?? storedInventory.inventoryAgeMs
+      ?? fallbackInventory.inventoryAgeMs;
+    const checkedText = snapshotCheckedAt
+      ? `Last checked: ${snapshotCheckedAt} (${formatModelInventoryAge(snapshotAge)} ago)`
+      : "Last checked: never";
+    const refreshState = activeModelInventoryGeneration?.state
+      ?? terminalModelInventoryGeneration?.state
+      ?? "NOT_STARTED";
+    let inventoryEvidence = "Inventory: unknown";
+    if (activeModelInventoryGeneration?.state === "ACTIVE"
+      || inventory.inventoryStatus === "pending") {
+      inventoryEvidence = "Inventory: checking";
+    } else if (terminalModelInventoryGeneration?.state === "REJECTED"
+      && ["cached-fresh", "cached-stale"].includes(storedInventory.inventoryStatus)) {
+      inventoryEvidence = storedInventory.inventoryStatus === "cached-stale"
+        ? "Inventory: fallback · stale saved snapshot"
+        : "Inventory: fallback · saved snapshot";
+    } else if (inventory.inventoryStatus === "cached-stale"
+      || storedInventory.inventoryStatus === "cached-stale") {
+      inventoryEvidence = "Inventory: stale";
+    } else if (inventory.inventoryStatus === "cached-fresh"
+      && inventory.modelsSource === "identity-snapshot") {
+      inventoryEvidence = "Inventory: fallback · saved snapshot";
+    } else if (isLiveModelInventory(inventory)
+      || terminalModelInventoryGeneration?.state === "SUCCEEDED") {
+      inventoryEvidence = "Inventory: live";
+    } else if (terminalModelInventoryGeneration?.state === "REJECTED") {
+      inventoryEvidence = "Inventory: rejected";
+    } else if (inventory.inventoryStatus === "unavailable") {
+      inventoryEvidence = "Inventory: unavailable";
+    }
+    const copilotEvidence = !copilotPresent
+      ? "Copilot Chat: missing"
+      : !copilotActive
+        ? "Copilot Chat: inactive"
+        : "Copilot Chat: active";
+    const pluginEvidence = pluginSupportCache?.status
+      ? `Plugin support: ${pluginSupportCache.status}`
+      : "Plugin support: checking";
+    const routingEvidence = `Routing Matrix: ${routingEnabled ? "enabled" : "disabled"}`;
+    const reason = inventory.reason ? `\nReason: ${inventory.reason}` : "";
+    setModelInventoryStatusTooltip([
+      `**Aro Health: ${healthState}**`,
+      `${copilotEvidence}\n${pluginEvidence}\n${routingEvidence}`,
+      `**Model inventory evidence**\n${inventoryEvidence}\n${modelCount} model${modelCount === 1 ? "" : "s"} · ${providerCount} provider${providerCount === 1 ? "" : "s"}`,
+      `${checkedText}\nTerminal refresh: ${refreshState}`,
+      `Overall health is conservative: setup and verification evidence are required before Healthy.${reason}`,
+      "[Open Aro Health](command:aro-mgmt.openRoutingHealth) · [Open Control Center](command:aro-mgmt.openControlCenter) · [Refresh inventory](command:aro-mgmt.refreshModelInventory)",
+    ]);
+    modelInventoryStatusBar.accessibilityInformation = {
+      label: `Aro Health: ${healthState}. ${copilotEvidence}. ${pluginEvidence}. ${routingEvidence}. ${inventoryEvidence}; ${modelCount} models; ${providerCount} providers; ${checkedText}; terminal refresh ${refreshState}. Open Aro Health or Control Center, or refresh inventory.`,
+      role: "button",
+    };
     modelInventoryStatusBar.show();
   }
 
@@ -2391,6 +2472,7 @@ async function activate(context) {
 
   const COMPACT_ARO_RUNTIME_NAMES = Object.freeze({
     Generalist: "arogeneralist",
+    SpecificationAndCodeReviewer: "arospecificationandcodereviewer",
     PreflightJudge: "aropreflightjudge",
     QualityJudge: "aroqualityjudge",
   });
@@ -2423,7 +2505,7 @@ async function activate(context) {
     }
     const bundleById = new Map(
       agents
-        .filter((agent) => ["Aro", "Generalist", "PreflightJudge", "QualityJudge"]
+        .filter((agent) => ["Aro", "Generalist", "SpecificationAndCodeReviewer", "PreflightJudge", "QualityJudge"]
           .includes(agent?.canonicalId))
         .map((agent) => [agent.canonicalId, agent]),
     );
@@ -2436,7 +2518,7 @@ async function activate(context) {
         const filePath = path.join(context.extensionPath, contribution.path);
         const source = fs.readFileSync(filePath, "utf8");
         const canonicalId = getAgentId(filePath);
-        if (!["Aro", "Generalist", "PreflightJudge", "QualityJudge"]
+        if (!["Aro", "Generalist", "SpecificationAndCodeReviewer", "PreflightJudge", "QualityJudge"]
           .includes(canonicalId) || bundleById.has(canonicalId)) continue;
         const nameMatch = source.match(/^\s*name:\s*"([^"]+)"/m);
         const canonicalName = nameMatch?.[1] || canonicalId;
@@ -2465,8 +2547,7 @@ async function activate(context) {
         }
       }
     }
-    if (input.planningMode === "competitive"
-      && input.planId === "regression-batch-orchestration-v3-preflight-1") {
+    if (input.planningMode === "competitive") {
       const competitiveGate = evaluateCompetitiveCandidateGate(
         agents.map((agent) => ({
           ...agent,
@@ -2490,21 +2571,26 @@ async function activate(context) {
       }
     }
     const opaqueCandidate = /^vscode-agent-/i.test(input.candidateAgentId);
+    const liveHostCandidate = opaqueCandidate
+      ? agents.find((agent) =>
+        agent?.runtimeExposed === true
+        && agent?.runtimeExposureEvidence?.runtimeAgentId === input.candidateAgentId
+        && (
+          agent.runtimeExposureEvidence.runtimeAgentName === input.candidateAgentName
+          || isCompactAroNameMatch(agent, input.candidateAgentName)
+        ))
+      : null;
     const suppliedRuntimeAttested = Boolean(
       opaqueCandidate
       && input.runtimeAttestation?.runtimeAgentId === input.candidateAgentId
       && input.runtimeAttestation.runtimeAgentName === input.candidateAgentName
       && input.runtimeAttestation.exposed === true
       && input.runtimeAttestation.source === "live-agent-inventory"
+      && liveHostCandidate
     );
     const candidateNameIdentity = opaqueCandidate
       ? resolveExactAgentIdentity(agents, input.candidateAgentName)
       : null;
-    const derivedRuntimeAttested = Boolean(
-      opaqueCandidate
-      && input.runtimeAttestation === undefined
-      && candidateNameIdentity?.status === "exact"
-    );
     let opaqueIdentity = opaqueCandidate
       && !suppliedRuntimeAttested
       ? resolveExactAgentIdentity(agents, input.candidateAgentId)
@@ -2524,7 +2610,7 @@ async function activate(context) {
     );
     const opaqueRuntimeAttested = input.runtimeAttestation !== undefined
       ? suppliedRuntimeAttested
-      : hostRuntimeAttested || derivedRuntimeAttested;
+      : hostRuntimeAttested;
     if (opaqueCandidate && !opaqueRuntimeAttested) {
       const liveOpaqueCount = agents.filter((agent) =>
         agent?.runtimeExposed === true
@@ -2587,7 +2673,7 @@ async function activate(context) {
         ?.canonicalId
       : null;
     let identity = opaqueRuntimeAttested
-      ? suppliedRuntimeAttested || derivedRuntimeAttested
+      ? suppliedRuntimeAttested
         ? candidateNameIdentity
         : opaqueIdentity
       : resolveExactAgentIdentity(
@@ -2751,9 +2837,8 @@ async function activate(context) {
           ...(opaqueHostCandidate?.runtimeExposureEvidence ?? {}),
           source: suppliedRuntimeAttested
             ? "live-agent-inventory"
-            : derivedRuntimeAttested
-              ? "coordinator-derived-host-selection"
-              : opaqueHostCandidate.runtimeExposureEvidence.source,
+            : opaqueHostCandidate?.runtimeExposureEvidence?.source
+              ?? "live-agent-inventory",
           runtimeAgentId: input.candidateAgentId,
           runtimeAgentName: input.candidateAgentName,
         }
@@ -2884,6 +2969,9 @@ async function activate(context) {
                 : {}),
               ...(candidateResult.inventory
                 ? { inventory: candidateResult.inventory }
+                : {}),
+              ...(candidateResult.reasonDetails
+                ? { reasonDetails: candidateResult.reasonDetails }
                 : {}),
               catalog: candidateResult.catalog,
               toolCoverage: evaluateAgentRouteTools({
@@ -8849,7 +8937,6 @@ async function activate(context) {
   }
 
   let initialTreeFillStarted = false;
-  let pluginSupportCache = null;
   let marketplaceRegisteredCache = null;
   let pluginInstallationStatesCache = null;
   let pluginInstallationDetailsCache = null;
@@ -8885,6 +8972,7 @@ async function activate(context) {
     } finally {
       endTiming("Plugin support and marketplace detection", detectionStartedAt);
     }
+    updateModelInventoryStatusBar();
     treeChanges.fire();
   }
 
@@ -9270,13 +9358,18 @@ async function activate(context) {
               options.batchId,
               options.preflight,
             )
-            : await regressionRunner.begin({
-              catalogId: options?.catalogId,
-              runId: options?.runId,
-              batchId: options?.batchId,
-              preflight: options?.preflight,
-              explicitConfirmation: options?.explicitConfirmation,
-            });
+            : ["continueBatchAutomation", "continueBatch"].includes(options?.action)
+              ? await regressionRunner.continueBatchAutomation(
+                options.batchId,
+                options.preflight,
+              )
+              : await regressionRunner.begin({
+                catalogId: options?.catalogId,
+                runId: options?.runId,
+                batchId: options?.batchId,
+                preflight: options?.preflight,
+                explicitConfirmation: options?.explicitConfirmation,
+              });
           if (!["AWAITING_CALLBACK", "PASS", "FAIL", "SKIPPED"]
             .includes(result.outcome)) {
             const reason = result.errors?.join(" ") || "Regression execution did not complete.";
@@ -9329,6 +9422,11 @@ async function activate(context) {
       }),
     ] : []),
     vscode.commands.registerCommand("aro-mgmt.openModelSettings", openModelSettings),
+    vscode.commands.registerCommand("aro-mgmt.refreshModelInventory", () =>
+      refreshModelInventorySnapshot({
+        force: true,
+        explicitRefresh: true,
+      })),
     vscode.commands.registerCommand("aro-mgmt.openModelCapabilities", (selection) =>
       openModelSettings({ ...selection, section: "capabilities" })),
     vscode.commands.registerCommand("aro-mgmt.openAgentCatalog", openAgentCatalog),
@@ -9600,4 +9698,4 @@ async function detectPluginSupport(vscode) {
 
 function deactivate() { }
 
-module.exports = { activate, deactivate };
+module.exports = { activate, aggregateAroHealth, deactivate };

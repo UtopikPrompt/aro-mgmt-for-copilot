@@ -25,6 +25,21 @@ Catalog-declared bundled Aro agents remain canonical selection/fallback
 records with `runtimeExposureState: "unverified"` when live inventory is absent.
 `runtimeExposed` is true only for exposed host evidence or exact opaque live
 attestation. A `not-exposed` state requires host negative evidence.
+The bundled planning/review specialist is canonical
+`SpecificationAndCodeReviewer` with exact display name
+`Aro · Specification and Code Reviewer`; it may be a distinct competitive
+candidate only after live or exact runtime exposure is verified.
+
+The live agent inventory is collected from opaque `vscode-agent-*` choices
+published in any language-model tool input schema. Tool names and descriptions
+must not determine whether the schema is parsed; only normalized opaque choices
+count as inventory evidence. Live names are matched exactly first and compact
+Aro names second, and the match must be unique. Runtime inventory records are
+not merged into catalog candidates as extra identities.
+When a live inventory is available, active extension-contributed agents that
+are absent from the exact live-name or exact opaque-ID match set are reconciled
+to `not-exposed`. This prevents manifest membership or catalog provenance from
+inventing a second competitive candidate.
 
 ## Identity and lookup
 

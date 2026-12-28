@@ -13,9 +13,12 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const { QUALITY_EVIDENCE_KEY } = require("../src/qualityEvidence.js");
 const {
+  CANONICAL_ARO_BUNDLE_AGENT_IDS,
   deduplicateAgentIdentities,
   evaluateCompetitiveCandidateGate,
+  getLiveRuntimeAgentInventory,
   isApprovedDispatchAliasMatch,
+  normalizeDispatchPrepareInput,
   resolveExactAgentIdentity,
 } = require("../src/agentManager.js");
 const { ROUTING_HISTORY_KEY } = require("../src/agentManager.js");
@@ -59,6 +62,32 @@ const DEFAULT_RUNTIME_AGENTS = Object.freeze([
   ["vscode-agent-context-and-schema-auditor", "Aro · Context and Schema Auditor"],
   ["vscode-agent-specification-reviewer", "Aro · Specification and Code Reviewer"],
 ]);
+
+test("live agent inventory parsing reads opaque choices from every tool schema", () => {
+  const inventory = getLiveRuntimeAgentInventory({
+    lm: {
+      tools: [{
+        name: "delegate-worker",
+        description: "Choose a worker route.",
+        inputSchema: {
+          properties: {
+            worker: {
+              oneOf: [
+                { const: "vscode-agent-generalist", title: "Aro · Generalist" },
+                { const: "vscode-agent-reviewer", title: "Specification and Code Reviewer" },
+              ],
+            },
+          },
+        },
+      }],
+    },
+  });
+  assert.equal(inventory.available, true);
+  assert.deepEqual(inventory.agents, [
+    { runtimeAgentId: "vscode-agent-generalist", runtimeAgentName: "Aro · Generalist", exposed: true },
+    { runtimeAgentId: "vscode-agent-reviewer", runtimeAgentName: "Specification and Code Reviewer", exposed: true },
+  ]);
+});
 
 async function activateCoordinator({
   extraExtensions = [],
@@ -152,6 +181,74 @@ test("activation refreshes the VS Code model inventory", async () => {
   assert.equal(coordinator.getModelInventorySelections(), 1);
 });
 
+test("competitive planning applies the live candidate gate for every competitive dispatch", async () => {
+  const { invoke } = await activateCoordinator({
+    runtimeAgents: [
+      ["vscode-agent-generalist", "Aro · Generalist"],
+    ],
+  });
+  const result = await invoke("aroPrepareDispatch", {
+    candidateAgentId: "vscode-agent-generalist",
+    candidateAgentName: "Aro · Generalist",
+    runtimeAttestation: {
+      runtimeAgentId: "vscode-agent-generalist",
+      runtimeAgentName: "Aro · Generalist",
+      exposed: true,
+      source: "live-agent-inventory",
+    },
+    domain: "Code",
+    complexity: {
+      scope: 2,
+      dependencies: 1,
+      uncertainty: 1,
+      consequences: 1,
+      verification: 2,
+      confidence: 0.8,
+    },
+    requiredTools: [],
+    dispatchKey: "competitive-generalist-only-normal-plan",
+    purpose: "planning",
+    planningMode: "competitive",
+    planId: "ordinary-competitive-plan",
+    planFingerprint: "a".repeat(64),
+  });
+  assert.equal(result.status, "blocked");
+  assert.equal(result.reason, "competitive-exposure-gate-failed");
+  assert.equal(result.reasonDetails, "fewer-than-two-distinct-exposed-candidates");
+});
+
+test("RP-02 accepts the bundled reviewer and Generalist as two distinct live competitors", async () => {
+  const { invoke } = await activateCoordinator({
+    runtimeAgents: [
+      ["vscode-agent-generalist", "Aro · Generalist"],
+      ["vscode-agent-specification-reviewer", "Aro · Specification and Code Reviewer"],
+    ],
+  });
+  const result = await invoke("aroPrepareDispatch", {
+    candidateAgentId: "SpecificationAndCodeReviewer",
+    candidateAgentName: "Aro · Specification and Code Reviewer",
+    domain: "Code",
+    complexity: {
+      scope: 5,
+      dependencies: 4,
+      uncertainty: 5,
+      consequences: 4,
+      verification: 5,
+      confidence: 0.9,
+    },
+    requiredTools: ["read", "search"],
+    dispatchKey: "rp02-bundled-distinct-competitors",
+    purpose: "planning",
+    planningMode: "competitive",
+    planId: "rp02-catalog-validation-plan",
+    planFingerprint: "b".repeat(64),
+  });
+  assert.equal(result.status, "ready", JSON.stringify(result));
+  assert.equal(result.planningMode, "competitive");
+  assert.equal(result.catalog.agents[0].id, "SpecificationAndCodeReviewer");
+  assert.equal(result.catalog.agents[0].canonicalName, "Aro · Specification and Code Reviewer");
+});
+
 test("catalog bundle candidates stay unverified and opaque Aro claims are fail-closed", async () => {
   const { invoke } = await activateCoordinator();
   const complexity = {
@@ -193,11 +290,67 @@ test("catalog bundle candidates stay unverified and opaque Aro claims are fail-c
   assert.equal(aroOnlyClaim.status, "blocked");
   assert.equal(aroOnlyClaim.reason, "candidate-runtime-attestation-invalid");
   assert.equal(aroOnlyClaim.candidate.name, "Aro · Generalist");
-  assert.equal(aroOnlyClaim.observedExposureCount, 3);
+  assert.equal(aroOnlyClaim.observedExposureCount, 4);
   assert.match(aroOnlyClaim.nextAction, /exact host-exposed opaque ID/);
 });
 
-test("opaque dispatch mechanically derives attestation from exact host selection", async () => {
+test("RP-01 canonical fallback normalizes planning defaults and exact live specialists stay exact", async () => {
+  const minimalFallback = normalizeDispatchPrepareInput({
+    dispatchKey: "rp01-minimal-canonical-fallback",
+    candidateAgentId: "Generalist",
+    candidateAgentName: "Aro · Generalist",
+    domain: "Code",
+    complexity: {
+      scope: 2, dependencies: 1, uncertainty: 1,
+      consequences: 1, verification: 2, confidence: 0.9,
+    },
+  });
+  assert.equal(minimalFallback.purpose, "planning");
+  assert.equal(minimalFallback.planningMode, "single");
+  assert.deepEqual(minimalFallback.requiredTools, []);
+  const notApplicablePhase = normalizeDispatchPrepareInput({
+    dispatchKey: "rp01-canonical-fallback-not-applicable",
+    candidateAgentId: "Generalist",
+    candidateAgentName: "Aro · Generalist",
+    domain: "Code",
+    complexity: {
+      scope: 2, dependencies: 1, uncertainty: 1,
+      consequences: 1, verification: 2, confidence: 0.9,
+    },
+    requiredTools: [],
+    purpose: "planning",
+    planningMode: "single",
+    reviewPhase: "not-applicable",
+  });
+  assert.equal(notApplicablePhase?.purpose, "planning");
+  assert.equal(notApplicablePhase?.reviewPhase, undefined);
+
+  const live = await activateCoordinator({
+    runtimeAgents: [
+      ["vscode-agent-specification-reviewer", "Aro · Specification and Code Reviewer"],
+    ],
+  });
+  const specialist = await live.invoke("aroPrepareDispatch", {
+    candidateAgentId: "SpecificationAndCodeReviewer",
+    candidateAgentName: "Aro · Specification and Code Reviewer",
+    domain: "Code",
+    complexity: {
+      scope: 2, dependencies: 1, uncertainty: 1,
+      consequences: 1, verification: 2, confidence: 0.9,
+    },
+    requiredTools: [],
+    dispatchKey: "rp01-exact-live-specialist",
+  });
+  assert.equal(specialist.status, "ready", JSON.stringify(specialist));
+  assert.equal(
+    specialist.catalog.agents[0].runtimeExposureEvidence.source,
+    "language-model-agent-tool-schema",
+  );
+  assert.equal(
+    specialist.catalog.agents[0].runtimeExposureEvidence.runtimeAgentId,
+    "vscode-agent-specification-reviewer",
+  );
+
   const { invoke } = await activateCoordinator({ runtimeAgents: [] });
   const canonical = await invoke("aroPrepareDispatch", {
     candidateAgentId: "Generalist",
@@ -228,16 +381,16 @@ test("opaque dispatch mechanically derives attestation from exact host selection
     dispatchKey: "opaque-live-inventory-unavailable",
     purpose: "planning",
   });
-  assert.equal(result.status, "ready", JSON.stringify(result));
-  assert.equal(result.catalog.agents[0].runtimeId, "vscode-agent-generalist");
-  assert.equal(
-    result.catalog.agents[0].runtimeExposureEvidence.source,
-    "coordinator-derived-host-selection",
-  );
+  assert.equal(result.status, "blocked");
+  assert.equal(result.reason, "opaque-runtime-attestation-required");
 });
 
 test("opaque host-picker attestation authorizes the exact catalog identity", async () => {
-  const { invoke } = await activateCoordinator({ runtimeAgents: [] });
+  const { invoke } = await activateCoordinator({
+    runtimeAgents: [
+      ["vscode-agent-live-generalist", "Aro · Generalist"],
+    ],
+  });
   const result = await invoke("aroPrepareDispatch", {
     candidateAgentId: "vscode-agent-live-generalist",
     candidateAgentName: "Aro · Generalist",
@@ -269,6 +422,40 @@ test("opaque host-picker attestation authorizes the exact catalog identity", asy
   assert.equal(
     result.catalog.agents[0].runtimeExposureEvidence.source,
     "live-agent-inventory",
+  );
+});
+
+test("RP-01 uses canonical Generalist after a missing dedicated route", async () => {
+  const { invoke } = await activateCoordinator({ runtimeAgents: [] });
+  const assessment = {
+    domain: "Code",
+    complexity: {
+      scope: 2, dependencies: 1, uncertainty: 1,
+      consequences: 1, verification: 2, confidence: 0.9,
+    },
+    requiredTools: [],
+    purpose: "planning",
+    planningMode: "single",
+  };
+  const dedicated = await invoke("aroPrepareDispatch", {
+    ...assessment,
+    candidateAgentId: "MissingDedicatedReviewer",
+    candidateAgentName: "Aro · Missing Dedicated Reviewer",
+    dispatchKey: "rp01-missing-dedicated",
+  });
+  assert.equal(dedicated.status, "blocked");
+  assert.equal(dedicated.reason, "candidate-not-found");
+
+  const fallback = await invoke("aroPrepareDispatch", {
+    ...assessment,
+    candidateAgentId: "Generalist",
+    candidateAgentName: "Aro · Generalist",
+    dispatchKey: "rp01-canonical-generalist",
+  });
+  assert.equal(fallback.status, "ready", JSON.stringify(fallback));
+  assert.equal(
+    fallback.catalog.agents[0].runtimeExposureEvidence.source,
+    "active-extension-chat-agent-contribution",
   );
 });
 
@@ -450,8 +637,18 @@ test("no-domain candidate routes ready and dispatch evidence uses task policy", 
     dispatchKey: "preflight-missing-review-phase",
     purpose: "preflight",
   });
-  assert.equal(missingReviewPhase.status, "blocked");
-  assert.equal(missingReviewPhase.reason, "preflight-plan-reference-required");
+  assert.equal(missingReviewPhase.status, "ready", JSON.stringify(missingReviewPhase));
+  assert.equal(missingReviewPhase.reviewPhase, "preflight");
+
+  const mismatchedReviewPhase = await invoke("aroPrepareDispatch", {
+    ...preflight,
+    ...plan,
+    dispatchKey: "preflight-explicit-final-phase",
+    purpose: "preflight",
+    reviewPhase: "final",
+  });
+  assert.equal(mismatchedReviewPhase.status, "blocked");
+  assert.equal(mismatchedReviewPhase.reason, "invalid-input");
 
   const mismatchedPlanReference = await invoke("aroPrepareDispatch", {
     ...preflight,
@@ -1063,7 +1260,8 @@ test("approved code-review, general-purpose, and Generalist identities resolve e
   const codeReviewer = {
     id: "SpecificationAndCodeReviewer",
     canonicalId: "SpecificationAndCodeReviewer",
-    name: "Specification and Code Reviewer",
+    canonicalName: "Aro · Specification and Code Reviewer",
+    name: "Aro · Specification and Code Reviewer",
     aliases: ["code-review"],
   };
   const generalCoding = {
@@ -1086,6 +1284,18 @@ test("approved code-review, general-purpose, and Generalist identities resolve e
   );
   assert.equal(
     isApprovedDispatchAliasMatch("code-review", codeReviewer),
+    true,
+  );
+  assert.equal(
+    resolveExactAgentIdentity(agents, "SpecificationAndCodeReviewer").status,
+    "exact",
+  );
+  assert.equal(
+    isApprovedDispatchAliasMatch("SpecificationAndCodeReviewer", codeReviewer),
+    true,
+  );
+  assert.equal(
+    isApprovedDispatchAliasMatch("Aro · Specification and Code Reviewer", codeReviewer),
     true,
   );
   assert.equal(
@@ -1112,6 +1322,16 @@ test("approved code-review, general-purpose, and Generalist identities resolve e
     isApprovedDispatchAliasMatch("Aro · Generalist", generalist),
     true,
   );
+});
+
+test("canonical Aro bundle includes the real Specification and Code Reviewer specialist", () => {
+  assert.deepEqual(CANONICAL_ARO_BUNDLE_AGENT_IDS, [
+    "Aro",
+    "Generalist",
+    "SpecificationAndCodeReviewer",
+    "PreflightJudge",
+    "QualityJudge",
+  ]);
 });
 
 test("competitive planning gate rejects one worker, duplicate identities, and duplicate names", () => {
@@ -1141,6 +1361,21 @@ test("competitive planning gate rejects one worker, duplicate identities, and du
     },
   ];
   assert.equal(evaluateCompetitiveCandidateGate(duplicatedName).eligible, false);
+
+  const compactDuplicateName = [
+    one[0],
+    {
+      id: "GeneralCodingSpecialist",
+      canonicalId: "GeneralCodingSpecialist",
+      canonicalName: "Specification and code reviewer",
+      name: "Specification and code reviewer",
+      runtimeExposed: true,
+    },
+  ];
+  assert.equal(
+    evaluateCompetitiveCandidateGate(compactDuplicateName).eligible,
+    false,
+  );
 
   const distinct = [
     one[0],

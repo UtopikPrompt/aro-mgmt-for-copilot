@@ -240,6 +240,12 @@ test("tool contracts require dispatch complexity and carry no difficulty routing
     false,
   );
   assert.ok(prepare.required.includes("complexity"));
+  assert.ok(!prepare.required.includes("purpose"));
+  assert.ok(!prepare.required.includes("planningMode"));
+  assert.ok(!prepare.required.includes("requiredTools"));
+  assert.equal(prepare.properties.purpose.default, "planning");
+  assert.equal(prepare.properties.planningMode.default, "single");
+  assert.deepEqual(prepare.properties.requiredTools.default, []);
   assert.equal(prepare.properties.difficulty, undefined);
   for (const complexity of [prepare.properties.complexity, policy.properties.complexity]) {
     assert.deepEqual(complexity.required, [

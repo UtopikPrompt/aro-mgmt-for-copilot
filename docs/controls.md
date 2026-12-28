@@ -28,6 +28,16 @@ The dashboard also links to:
 The Control Center reuses the existing panel commands; it does not maintain a
 second routing policy or routing decision implementation.
 
+## Status bar health badge
+
+The VS Code status bar reports conservative overall Aro health: **Healthy**,
+**Degraded**, **Checking**, **Setup**, or **Unknown**. Its primary click action
+opens Aro Control Center. The badge tooltip shows Copilot Chat, plugin support,
+Routing Matrix, and model inventory evidence, and provides links to Aro Health,
+Control Center, and inventory refresh. Model counts and live/fallback/stale/
+rejected/unavailable inventory states remain available in the tooltip rather
+than as the badge's primary meaning.
+
 ## Routing settings
 
 The standard VS Code settings are:
