@@ -3208,6 +3208,7 @@ async function activate(context) {
                 ROUTING_HISTORY_KEY,
                 [...current, canonicalRecord].slice(-100),
               );
+              routingInsightsState?.refresh?.();
               routingHealthState?.refresh?.();
             }
           } else {
@@ -6009,7 +6010,7 @@ async function activate(context) {
       const health = summarizeRoutingHistory(verifiedEvents);
       
       // Improvement 1: Create overall health banner with accurate state and plain-language summary
-      const overallHealthState = (() => {
+      let overallHealthState = (() => {
         if (providerInventoryUnavailable && liveRoutingEligible === false && fallbackRoutingEligible === false) {
           return { status: "error", label: "Routing unavailable", tone: "error" };
         }
@@ -6025,7 +6026,7 @@ async function activate(context) {
         return { status: "unknown", label: "Status unknown", tone: "info" };
       })();
       
-      const overallHealthDetail = (() => {
+      let overallHealthDetail = (() => {
         if (overallHealthState.status === "error") {
           return "Models cannot be checked. Refresh or adjust settings to restore routing.";
         }
@@ -6049,7 +6050,17 @@ async function activate(context) {
         ["Rejected", health.rejected],
         ["Model uses confirmed by execution", health.resolvedModelVerified],
       ].map(([label, count]) => `
-        <div class="metric">
+        <div class="metric" title="${escapeHtml(label === "Verified routing attempts"
+          ? "Count of routing attempts that Aro could verify."
+          : label === "Approved results"
+            ? "Requests that passed the judge and completed successfully."
+            : label === "Needs revision"
+              ? "Requests whose result should be revised and retried."
+              : label === "Needs input"
+                ? "Requests stopped because more user information was required."
+                : label === "Rejected"
+                  ? "Requests that failed validation or were rejected."
+                  : "Requests where execution confirmed the model that handled the work.")}">
           <span>${escapeHtml(label)}</span>
           <strong>${count}</strong>
         </div>`).join("");
@@ -6104,6 +6115,7 @@ async function activate(context) {
         <div class="health-item status-${tone}" title="${escapeHtml(`${detail} ${technicalDetail}`)}">
           <span>${escapeHtml(label)}</span>
           <strong><span class="status-dot" aria-hidden="true"></span>${escapeHtml(state)}</strong>
+          <span class="health-item-detail">${escapeHtml(detail)}</span>
         </div>`).join("");
       const configuredAroTools = extensionManifest.contributes.languageModelTools
         .filter((tool) => typeof tool?.name === "string" && tool.name)
@@ -6171,6 +6183,14 @@ async function activate(context) {
       const aroAgentsToolsDetail = aroAgentsToolsFailures.length
         ? "A provider issue may affect routing, but Copilot and Aro do not need to be reinstalled. Check the technical details below."
         : "Aro is available and provider inventory status does not require changes.";
+      if (aroAgentsToolsFailures.length) {
+        overallHealthState = {
+          status: "limited",
+          label: "Setup needs attention",
+          tone: "attention",
+        };
+        overallHealthDetail = "Install or enable the missing Copilot or Aro components, then reload VS Code.";
+      }
       const aroTools = aroToolHealth.map((tool) => `
         <li class="status-${tool.status === "Connected" ? "ready" : tool.status === "Unavailable" ? "error" : "info"}">
           <div title="${escapeHtml(`Tool name: ${tool.name}${tool.aliases.length > 1 ? `; reference name: ${tool.aliases[1]}` : ""}; technical status: ${tool.status}.`)}">
@@ -6189,7 +6209,16 @@ async function activate(context) {
               : record.outcome === "needs_input"
                 ? "Needs input"
                 : record.outcome || "Result unavailable";
-        const timestampDisplay = record.timestamp ? escapeHtml(String(record.timestamp)) : "Time unavailable";
+        let timestampDisplay = "Time unavailable";
+        if (record.timestamp) {
+          const parsedTimestamp = new Date(record.timestamp);
+          timestampDisplay = Number.isNaN(parsedTimestamp.getTime())
+            ? escapeHtml(String(record.timestamp))
+            : escapeHtml(parsedTimestamp.toLocaleString([], {
+                dateStyle: "medium",
+                timeStyle: "short",
+              }));
+        }
         const details = [
           ["Judge result", record.judgeVerdict],
           ["Requested model", record.requestedModelId],
@@ -6356,9 +6385,10 @@ async function activate(context) {
               .banner.status-limited { border-left: 4px solid var(--vscode-testing-iconQueued, var(--vscode-editorWarning-foreground)); background: var(--vscode-editorWidget-background); }
               .banner.status-error { border-left: 4px solid var(--vscode-testing-iconFailed, var(--vscode-errorForeground)); background: var(--vscode-editorWidget-background); }
               .banner.status-checking { border-left: 4px solid var(--vscode-progressBar-background, var(--vscode-charts-blue)); background: var(--vscode-editorWidget-background); }
+              .banner.status-unknown { border-left: 4px solid var(--vscode-progressBar-background, var(--vscode-charts-blue)); background: var(--vscode-editorWidget-background); }
               .banner-label { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
               .banner-label strong { font-size: 1.1em; }
-              .banner-detail { color: var(--vscode-descriptionForeground); font-size: 0.95em; }
+              .banner-detail { margin: 0; color: var(--vscode-descriptionForeground); font-size: 0.95em; }
               .section-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 10px; }
               .section-head h2 { margin-bottom: 2px; }
               .next-actions { margin-top: 12px; padding: 12px; background: var(--vscode-panel-background); border: 1px solid var(--vscode-panel-border); border-radius: 3px; border-left: 2px solid var(--vscode-editorWarning-foreground); }
@@ -6425,15 +6455,6 @@ async function activate(context) {
                   </ul>
                 </div>
                 ` : ""}
-              </section>
-              <!-- Improvement 2: Next actions section -->
-              <section class="panel services" aria-labelledby="actions-heading">
-                <h2 id="actions-heading">What to do next</h2>
-                <ul>
-                  <li>Monitor recent activity below to see if routing is working as expected.</li>
-                  <li>Check metrics to track approved outcomes and any issues that arise.</li>
-                  <li>Use technical details in each card to troubleshoot if needed.</li>
-                </ul>
               </section>
               <!-- Improvement 2: Extensions and connections -->
               <section class="panel services" aria-labelledby="services-heading">

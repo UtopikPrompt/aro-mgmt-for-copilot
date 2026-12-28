@@ -752,6 +752,17 @@ test("Operations views use canonical Judge labels and plain next steps", () => {
   assert.doesNotMatch(judge, /<h2>Verified Model Metrics<\/h2>/);
 });
 
+test("Routing completion refreshes Routing Insights and Routing Health", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+  assert.match(
+    source,
+    /await context\.workspaceState\.update\(\s*ROUTING_HISTORY_KEY,[\s\S]*?routingInsightsState\?\.refresh\?\.\(\);\s*routingHealthState\?\.refresh\?\.\(\);/,
+  );
+});
+
 test("Requests use clear status and next-step empty-state copy", () => {
   const source = readFileSync(
     fileURLToPath(new URL("../src/extension.js", import.meta.url)),

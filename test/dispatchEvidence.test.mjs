@@ -18,6 +18,7 @@ const {
   isApprovedDispatchAliasMatch,
   resolveExactAgentIdentity,
 } = require("../src/agentManager.js");
+const { ROUTING_HISTORY_KEY } = require("../src/agentManager.js");
 
 // Stands in for any VS Code API the coordinator does not depend on.
 function inert(overrides = {}) {
@@ -256,6 +257,11 @@ test("no-domain candidate routes ready and dispatch evidence uses task policy", 
   });
   assert.equal(planningCompletion.status, "recorded", JSON.stringify(planningCompletion));
   assert.equal(planningCompletion.type, "routing");
+  const routingHistory = context.workspaceState.get(ROUTING_HISTORY_KEY, []);
+  assert.equal(routingHistory.length, 1);
+  assert.equal(routingHistory[0].requestId, planning.requestId);
+  assert.equal(routingHistory[0].outcome, "needs_input");
+  assert.equal(routingHistory[0].domain, "Code");
 
   const duplicatePlanningCompletion = await invoke("aroCompleteDispatch", {
     ...returned,
