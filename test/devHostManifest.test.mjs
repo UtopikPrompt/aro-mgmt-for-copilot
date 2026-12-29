@@ -28,10 +28,11 @@ test("regression callback is development-only and requires no API proposal", () 
   assert.equal(Object.hasOwn(productionManifest, "enabledApiProposals"), false);
   assert.equal(Object.hasOwn(developmentFragment, "enabledApiProposals"), false);
   assert.ok(
-    productionManifest.contributes.chatAgents.some(
+    !productionManifest.contributes.chatAgents.some(
       ({ path: agentPath }) =>
-        agentPath === "./agents/SpecificationAndCodeReviewer.agent.md",
+        /SpecificationAndCodeReviewer\.agent\.md$/i.test(agentPath ?? ""),
     ),
+    "production manifest must not retain a deleted specialist contribution",
   );
   const developmentManifest = mergeManifests(productionManifest, developmentFragment);
   assert.equal(Object.hasOwn(developmentManifest, "enabledApiProposals"), false);
@@ -134,6 +135,36 @@ test("development overlay collects sibling specialist chat-agent contributions",
         "./specialist-agents/GeneralCodingSpecialist.agent.md",
         "./specialist-agents/SpecificationAndCodeReviewer.agent.md",
       ],
+    );
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("development overlay ignores dangling specialist catalog entries", async () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), "aro-overlay-dangling-"));
+  const agentsRepository = join(tempRoot, "aro-agents-for-copilot");
+  const sourceDirectory = join(
+    agentsRepository,
+    "com.github.copilot",
+    "agents",
+  );
+  mkdirSync(sourceDirectory, { recursive: true });
+  writeFileSync(
+    join(sourceDirectory, "Live.agent.md"),
+    "---\nname: Live\n---\n",
+  );
+  symlinkSync(
+    join(tempRoot, "removed-specialists", "Gone.agent.md"),
+    join(sourceDirectory, "Gone.agent.md"),
+  );
+  try {
+    const contributions = await collectDevelopmentChatAgentContributions(
+      agentsRepository,
+    );
+    assert.deepEqual(
+      contributions.map(({ path: agentPath }) => agentPath),
+      ["./specialist-agents/Live.agent.md"],
     );
   } finally {
     rmSync(tempRoot, { recursive: true, force: true });

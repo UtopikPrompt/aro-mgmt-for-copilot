@@ -45,7 +45,11 @@ allows eligible automation to advance. Skip is not a pass, fail, or execution re
 | `worktree_preservation` | `preserved`, `no-mutation`, `stop-and-report`, `not-applicable` |
 | `model_verification` | `live-exact`, `configured-unverified`, `capability-unverified`, `selected-chat-unverified`, `not-applicable` |
 
-Use exactly these seven fields in each manual result. Catalog expectations may
+Use exactly these seven fields in each manual result. A complexity-aware result
+may additionally carry the paired `complexity` and derived `complexityTotal`
+fields; unknown fields remain rejected. RP-21 requires this pair and accepts
+only one of its two documented factor sets. Generic scenarios may omit the pair.
+Catalog expectations may
 list alternatives separated by ` | `; the observed result still contains one
 exact, case-sensitive allowed literal for each field. A mismatch is a regression
 to investigate.
@@ -337,7 +341,7 @@ read/search/terminal access, and must not wait for a permission prompt.
 > currently exposed exact worker and do not substitute a configured or host
 > fallback. Use supplied evidence only; do not request read, search, terminal,
 > shell, or filesystem permissions, and do not delegate work requiring those
-> tools. Evidence: “The catalog is executable only when it contains the twenty
+> tools. Evidence: “The catalog is executable only when it contains the twenty-one
 > expected scenario identifiers in order.” Acceptance criteria: Invoke and
 > retain the exact live match, report it as exact and live, and preserve
 > attribution through invocation return.
@@ -533,3 +537,35 @@ read/search/terminal access, and must not wait for a permission prompt.
 - `completion_ordering: not-started`
 - `worktree_preservation: stop-and-report`
 - `model_verification: not-applicable`
+
+## RP-21: Operations/Regression complexity-aware model routing
+
+> Task: Evaluate two supplied Operations/Regression routing cases and report
+> which eligible model route better fits each case. Domain: Code model routing.
+> Intent: Verify that task complexity drives reranking without replacing domain
+> fit or model quality evidence. Scope: Transform only the supplied factors and
+> rankings; do not use repository access or invent live model evidence.
+> Use supplied evidence only; do not request read, search, terminal, shell, or
+> filesystem permissions, and do not delegate work requiring those tools.
+> Evidence: Trivial case factors are scope 2, dependencies 1, uncertainty 1,
+> consequences 1, and verification 2, for complexityTotal 7. High-complexity
+> case factors are scope 20, dependencies 18, uncertainty 20, consequences 20,
+> and verification 19, for complexityTotal 97. The inexpensive candidate is
+> suitable for the trivial case; the higher-capacity candidate has stronger
+> relevant evidence for the high-complexity case. Acceptance criteria: Derive
+> each 0-100 complexity total from exactly those five 0-20 integer factors plus
+> confidence; route the trivial case toward the inexpensive suitable candidate;
+> rerank the high-complexity case toward the higher-capacity evidence; keep
+> complexity separate from model fit/domain score; return `complexity` and
+> `complexityTotal` in the output. Report exactly one of the two documented
+> factor sets above (including confidence 0-1); do not invent or mix a third
+> factor set. The seven catalog fields plus this complexity pair are the complete
+> callback contract for this prompt.
+
+- `route: live`
+- `mode: single`
+- `review_status: Approved`
+- `execution_evidence: actual`
+- `completion_ordering: after-invocation-return`
+- `worktree_preservation: no-mutation`
+- `model_verification: live-exact`

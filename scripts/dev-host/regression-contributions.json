@@ -24,7 +24,7 @@
         "toolReferenceName": "aroCompleteRegressionAttempt",
         "canBeReferencedInPrompt": true,
         "userDescription": "Record the exact result of a completed Aro development regression attempt.",
-        "modelDescription": "Invoke exactly once, only after the actual Aro regression work and every required worker invocation have returned. Pass the exact Run ID, Correlation ID, and Request ID from the regression prompt. For outcome completed, pass reason=null and exactly the seven result fields with observed allowed enum values. For outcome not-executable, pass result=null and a concise actionable reason naming the concrete unavailable prerequisite or blocker. Never call before execution completes, hide a permission blocker, or use as evidence for work not actually performed.",
+        "modelDescription": "Invoke exactly once, only after the actual Aro regression work and every required worker invocation have returned. Pass the exact Run ID, Correlation ID, and Request ID from the regression prompt. For outcome completed, pass reason=null and the seven catalog result fields with observed allowed enum values; RP-21 may also carry the paired complexity object and derived complexityTotal. For outcome not-executable, pass result=null and a concise actionable reason naming the concrete unavailable prerequisite or blocker. Never call before execution completes, hide a permission blocker, or use as evidence for work not actually performed.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -69,6 +69,24 @@
                 "model_verification": {
                   "type": "string",
                   "enum": ["live-exact", "configured-unverified", "capability-unverified", "selected-chat-unverified", "not-applicable"]
+                },
+                "complexity": {
+                  "type": "object",
+                  "properties": {
+                    "scope": { "type": "integer", "minimum": 0, "maximum": 20 },
+                    "dependencies": { "type": "integer", "minimum": 0, "maximum": 20 },
+                    "uncertainty": { "type": "integer", "minimum": 0, "maximum": 20 },
+                    "consequences": { "type": "integer", "minimum": 0, "maximum": 20 },
+                    "verification": { "type": "integer", "minimum": 0, "maximum": 20 },
+                    "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
+                  },
+                  "required": ["scope", "dependencies", "uncertainty", "consequences", "verification", "confidence"],
+                  "additionalProperties": false
+                },
+                "complexityTotal": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 100
                 }
               },
               "required": ["route", "mode", "review_status", "execution_evidence", "completion_ordering", "worktree_preservation", "model_verification"],

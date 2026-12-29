@@ -181,6 +181,38 @@ test("activation refreshes the VS Code model inventory", async () => {
   assert.equal(coordinator.getModelInventorySelections(), 1);
 });
 
+test("dispatch preparation reports complexity totals of 0 and 100", async () => {
+  const { invoke } = await activateCoordinator();
+  for (const [value, total] of [[0, 0], [20, 100]]) {
+    const result = await invoke("aroPrepareDispatch", {
+      candidateAgentId: "Generalist",
+      candidateAgentName: "Aro · Generalist",
+      domain: "Code",
+      complexity: {
+        scope: value,
+        dependencies: value,
+        uncertainty: value,
+        consequences: value,
+        verification: value,
+        confidence: 0.9,
+      },
+      requiredTools: [],
+      dispatchKey: `complexity-total-${total}`,
+      purpose: "planning",
+    });
+    assert.equal(result.status, "ready");
+    assert.equal(result.complexityTotal, total);
+    assert.deepEqual(result.complexity, {
+      scope: value,
+      dependencies: value,
+      uncertainty: value,
+      consequences: value,
+      verification: value,
+      confidence: 0.9,
+    });
+  }
+});
+
 test("competitive planning applies the live candidate gate for every competitive dispatch", async () => {
   const { invoke } = await activateCoordinator({
     runtimeAgents: [
@@ -265,6 +297,8 @@ test("catalog bundle candidates stay unverified and opaque Aro claims are fail-c
     purpose: "planning",
   });
   assert.equal(canonical.status, "ready");
+  assert.deepEqual(canonical.complexity, complexity);
+  assert.equal(canonical.complexityTotal, 7);
   assert.equal(canonical.catalog.agents[0].runtimeExposed, true);
   assert.equal(canonical.catalog.agents[0].runtimeExposureState, "exposed");
   assert.equal(
@@ -289,6 +323,8 @@ test("catalog bundle candidates stay unverified and opaque Aro claims are fail-c
   });
   assert.equal(aroOnlyClaim.status, "blocked");
   assert.equal(aroOnlyClaim.reason, "candidate-runtime-attestation-invalid");
+  assert.equal(Object.hasOwn(aroOnlyClaim, "complexity"), false);
+  assert.equal(Object.hasOwn(aroOnlyClaim, "complexityTotal"), false);
   assert.equal(aroOnlyClaim.candidate.name, "Aro · Generalist");
   assert.equal(aroOnlyClaim.observedExposureCount, 4);
   assert.match(aroOnlyClaim.nextAction, /exact host-exposed opaque ID/);

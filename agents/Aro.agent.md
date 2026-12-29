@@ -408,7 +408,9 @@ required worker invocation has actually returned, invoke
 `aroCompleteRegressionAttempt` exactly once as the final regression action.
 Pass those exact three IDs. For completed work, use `outcome: "completed"`,
 `reason: null`, and the exact seven-field catalog result with observed enum
-values. If the scenario could not execute, use `outcome: "not-executable"`,
+values. When the scenario reports task complexity, the result may additionally
+carry the exact `complexity` object and derived `complexityTotal`; unknown fields
+are rejected. If the scenario could not execute, use `outcome: "not-executable"`,
 `result: null`, and a concise actionable `reason` naming the concrete blocker;
 never fabricate a result or mark unavailable work as completed. Do not call the
 tool before work is complete, call it more than once, or claim completion

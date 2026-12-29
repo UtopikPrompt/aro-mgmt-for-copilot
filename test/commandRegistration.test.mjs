@@ -38,6 +38,11 @@ test("regression run command wires batch Continue to the runner", () => {
   assert.match(extensionSource, /regressionRunner\.continueBatchAutomation\(/);
 });
 
+test("regression run command routes batch rerun separately from Continue", () => {
+  assert.match(extensionSource, /\["rerunBatchAutomation", "rerunBatch"\]\.includes\(options\?\.action\)/);
+  assert.match(extensionSource, /regressionRunner\.rerunBatchAutomation\(/);
+});
+
 test("routing toggle is activated, contributed, and registered", () => {
   const command = "aro-mgmt.toggleRoutingEnabled";
   assert.ok(packageJson.activationEvents.includes(`onCommand:${command}`));
@@ -90,6 +95,14 @@ test("Agents view contributes concise Control Center, Routing Matrix, Insights, 
   for (const entry of agentsMenus) {
     assert.equal(entry.group, "navigation");
   }
+});
+
+test("Agent refresh updates the tree and open Agents panel", () => {
+  assert.match(
+    extensionSource,
+    /vscode\.commands\.registerCommand\("aro-mgmt\.refreshAgentDiscovery"[\s\S]*?treeChanges\.fire\(\)[\s\S]*?agentCatalogState\?\.refresh\?\./,
+  );
+  assert.doesNotMatch(extensionSource, /const unavailable = new vscode\.TreeItem\(\s*"Agents unavailable"/);
 });
 
 test("every onCommand activation event has a registered command", () => {

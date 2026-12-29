@@ -96,6 +96,7 @@ const {
   isApprovedDispatchAliasMatch,
   evaluateCompetitiveCandidateGate,
   getAgents,
+  getLiveRuntimeAgentInventory,
   groupAgentsByDomain,
   groupAgentsByProvider,
   MODEL_POLICY_KEY,
@@ -215,6 +216,7 @@ const {
 } = require("./policyMigration");
 const {
   QUALITY_EVIDENCE_KEY,
+  COMPLEXITY_FACTORS,
   complexityTotal,
   normalizeComplexity,
   normalizeEvidenceStore,
@@ -320,7 +322,7 @@ async function activate(context) {
         );
       },
     });
-  } catch (error) {
+  } catch {
     const message = `Phase 2 Stage 3 cleanup blocked activation: ${error.message}`;
     output.appendLine?.(`[Aro Management] ${message}`);
     void vscode.window.showErrorMessage?.(message);
@@ -2510,13 +2512,23 @@ async function activate(context) {
         .map((agent) => [agent.canonicalId, agent]),
     );
     try {
-      const manifest = JSON.parse(
-        fs.readFileSync(path.join(context.extensionPath, "package.json"), "utf8"),
-      );
+      let manifest;
+      try {
+        manifest = JSON.parse(
+          fs.readFileSync(path.join(context.extensionPath, "package.json"), "utf8"),
+        );
+      } catch {
+        manifest = {};
+      }
       for (const contribution of manifest?.contributes?.chatAgents ?? []) {
         if (typeof contribution?.path !== "string") continue;
         const filePath = path.join(context.extensionPath, contribution.path);
-        const source = fs.readFileSync(filePath, "utf8");
+        let source;
+        try {
+          source = fs.readFileSync(filePath, "utf8");
+        } catch {
+          continue;
+        }
         const canonicalId = getAgentId(filePath);
         if (!["Aro", "Generalist", "SpecificationAndCodeReviewer", "PreflightJudge", "QualityJudge"]
           .includes(canonicalId) || bundleById.has(canonicalId)) continue;
@@ -2539,6 +2551,41 @@ async function activate(context) {
       }
     } catch {
       // Catalog augmentation is best-effort; it is never live exposure evidence.
+    }
+    const runtimeInventory = getLiveRuntimeAgentInventory(vscode);
+    for (const live of runtimeInventory?.agents ?? []) {
+      const canonicalId = ["Aro", "Generalist", "SpecificationAndCodeReviewer", "PreflightJudge", "QualityJudge"]
+        .find((candidateId) =>
+          isCompactAroCanonicalName(live?.runtimeAgentName, candidateId));
+      if (!canonicalId || bundleById.has(canonicalId)) continue;
+      const canonicalName = typeof live?.runtimeAgentName === "string"
+        && live.runtimeAgentName.trim()
+        ? live.runtimeAgentName.trim()
+        : canonicalId;
+      bundleById.set(canonicalId, {
+        id: canonicalId,
+        canonicalId,
+        canonicalName,
+        name: canonicalName,
+        source: null,
+        tools: canonicalId === "SpecificationAndCodeReviewer"
+          ? ["read", "search"]
+          : canonicalId === "Generalist"
+            ? ["*"]
+            : ["read"],
+        filePath: null,
+        sourceType: "Catalog",
+        runtimeIdentityAvailable: true,
+        runtimeExposed: true,
+        runtimeExposureState: "exposed",
+        runtimeExposureEvidence: {
+          source: runtimeInventory.source ?? "live-agent-inventory",
+          runtimeAgentId: live.runtimeAgentId,
+          runtimeAgentName: live.runtimeAgentName,
+          checkedAt: runtimeInventory.checkedAt ?? null,
+        },
+        canonicalSourceAvailable: false,
+      });
     }
     if (bundleById.size) {
       for (const bundled of bundleById.values()) {
@@ -2784,7 +2831,9 @@ async function activate(context) {
               ? { canonicalName: candidate.canonicalName }
               : {}),
             modelPolicyDomain: candidate.modelPolicyDomain ?? null,
-            tools: readAgentSourceTools(candidate.source),
+            tools: Array.isArray(candidate.tools)
+              ? [...candidate.tools]
+              : readAgentSourceTools(candidate.source),
             ...(candidate.runtimeId ? { runtimeId: candidate.runtimeId } : {}),
             ...(candidate.providerQualifiedId
               ? { providerQualifiedId: candidate.providerQualifiedId }
@@ -2810,7 +2859,9 @@ async function activate(context) {
         : {}),
       modelPolicyDomain: candidate.modelPolicyDomain ?? null,
       classification: candidate.classification ?? null,
-      tools: readAgentSourceTools(candidate.source),
+      tools: Array.isArray(candidate.tools)
+        ? [...candidate.tools]
+        : readAgentSourceTools(candidate.source),
       ...(opaqueRuntimeAttested
         ? {
           runtimeId: input.candidateAgentId,
@@ -2980,7 +3031,6 @@ async function activate(context) {
               }),
               attribution: {
                 domain: normalized.domain,
-                complexity: normalized.complexity,
                 candidateAgentId: normalized.candidateAgentId,
                 candidateAgentName: normalized.candidateAgentName,
                 source: "coordinator",
@@ -3005,7 +3055,6 @@ async function activate(context) {
               toolCoverage: candidateResult.toolCoverage,
               attribution: {
                 domain: normalized.domain,
-                complexity: normalized.complexity,
                 candidateAgentId: normalized.candidateAgentId,
                 candidateAgentName: normalized.candidateAgentName,
                 source: "coordinator",
@@ -3040,7 +3089,6 @@ async function activate(context) {
                 toolCoverage: candidateResult.toolCoverage,
                 attribution: {
                   domain: normalized.domain,
-                  complexity: normalized.complexity,
                   candidateAgentId: normalized.candidateAgentId,
                   candidateAgentName: normalized.candidateAgentName,
                   source: "coordinator",
@@ -4260,12 +4308,24 @@ async function activate(context) {
         const agent = discoverHostAgents().find((candidate) => candidate.id === message.id);
         if (!agent) {
           void vscode.window.showWarningMessage("The agent is no longer discovered.");
+          treeChanges.fire();
+          agentCatalogState?.refresh?.();
           return;
         }
         try {
           await openAgentDefinition(agent);
         } catch (error) {
-          void vscode.window.showErrorMessage(`Could not open agent definition: ${error.message}`);
+          const missing = ["ENOENT", "ENOTDIR", "EISDIR"].includes(error?.code)
+            || /ENOENT|ENOTDIR|no such file|not a directory/i.test(error?.message ?? "");
+          if (missing) {
+            void vscode.window.showWarningMessage(
+              "The agent definition file is no longer available. Refreshing agent discovery.",
+            );
+            treeChanges.fire();
+            agentCatalogState?.refresh?.();
+          } else {
+            void vscode.window.showErrorMessage(`Could not open agent definition: ${error.message}`);
+          }
         }
         return;
       }
@@ -6420,6 +6480,14 @@ async function activate(context) {
     let modelOptions = [];
     let modelInventoryStatus = "idle";
     let modelInventoryError = null;
+    let matrixTaskComplexity = normalizeComplexity({
+      scope: 10,
+      dependencies: 10,
+      uncertainty: 10,
+      consequences: 10,
+      verification: 10,
+      confidence: 0.9,
+    });
     let modelInventorySource = available.length
       ? (savedInventory.inventoryStatus === "cached-fresh" ? "saved" : "stale")
       : "live";
@@ -6772,6 +6840,7 @@ async function activate(context) {
           const ranking = orderRoutingCandidates({
             models: eligibleCandidates,
             domain,
+            complexity: matrixTaskComplexity,
             evaluationRecords: domainScoreRecords,
             qualityEvidence,
             candidateOrder: effectiveDraftCandidateOrder(domain),
@@ -6810,7 +6879,9 @@ async function activate(context) {
           const displayedIdentities = new Set(rankedCandidates.map(keyOf));
           const excludedCandidates = universe.map((candidate) => ({
             ...candidate,
-            learnedQuality: summarizeModelQuality(qualityEvidence, candidate, domain),
+            learnedQuality: summarizeModelQuality(
+              qualityEvidence, candidate, domain, matrixTaskComplexity,
+            ),
           })).filter((candidate) => !displayedIdentities.has(keyOf(candidate))
             && candidate.learnedQuality.exclusion === "auto");
           const excludedKeys = new Set(excludedCandidates.map(keyOf));
@@ -6852,7 +6923,9 @@ async function activate(context) {
                 : "Unranked";
               const learnedText = describeLearnedQuality(
                 stats?.learnedQuality
-                  ?? summarizeModelQuality(qualityEvidence, candidate, domain),
+                  ?? summarizeModelQuality(
+                    qualityEvidence, candidate, domain, matrixTaskComplexity,
+                  ),
               );
               const reasonText = isRanked ? rankReasonLabel(stats.rankReason) : "Unavailable";
               const identity = escapeHtml(JSON.stringify([candidate.vendor, candidate.id]));
@@ -6887,10 +6960,13 @@ async function activate(context) {
               const matrixPricing = `<span class="candidate-pricing" aria-label="Model credits per 1 million tokens"><span title="${matrixInputLabel === null ? "Input credit value unavailable" : "Input credits per 1M tokens"}"><b>Input</b> ${matrixInputLabel === null ? `<span class="cost-unavailable" role="img" aria-label="Input credits unavailable">—</span>` : `${escapeHtml(matrixInputLabel)} / 1M`}</span><span title="${matrixOutputLabel === null ? "Output credit value unavailable" : "Output credits per 1M tokens"}"><b>Output</b> ${matrixOutputLabel === null ? `<span class="cost-unavailable" role="img" aria-label="Output credits unavailable">—</span>` : `${escapeHtml(matrixOutputLabel)} / 1M`}</span></span>`;
               const candidateDetails = `<details class="candidate-details"><summary>Details</summary><div class="candidate-details-content"><span><b>Confidence</b> —</span><span><b>Latency</b> —</span><span><b>Ranking</b> ${escapeHtml(rankingLabel)}</span></div></details>`;
               const scoreChip = candidateScore !== null
-                ? `<span class="candidate-score-chip rarity-${candidateRarity}" title="${escapeHtml(scoreTitle)}" aria-label="${escapeHtml(scoreTitle)}">${escapeHtml(scoreLabel)}</span>`
+                ? `<span class="candidate-score-chip rarity-${candidateRarity}" title="${escapeHtml(scoreTitle)}" aria-label="${escapeHtml(`Model fit ${scoreLabel}; ${scoreTitle}`)}">Model fit ${escapeHtml(scoreLabel)}</span>`
                 : "";
+              const rankEvidence = isRanked
+                ? `<span class="candidate-rank" aria-label="Model rank evidence">Rank #${stats.rank} of ${stats.rankOf}</span>`
+                : `<span class="candidate-rank" aria-label="Model rank unavailable">Rank unavailable</span>`;
               const cardRarityClass = candidateScore !== null ? `rarity-${candidateRarity}` : "";
-              return `<li class="candidate-status-item ${cardRarityClass} ${isRanked ? "" : "ineligible"}" data-matrix-candidate data-task-domain="${escapeHtml(domain)}" data-provider-id="${escapeHtml(candidate.vendor)}" data-provider-name="${escapeHtml(getProviderDisplayName(candidate.vendor, context.globalState.get(PROVIDER_DISPLAY_NAMES_KEY, {})))}" data-model-name="${displayName}" data-model-id="${escapeHtml(candidate.id)}" data-model-vendor="${escapeHtml(candidate.vendor)}" data-credit-input="${matrixInputCredit}" data-credit-output="${matrixOutputCredit}" data-original-rank="${isRanked ? eligibleRank : ""}" data-domain="${escapeHtml(domain)}" data-model="${identity}"><span class="candidate-drag-handle" draggable="true" data-candidate-drag-handle role="img" aria-label="Drag ${displayName} to reorder candidates for ${escapeHtml(domain)}" title="Drag to reorder"><span aria-hidden="true">⠿</span></span><span class="candidate-info"><strong>${displayName}</strong><span class="candidate-provider">${escapeHtml(candidate.vendor)} · ${candidateProvenanceIcons}${escapeHtml(status)}</span>${candidateDetails}</span><span class="candidate-rail">${scoreChip}${matrixPricing}</span></li>`;
+              return `<li class="candidate-status-item ${cardRarityClass} ${isRanked ? "" : "ineligible"}" data-matrix-candidate data-task-domain="${escapeHtml(domain)}" data-provider-id="${escapeHtml(candidate.vendor)}" data-provider-name="${escapeHtml(getProviderDisplayName(candidate.vendor, context.globalState.get(PROVIDER_DISPLAY_NAMES_KEY, {})))}" data-model-name="${displayName}" data-model-id="${escapeHtml(candidate.id)}" data-model-vendor="${escapeHtml(candidate.vendor)}" data-credit-input="${matrixInputCredit}" data-credit-output="${matrixOutputCredit}" data-original-rank="${isRanked ? eligibleRank : ""}" data-domain="${escapeHtml(domain)}" data-model="${identity}"><span class="candidate-drag-handle" draggable="true" data-candidate-drag-handle role="img" aria-label="Drag ${displayName} to reorder candidates for ${escapeHtml(domain)}" title="Drag to reorder"><span aria-hidden="true">⠿</span></span><span class="candidate-info"><strong>${displayName}</strong><span class="candidate-provider">${escapeHtml(candidate.vendor)} · ${candidateProvenanceIcons}${escapeHtml(status)}</span>${candidateDetails}</span><span class="candidate-rail">${scoreChip}${rankEvidence}${matrixPricing}</span></li>`;
             }).join("");
           const excludedRows = excludedCandidates.map((candidate) => {
             const displayName = escapeHtml(candidate.name ?? candidate.id);
@@ -7368,6 +7444,14 @@ async function activate(context) {
             refreshButtonMarkup: `<button class="action" id="refresh-routing-models" ${modelInventoryStatus === "loading" ? "disabled" : ""}>Refresh inventory</button>`,
           })}
         </div>
+        <fieldset class="task-complexity-control" aria-label="Task complexity">
+          <legend>Task complexity / total <strong id="task-complexity-total">${complexityTotal(matrixTaskComplexity)}/100</strong></legend>
+          ${COMPLEXITY_FACTORS.map((factor) => {
+            const label = factor[0].toUpperCase() + factor.slice(1);
+            return `<label class="task-complexity-factor"><span>${escapeHtml(label)}</span><input type="range" min="0" max="20" step="1" id="task-complexity-${factor}" data-task-complexity-factor="${factor}" value="${matrixTaskComplexity[factor]}" aria-label="${escapeHtml(`Task complexity ${label}, 0 to 20`)}"><output id="task-complexity-${factor}-value">${matrixTaskComplexity[factor]}</output></label>`;
+          }).join("")}
+          <p class="muted small">Task complexity is separate from model fit and ranking evidence.</p>
+        </fieldset>
         <div class="capability-filter-toolbar matrix-filter-toolbar" role="search" aria-label="Filter routing matrix candidates">
           <div class="capability-search-row">
             <label class="capability-search"><span class="field-label">Search</span><input type="search" id="matrix-filter-search" placeholder="Search models or providers" aria-label="Search routing matrix models"></label>
@@ -7453,6 +7537,12 @@ async function activate(context) {
           .result-count { flex: 0 0 auto; color: var(--muted); font-size: 12px; }
           .active-filter-count { display: inline-grid; place-items: center; min-width: 18px; height: 18px; margin-left: 4px; border-radius: 9px; color: var(--button-text); background: var(--button); font-size: 11px; }
           .matrix-head { align-items: center; flex-wrap: wrap; margin: 0; }
+          .task-complexity-control { display: grid; grid-template-columns: repeat(5, minmax(100px, 1fr)); gap: 8px 12px; margin: 12px 0 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 4px; }
+          .task-complexity-control legend { padding: 0 4px; }
+          .task-complexity-control p { grid-column: 1 / -1; margin: 0; }
+          .task-complexity-factor { display: grid; grid-template-columns: minmax(70px, 1fr) 110px 24px; align-items: center; gap: 6px; font-size: 12px; }
+          .task-complexity-factor input { width: 110px; }
+          .task-complexity-factor output { text-align: right; font-variant-numeric: tabular-nums; }
           .routing-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-left: auto; max-width: 100%; }
           .routing-status { display: flex; flex-wrap: wrap; gap: 8px; }
           .policy-status-line { display: flex; flex-wrap: wrap; gap: 6px 10px; margin-top: 8px; padding: 8px 10px; border: 1px solid var(--border); border-left: 3px solid var(--vscode-charts-green); border-radius: 4px; background: var(--raised); color: var(--muted); font-size: 12px; }
@@ -7660,6 +7750,33 @@ async function activate(context) {
           const vscode = acquireVsCodeApi();
           {
             const state = vscode.getState() ?? {};
+            const restoredComplexityFactors = ${JSON.stringify(COMPLEXITY_FACTORS)};
+            const restoredMatrixTaskComplexity = {};
+            restoredComplexityFactors.forEach((factor) => {
+              const numeric = Number(state.matrixTaskComplexity?.[factor]);
+              restoredMatrixTaskComplexity[factor] = Number.isInteger(numeric)
+                && numeric >= 0 && numeric <= 20
+                ? numeric
+                : 10;
+            });
+            restoredComplexityFactors.forEach((factor) => {
+              const input = document.getElementById("task-complexity-" + factor);
+              const output = document.getElementById("task-complexity-" + factor + "-value");
+              if (input) input.value = String(restoredMatrixTaskComplexity[factor]);
+              if (output) output.textContent = String(restoredMatrixTaskComplexity[factor]);
+            });
+            const restoredMatrixTaskTotal = restoredComplexityFactors.reduce(
+              (sum, factor) => sum + restoredMatrixTaskComplexity[factor],
+              0,
+            );
+            const restoredMatrixTaskTotalOutput = document.getElementById("task-complexity-total");
+            if (restoredMatrixTaskTotalOutput) {
+              restoredMatrixTaskTotalOutput.textContent = restoredMatrixTaskTotal + "/100";
+            }
+            vscode.setState({
+              ...state,
+              matrixTaskComplexity: { ...restoredMatrixTaskComplexity, confidence: 0.9 },
+            });
             const expandedProviders = new Set(
               Array.isArray(state.expandedCapabilityProviders)
                 ? state.expandedCapabilityProviders
@@ -7820,6 +7937,32 @@ async function activate(context) {
           document.getElementById("reset")?.addEventListener("click", () => vscode.postMessage({ type: "reset" }));
           document.getElementById("refresh-models")?.addEventListener("click", () => vscode.postMessage({ type: "refreshModels" }));
           document.getElementById("refresh-routing-models")?.addEventListener("click", () => vscode.postMessage({ type: "refreshModels" }));
+          const complexityFactors = ${JSON.stringify(COMPLEXITY_FACTORS)};
+          document.querySelectorAll("[data-task-complexity-factor]").forEach((input) => {
+            input.addEventListener("input", () => {
+              const complexity = {};
+              complexityFactors.forEach((factor) => {
+                const value = document.getElementById("task-complexity-" + factor);
+                const numeric = value ? Number(value.value) : 10;
+                const normalized = Number.isInteger(numeric) && numeric >= 0 && numeric <= 20
+                  ? numeric
+                  : 10;
+                complexity[factor] = normalized;
+                const output = document.getElementById("task-complexity-" + factor + "-value");
+                if (output) output.textContent = String(normalized);
+              });
+              const total = complexityFactors.reduce((sum, factor) =>
+                sum + complexity[factor], 0);
+              const totalOutput = document.getElementById("task-complexity-total");
+              if (totalOutput) totalOutput.textContent = total + "/100";
+              const state = vscode.getState() ?? {};
+              vscode.setState({ ...state, matrixTaskComplexity: complexity });
+              vscode.postMessage({
+                type: "setTaskComplexity",
+                complexity: { ...complexity, confidence: 0.9 },
+              });
+            });
+          });
           const parseCapabilityCreditBounds = ${parseCapabilityCreditBounds.toString()};
           const matchesCapabilityCreditBounds = ${matchesCapabilityCreditBounds.toString()};
           const normalizeCapabilityFilterSelections = ${normalizeCapabilityFilterSelections.toString()};
@@ -8423,6 +8566,13 @@ async function activate(context) {
     }
 
     panel.webview.onDidReceiveMessage(async (message) => {
+      if (message?.type === "setTaskComplexity") {
+        const next = normalizeComplexity(message.complexity);
+        if (!next) return;
+        matrixTaskComplexity = next;
+        render();
+        return;
+      }
       if (message?.type === "setRoutingEnabled") {
         if (!["on", "off", "inherit"].includes(message.value)
           || (activeTargetType === "global" && message.value === "inherit")) return;
@@ -9005,21 +9155,10 @@ async function activate(context) {
         applyAgentCatalog(
           discoverHostAgents(),
         );
-      } catch (error) {
-        const unavailable = new vscode.TreeItem(
-          "Agents unavailable",
-          vscode.TreeItemCollapsibleState.None,
-        );
-        unavailable.description = error.message;
-        unavailable.iconPath = new vscode.ThemeIcon("warning");
-        unavailable.command = {
-          command: "aro-mgmt.refreshAgentDiscovery",
-          title: "Refresh agent discovery",
-        };
+      } catch {
         if (initialTreeFillStartedAt !== null) {
           endTiming("Initial agent tree getChildren fill", initialTreeFillStartedAt);
         }
-        return [unavailable];
       }
       const statusNode = (label, description, icon) => {
         const item = new vscode.TreeItem(label, vscode.TreeItemCollapsibleState.None);
@@ -9354,16 +9493,32 @@ async function activate(context) {
       ),
       vscode.commands.registerCommand(regressionContributionIds.runCommand, async (options) => {
         try {
-          const result = options?.action === "startBatchAutomation"
+          const result = ["rerunBatchAutomation", "rerunBatch"].includes(options?.action)
+            ? await regressionRunner.rerunBatchAutomation(
+              options.batchId,
+              options.preflight,
+              {
+                onFailPolicy: options.onFailPolicy ?? options.onFail,
+                stopAfterThreeFails: options.stopAfterThreeFails,
+              },
+            )
+            : options?.action === "startBatchAutomation"
             ? await regressionRunner.startBatchAutomation(
               options.batchId,
               options.preflight,
-              { stopAfterThreeFails: options.stopAfterThreeFails },
+              {
+                onFailPolicy: options.onFailPolicy ?? options.onFail,
+                stopAfterThreeFails: options.stopAfterThreeFails,
+              },
             )
             : ["continueBatchAutomation", "continueBatch"].includes(options?.action)
               ? await regressionRunner.continueBatchAutomation(
                 options.batchId,
                 options.preflight,
+                {
+                  onFailPolicy: options.onFailPolicy ?? options.onFail,
+                  stopAfterThreeFails: options.stopAfterThreeFails,
+                },
               )
               : await regressionRunner.begin({
                 catalogId: options?.catalogId,
@@ -9472,6 +9627,7 @@ async function activate(context) {
     vscode.commands.registerCommand("aro-mgmt.refreshMarketplaceStatus", () => refreshPluginDetection()),
     vscode.commands.registerCommand("aro-mgmt.refreshAgentDiscovery", () => {
       treeChanges.fire();
+      agentCatalogState?.refresh?.();
       void scheduleAutomaticAgentClassification();
     }),
     vscode.commands.registerCommand("aro-mgmt.openRoutingHealth", openRoutingHealth),
@@ -9588,7 +9744,21 @@ async function activate(context) {
       return text;
     }),
     vscode.commands.registerCommand("aro-mgmt.showAgentContent", async (item) => {
-      await openAgentDefinition(item?.agent);
+      try {
+        await openAgentDefinition(item?.agent);
+      } catch (error) {
+        const missing = ["ENOENT", "ENOTDIR", "EISDIR"].includes(error?.code)
+          || /ENOENT|ENOTDIR|no such file|not a directory/i.test(error?.message ?? "");
+        if (missing) {
+          void vscode.window.showWarningMessage(
+            "The agent definition file is no longer available. Refreshing agent discovery.",
+          );
+          treeChanges.fire();
+          agentCatalogState?.refresh?.();
+        } else {
+          void vscode.window.showErrorMessage(`Could not open agent definition: ${error.message}`);
+        }
+      }
     }),
     vscode.commands.registerCommand("aro-mgmt.copyDiagnostics", async () => {
       const text = refreshDiagnostics(false);

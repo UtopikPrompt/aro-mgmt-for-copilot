@@ -89,9 +89,6 @@
         "path": "./agents/Generalist.agent.md"
       },
       {
-        "path": "./agents/SpecificationAndCodeReviewer.agent.md"
-      },
-      {
         "path": "./agents/PreflightJudge.agent.md"
       },
       {

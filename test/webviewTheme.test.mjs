@@ -52,10 +52,13 @@ test("Regression runner uses plain outcome terminology and live recovery cues", 
   assert.match(regressionSource, /Skip scenario/);
   assert.match(regressionSource, /Skip this active callback-waiting regression scenario/);
   assert.match(regressionSource, /role="alert"[\s\S]*aria-live="assertive"/);
-  assert.match(regressionSource, /No regression runs yet/);
+  assert.doesNotMatch(regressionSource, /id="current-run-section"|<h2[^>]*>Current run<\/h2>|current-run-card/);
+  assert.match(regressionSource, /rerun-batch/);
+  assert.match(regressionSource, /Delete run/);
   assert.match(regressionSource, /Reset local regression state/);
   assert.match(regressionSource, /BLOCKED: "Action needed"/);
   assert.doesNotMatch(regressionSource, /BLOCKED: "Blocked"/);
+  assert.doesNotMatch(regressionSource, /Catalog expectations|catalog-expectations|class="tab"|tab-panel/);
 });
 
 test("Regression action controls have classic button surfaces and semantic button elements", () => {
@@ -66,7 +69,7 @@ test("Regression action controls have classic button surfaces and semantic butto
   assert.match(regressionSource, /\.action:hover:not\(:disabled\)/);
   assert.match(regressionSource, /\.action:active:not\(:disabled\)/);
   assert.match(regressionSource, /\.action:disabled/);
-  assert.match(regressionSource, /\.tab:focus-visible, \.batch-row:focus-visible, \.action:focus-visible/);
+  assert.match(regressionSource, /\.action:focus-visible/);
   assert.doesNotMatch(regressionSource, /<button(?![^>]*\btype="button")[^>]*>/);
 });
 

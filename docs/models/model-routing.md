@@ -69,6 +69,10 @@ derived, never supplied. Complexity describes the task. It is not a model score
 or bucket and is never compared with a quality value. There are no
 difficulty-based routing cells.
 
+The Routing Matrix exposes the same five task-complexity controls and derived
+total. Changing them re-ranks learned evidence for the selected task profile;
+it does not rename or alter model fit, benchmark, rank, or cost evidence.
+
 ## Candidate order
 
 **Current:**

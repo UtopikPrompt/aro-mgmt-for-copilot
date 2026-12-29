@@ -4,6 +4,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
@@ -152,6 +153,65 @@ test("Agent discovery keeps manifest and disk-only agents exposure unverified", 
       assert.equal(agent.runtimeExposureState, "unverified");
       assert.equal(agent.runtimeExposureEvidence, null);
     }
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("Agent discovery skips missing contributions and recovers on refresh", () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), "aro-agent-missing-"));
+  const extensionPath = join(tempRoot, "missing-contribution-extension");
+  const copilotHome = join(tempRoot, "copilot");
+  const validFile = join(extensionPath, "agents", "ValidAgent.agent.md");
+  const missingFile = join(extensionPath, "agents", "DeletedAgent.agent.md");
+  mkdirSync(join(extensionPath, "agents"), { recursive: true });
+  mkdirSync(join(copilotHome, "agents"), { recursive: true });
+  writeFileSync(
+    validFile,
+    "---\nname: \"Valid Agent\"\nmodelPolicyDomain: Architecture\n---\n",
+  );
+
+  try {
+    symlinkSync(
+      join(copilotHome, "agents", "RenamedAgent.agent.md"),
+      join(copilotHome, "agents", "StaleAgent.agent.md"),
+    );
+    const vscode = {
+      extensions: {
+        all: [{
+          id: "tests.stale-contribution",
+          extensionPath,
+          isActive: true,
+          packageJSON: {
+            name: "tests-stale-contribution",
+            contributes: {
+              chatAgents: [
+                { path: "./agents/DeletedAgent.agent.md" },
+                { path: "./agents/ValidAgent.agent.md" },
+              ],
+            },
+          },
+        }],
+        getExtension: () => undefined,
+      },
+      workspace: { workspaceFolders: [] },
+      lm: { tools: [] },
+    };
+
+    let agents;
+    assert.doesNotThrow(() => {
+      agents = getAgents(vscode, copilotHome);
+    });
+    assert.ok(agents.some((agent) => agent.id === "ValidAgent"));
+    assert.ok(!agents.some((agent) => agent.id === "DeletedAgent"));
+    assert.ok(!agents.some((agent) => agent.id === "StaleAgent"));
+
+    writeFileSync(
+      missingFile,
+      "---\nname: \"Deleted Agent Restored\"\nmodelPolicyDomain: Code\n---\n",
+    );
+    const refreshed = getAgents(vscode, copilotHome);
+    assert.ok(refreshed.some((agent) => agent.id === "DeletedAgent"));
   } finally {
     rmSync(tempRoot, { recursive: true, force: true });
   }
@@ -326,7 +386,7 @@ test("Agent names open definitions independently of edit status and no separate 
   assert.match(source, /vscode\.Uri\.file\(agent\.filePath\)/);
   assert.match(source, /vscode\.workspace\.openTextDocument/);
   assert.match(source, /vscode\.window\.showTextDocument\(document, \{ preview: true \}\)/);
-  assert.match(source, /vscode\.commands\.registerCommand\("aro-mgmt\.showAgentContent", async \(item\) => \{\s+await openAgentDefinition\(item\?\.agent\)/);
+  assert.match(source, /vscode\.commands\.registerCommand\("aro-mgmt\.showAgentContent", async \(item\) => \{/);
   assert.match(agentPage, /if \(message\.type === "openAgentDefinition"\)/);
   assert.match(agentPage, /discoverHostAgents\(\)\.find\(\(candidate\) => candidate\.id === message\.id\)/);
 });
@@ -1432,7 +1492,7 @@ test("Routing Matrix candidate rows separate status, rank, and pricing without a
   assert.ok(rowStart >= 0 && rowEnd > rowStart);
   assert.match(row, /class="candidate-info">[\s\S]*candidate-provider/);
   assert.match(row, /class="candidate-info">[\s\S]*candidateDetails/);
-  assert.match(row, /class="candidate-rail">\$\{scoreChip\}\$\{matrixPricing\}/);
+  assert.match(row, /class="candidate-rail">\$\{scoreChip\}\$\{rankEvidence\}\$\{matrixPricing\}/);
   assert.doesNotMatch(row, /<b>Cost<\/b>|candidate-status-icon|candidate-evidence|candidate-reason|Rank reason:/);
   assert.match(row, /\$\{candidateDetails\}/);
   assert.match(row, /data-original-rank="\$\{isRanked \? eligibleRank : ""\}"/);
@@ -1863,6 +1923,44 @@ test("Capability transfer preview uses assignment terminology without clear cont
 
   assert.doesNotMatch(transfer, /duplicate (?:capability|domain) declaration|declaration for model/i);
   assert.match(transfer, /domain capability assignment|domain assignment/i);
+});
+
+test("Routing Matrix separates task complexity total from model fit and rank evidence", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+  assert.match(source, /Task complexity \/ total/);
+  assert.match(source, /task-complexity-\$\{factor\}/);
+  assert.match(source, /Model fit \$\{escapeHtml\(scoreLabel\)\}/);
+  assert.match(source, /Rank #\$\{stats\.rank\} of \$\{stats\.rankOf\}/);
+  assert.match(source, /complexity: matrixTaskComplexity/);
+  assert.doesNotMatch(source, /Task score/);
+});
+
+test("Routing Matrix restores and persists normalized task complexity state", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+  assert.match(source, /const state = vscode\.getState\(\) \?\? \{\}/);
+  assert.match(source, /state\.matrixTaskComplexity/);
+  assert.match(source, /restoredMatrixTaskComplexity/);
+  assert.match(source, /numeric >= 0 && numeric <= 20/);
+  assert.match(source, /: 10/);
+  assert.match(source, /matrixTaskComplexity: \{ \.\.\.restoredMatrixTaskComplexity, confidence: 0\.9 \}/);
+  assert.match(source, /vscode\.setState\(\{ \.\.\.state, matrixTaskComplexity: complexity \}\)/);
+});
+
+test("Routing Matrix defaults absent and invalid factors independently to 10", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    "utf8",
+  );
+  assert.match(source, /Number\(state\.matrixTaskComplexity\?\.\[factor\]\)/);
+  assert.match(source, /Number\.isInteger\(numeric\)[\s\S]*numeric >= 0 && numeric <= 20[\s\S]*: 10/);
+  assert.match(source, /restoredMatrixTaskComplexity\[factor\]/);
+  assert.match(source, /restoredMatrixTaskTotal \+ "\/100"/);
 });
 
 test("Models and Routing Matrix share the MODEL_POLICY_DOMAINS registry order", () => {

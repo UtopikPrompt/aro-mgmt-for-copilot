@@ -1,4 +1,9 @@
 const crypto = require("node:crypto");
+const {
+  COMPLEXITY_FACTORS,
+  complexityTotal,
+  normalizeComplexity,
+} = require("./qualityEvidence.js");
 
 const REGRESSION_SCHEMA_VERSION = 3;
 const REGRESSION_STATES = Object.freeze([
@@ -23,7 +28,7 @@ const REGRESSION_TERMINAL_OUTCOMES = Object.freeze([
 ]);
 const REGRESSION_EXECUTION_TTL_MS = 30 * 60 * 1000;
 const EXPECTED_CATALOG_IDS = Object.freeze(
-  Array.from({ length: 20 }, (_, index) => `RP-${String(index + 1).padStart(2, "0")}`),
+  Array.from({ length: 21 }, (_, index) => `RP-${String(index + 1).padStart(2, "0")}`),
 );
 
 const RESULT_FIELDS = Object.freeze([
@@ -34,6 +39,30 @@ const RESULT_FIELDS = Object.freeze([
   "completion_ordering",
   "worktree_preservation",
   "model_verification",
+]);
+const COMPLEXITY_RESULT_FIELDS = Object.freeze([
+  "complexity",
+  "complexityTotal",
+]);
+const CALLBACK_RESULT_FIELDS = Object.freeze([
+  ...RESULT_FIELDS,
+  ...COMPLEXITY_RESULT_FIELDS,
+]);
+const RP21_COMPLEXITY_CASES = Object.freeze([
+  Object.freeze({
+    scope: 2,
+    dependencies: 1,
+    uncertainty: 1,
+    consequences: 1,
+    verification: 2,
+  }),
+  Object.freeze({
+    scope: 20,
+    dependencies: 18,
+    uncertainty: 20,
+    consequences: 20,
+    verification: 19,
+  }),
 ]);
 
 const PROMPT_SECTIONS = Object.freeze([
@@ -205,15 +234,41 @@ function malformedCatalog(errors) {
   };
 }
 
-function normalizeObservedResult(value) {
-  if (!value || typeof value !== "object" || Array.isArray(value)
-    || Object.keys(value).length !== RESULT_FIELDS.length) {
+function normalizeObservedResult(value, catalogId) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
+  const keys = Object.keys(value);
+  if (keys.some((field) => !CALLBACK_RESULT_FIELDS.includes(field))) return null;
+  if (catalogId === "RP-21"
+    && (!Object.hasOwn(value, "complexity")
+      || !Object.hasOwn(value, "complexityTotal"))) {
+    return null;
+  }
+  if (Object.hasOwn(value, "complexity") !== Object.hasOwn(value, "complexityTotal")) {
     return null;
   }
   const result = {};
   for (const field of RESULT_FIELDS) {
     if (!RESULT_VALUES[field].includes(value[field])) return null;
     result[field] = value[field];
+  }
+  if (Object.hasOwn(value, "complexity")) {
+    const complexity = normalizeComplexity(value.complexity);
+    if (!complexity
+      || !Number.isInteger(value.complexityTotal)
+      || value.complexityTotal < 0
+      || value.complexityTotal > 100
+      || value.complexityTotal !== complexityTotal(complexity)) {
+      return null;
+    }
+    result.complexity = complexity;
+    result.complexityTotal = value.complexityTotal;
+    if (catalogId === "RP-21") {
+      const factorSet = RP21_COMPLEXITY_CASES.find((candidate) =>
+        COMPLEXITY_FACTORS.every((factor) => candidate[factor] === complexity[factor]));
+      if (!factorSet) return null;
+    }
   }
   return result;
 }
@@ -237,8 +292,8 @@ function representativeObservedResult(expected) {
   return normalizeObservedResult(result);
 }
 
-function describeRegressionResultComparison(observed, expected) {
-  const normalized = normalizeObservedResult(observed);
+function describeRegressionResultComparison(observed, expected, catalogId) {
+  const normalized = normalizeObservedResult(observed, catalogId);
   if (!normalized) return null;
   const mismatches = RESULT_FIELDS.flatMap((field) => {
     const expectedValues = Array.isArray(expected?.[field])
@@ -268,6 +323,10 @@ module.exports = {
   PROMPT_SECTIONS,
   REGRESSION_EVIDENCE_ONLY_POLICY,
   RESULT_FIELDS,
+  COMPLEXITY_FACTORS,
+  COMPLEXITY_RESULT_FIELDS,
+  CALLBACK_RESULT_FIELDS,
+  RP21_COMPLEXITY_CASES,
   RESULT_VALUES,
   canonicalFingerprint,
   parseRegressionCatalog,

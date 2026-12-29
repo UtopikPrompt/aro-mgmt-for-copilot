@@ -201,7 +201,6 @@ test("agent worktree policy blocks genuine hunk conflicts, not dirty files", () 
   const agentFiles = [
     "../agents/Aro.agent.md",
     "../agents/Generalist.agent.md",
-    "../agents/SpecificationAndCodeReviewer.agent.md",
     "../agents/PreflightJudge.agent.md",
     "../agents/QualityJudge.agent.md",
   ];
@@ -222,6 +221,14 @@ test("Aro advances bounded Needs revision verdicts without a dead end", () => {
     readFileSync(new URL("../agents/PreflightJudge.agent.md", import.meta.url), "utf8"),
     /mechanically\s+applicable `Required follow-up`/,
   );
+  const preflightAgent = readFileSync(
+    new URL("../agents/PreflightJudge.agent.md", import.meta.url),
+    "utf8",
+  );
+  assert.match(preflightAgent, /Require one exact `planId`, SHA-256 `planFingerprint`, and `planningMode`/);
+  assert.match(preflightAgent, /Aro[\s\S]*records these with the plan references[\s\S]*approved worker identity/);
+  assert.match(aroAgent, /rehash the revised envelope/);
+  assert.match(aroAgent, /register the revised\s+`purpose: planning` package/);
 });
 
 test("Aro continues the complete approved plan through completion", () => {
@@ -234,7 +241,6 @@ test("Aro continues the complete approved plan through completion", () => {
 test("Aro alone dispatches and every worker is instruction-bound to direct execution", () => {
   const workerFiles = [
     "../agents/Generalist.agent.md",
-    "../agents/SpecificationAndCodeReviewer.agent.md",
     "../agents/PreflightJudge.agent.md",
     "../agents/QualityJudge.agent.md",
   ];

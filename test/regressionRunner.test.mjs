@@ -93,7 +93,21 @@ function createHarness({
     } else {
       const catalogId = request.query.match(/^Catalog ID: (RP-\d{2})$/m)?.[1];
       const expected = catalog.entries.find((entry) => entry.id === catalogId)?.expected;
-      const result = representativeExpectedResult(expected);
+      let result = representativeExpectedResult(expected);
+      if (catalogId === "RP-21") {
+        result = {
+          ...result,
+          complexity: {
+            scope: 20,
+            dependencies: 18,
+            uncertainty: 20,
+            consequences: 20,
+            verification: 19,
+            confidence: 0.95,
+          },
+          complexityTotal: 97,
+        };
+      }
       await runner.complete({
         runId: request.runId,
         correlationId: request.correlationId,
@@ -172,6 +186,69 @@ test("regression catalog prompts are self-contained and permission-free", () => 
       `${entry.id} terminal command`,
     );
   }
+});
+
+test("RP-21 Operations/Regression complexity-aware routing contract is explicit", () => {
+  const rp21 = catalog.entries.find(({ id }) => id === "RP-21");
+  assert.ok(rp21);
+  assert.match(rp21.prompt, /scope 2, dependencies 1, uncertainty 1,\s*consequences 1, and verification 2/);
+  assert.match(rp21.prompt, /complexityTotal 7/);
+  assert.match(rp21.prompt, /scope 20, dependencies 18, uncertainty 20, consequences 20,\s*and verification 19/);
+  assert.match(rp21.prompt, /complexityTotal 97/);
+  assert.match(rp21.prompt, /inexpensive suitable candidate/);
+  assert.match(rp21.prompt, /higher-capacity evidence/);
+  assert.match(rp21.prompt, /complexity separate from model fit\/domain score/);
+  assert.match(rp21.prompt, /`complexity` and\s*`complexityTotal`/);
+  assert.deepEqual(rp21.expected.route, ["live"]);
+  assert.deepEqual(rp21.expected.model_verification, ["live-exact"]);
+
+  const trivial = {
+    ...representativeObservedResult(rp21.expected),
+    complexity: {
+      scope: 2,
+      dependencies: 1,
+      uncertainty: 1,
+      consequences: 1,
+      verification: 2,
+      confidence: 0.9,
+    },
+    complexityTotal: 7,
+  };
+  assert.deepEqual(normalizeObservedResult(trivial), trivial);
+  assert.deepEqual(normalizeObservedResult(trivial, "RP-21"), trivial);
+  const high = {
+    ...representativeObservedResult(rp21.expected),
+    complexity: {
+      scope: 20,
+      dependencies: 18,
+      uncertainty: 20,
+      consequences: 20,
+      verification: 19,
+      confidence: 0.95,
+    },
+    complexityTotal: 97,
+  };
+  assert.deepEqual(normalizeObservedResult(high, "RP-21"), high);
+  assert.equal(normalizeObservedResult(representativeObservedResult(rp21.expected), "RP-21"), null);
+
+  const unknown = { ...trivial, unexpected: true };
+  assert.equal(normalizeObservedResult(unknown), null);
+  assert.equal(normalizeObservedResult({
+    ...trivial,
+    complexityTotal: 97,
+  }), null);
+  assert.equal(normalizeObservedResult({
+    ...representativeObservedResult(rp21.expected),
+    complexity: trivial.complexity,
+  }), null);
+  assert.equal(normalizeObservedResult({
+    ...trivial,
+    complexity: { ...trivial.complexity, uncertainty: 2 },
+  }, "RP-21"), null);
+  assert.equal(normalizeObservedResult({
+    ...trivial,
+    complexity: { scope: 2, dependencies: 1, uncertainty: 1, consequences: 1, verification: 2 },
+  }, "RP-21"), null);
 });
 
 test("catalog alternatives are general, validated enum lists; RP-01 topology and RP-12/RP-13 provenance stay distinct", () => {
@@ -716,6 +793,41 @@ test("Continue starts only the first later NOT_STARTED scenario after a terminal
   assert.equal(harness.executions.length, 1);
 });
 
+test("Rerun batch creates a fresh attempt from the first original selected catalog ID", async () => {
+  const harness = createHarness({
+    executeOverride: async () => new Promise(() => {}),
+  });
+  const original = await harness.runner.createBatch({
+    catalogIds: ["RP-03", "RP-01", "RP-02"],
+    onFailPolicy: "continue",
+  });
+  await harness.runner.markScenarioNotExecutable(
+    original.id,
+    "RP-03",
+    "Pause before rerunning the batch.",
+  );
+
+  const rerun = await harness.runner.rerunBatchAutomation(
+    original.id,
+    preflight(),
+  );
+
+  assert.equal(rerun.outcome, "AWAITING_CALLBACK");
+  assert.equal(rerun.accepted, true);
+  assert.ok(rerun.batchId);
+  assert.notEqual(rerun.batchId, original.id);
+  assert.equal(harness.executions.length, 1);
+  assert.match(harness.executions[0].query, /^Catalog ID: RP-03$/m);
+
+  const batches = await harness.runner.listBatches();
+  assert.equal(batches.length, 2);
+  const fresh = await harness.runner.getBatch(rerun.batchId);
+  assert.deepEqual(fresh.selectedCatalogIds, ["RP-03", "RP-01", "RP-02"]);
+  assert.deepEqual(fresh.catalogIds, ["RP-03", "RP-01", "RP-02"]);
+  assert.equal(fresh.onFailPolicy, "continue");
+  assert.equal((await harness.runner.getBatch(original.id)).id, original.id);
+});
+
 test("stale EXECUTING and RUNNING batch states reconcile to a Continue-ready paused state", async () => {
   for (const staleState of ["EXECUTING", "RUNNING"]) {
     const harness = createHarness({
@@ -820,7 +932,7 @@ test("Continue is unavailable before terminal results, at batch completion, and 
   assert.equal(cancelled.outcome, "BLOCKED");
 });
 
-test("stop-after-three-fails stops automation at the third consecutive FAIL", async () => {
+test("Stop policy stops automation at the first FAIL", async () => {
   let executionCount = 0;
   const harness = createHarness({
     executeOverride: async (request, { complete }) => {
@@ -838,7 +950,40 @@ test("stop-after-three-fails stops automation at the third consecutive FAIL", as
   });
   const batch = await harness.runner.createBatch({
     catalogIds: ["RP-01", "RP-02", "RP-03", "RP-04"],
-    stopAfterThreeFails: true,
+    onFailPolicy: "stop",
+  });
+  await harness.runner.startBatchAutomation(batch.id, preflight());
+  await waitFor(() => harness.runner.automationStatus() === null);
+
+  assert.equal(executionCount, 1);
+  assert.equal(harness.executions.length, 1);
+  const progress = (await harness.runner.getBatch(batch.id)).progress;
+  assert.equal(progress.onFailPolicy, "stop");
+  assert.equal(progress.consecutiveFails, 1);
+  assert.equal(progress.stoppedOnFail, true);
+  assert.equal(progress.nextCatalogId, null);
+  assert.match(progress.executionEligibility.reason, /1 consecutive FAIL outcome/);
+});
+
+test("Stop after 3 policy stops automation at the third consecutive FAIL", async () => {
+  let executionCount = 0;
+  const harness = createHarness({
+    executeOverride: async (request, { complete }) => {
+      executionCount += 1;
+      await complete({
+        runId: request.runId,
+        correlationId: request.correlationId,
+        requestId: request.requestId,
+        outcome: "not-executable",
+        reason: "Scenario prerequisite unavailable.",
+        result: null,
+      });
+      return undefined;
+    },
+  });
+  const batch = await harness.runner.createBatch({
+    catalogIds: ["RP-01", "RP-02", "RP-03", "RP-04"],
+    onFailPolicy: "stopAfterThree",
   });
   await harness.runner.startBatchAutomation(batch.id, preflight());
   await waitFor(() => harness.runner.automationStatus() === null);
@@ -846,14 +991,15 @@ test("stop-after-three-fails stops automation at the third consecutive FAIL", as
   assert.equal(executionCount, 3);
   assert.equal(harness.executions.length, 3);
   const progress = (await harness.runner.getBatch(batch.id)).progress;
-  assert.equal(progress.stopAfterThreeFails, true);
+  assert.equal(progress.onFailPolicy, "stopAfterThree");
   assert.equal(progress.consecutiveFails, 3);
+  assert.equal(progress.stoppedOnFail, true);
   assert.equal(progress.stoppedAfterConsecutiveFails, true);
   assert.equal(progress.nextCatalogId, null);
   assert.match(progress.executionEligibility.reason, /3 consecutive FAIL outcomes/);
 });
 
-test("disabling stop-after-three-fails allows a fourth consecutive FAIL", async () => {
+test("Continue policy allows a fourth consecutive FAIL", async () => {
   let executionCount = 0;
   const harness = createHarness({
     executeOverride: async (request, { complete }) => {
@@ -871,7 +1017,7 @@ test("disabling stop-after-three-fails allows a fourth consecutive FAIL", async 
   });
   const batch = await harness.runner.createBatch({
     catalogIds: ["RP-01", "RP-02", "RP-03", "RP-04"],
-    stopAfterThreeFails: false,
+    onFailPolicy: "continue",
   });
   await harness.runner.startBatchAutomation(batch.id, preflight());
   await waitFor(() => harness.runner.automationStatus() === null);
@@ -879,8 +1025,9 @@ test("disabling stop-after-three-fails allows a fourth consecutive FAIL", async 
   assert.equal(executionCount, 4);
   assert.equal(harness.executions.length, 4);
   const progress = (await harness.runner.getBatch(batch.id)).progress;
-  assert.equal(progress.stopAfterThreeFails, false);
+  assert.equal(progress.onFailPolicy, "continue");
   assert.equal(progress.consecutiveFails, 3);
+  assert.equal(progress.stoppedOnFail, false);
   assert.equal(progress.stoppedAfterConsecutiveFails, false);
 });
 

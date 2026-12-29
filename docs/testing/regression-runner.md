@@ -38,8 +38,9 @@ result from opening the Chat.
 Aro must invoke `aroCompleteRegressionAttempt` exactly once, only after all
 required worker invocations have actually returned. The callback carries the
 exact run, correlation, and request IDs. For completed work it carries
-`reason: null` and exactly the seven catalog fields; when the scenario cannot
-execute it carries `outcome: "not-executable"`, `result: null`, and a concise
+`reason: null`, the seven catalog fields, and optionally the paired complexity
+fields for complexity-aware scenarios; when the scenario cannot execute it
+carries `outcome: "not-executable"`, `result: null`, and a concise
 actionable blocker reason. The extension validates the active ID tuple and
 result schema, compares completed results to the catalog, and persists the
 resulting PASS or FAIL. A missing or invalid callback never becomes a passing
@@ -83,8 +84,12 @@ It does not display chronological event logs or batch JSON. An active EXECUTING 
 offers a status refresh action.
 
 The initial batch has one confirmation; any manual setup must be completed
-before this point. PASS advances the batch. Scenario FAIL also advances to the
-next pending scenario and leaves the failed scenario retryable. Explicit
+before this point. Each batch persists an **On fail** policy selected from
+**Stop**, **Stop after 3**, or **Continue**; the default is **Stop after 3**.
+**Stop** pauses after the first consecutive FAIL, **Stop after 3** pauses after
+the third consecutive FAIL, and **Continue** allows automation to proceed past
+FAIL outcomes. PASS and non-blocking SKIPPED outcomes do not trigger these
+FAIL-policy stops. Scenario FAIL leaves the failed scenario retryable. Explicit
 CANCELLED remains an automation blocker. Global FAIL and global
 NOT_EXECUTABLE remain policy blockers. Reload and expiry settle the started
 scenario as FAIL and leave it rerunnable. Handoff failures and manual failed
@@ -96,8 +101,11 @@ after at least one scenario has reached a terminal result. Continue is blocked
 while an active callback is pending and starts only the first later
 `NOT_STARTED` scenario; it does not rerun or reset terminal scenarios. It is
 hidden and unavailable when the batch is complete, cancelled, or globally
-blocked. Individual scenario **Start again** and batch retry controls remain
-available independently for rerun behavior.
+blocked. **Rerun batch** is separate: it creates a fresh batch attempt using
+the original selected catalog IDs and starts at the first selected catalog ID,
+rather than using the batch's later `NOT_STARTED` continuation point.
+Individual scenario **Rerun** appends an attempt to that existing scenario run
+and remains independent of batch Continue/rerun behavior.
 
 Batches expose PASS, FAIL, SKIPPED, and CANCELLED as terminal public outcomes;
 EXECUTING or PREFLIGHT is retained while work remains eligible to continue.
@@ -111,14 +119,18 @@ not claim independent observation of the full Chat transcript or model.
 
 ## Catalog and validation
 
-The catalog is executable only when it contains `RP-01` through `RP-20` in
+The catalog is executable only when it contains `RP-01` through `RP-21` in
 order, with the seven expected fields:
 
 `route`, `mode`, `review_status`, `execution_evidence`,
 `completion_ordering`, `worktree_preservation`, and `model_verification`.
 
 `schemaValid: true` means only that the callback result matched the exact
-seven-field enum schema; each observed field remains one exact enum string.
+seven-field enum schema, with `complexity` and `complexityTotal` permitted only
+as a paired, validated extension; each observed enum field remains one exact
+string and unknown fields are rejected. `complexity` contains exactly the five
+0-20 integer factors and separate 0-1 confidence; `complexityTotal` must equal
+their derived 0-100 sum.
 Expected catalog fields may list multiple permitted enum values separated by
 ` | `; a single value remains an exact expectation. `FAIL` means an observed
 value is not among that field's expected alternatives. Historical stored

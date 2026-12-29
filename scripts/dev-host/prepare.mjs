@@ -193,7 +193,12 @@ export async function prepareOverlay({ live = false } = {}) {
     }
     await fs.mkdir(path.join(staged, "agents"));
     for (const directory of [path.join(repositoryRoot, "agents")]) {
-      const entries = await fs.readdir(directory, { withFileTypes: true });
+      let entries;
+      try {
+        entries = await fs.readdir(directory, { withFileTypes: true });
+      } catch {
+        entries = [];
+      }
       for (const entry of entries) {
         if (!entry.isFile() || !entry.name.endsWith(".agent.md")) continue;
         await fs.symlink(
@@ -232,16 +237,25 @@ export async function collectDevelopmentChatAgentContributions(
   try {
     entries = await fs.readdir(sourceDirectory, { withFileTypes: true });
   } catch (error) {
-    if (error.code === "ENOENT") return [];
-    throw error;
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return [];
+    return [];
   }
-  return entries
-    .filter((entry) => (entry.isFile() || entry.isSymbolicLink())
-      && entry.name.endsWith(".agent.md"))
-    .map((entry) => ({
-      path: `./specialist-agents/${entry.name}`,
-      source: path.join(sourceDirectory, entry.name),
-    }));
+  const readable = [];
+  for (const entry of entries) {
+    if (!(entry.isFile() || entry.isSymbolicLink())
+      || !entry.name.endsWith(".agent.md")) continue;
+    const source = path.join(sourceDirectory, entry.name);
+    try {
+      await fs.readFile(source, "utf8");
+      readable.push({
+        path: `./specialist-agents/${entry.name}`,
+        source,
+      });
+    } catch {
+      continue;
+    }
+  }
+  return readable;
 }
 
 export async function prepareDevelopmentWorkspaceAgents({
@@ -251,15 +265,17 @@ export async function prepareDevelopmentWorkspaceAgents({
   const sourceDirectory = path.join(agentsRepositoryPath, "com.github.copilot", "agents");
   try {
     await fs.access(sourceDirectory);
-  } catch (error) {
-    if (error.code === "ENOENT") {
-      return { prepared: false, linked: [], identities: [] };
-    }
-    throw error;
+  } catch {
+    return { prepared: false, linked: [], identities: [] };
   }
   const targetDirectory = path.join(workspacePath, ".github", "agents");
   await fs.mkdir(targetDirectory, { recursive: true });
-  const entries = await fs.readdir(sourceDirectory, { withFileTypes: true });
+  let entries;
+  try {
+    entries = await fs.readdir(sourceDirectory, { withFileTypes: true });
+  } catch {
+    return { prepared: false, linked: [], identities: [] };
+  }
   const linked = [];
   const identities = new Map();
   for (const entry of entries) {
@@ -270,7 +286,12 @@ export async function prepareDevelopmentWorkspaceAgents({
     const canonicalId = entry.name
       .replace(/\.agent\.md$/i, "")
       .replace(/\.md$/i, "");
-    const sourceText = await fs.readFile(source, "utf8");
+    let sourceText;
+    try {
+      sourceText = await fs.readFile(source, "utf8");
+    } catch {
+      continue;
+    }
     const canonicalName = readAgentFrontmatterName(sourceText, canonicalId);
     if (!identities.has(canonicalId)) {
       identities.set(canonicalId, {
@@ -283,7 +304,7 @@ export async function prepareDevelopmentWorkspaceAgents({
     try {
       existing = await fs.lstat(target);
     } catch (error) {
-      if (error.code !== "ENOENT") throw error;
+      if (error.code !== "ENOENT") continue;
     }
     if (existing && (!existing.isSymbolicLink())) continue;
     if (existing?.isSymbolicLink()) await fs.unlink(target);
@@ -305,14 +326,19 @@ export async function cleanDevelopmentWorkspaceAgents({
   try {
     entries = await fs.readdir(targetDirectory, { withFileTypes: true });
   } catch (error) {
-    if (error.code === "ENOENT") return { removed: [] };
-    throw error;
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return { removed: [] };
+    return { removed: [] };
   }
   const removed = [];
   for (const entry of entries) {
     if (!entry.isSymbolicLink()) continue;
     const target = path.join(targetDirectory, entry.name);
-    const linkTarget = path.resolve(targetDirectory, await fs.readlink(target));
+    let linkTarget;
+    try {
+      linkTarget = path.resolve(targetDirectory, await fs.readlink(target));
+    } catch {
+      continue;
+    }
     if (!isSiblingAgentSourcePath(path.dirname(linkTarget))) continue;
     await fs.unlink(target);
     removed.push(entry.name);

@@ -110,6 +110,84 @@ test("similar complexity is ranked first and otherwise falls back to the domain"
   assert.equal(far.quality, 75);
 });
 
+test("routing ranking passes task complexity to learned quality without changing the model score", () => {
+  const nearStore = observeMany(5, {
+    model: alpha,
+    quality: 90,
+    complexity: complexityOf(2),
+  });
+  const farStore = observeMany(5, {
+    model: beta,
+    quality: 60,
+    complexity: complexityOf(18),
+  }, nearStore);
+  const near = complexityOf(6);
+  const ranking = orderRoutingCandidates({
+    models: live,
+    domain: "Code",
+    complexity: near,
+    qualityEvidence: farStore,
+    now,
+  });
+  assert.equal(ranking.candidates[0].id, "alpha");
+  assert.equal(ranking.candidates[0].learnedQuality.support, "complexity");
+  assert.equal(ranking.candidates[0].learnedQuality.quality, 90);
+  assert.equal(complexityTotal(near), 30);
+});
+
+test("trivial routing favors credits while high complexity reranks toward capacity evidence", () => {
+  const trivial = {
+    scope: 2,
+    dependencies: 1,
+    uncertainty: 1,
+    consequences: 1,
+    verification: 2,
+    confidence: 0.9,
+  };
+  const high = {
+    scope: 20,
+    dependencies: 18,
+    uncertainty: 20,
+    consequences: 20,
+    verification: 19,
+    confidence: 0.95,
+  };
+  assert.equal(complexityTotal(trivial), 7);
+  assert.equal(complexityTotal(high), 97);
+
+  const alphaStore = observeMany(5, {
+    model: alpha,
+    quality: 55,
+    complexity: high,
+  });
+  const store = observeMany(5, {
+    model: beta,
+    quality: 95,
+    complexity: high,
+  }, alphaStore);
+
+  const trivialRanking = orderRoutingCandidates({
+    models: live,
+    domain: "Code",
+    complexity: trivial,
+    now,
+  });
+  assert.equal(trivialRanking.candidates[0].id, "alpha");
+  assert.equal(trivialRanking.candidates[0].learnedQuality.support, null);
+
+  const highRanking = orderRoutingCandidates({
+    models: live,
+    domain: "Code",
+    complexity: high,
+    qualityEvidence: store,
+    now,
+  });
+  assert.equal(highRanking.candidates[0].id, "beta");
+  assert.equal(highRanking.candidates[0].learnedQuality.support, "complexity");
+  assert.equal(highRanking.candidates[0].qualityScore, null);
+  assert.equal(complexityTotal(high), 97);
+});
+
 test("signals are weighted and a missing rating is neutral", () => {
   const observation = {
     judge: { quality: 80, confidence: 1 },

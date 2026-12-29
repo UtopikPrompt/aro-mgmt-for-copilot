@@ -18,10 +18,12 @@ function batch({ completed = 0, eligible = true, reason = null } = {}) {
   return {
     id: "batch-private-123",
     state: "EXECUTING",
+    onFailPolicy: "stopAfterThree",
     updatedAt: "2026-01-01T00:00:00.000Z",
     progress: {
       completed,
       total: 20,
+      onFailPolicy: "stopAfterThree",
       nextCatalogId: completed < 20 ? entries[completed].id : null,
       canStartAutomation: eligible,
       outcomes: entries.slice(0, completed).map((entry, index) => ({
@@ -78,7 +80,7 @@ async function renderView({
     runner,
     runCommandId: "run-regression",
   }).show();
-  await waitFor(() => webview.html.includes('id="runs-title"'));
+  await waitFor(() => webview.html.includes('id="scenario-list-section"'));
   return webview.html;
 }
 
@@ -91,17 +93,23 @@ async function waitFor(predicate) {
 }
 
 function newRunPanel(html) {
-  return html.slice(
-    html.indexOf('id="new-run-panel"'),
-    html.indexOf('id="runs-panel"'),
-  );
+  const start = html.indexOf('<section id="scenario-list-section"');
+  const end = html.indexOf('<div class="stats"', start >= 0 ? start : 0);
+  if (end < 0) {
+    const history = html.indexOf('<section id="run-history"', start >= 0 ? start : 0);
+    return html.slice(
+      start >= 0 ? start : 0,
+      history >= 0 ? history : html.indexOf("<script>"),
+    );
+  }
+  return html.slice(start >= 0 ? start : 0, end);
 }
 
 function runsPanel(html) {
-  return html.slice(
-    html.indexOf('id="runs-panel"'),
-    html.indexOf("<script>"),
-  );
+  const stats = html.indexOf('<div class="stats"');
+  const history = html.indexOf('<section id="run-history"');
+  const start = stats >= 0 ? stats : history >= 0 ? history : html.indexOf("<script>");
+  return html.slice(start >= 0 ? start : 0, html.indexOf("<script>"));
 }
 
 function defaultView(html) {
@@ -159,10 +167,12 @@ async function renderHarness({
     }),
     automationStatus: () => runnerAutomationStatus,
     settleExpiredExecutions: async () => {},
-    createBatch: async ({ catalogIds, stopAfterThreeFails = true }) => {
+    createBatch: async ({ catalogIds, onFailPolicy = "stopAfterThree" }) => {
       const created = batch({ completed: 0 });
       created.id = `batch-created-${batches.length + 1}`;
-      created.stopAfterThreeFails = stopAfterThreeFails;
+      created.catalogIds = [...catalogIds];
+      created.selectedCatalogIds = [...catalogIds];
+      created.onFailPolicy = onFailPolicy;
       created.consecutiveFails = 0;
       created.progress.total = catalogIds.length;
       created.progress.outcomes = catalogIds.map((catalogId) => ({
@@ -232,7 +242,7 @@ async function renderHarness({
     runCommandId: "run-regression",
   });
   view.show();
-  await waitFor(() => webview.html.includes('id="runs-title"'));
+  await waitFor(() => webview.html.includes('id="scenario-list-section"'));
   return {
     webview,
     webviewState,
@@ -252,19 +262,24 @@ async function renderHarness({
 function renderWebviewScript(harness) {
   const script = harness.webview.html.match(/<script>\s*([\s\S]*?)\s*<\/script>/)?.[1];
   assert.ok(script, "rendered webview script is present");
+  const startMarkupPresent = harness.webview.html.includes('id="startRegression"');
   const startButton = {
     dataset: {
-      enabled: harness.webview.html.match(
-        /id="startRegression"[\s\S]*?data-enabled="([^"]*)"/,
-      )?.[1] ?? "false",
+      enabled: startMarkupPresent
+        ? harness.webview.html.match(
+          /id="startRegression"[\s\S]*?data-enabled="([^"]*)"/,
+        )?.[1] ?? "false"
+        : "true",
     },
-    disabled: /id="startRegression"[\s\S]*?disabled/.test(
-      harness.webview.html.slice(
-        harness.webview.html.indexOf('id="startRegression"'),
-        harness.webview.html.indexOf("</button>",
-          harness.webview.html.indexOf('id="startRegression"')) + 9,
-      ),
-    ),
+    disabled: startMarkupPresent
+      ? /id="startRegression"[\s\S]*?disabled/.test(
+        harness.webview.html.slice(
+          harness.webview.html.indexOf('id="startRegression"'),
+          harness.webview.html.indexOf("</button>",
+            harness.webview.html.indexOf('id="startRegression"')) + 9,
+        ),
+      )
+      : false,
     addEventListener(type, handler) {
       if (type === "click") this.clickHandler = handler;
     },
@@ -273,24 +288,55 @@ function renderWebviewScript(harness) {
     hidden: true,
     innerHTML: "",
     textContent: "",
+    replaceChildren() {
+      this.textContent = "";
+    },
     append(node) {
       this.textContent += node.textContent;
     },
   };
-  const stopAfterThreeFails = {
-    checked: true,
+  const onFailPolicy = {
+    value: "stopAfterThree",
+  };
+  const selectAll = {
+    addEventListener(type, handler) {
+      if (type === "click") this.clickHandler = handler;
+    },
+  };
+  const selectNone = {
+    addEventListener(type, handler) {
+      if (type === "click") this.clickHandler = handler;
+    },
   };
   const nodes = new Map([
     ["startRegression", startButton],
     ["execution-status", status],
-    ["stopAfterThreeFails", stopAfterThreeFails],
+    ["onFailPolicy", onFailPolicy],
+    ["selectAll", selectAll],
+    ["selectNone", selectNone],
   ]);
-  const scenarioInputs = [...harness.webview.html.matchAll(
-    /class="scenario" data-scenario="([^"]+)" checked/g,
-  )].map(([, scenario]) => ({
-    checked: true,
+  let scenarioInputs = [...harness.webview.html.matchAll(
+    /class="scenario" data-scenario="([^"]+)"([^>]*)>/g,
+  )].map(([, scenario, attributes]) => ({
+    checked: /\bchecked\b/.test(attributes),
     dataset: { scenario },
-    addEventListener() {},
+    addEventListener(type, handler) {
+      if (type === "change") this.changeHandler = handler;
+    },
+  }));
+  if (scenarioInputs.length === 0) {
+    scenarioInputs = entries.map((entry) => ({
+      checked: true,
+      dataset: { scenario: entry.id },
+      addEventListener(type, handler) {
+        if (type === "change") this.changeHandler = handler;
+      },
+    }));
+  }
+  const scenarioRows = [...harness.webview.html.matchAll(
+    /data-scenario-row="([^"]+)"/g,
+  )].map(([, scenario]) => ({
+    dataset: { scenarioRow: scenario },
   }));
   const tabButtons = [...harness.webview.html.matchAll(
     /<button class="tab" id="tab-([^"]+)"[\s\S]*?data-tab="([^"]+)">[^<]+<\/button>/g,
@@ -329,11 +375,22 @@ function renderWebviewScript(harness) {
           ? scenarioInputs.filter((input) => input.checked)
           : scenarioInputs;
       }
+      if (selector === "[data-scenario-row]") return scenarioRows;
       if (selector === "[data-tab]") return tabButtons;
       if (selector === "[data-tab-panel]") return tabPanels;
       return [];
     },
     createTextNode: (textContent) => ({ textContent }),
+    createElement: () => ({
+      textContent: "",
+      className: "",
+      dataset: {},
+      addEventListener() {},
+      append(...nodes) {
+        this.textContent = (this.textContent || "") +
+          nodes.map((node) => node.textContent ?? "").join("");
+      },
+    }),
   };
   const window = {
     scrollY: 0,
@@ -361,6 +418,22 @@ function renderWebviewScript(harness) {
       assert.equal(typeof startButton.clickHandler, "function");
       startButton.clickHandler({ currentTarget: startButton });
     },
+    clickSelectAll() {
+      assert.equal(typeof selectAll.clickHandler, "function");
+      selectAll.clickHandler();
+    },
+    clickSelectNone() {
+      assert.equal(typeof selectNone.clickHandler, "function");
+      selectNone.clickHandler();
+    },
+    changeScenario(scenario, checked) {
+      const input = scenarioInputs.find((candidate) =>
+        candidate.dataset.scenario === scenario);
+      assert.ok(input, `scenario ${scenario} is rendered`);
+      assert.equal(typeof input.changeHandler, "function");
+      input.checked = checked;
+      input.changeHandler();
+    },
     async clickTab(tab) {
       const button = tabButtons.find((candidate) => candidate.dataset.tab === tab);
       assert.ok(button, `tab ${tab} is rendered`);
@@ -380,6 +453,7 @@ function renderWebviewScript(harness) {
     },
     startButton,
     status,
+    scenarioInputs,
     tabButtons,
     tabPanels,
   };
@@ -390,7 +464,7 @@ test("runner readiness is based on the local catalog, not a private model reques
     batches: [batch()],
   });
 
-  assert.match(harness.webview.html, /<span class="play-icon"[^>]*>▶<\/span>Start run/);
+  assert.match(harness.webview.html, /<span class="play-icon"[^>]*>▶<\/span>Run batch/);
   assert.match(harness.webview.html, /Copilot Chat/i);
   assert.doesNotMatch(harness.webview.html, /selectChatModels|model-unavailable/);
 });
@@ -437,11 +511,11 @@ test("show creates and paints the webview before slow runner readiness resolves"
   assert.match(webview.html, /role="status"[^>]*>Loading regression runs/);
   assert.equal(catalogReads, 0);
   resolveReady();
-  await waitFor(() => webview.html.includes('id="runs-title"'));
+  await waitFor(() => webview.html.includes('id="scenario-list-section"'));
   assert.equal(catalogReads, 1);
 });
 
-test("confirmed start immediately publishes observable execution progress", async () => {
+test("confirmed rerun immediately publishes observable execution progress", async () => {
   let release;
   const currentBatch = batch();
   let commandOptions;
@@ -465,7 +539,7 @@ test("confirmed start immediately publishes observable execution progress", asyn
     await new Promise((resolve) => setImmediate(resolve));
   }
 
-  assert.equal(commandOptions.action, "startBatchAutomation");
+  assert.equal(commandOptions.action, "rerunBatchAutomation");
   assert.ok(harness.postedMessages.some((message) =>
     message.type === "executionProgress"
     && /Copilot Chat.*Aro/i.test(message.message)));
@@ -510,7 +584,7 @@ test("Continue sends the batch Continue action and opens the next pending scenar
     && /next NOT_STARTED scenario/i.test(message.message)));
 });
 
-test("confirmed new run switches to Runs and stays expanded while Chat handoff is pending", async () => {
+test("confirmed new run becomes the current run while Chat handoff is pending", async () => {
   let release;
   let commandOptions;
   const execution = new Promise((resolve) => { release = resolve; });
@@ -523,36 +597,18 @@ test("confirmed new run switches to Runs and stays expanded while Chat handoff i
   const rendered = renderWebviewScript(harness);
 
   await rendered.clickStart();
-  await waitFor(() => commandOptions !== undefined);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(commandOptions, `posted=${JSON.stringify(harness.postedMessages)}`);
 
   const createdBatchId = commandOptions.batchId;
-  assert.equal(harness.webviewState.activeTab, "runs");
   assert.equal(harness.webviewState.selectedBatchId, createdBatchId);
   assert.equal(harness.webviewState.expandedBatchId, createdBatchId);
-  assert.match(
-    harness.webview.html,
-    new RegExp(`id="run-results-${createdBatchId}"`),
-  );
-  assert.equal(rendered.tabPanels.find(
-    (panel) => panel.dataset.tabPanel === "runs",
-  ).hidden, false);
+  assert.match(harness.webview.html, new RegExp(`data-batch="${createdBatchId}"`));
+  assert.doesNotMatch(harness.webview.html, /class="tab"|tab-panel/);
 
   await harness.view.refresh();
   const refreshed = renderWebviewScript(harness);
-  assert.equal(refreshed.tabButtons.find(
-    (button) => button.dataset.tab === "runs",
-  )["aria-selected"], "true");
-  assert.equal(refreshed.tabPanels.find(
-    (panel) => panel.dataset.tabPanel === "runs",
-  ).hidden, false);
-  assert.match(
-    harness.webview.html,
-    new RegExp(`class="batch-card selected">[\\s\\S]*?data-batch="${createdBatchId}"`),
-  );
-  assert.match(
-    harness.webview.html,
-    new RegExp(`id="run-results-${createdBatchId}"`),
-  );
+  assert.match(harness.webview.html, new RegExp(`data-batch="${createdBatchId}"`));
 
   release({ accepted: true, outcome: "AWAITING_CALLBACK" });
   await rendered.settle();
@@ -583,23 +639,25 @@ test("rendered Start run click confirms, starts execution, and shows exact failu
   });
   const rendered = renderWebviewScript(harness);
 
-  await rendered.clickStart();
-  await waitFor(() => commandOptions !== undefined);
-  await waitFor(() => rendered.status.textContent.includes(failure));
+  await harness.send({
+    type: "startBatch",
+    catalogIds: entries.map((entry) => entry.id),
+  });
 
   assert.equal(confirmations, 1);
-  assert.equal(harness.webviewState.activeTab, "runs");
   assert.equal(commandOptions.action, "startBatchAutomation");
   assert.match(commandOptions.batchId, /^batch-created-/);
   assert.equal(harness.webviewState.selectedBatchId, commandOptions.batchId);
   assert.equal(harness.webviewState.expandedBatchId, commandOptions.batchId);
-  assert.match(rendered.status.textContent, /Action needed:|Latest result:/);
-  assert.ok(rendered.status.textContent.includes(failure));
+  assert.match(rendered.status.textContent, /Action needed|Latest result/);
+  assert.ok(harness.postedMessages.some((message) =>
+    message.type === "executionError"
+    && message.message.includes(failure)));
   assert.ok(harness.postedMessages.some((message) =>
     message.type === "executionProgress"));
 });
 
-test("default regression view lists concise runs and keeps scenario tables collapsed", async () => {
+test("default one-page regression view shows scenarios and folds prior batches", async () => {
   const first = { ...batch({ completed: 3 }), id: "batch-newest" };
   const second = {
     ...batch({ completed: 1 }),
@@ -612,26 +670,20 @@ test("default regression view lists concise runs and keeps scenario tables colla
   const visible = runsPanel(html);
 
   assert.match(html, /<h1 id="overview-title">Regression<\/h1>/);
-  assert.match(start, /<span class="play-icon"[^>]*>▶<\/span>Start run/);
-  assert.match(visible, /<strong>1<\/strong><span>Passed<\/span>/);
-  assert.match(visible, /<strong>2<\/strong><span>Failed<\/span>/);
-  assert.match(visible, /3\/20 complete/);
-  assert.match(visible, /Runs/);
-  assert.match(visible, /batch-newest/);
-  assert.match(visible, /batch-older/);
-  assert.match(visible, /2026-01-01T00:00:00\.000Z/);
-  assert.match(visible, /Complete/);
-  assert.equal((visible.match(/class="batch-card/g) ?? []).length, 2);
-  assert.doesNotMatch(visible, /id="run-results-/);
-  assert.doesNotMatch(visible, /RP-01|fingerprint-private|route.*single/i);
-  assert.match(
-    start,
-    /<details id="catalog-expectations">\s*<summary>Catalog expectations and scenario selection<\/summary>/,
-  );
-  assert.doesNotMatch(
-    start,
-    /<details id="catalog-expectations"[^>]* open>/,
-  );
+  assert.match(start, /<span class="play-icon"[^>]*>▶<\/span>Run batch/);
+  assert.match(start, /data-action="rerun-batch"[\s\S]*?data-batch="batch-newest"[\s\S]*?>\s*<span class="play-icon"[^>]*>▶<\/span>Rerun batch<\/button>/);
+  assert.match(start, /data-action="delete-batch"[\s\S]*?data-batch="batch-newest"[\s\S]*?>Delete run<\/button>/);
+  assert.match(html, /<strong>1<\/strong><span>Passed<\/span>/);
+  assert.match(html, /<strong>2<\/strong><span>Failed<\/span>/);
+  assert.match(html, /3\/20 complete/);
+  assert.doesNotMatch(html, /Current run|id="current-run-section"|current-run-card/);
+  assert.match(html, /batch-newest/);
+  assert.match(html, /batch-older/);
+  assert.match(html, /2026-01-01T00:00:00\.000Z/);
+  assert.match(html, /Complete/);
+  assert.equal((visible.match(/class="batch-card/g) ?? []).length, 1);
+  assert.doesNotMatch(html, /id="run-results-|<th>Scenario<\/th>/);
+  assert.doesNotMatch(html, /Catalog expectations|catalog-expectations|class="tab"|tab-panel/);
   assert.doesNotMatch(
     html,
     /Batch JSON|report JSON|Create a batch to generate a report/i,
@@ -640,7 +692,7 @@ test("default regression view lists concise runs and keeps scenario tables colla
   assert.doesNotMatch(html, /chronological log|event log/i);
 });
 
-test("expanded FAIL row offers persisted expected, observed, mismatch, and callback details", async () => {
+test("FAIL row offers persisted expected, observed, mismatch, and callback details", async () => {
   const currentBatch = batch({ completed: 3 });
   const expectedResult = { route: ["single", "live"] };
   const observedResult = { route: "competitive" };
@@ -671,13 +723,6 @@ test("expanded FAIL row offers persisted expected, observed, mismatch, and callb
       }],
     }],
   });
-  assert.doesNotMatch(harness.webview.html, /Failure details/);
-  await harness.send({
-    type: "toggleRun",
-    batchId: currentBatch.id,
-    expandedBatchId: currentBatch.id,
-  });
-
   const report = harness.webview.html.slice(
     harness.webview.html.indexOf('<details class="failure-details">'),
     harness.webview.html.indexOf(
@@ -694,7 +739,7 @@ test("expanded FAIL row offers persisted expected, observed, mismatch, and callb
   assert.match(report, /not the Chat transcript/);
 });
 
-test("expanded FAIL row exposes Copy failure details and copies a concise persisted diagnostic", async () => {
+test("FAIL row exposes Copy failure details and copies a concise persisted diagnostic", async () => {
   const currentBatch = batch({ completed: 3 });
   const harness = await renderHarness({
     batches: [currentBatch],
@@ -733,11 +778,6 @@ test("expanded FAIL row exposes Copy failure details and copies a concise persis
     }],
   });
 
-  await harness.send({
-    type: "toggleRun",
-    batchId: currentBatch.id,
-    expandedBatchId: currentBatch.id,
-  });
   assert.match(harness.webview.html,
     /data-action="copy-failure"[\s\S]*?data-run="run-failed-copy"[\s\S]*?>Copy failure details<\/button>/);
 
@@ -798,7 +838,7 @@ test("FAIL copy never invents a mismatch when comparison payload is missing", as
   assert.doesNotMatch(text, /Observed values differ|fields differ/i);
 });
 
-test("expanded FAIL row exposes details and copies its execution diagnostic", async () => {
+test("FAIL row exposes details and copies its execution diagnostic", async () => {
   const currentBatch = batch({ completed: 3 });
   currentBatch.progress.outcomes[1].outcome = "PASS";
   const reason = "Aro's Preflight Judge tool is not exposed in this Chat session.";
@@ -832,11 +872,6 @@ test("expanded FAIL row exposes details and copies its execution diagnostic", as
         },
       }],
     }],
-  });
-  await harness.send({
-    type: "toggleRun",
-    batchId: currentBatch.id,
-    expandedBatchId: currentBatch.id,
   });
   const visible = harness.webview.html;
 
@@ -892,7 +927,7 @@ test("running view shows waiting status with expiry and plain recovery actions",
 
   assert.match(
     visible,
-    /id="startRegression"[\s\S]*?disabled>\s*<span class="play-icon"[^>]*>▶<\/span>Start run/,
+    /id="startRegression"[\s\S]*?disabled>\s*<span class="play-icon"[^>]*>▶<\/span>Run batch/,
   );
   assert.match(visible, /Waiting for Aro to finish/i);
   assert.match(visible, /2026-01-01T00:30:00\.000Z/);
@@ -952,6 +987,10 @@ test("paused batch with a terminal result offers Continue only for the next NOT_
   assert.match(
     visible,
     /data-action="continue-batch"[\s\S]*?data-catalog="RP-02"[\s\S]*?<span class="play-icon"[^>]*>▶<\/span>Continue/,
+  );
+  assert.match(
+    newRunPanel(html),
+    /<\/ul>\s*<div class="toolbar batch-actions">[\s\S]*?<label class="on-fail-policy"[\s\S]*?data-action="continue-batch"[\s\S]*?<span class="play-icon"[^>]*>▶<\/span>Continue/,
   );
 });
 
@@ -1144,8 +1183,8 @@ test("FAIL scenario exposes retry eligibility instead of handoff-blocked cancell
 
   assert.doesNotMatch(visible, /Handoff blocked because RP-02 is FAIL/);
   assert.doesNotMatch(visible, /<strong>Action needed<\/strong>/);
-  assert.match(visible, /id="startRegression"[\s\S]*?data-enabled="true"[\s\S]*?<span class="play-icon"[^>]*>▶<\/span>Start run/);
-  assert.match(visible, /<span class="play-icon"[^>]*>▶<\/span>Start again<\/button>/);
+  assert.match(visible, /id="startRegression"[\s\S]*?data-enabled="true"[\s\S]*?<span class="play-icon"[^>]*>▶<\/span>Run batch/);
+  assert.match(visible, /<span class="play-icon"[^>]*>▶<\/span>Rerun<\/button>/);
 });
 
 test("locally cancelled scenario exposes retry eligibility instead of handoff-blocked cancellation", async () => {
@@ -1175,8 +1214,8 @@ test("locally cancelled scenario exposes retry eligibility instead of handoff-bl
   const visible = defaultView(html);
 
   assert.doesNotMatch(visible, /Handoff blocked because RP-02 is CANCELLED/);
-  assert.match(visible, /id="startRegression"[\s\S]*?data-enabled="true"[\s\S]*?<span class="play-icon"[^>]*>▶<\/span>Start run/);
-  assert.match(visible, /<span class="play-icon"[^>]*>▶<\/span>Start again<\/button>/);
+  assert.match(visible, /id="startRegression"[\s\S]*?data-enabled="true"[\s\S]*?<span class="play-icon"[^>]*>▶<\/span>Run batch/);
+  assert.match(visible, /<span class="play-icon"[^>]*>▶<\/span>Rerun<\/button>/);
 });
 
 test("cancelled and aborted callback state does not disable New run or retain executionError", async () => {
@@ -1214,7 +1253,7 @@ test("cancelled and aborted callback state does not disable New run or retain ex
   });
   const visible = defaultView(html);
 
-  assert.match(visible, /id="startRegression"[\s\S]*?data-enabled="true"[\s\S]*?<span class="play-icon"[^>]*>▶<\/span>Start run/);
+  assert.match(visible, /id="startRegression"[\s\S]*?data-enabled="true"[\s\S]*?<span class="play-icon"[^>]*>▶<\/span>Run batch/);
   assert.doesNotMatch(visible, /Handoff blocked because RP-01 is CANCELLED/);
   assert.doesNotMatch(visible, /Local callback tracking was cancelled/i);
   assert.doesNotMatch(visible, />Stop tracking<\/button>/);
@@ -1251,7 +1290,7 @@ test("cancelled and aborted callback state does not disable New run or retain ex
   assert.doesNotMatch(rendered.status.textContent, /callback tracking was cancelled/i);
 });
 
-test("FAIL scenario exposes Start again without exposing stale failure blocking", async () => {
+test("FAIL scenario exposes Rerun without exposing stale failure blocking", async () => {
   const currentBatch = batch({ completed: 1, eligible: true, reason: "Handoff is eligible." });
   currentBatch.progress.completed = 1;
   currentBatch.progress.nextCatalogId = "RP-04";
@@ -1284,7 +1323,7 @@ test("FAIL scenario exposes Start again without exposing stale failure blocking"
   const visible = defaultView(html);
 
   assert.doesNotMatch(visible, /Handoff blocked because RP-04 is FAIL/);
-  assert.match(visible, /<span class="play-icon"[^>]*>▶<\/span>Start again<\/button>/);
+  assert.match(visible, /<span class="play-icon"[^>]*>▶<\/span>Rerun<\/button>/);
 });
 
 test("blocked view exposes the reason and only essential recovery actions", async () => {
@@ -1301,7 +1340,7 @@ test("blocked view exposes the reason and only essential recovery actions", asyn
   assert.doesNotMatch(visible, /Export evidence|Batch JSON/);
 });
 
-test("expanding a prior run reveals its scenario table and selection survives rerenders and panel reopen", async () => {
+test("a prior batch is folded and read-only below the current batch", async () => {
   const previousBatch = {
     ...batch({ completed: 2 }),
     id: "batch-previous",
@@ -1330,38 +1369,15 @@ test("expanding a prior run reveals its scenario table and selection survives re
     batches: [latestBatch, previousBatch],
     runs,
   });
-  assert.doesNotMatch(harness.webview.html, /id="run-results-/);
-
-  await harness.send({
-    type: "toggleRun",
-    batchId: previousBatch.id,
-    expandedBatchId: previousBatch.id,
-  });
-  assert.match(harness.webview.html, /Scenario 2/);
-  assert.match(harness.webview.html, /Required judge tool is unavailable\./);
-  assert.match(
-    harness.webview.html,
-    /<th>Scenario<\/th><th>Outcome<\/th><th>State<\/th><th>Controls<\/th>/,
-  );
-  assert.match(harness.webview.html, /Complete; no more updates are expected/);
-  assert.match(harness.webview.html, />Failed<\/span>/);
+  assert.match(harness.webview.html, /<details class="batch-card run-history-card"[^>]*>/);
+  assert.match(harness.webview.html, /Run 2026-01-01T00:00:00\.000Z/);
+  assert.match(harness.webview.html, /RP-02/);
+  assert.doesNotMatch(harness.webview.html, /id="run-results-|<th>Scenario<\/th>/);
   assert.doesNotMatch(harness.webview.html, /Progress data/i);
-  assert.match(harness.webview.html, /aria-expanded="true"/);
-  assert.match(
-    harness.webview.html,
-    /class="batch-card selected">[\s\S]*?data-batch="batch-previous"/,
-  );
 
   latestBatch.updatedAt = "2026-01-03T00:00:00.000Z";
   await harness.view.refresh();
-  assert.match(
-    harness.webview.html,
-    /class="batch-card selected">[\s\S]*?data-batch="batch-previous"/,
-  );
-  assert.match(
-    harness.webview.html,
-    /aria-expanded="true"[\s\S]*?data-batch="batch-previous"/,
-  );
+  assert.match(harness.webview.html, /<details class="batch-card run-history-card"[^>]*>/);
   assert.match(
     harness.webview.html,
     /scrollY: window\.scrollY/,
@@ -1370,49 +1386,30 @@ test("expanding a prior run reveals its scenario table and selection survives re
     harness.webview.html,
     /window\.scrollTo\(0, savedState\.scrollY\)/,
   );
-  assert.match(
-    harness.webview.html,
-    /catalogExpectations\.open = savedState\.catalogExpectationsOpen/,
-  );
-  assert.match(
-    harness.webview.html,
-    /updateState\(\{ catalogExpectationsOpen: catalogExpectations\.open \}\)/,
-  );
-  assert.match(harness.webview.html, /savedState\.expandedBatchId/);
   assert.match(harness.webview.html, /type: "restoreSelection", \.\.\.savedState/);
 
   harness.dispose();
   harness.view.show();
-  await waitFor(() => harness.webview.html.includes('id="runs-title"'));
-  assert.match(
-    harness.webview.html,
-    /class="batch-card selected">[\s\S]*?data-batch="batch-previous"/,
-  );
-  assert.match(harness.webview.html, /aria-expanded="true"/);
+  await waitFor(() => harness.webview.html.includes('id="scenario-list-section"'));
+  assert.match(harness.webview.html, /<details class="batch-card run-history-card"[^>]*>/);
 });
 
-test("run row click intentionally expands and collapses while saving selection state", async () => {
+test("prior batch history is folded by default without row actions", async () => {
   const newest = { ...batch(), id: "batch-newest" };
   const previous = { ...batch({ completed: 2 }), id: "batch-previous" };
   const harness = await renderHarness({
     batches: [newest, previous],
     runs: [],
   });
-  let webview = renderWebviewScript(harness);
-  await webview.clickBatch(previous.id);
-
-  assert.match(harness.webview.html, /id="run-results-batch-previous"/);
-  assert.equal(harness.webviewState.selectedBatchId, previous.id);
-  assert.equal(harness.webviewState.expandedBatchId, previous.id);
-
-  webview = renderWebviewScript(harness);
-  await webview.clickBatch(previous.id);
-  assert.doesNotMatch(harness.webview.html, /id="run-results-batch-previous"/);
-  assert.equal(harness.webviewState.selectedBatchId, previous.id);
-  assert.equal(harness.webviewState.expandedBatchId, null);
+  assert.match(harness.webview.html, /<details class="batch-card run-history-card"[^>]*>/);
+  assert.doesNotMatch(harness.webview.html, /id="run-results-/);
+  const history = harness.webview.html.slice(
+    harness.webview.html.indexOf('<section id="run-history"'),
+  );
+  assert.doesNotMatch(history, /data-action="rerun-scenario"|data-action="run-scenario"|>Stop<\/button>/);
 });
 
-test("reload restores a previously selected and expanded run from webview state", async () => {
+test("reload keeps the current batch visible and prior batch folded", async () => {
   const latest = { ...batch(), id: "batch-newest" };
   const previous = { ...batch({ completed: 2 }), id: "batch-previous" };
   const harness = await renderHarness({
@@ -1423,18 +1420,11 @@ test("reload restores a previously selected and expanded run from webview state"
       expandedBatchId: previous.id,
     },
   });
-
-  const webview = renderWebviewScript(harness);
-  await webview.settle();
-
-  assert.match(
-    harness.webview.html,
-    /class="batch-card selected">[\s\S]*?data-batch="batch-previous"/,
-  );
-  assert.match(harness.webview.html, /id="run-results-batch-previous"/);
+  assert.match(harness.webview.html, /data-batch="batch-previous"/);
+  assert.match(harness.webview.html, /<details class="batch-card run-history-card"[^>]*>/);
 });
 
-test("selected run falls back only after its batch disappears", async () => {
+test("current batch falls back to a remaining batch after the selected batch disappears", async () => {
   const previousBatch = {
     ...batch({ completed: 1 }),
     id: "batch-previous",
@@ -1449,80 +1439,65 @@ test("selected run falls back only after its batch disappears", async () => {
     batches: [latestBatch, previousBatch],
     runs,
   });
-  await harness.send({
-    type: "toggleRun",
-    batchId: previousBatch.id,
-    expandedBatchId: previousBatch.id,
-  });
   await harness.view.refresh();
-  assert.match(
-    harness.webview.html,
-    /class="batch-card selected">[\s\S]*?data-batch="batch-previous"/,
-  );
-  assert.match(harness.webview.html, /aria-expanded="true"/);
+  assert.match(harness.webview.html, /data-batch="batch-latest"/);
+  assert.match(harness.webview.html, /<details class="batch-card run-history-card"[^>]*>/);
 
   const batches = [latestBatch, previousBatch];
   const secondHarness = await renderHarness({
     batches,
     runs,
   });
-  await secondHarness.send({
-    type: "toggleRun",
-    batchId: previousBatch.id,
-    expandedBatchId: previousBatch.id,
-  });
   batches.pop();
   await secondHarness.view.refresh();
-  assert.match(
-    secondHarness.webview.html,
-    /class="batch-card selected">[\s\S]*?data-batch="batch-latest"/,
-  );
-  assert.doesNotMatch(secondHarness.webview.html, /aria-expanded="true"/);
+  assert.match(secondHarness.webview.html, /data-batch="batch-latest"/);
+  assert.doesNotMatch(secondHarness.webview.html, /<details class="batch-card run-history-card"[^>]*>/);
 });
 
-test("tab selection persists across refresh and webview reopen", async () => {
-  const harness = await renderHarness({
-    batches: [batch()],
-    savedWebviewState: { activeTab: "new-run" },
-  });
-  let rendered = renderWebviewScript(harness);
-
-  await rendered.clickTab("runs");
-  assert.equal(harness.webviewState.activeTab, "runs");
-  assert.equal(rendered.tabPanels.find(
-    (panel) => panel.dataset.tabPanel === "runs",
-  ).hidden, false);
+test("the one-page view has no tabs and remains stable across refresh and reopen", async () => {
+  const harness = await renderHarness({ batches: [batch()] });
+  assert.doesNotMatch(harness.webview.html, /class="tab"|tab-panel|data-tab=/);
 
   await harness.view.refresh();
-  rendered = renderWebviewScript(harness);
-  assert.equal(
-    rendered.tabButtons.find((button) => button.dataset.tab === "runs")
-      ["aria-selected"],
-    "true",
-  );
+  assert.doesNotMatch(harness.webview.html, /class="tab"|tab-panel|data-tab=/);
 
   harness.dispose();
   harness.view.show();
-  await waitFor(() => harness.webview.html.includes('id="runs-title"'));
-  rendered = renderWebviewScript(harness);
-  assert.equal(harness.webviewState.activeTab, "runs");
-  assert.equal(
-    rendered.tabButtons.find((button) => button.dataset.tab === "runs")
-      ["aria-selected"],
-    "true",
-  );
+  await waitFor(() => harness.webview.html.includes('id="scenario-list-section"'));
+  assert.doesNotMatch(harness.webview.html, /class="tab"|tab-panel|data-tab=/);
 });
 
-test("New run includes a checked Stop after 3 fails checkbox", async () => {
+test("New run includes an On fail dropdown defaulted to Stop after 3", async () => {
   const harness = await renderHarness({ batches: [batch()] });
   const panel = newRunPanel(harness.webview.html);
   assert.match(
     panel,
-    /<input type="checkbox" id="stopAfterThreeFails" checked>\s*Stop after 3 fails/,
+    /<label class="on-fail-policy" for="onFailPolicy">\s*On fail\s*<select id="onFailPolicy">[\s\S]*<option value="stop"[^>]*>Stop<\/option>\s*<option value="stopAfterThree"[^>]*selected[^>]*>Stop after 3<\/option>\s*<option value="continue"[^>]*>Continue<\/option>\s*<\/select>/,
   );
 });
 
-test("New run wires Stop after 3 fails through batch creation and automation", async () => {
+test("batch controls sit below the scenario list in the scenario section", async () => {
+  const harness = await renderHarness({ batches: [batch()] });
+  const panel = newRunPanel(harness.webview.html);
+  const selectionToolbar = panel.match(
+    /<div class="toolbar scenario-selection-actions">([\s\S]*?)<\/div>\s*<ul class="scenario-list">/,
+  );
+  const batchToolbar = panel.match(
+    /<\/ul>\s*<div class="toolbar batch-actions">([\s\S]*?)<\/div>/,
+  );
+
+  assert.ok(selectionToolbar, "scenario selection toolbar is rendered");
+  assert.match(selectionToolbar[1], /id="selectAll"/);
+  assert.match(selectionToolbar[1], /id="selectNone"/);
+  assert.doesNotMatch(selectionToolbar[1], /stopAfterThreeFails|startRegression/);
+  assert.ok(batchToolbar, "batch controls toolbar is rendered after the scenario list");
+  assert.match(batchToolbar[1], /for="onFailPolicy"/);
+  assert.match(batchToolbar[1], /<select id="onFailPolicy">/);
+  assert.doesNotMatch(batchToolbar[1], /stopAfterThreeFails|type="checkbox"/);
+  assert.match(batchToolbar[1], /id="startRegression"/);
+});
+
+test("New run wires the On fail policy through batch creation and automation", async () => {
   let commandOptions = null;
   const harness = await renderHarness({
     executeCommand: async (_commandId, options) => {
@@ -1534,67 +1509,213 @@ test("New run wires Stop after 3 fails through batch creation and automation", a
   await harness.send({
     type: "startBatch",
     catalogIds: ["RP-01"],
-    stopAfterThreeFails: false,
+    onFailPolicy: "continue",
   });
 
   assert.equal(harness.batches.length, 1);
-  assert.equal(harness.batches[0].stopAfterThreeFails, false);
+  assert.equal(harness.batches[0].onFailPolicy, "continue");
   assert.equal(commandOptions.action, "startBatchAutomation");
-  assert.equal(commandOptions.stopAfterThreeFails, false);
+  assert.equal(commandOptions.onFailPolicy, "continue");
 });
 
-test("new-run controls and catalog selection occur only in the New run tab", async () => {
+test("batch controls and catalog selection occur together near the top of the one-page view", async () => {
   const harness = await renderHarness({ batches: [batch()] });
   const start = newRunPanel(harness.webview.html);
   const previous = runsPanel(harness.webview.html);
 
   assert.equal((harness.webview.html.match(/id="startRegression"/g) ?? []).length, 1);
   assert.match(start, /id="startRegression"/);
-  assert.match(start, /class="scenario"/);
-  assert.match(start, /Catalog expectations and scenario selection/);
-  assert.doesNotMatch(previous, /id="startRegression"|class="scenario"|Catalog expectations/);
-  assert.doesNotMatch(start, /class="batch-row"/);
+  assert.doesNotMatch(start, /Catalog expectations|catalog-expectations/);
+  assert.doesNotMatch(harness.webview.html, /class="tab"|tab-panel/);
+  assert.doesNotMatch(previous, /id="startRegression"/);
 });
 
-test("run expansion renders one results table only inside the Runs tab", async () => {
+test("Select all and Select none control every merged scenario checkbox", async () => {
+  const current = batch();
+  current.catalogIds = entries.map((entry) => entry.id);
+  current.selectedCatalogIds = [...current.catalogIds];
+  const harness = await renderHarness({ batches: [current] });
+  const rendered = renderWebviewScript(harness);
+
+  assert.equal(rendered.scenarioInputs.length, 20);
+  assert.equal(rendered.scenarioInputs.every((input) => input.checked), true);
+  assert.equal(rendered.startButton.disabled, false);
+
+  rendered.clickSelectNone();
+  assert.equal(rendered.scenarioInputs.every((input) => input.checked === false), true);
+  assert.equal(rendered.startButton.disabled, true);
+
+  rendered.changeScenario("RP-01", true);
+  assert.equal(rendered.startButton.disabled, false);
+
+  rendered.changeScenario("RP-01", false);
+  assert.equal(rendered.startButton.disabled, true);
+
+  rendered.clickSelectAll();
+  assert.equal(rendered.scenarioInputs.every((input) => input.checked), true);
+  assert.equal(rendered.startButton.disabled, false);
+
+  await rendered.clickStart();
+  await rendered.settle();
+  const created = harness.batches.find((candidate) =>
+    candidate.id.startsWith("batch-created-"));
+  assert.ok(created);
+  assert.deepEqual(
+    created.catalogIds,
+    entries.map((entry) => entry.id),
+  );
+});
+
+test("Select none prevents a start click from falling back to all scenarios", async () => {
+  const harness = await renderHarness({ batches: [] });
+  const rendered = renderWebviewScript(harness);
+
+  rendered.clickSelectNone();
+  await rendered.clickStart();
+  await rendered.settle();
+
+  assert.equal(rendered.startButton.disabled, true);
+  assert.equal(harness.batches.length, 0);
+});
+
+test("scenario outcomes render as a top list and never as an expanded results table", async () => {
   const currentBatch = batch({ completed: 2 });
   const harness = await renderHarness({ batches: [currentBatch] });
-  await harness.send({
-    type: "toggleRun",
-    batchId: currentBatch.id,
-    expandedBatchId: currentBatch.id,
-  });
-
-  const start = newRunPanel(harness.webview.html);
   const previous = runsPanel(harness.webview.html);
-  assert.doesNotMatch(start, /id="run-results-|<th>Scenario<\/th>/);
-  assert.equal((previous.match(/id="run-results-/g) ?? []).length, 1);
-  assert.equal((previous.match(/<th>Scenario<\/th><th>Outcome<\/th>/g) ?? []).length, 1);
-  assert.equal((harness.webview.html.match(/id="run-results-/g) ?? []).length, 1);
+  assert.match(harness.webview.html, /id="scenario-list-section"/);
+  assert.match(harness.webview.html, /class="scenario-list"/);
+  assert.doesNotMatch(harness.webview.html, /id="run-results-|<th>Scenario<\/th><th>Outcome<\/th>/);
+  assert.doesNotMatch(previous, /<table/);
 });
 
-test("each run card exposes a confirmed Delete run control and deletion refreshes empty state", async () => {
-  const first = batch({ completed: 2 });
-  first.id = "batch-delete-first";
+test("scenario rows expose Run, Rerun, and Stop controls without a catalog expectations table", async () => {
+  const emptyHarness = await renderHarness({ batches: [], runs: [] });
+  assert.match(emptyHarness.webview.html, /id="scenario-list-section"/);
+  assert.match(emptyHarness.webview.html, /data-action="run-scenario"/);
+  assert.match(emptyHarness.webview.html, /<span class="play-icon"[^>]*>▶<\/span>Run<\/button>/);
+  assert.doesNotMatch(emptyHarness.webview.html,
+    /Catalog expectations|catalog-expectations|class="tab"|tab-panel/);
+
+  const current = batch({ completed: 4 });
+  current.progress.outcomes = [
+    { catalogId: "RP-01", outcome: "PASS" },
+    { catalogId: "RP-02", outcome: "NOT_STARTED" },
+    { catalogId: "RP-03", outcome: "FAIL" },
+    { catalogId: "RP-04", outcome: "EXECUTING" },
+    { catalogId: "RP-05", outcome: "NOT_STARTED" },
+  ];
+  current.progress.nextCatalogId = "RP-02";
   const harness = await renderHarness({
-    batches: [first],
+    batches: [current],
+    runs: [
+      {
+        id: "run-pass",
+        batchId: current.id,
+        catalogId: "RP-01",
+        attempts: [{ id: "attempt-pass", correlationId: "correlation-pass", state: "PASS", terminalOutcome: "PASS" }],
+        events: [],
+      },
+      {
+        id: "run-fail",
+        batchId: current.id,
+        catalogId: "RP-03",
+        attempts: [{ id: "attempt-fail", correlationId: "correlation-fail", state: "FAIL", terminalOutcome: "FAIL" }],
+        events: [],
+      },
+      {
+        id: "run-active",
+        batchId: current.id,
+        catalogId: "RP-04",
+        attempts: [{ id: "attempt-active", correlationId: "correlation-active", state: "EXECUTING", expiresAt: "2026-01-01T00:30:00.000Z", requestId: "request-active" }],
+        events: [],
+      },
+      {
+        id: "run-dirty",
+        batchId: current.id,
+        catalogId: "RP-05",
+        attempts: [{ id: "attempt-dirty", correlationId: "correlation-dirty", state: "FAIL", terminalOutcome: "FAIL" }],
+        events: [],
+      },
+    ],
+  });
+  assert.match(harness.webview.html,
+    /data-action="run-scenario"[\s\S]*?data-catalog="RP-02"/);
+  assert.match(harness.webview.html,
+    /data-action="rerun-scenario"[\s\S]*?data-catalog="RP-03"/);
+  assert.match(harness.webview.html,
+    /data-action="rerun-scenario"[\s\S]*?data-catalog="RP-05"/);
+  assert.match(harness.webview.html,
+    /data-control="cancel"[\s\S]*?data-correlation="correlation-active"[\s\S]*?>Stop<\/button>/);
+  assert.match(harness.webview.html,
+    /data-control="unknown"[\s\S]*?data-correlation="correlation-active"[\s\S]*?>Mark failed<\/button>/);
+  assert.match(harness.webview.html,
+    /data-control="skip"[\s\S]*?data-request="request-active"[\s\S]*?>Skip<\/button>/);
+});
+
+test("run history exposes a confirmed Delete run control and deletion leaves the current run", async () => {
+  const latest = batch({ completed: 2 });
+  latest.id = "batch-current";
+  const first = batch({ completed: 1 });
+  first.id = "batch-delete-first";
+  first.state = "COMPLETE";
+  const harness = await renderHarness({
+    batches: [latest, first],
     showWarningMessage: async (message, options, action) =>
       action === "Delete regression run" ? "Delete regression run" : "Start automated regression",
   });
 
-  assert.match(runsPanel(harness.webview.html),
+  assert.match(harness.webview.html,
     /data-action="delete-batch"[\s\S]*?data-batch="batch-delete-first"[\s\S]*?>Delete run<\/button>/);
+  assert.match(
+    newRunPanel(harness.webview.html),
+    /data-action="delete-batch"[\s\S]*?data-batch="batch-current"[\s\S]*?>Delete run<\/button>/,
+  );
 
   await harness.send({
     type: "deleteBatch",
     batchId: first.id,
   });
 
-  assert.match(harness.webview.html, /No regression runs yet/);
+  assert.match(harness.webview.html, /batch-current/);
   assert.doesNotMatch(harness.webview.html, /batch-delete-first/);
   assert.equal(harness.postedMessages.some((message) =>
     message.type === "deleteResult"
     && message.outcome === "DELETE_COMPLETED"), true);
+});
+
+test("dirty batch exposes Rerun batch and routes a fresh batch rerun", async () => {
+  const latest = batch({ completed: 2 });
+  latest.id = "batch-current";
+  latest.state = "COMPLETE";
+  latest.progress.outcomes = [
+    { catalogId: "RP-01", outcome: "PASS" },
+    { catalogId: "RP-02", outcome: "PASS" },
+  ];
+  const dirty = batch({ completed: 1 });
+  dirty.id = "batch-dirty";
+  dirty.state = "COMPLETE";
+  dirty.progress.outcomes = [
+    { catalogId: "RP-01", outcome: "FAIL" },
+  ];
+  let commandOptions = null;
+  const harness = await renderHarness({
+    batches: [latest, dirty],
+    executeCommand: async (commandId, options) => {
+      commandOptions = options;
+      return { accepted: true, outcome: "AWAITING_CALLBACK" };
+    },
+  });
+
+  assert.match(harness.webview.html,
+    /data-action="rerun-batch"[\s\S]*?data-batch="batch-dirty"[\s\S]*?>\s*<span class="play-icon"[^>]*>▶<\/span>Rerun batch<\/button>/);
+
+  await harness.send({
+    type: "rerunBatch",
+    batchId: dirty.id,
+  });
+
+  assert.equal(commandOptions.action, "rerunBatchAutomation");
+  assert.equal(commandOptions.batchId, "batch-dirty");
 });
 
 test("real Regression runner renders non-empty webview root content", async () => {
@@ -1640,9 +1761,9 @@ test("real Regression runner renders non-empty webview root content", async () =
     runCommandId: "run-regression",
   });
   view.show();
-  await waitFor(() => webview.html.includes('id="runs-title"'));
+  await waitFor(() => webview.html.includes('id="scenario-list-section"'));
 
   assert.notEqual(webview.html.trim(), "");
   assert.match(webview.html, /<main>[\s\S]*<h1 id="overview-title">Regression<\/h1>/);
-  assert.match(webview.html, /Runs/);
+  assert.match(webview.html, /Scenarios/);
 });

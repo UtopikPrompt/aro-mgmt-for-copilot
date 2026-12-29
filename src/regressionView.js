@@ -359,9 +359,10 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
         </details>`;
     }
 
-    function scenarioTable(batch) {
+    function scenarioList(batch, { readOnly = false, includeCheckboxes = false } = {}) {
       const batchRuns = runs.filter((run) => run.batchId === batch.id);
-      const rows = batch.progress.outcomes.map((item) => {
+      const outcomes = batch.progress?.outcomes ?? [];
+      const rows = outcomes.map((item) => {
         const entry = catalog.entries.find((candidate) =>
           candidate.id === item.catalogId);
         const scenarioRun = batchRuns.find((run) =>
@@ -373,11 +374,12 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
         const controllable = attempt && [
           "PREFLIGHT", "EXECUTING", "CANCELLING",
         ].includes(attempt.state);
-        const retryable = Boolean(attempt
-          && ["UNKNOWN", "CANCELLED", "FAIL", "NOT_EXECUTABLE"]
-            .includes(attempt.terminalOutcome)
-          && !(attempt.outcomeScope === "global"
-            && ["FAIL", "NOT_EXECUTABLE"].includes(attempt.terminalOutcome)));
+        const terminal = ["PASS", "FAIL", "SKIPPED", "UNKNOWN", "CANCELLED", "NOT_EXECUTABLE"]
+          .includes(outcome);
+        const dirtyTerminal = attempt && [
+          "PASS", "FAIL", "SKIPPED", "UNKNOWN", "CANCELLED", "NOT_EXECUTABLE",
+        ].includes(attempt.terminalOutcome ?? attempt.outcome ?? attempt.state);
+        const rerunnable = Boolean(scenarioRun && (terminal || dirtyTerminal));
         let reason = null;
         if (outcome === "FAIL") {
           const rawReason = attempt?.outcomeReason
@@ -395,44 +397,52 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
             ? `${conciseReason.slice(0, 177)}…`
             : conciseReason;
         }
+        const selectedCatalogIds = Array.isArray(batch.selectedCatalogIds)
+          ? batch.selectedCatalogIds
+          : batch.catalogIds;
+        const checked = !Array.isArray(selectedCatalogIds)
+          || selectedCatalogIds.includes(item.catalogId);
         return `
-          <tr>
-            <td>${escapeHtml(entry?.title ?? scenarioRun?.title ?? item.catalogId)}
-              <small class="muted">${escapeHtml(item.catalogId)}</small>
+          <li class="scenario-row" data-scenario-row="${escapeHtml(item.catalogId)}">
+            <div class="scenario-main">
+              ${includeCheckboxes && !readOnly
+                ? `<label class="scenario-select"><input type="checkbox" class="scenario" data-scenario="${escapeHtml(item.catalogId)}" ${checked ? "checked" : ""}>
+                  <span><strong>${escapeHtml(entry?.title ?? scenarioRun?.title ?? item.catalogId)}</strong>
+                    <small class="muted">${escapeHtml(item.catalogId)}</small></span></label>`
+                : `<div><strong>${escapeHtml(entry?.title ?? scenarioRun?.title ?? item.catalogId)}</strong>
+                  <small class="muted">${escapeHtml(item.catalogId)}</small></div>`}
               ${reason ? `<small class="scenario-reason">${escapeHtml(reason)}</small>` : ""}
-            </td>
-            <td><span class="outcome ${outcomeClass(outcome)}">${escapeHtml(
-              outcomeLabel(outcome),
-            )}</span>${outcome === "FAIL"
-              ? outcomeDetails(scenarioRun, outcome)
-              : ""}</td>
-            <td>${escapeHtml(stateLabel(attempt?.state ?? "NOT_STARTED"))}</td>
-            <td>${controllable ? `<span class="muted">Waiting for Aro to finish. Refresh by ${escapeHtml(attempt.expiresAt ?? "the execution deadline")}.</span>
-                <br><button class="action secondary" type="button" data-control="cancel"
-                  data-run="${escapeHtml(scenarioRun.id)}"
-                  data-correlation="${escapeHtml(attempt.correlationId)}">Stop tracking</button>
-                <button class="action secondary" type="button" data-control="unknown"
-                  data-run="${escapeHtml(scenarioRun.id)}"
-                  data-correlation="${escapeHtml(attempt.correlationId)}">Mark result failed</button>
-                ${attempt.requestId ? `<button class="action secondary" type="button" data-control="skip"
-                  data-run="${escapeHtml(scenarioRun.id)}"
-                  data-correlation="${escapeHtml(attempt.correlationId)}"
-                  data-request="${escapeHtml(attempt.requestId)}">Skip scenario</button>` : ""}`
-              : retryable ? `<button class="action secondary" type="button" data-action="rerun-scenario"
-                  data-run="${escapeHtml(scenarioRun.id)}"
-                  data-catalog="${escapeHtml(item.catalogId)}"
-                  data-batch="${escapeHtml(batch.id)}"><span class="play-icon" aria-hidden="true">▶</span>Start again</button>`
-              : attempt ? "Complete; no more updates are expected"
-                : `<button class="action secondary" type="button" data-control="mark-failed-before-start"
-                   data-catalog="${escapeHtml(item.catalogId)}"
-                   data-batch="${escapeHtml(batch.id)}">Mark as failed</button>`}</td>
-          </tr>`;
+            </div>
+            <span class="outcome ${outcomeClass(outcome)}">${escapeHtml(outcomeLabel(outcome))}</span>
+            ${readOnly ? "" : controllable
+              ? `<div class="scenario-actions"><span class="muted waiting-copy">Waiting for Aro. Refresh by ${escapeHtml(attempt.expiresAt ?? "the execution deadline")}.</span>
+                  <button class="action secondary" type="button" data-control="cancel"
+                    data-run="${escapeHtml(scenarioRun.id)}"
+                    data-correlation="${escapeHtml(attempt.correlationId)}">Stop</button>
+                  <button class="action secondary" type="button" data-control="unknown"
+                    data-run="${escapeHtml(scenarioRun.id)}"
+                    data-correlation="${escapeHtml(attempt.correlationId)}">Mark failed</button>
+                  ${attempt.requestId ? `<button class="action secondary" type="button" data-control="skip"
+                    data-run="${escapeHtml(scenarioRun.id)}"
+                    data-correlation="${escapeHtml(attempt.correlationId)}"
+                    data-request="${escapeHtml(attempt.requestId)}">Skip</button>` : ""}</div>`
+              : outcome === "NOT_STARTED" && !dirtyTerminal
+                ? `<div class="scenario-actions"><button class="action secondary" type="button" data-action="run-scenario"
+                    data-catalog="${escapeHtml(item.catalogId)}"
+                    data-batch="${escapeHtml(batch.id)}"><span class="play-icon" aria-hidden="true">▶</span>Run</button></div>`
+              : rerunnable
+                ? `<div class="scenario-actions"><button class="action secondary" type="button" data-action="rerun-scenario"
+                    data-run="${escapeHtml(scenarioRun.id)}"
+                    data-catalog="${escapeHtml(item.catalogId)}"
+                    data-batch="${escapeHtml(batch.id)}"><span class="play-icon" aria-hidden="true">▶</span>Rerun</button></div>`
+                : `<div class="scenario-actions"><button class="action secondary" type="button" data-action="run-scenario"
+                    data-catalog="${escapeHtml(item.catalogId)}"
+                    data-batch="${escapeHtml(batch.id)}"><span class="play-icon" aria-hidden="true">▶</span>Run</button></div>`}
+            ${!readOnly && outcome === "FAIL" ? outcomeDetails(scenarioRun, outcome) : ""}
+          </li>`;
       }).join("");
       return `
-        <div class="table-wrap"><table>
-          <thead><tr><th>Scenario</th><th>Outcome</th><th>State</th><th>Controls</th></tr></thead>
-          <tbody>${rows || '<tr><td colspan="4">No scenarios in this run.</td></tr>'}</tbody>
-        </table></div>`;
+        <ul class="scenario-list">${rows || '<li class="muted" role="status">No scenarios are available.</li>'}</ul>`;
     }
     const blockingReason = resetCompletedState
       ? null
@@ -457,103 +467,112 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
       && catalog.executable
       && catalog.entries.length > 0,
     );
+    function deleteBlockedForBatch(batch) {
+      return Boolean(automationStatus?.batchId === batch.id
+        || runs.filter((run) => run.batchId === batch.id).some((run) =>
+          run.attempts.some((attempt) =>
+            ["PREFLIGHT", "EXECUTING", "CANCELLING"].includes(attempt.state))));
+    }
+    function batchRerunEligible(batch) {
+      if (!batch
+        || isRunning
+        || automationStatus?.active
+        || deleteBlockedForBatch(batch)
+        || !health.writable
+        || !catalog.executable
+        || ["CANCELLING", "BLOCKED"].includes(batch.state)) {
+        return false;
+      }
+      const progress = batch.progress ?? {};
+      const outcomes = progress.outcomes ?? [];
+      if (outcomes.some((item) =>
+        item.scope === "global"
+        && ["FAIL", "NOT_EXECUTABLE"].includes(item.outcome))) {
+        return false;
+      }
+      if ((progress.executionEligibility?.activeCorrelationIds ?? []).length > 0) {
+        return false;
+      }
+      return outcomes.some((item) =>
+        item.outcome === "PASS"
+        || item.outcome === "SKIPPED"
+        || item.outcome === "CANCELLED"
+        || item.outcome === "UNKNOWN"
+        || (item.outcome === "FAIL" && item.scope !== "global")
+        || item.outcome === "NOT_EXECUTABLE");
+    }
+    const currentBatch = selected ?? batches[0] ?? null;
+    const historyBatches = batches.filter((batch) => batch.id !== currentBatch?.id);
+    const currentProgress = currentBatch?.progress ?? null;
+    const currentOnFailPolicy = ["stop", "stopAfterThree", "continue"]
+      .includes(currentBatch?.onFailPolicy)
+      ? currentBatch.onFailPolicy
+      : ["stop", "stopAfterThree", "continue"]
+        .includes(currentProgress?.onFailPolicy)
+        ? currentProgress.onFailPolicy
+        : currentBatch?.stopAfterThreeFails === false
+          ? "continue"
+          : "stopAfterThree";
+    const continueEligible = Boolean(
+      currentBatch
+      && currentProgress?.canContinue
+      && currentProgress.continueCatalogId
+      && !isRunning
+      && !currentProgress.outcomes?.some((item) =>
+        item.scope === "global" && ["FAIL", "NOT_EXECUTABLE"].includes(item.outcome))
+      && health.writable
+      && catalog.executable,
+    );
+    const currentBatchRerunEligible = batchRerunEligible(currentBatch);
     const primaryCanRun = Boolean(
       !isRunning && !blockingReason && canStartNewBatch,
     );
-    const catalogRows = catalog.entries.map((entry) => `
-      <tr>
-        <td><input type="checkbox" class="scenario" data-scenario="${escapeHtml(entry.id)}" checked></td>
-        <td><code>${escapeHtml(entry.id)}</code><br>${escapeHtml(entry.title)}</td>
-        <td>${Object.entries(entry.expected).map(([key, value]) =>
-          `<div><code>${escapeHtml(key)}</code>: ${escapeHtml(
-            Array.isArray(value)
-              ? value.length === 1
-                ? value[0]
-                : `one of: ${value.join(", ")}`
-              : value,
-          )}</div>`).join("")}</td>
-      </tr>`).join("");
-    const batchRows = batches.map((batch) => {
-      const batchRuns = runs.filter((run) => run.batchId === batch.id);
-      const deleteBlocked = Boolean(automationStatus?.batchId === batch.id
-        || batchRuns.some((run) => run.attempts.some((attempt) =>
-          ["PREFLIGHT", "EXECUTING", "CANCELLING"].includes(attempt.state))));
+    const batchActionLabel = continueEligible ? "Continue batch" : "Run batch";
+    const batchActionEnabled = continueEligible
+      ? Boolean(!isRunning && !blockingReason && canStartNewBatch)
+      : primaryCanRun;
+    const batchAction = continueEligible ? "continue-batch" : "start-batch";
+    const topScenarioList = currentBatch
+      ? scenarioList(currentBatch, { includeCheckboxes: true })
+      : scenarioList({
+        id: "",
+        catalogIds: catalog.entries.map((entry) => entry.id),
+        progress: {
+          outcomes: catalog.entries.map((entry) => ({
+            catalogId: entry.id,
+            outcome: "NOT_STARTED",
+          })),
+        },
+      }, { includeCheckboxes: true });
+    const historyRows = historyBatches.map((batch) => {
+      const deleteBlocked = deleteBlockedForBatch(batch);
+      const rerunEligible = batchRerunEligible(batch);
       const progress = batch.progress ?? {};
-      const outcomes = progress.outcomes ?? [];
-      const terminalOutcomePresent = outcomes.some(({ outcome }) =>
-        ["PASS", "FAIL", "SKIPPED", "UNKNOWN"].includes(outcome));
-      const activeCorrelationIds = progress.executionEligibility?.activeCorrelationIds ?? [];
-      const nextOutcome = progress.nextCatalogId
-        ? outcomes.find(({ catalogId }) => catalogId === progress.nextCatalogId)
-        : null;
-      const globalBlocked = outcomes.some((item) =>
-        item.scope === "global" && ["FAIL", "NOT_EXECUTABLE"].includes(item.outcome));
-      const cancelled = batch.state === "CANCELLED"
-        || batch.state === "CANCELLING"
-        || outcomes.some(({ outcome }) => outcome === "CANCELLED");
-      const batchComplete = !progress.nextCatalogId;
-      const fallbackContinueEligible = progress.executionEligibility?.eligible
-        && progress.nextCatalogId
-        && (!nextOutcome || nextOutcome.outcome === "NOT_STARTED")
-        && terminalOutcomePresent
-        && activeCorrelationIds.length === 0
-        && !globalBlocked
-        && !cancelled
-        && !batchComplete
-        && !["CANCELLING", "BLOCKED"].includes(batch.state);
-      const continueEligible = progress.canContinue !== undefined
-        ? Boolean(progress.canContinue)
-          && progress.continueCatalogId
-          && activeCorrelationIds.length === 0
-          && !automationStatus?.active
-          && !globalBlocked
-          && !cancelled
-          && !batchComplete
-          && !["CANCELLING", "BLOCKED"].includes(batch.state)
-          && health.writable
-          && catalog.executable
-        : Boolean(fallbackContinueEligible)
-          && !automationStatus?.active
-          && health.writable
-          && catalog.executable;
+      const outcomeCounts = {
+        pass: progress.outcomes?.filter(({ outcome }) => outcome === "PASS").length ?? 0,
+        fail: progress.outcomes?.filter(({ outcome }) =>
+          outcome === "FAIL" || outcome === "NOT_EXECUTABLE").length ?? 0,
+      };
       return `
-      <article class="batch-card ${batch.id === selectedBatchId ? "selected" : ""}">
-        <button class="batch-row" type="button"
-          aria-expanded="${batch.id === expandedBatchId}"
-          ${batch.id === expandedBatchId
-            ? `aria-controls="run-results-${escapeHtml(batch.id)}"`
-            : ""}
-          data-batch="${escapeHtml(batch.id)}">
-          <span><strong>${escapeHtml(batch.updatedAt ?? "Timestamp unavailable")}</strong>
+      <details class="batch-card run-history-card" data-batch="${escapeHtml(batch.id)}">
+        <summary class="batch-row" data-batch="${escapeHtml(batch.id)}">
+          <span><strong>Run ${escapeHtml(batch.updatedAt ?? "timestamp unavailable")}</strong>
             <small>${escapeHtml(stateLabel(batch.state))}</small></span>
-          <span class="run-progress">${batch.progress.completed}/${batch.progress.total} complete</span>
-          <span aria-hidden="true">${batch.id === expandedBatchId ? "−" : "+"}</span>
-        </button>
+          <span class="run-progress">${progress.completed}/${progress.total} complete · ${outcomeCounts.pass} passed · ${outcomeCounts.fail} failed</span>
+        </summary>
+        <div class="run-results">
+          ${scenarioList(batch, { readOnly: true })}
+        </div>
         <div class="toolbar">
-          ${continueEligible
-          ? `<button class="action secondary" type="button"
-              data-action="continue-batch"
-              data-batch="${escapeHtml(batch.id)}"
-              data-catalog="${escapeHtml(progress.continueCatalogId ?? progress.nextCatalogId)}"><span class="play-icon" aria-hidden="true">▶</span>Continue</button>`
-          : ""}
-          ${batch.progress.executionEligibility?.eligible
-          && batch.progress.outcomes.some(({ outcome, scope }) =>
-            outcome === "CANCELLED"
-            || outcome === "UNKNOWN"
-            || (outcome === "FAIL" && scope !== "global")
-            || outcome === "NOT_EXECUTABLE")
-          ? `<button class="action secondary" type="button"
-              data-action="rerun-batch"
-              data-batch="${escapeHtml(batch.id)}"><span class="play-icon" aria-hidden="true">▶</span>Start again</button>`
-          : ""}
+          ${rerunEligible
+            ? `<button class="action secondary" type="button" data-action="rerun-batch"
+                data-batch="${escapeHtml(batch.id)}"><span class="play-icon" aria-hidden="true">▶</span>Rerun batch</button>`
+            : ""}
           <button class="action secondary" type="button" data-action="delete-batch"
             data-batch="${escapeHtml(batch.id)}"
             ${deleteBlocked ? 'disabled title="Stop or settle active automation before deleting this run."' : ""}>Delete run</button>
         </div>
-        ${batch.id === expandedBatchId
-          ? `<div id="run-results-${escapeHtml(batch.id)}" class="run-results">${scenarioTable(batch)}</div>`
-          : ""}
-      </article>`;
+      </details>`;
     }).join("");
     panel.webview.html = `<!doctype html>
       <html>
@@ -617,13 +636,7 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
             .recovery { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 8px; }
             details { margin-top: 22px; border-top: 1px solid var(--border); padding-top: 12px; }
             summary { cursor: pointer; color: var(--vscode-textLink-foreground); }
-            .new-run-actions, .tab-content { margin-top: 18px; }
-            .tab-list { display: flex; gap: 2px; margin: 18px 0 0; border-bottom: 1px solid var(--border); }
-            .tab { padding: 8px 12px; border: 0; border-bottom: 2px solid transparent; color: var(--muted); background: transparent; cursor: pointer; }
-            .tab[aria-selected="true"] { color: var(--vscode-foreground); border-bottom-color: var(--vscode-focusBorder); }
-            .tab:focus-visible, .batch-row:focus-visible, .action:focus-visible, summary:focus-visible { outline: 2px solid var(--vscode-focusBorder); outline-offset: 2px; }
-            .tab-panel[hidden] { display: none; }
-            .tab-panel > h2 { margin-bottom: 10px; }
+            .action:focus-visible, summary:focus-visible { outline: 2px solid var(--vscode-focusBorder); outline-offset: 2px; }
             .batch-list { display: grid; gap: 7px; margin: 12px 0 20px; }
             .batch-card { border: 1px solid var(--border); background: var(--raised); }
             .batch-card.selected { outline: 1px solid var(--vscode-focusBorder); }
@@ -633,6 +646,19 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
             .batch-row small, .run-progress { color: var(--muted); }
             .run-progress { white-space: nowrap; }
             .run-results { padding: 0 10px 10px; }
+            .scenario-list { list-style: none; margin: 12px 0 0; padding: 0; border-top: 1px solid var(--border); }
+            .scenario-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 10px; min-height: 44px; padding: 8px 2px; border-bottom: 1px solid var(--border); }
+            .scenario-main { min-width: 0; }
+            .scenario-main strong, .scenario-main small { display: block; }
+            .scenario-select { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; }
+            .scenario-select input { margin-top: 3px; }
+            .scenario-actions { display: flex; align-items: center; justify-content: flex-end; gap: 4px; flex-wrap: wrap; }
+            .scenario-actions .waiting-copy { max-width: 220px; }
+            .scenario-row .failure-details { grid-column: 1 / -1; }
+            .scenario-selection-actions { flex-wrap: nowrap; }
+            .batch-actions { margin-top: 8px; flex-wrap: nowrap; }
+            .batch-actions .on-fail-policy { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+            .batch-actions .on-fail-policy select { max-width: 120px; }
             .scenario-reason { display: block; margin-top: 3px; }
             .failure-details { margin: 8px 0 2px; padding: 0; border: 0; }
             .failure-details > summary { font-size: 12px; }
@@ -651,6 +677,10 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
               .stat { padding: 8px 6px; }
               .batch-row { align-items: flex-start; flex-wrap: wrap; }
               .run-progress { margin-right: auto; }
+              .scenario-row { grid-template-columns: minmax(0, 1fr) auto; }
+              .scenario-actions { grid-column: 1 / -1; justify-content: flex-start; }
+              .scenario-selection-actions { flex-wrap: wrap; }
+              .batch-actions { flex-wrap: wrap; }
             }
           </style>
         </head>
@@ -676,64 +706,63 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
                 <button class="action secondary" type="button" data-control="refresh">Refresh</button>
                 ${runningAttempt ? `<button class="action secondary" type="button" data-control="cancel"
                   data-run="${escapeHtml(runningAttempt.run.id)}"
-                  data-correlation="${escapeHtml(runningAttempt.attempt.id)}">Stop tracking</button>
+                  data-correlation="${escapeHtml(runningAttempt.attempt.correlationId)}">Stop tracking</button>
                   <button class="action secondary" type="button" data-control="unknown"
                   data-run="${escapeHtml(runningAttempt.run.id)}"
-                  data-correlation="${escapeHtml(runningAttempt.attempt.id)}">Mark result failed</button>` : ""}
+                  data-correlation="${escapeHtml(runningAttempt.attempt.correlationId)}">Mark result failed</button>` : ""}
               </div>
             ` : ""}
-            <div class="tab-list" role="tablist" aria-label="Regression views">
-              <button class="tab" id="tab-new-run" type="button" role="tab"
-                aria-selected="true" aria-controls="new-run-panel"
-                tabindex="0" data-tab="new-run">New run</button>
-              <button class="tab" id="tab-runs" type="button" role="tab"
-                aria-selected="false" aria-controls="runs-panel"
-                tabindex="-1" data-tab="runs">Runs</button>
-            </div>
-            <section class="tab-panel" id="new-run-panel" role="tabpanel"
-              aria-labelledby="tab-new-run" data-tab-panel="new-run">
-              <h2>New run</h2>
-              <p class="muted">Choose scenarios, then run them in Copilot Chat with Aro. This page waits for Aro's result and does not copy Chat transcripts.</p>
-              <details id="catalog-expectations">
-                <summary>Catalog expectations and scenario selection</summary>
-                <div class="muted">Fingerprint: <code>${escapeHtml(catalog.fingerprint ?? "unavailable")}</code></div>
-                <div class="toolbar">
-                  <button class="action secondary" type="button" id="selectAll">Select all</button>
-                  <button class="action secondary" type="button" id="selectNone">Select none</button>
-                </div>
-                <div class="table-wrap"><table>
-                  <thead><tr><th>Selected</th><th>ID / scenario</th><th>Expectation</th></tr></thead>
-                  <tbody>${catalogRows || '<tr><td colspan="3" role="status">No scenarios are available. Restore the regression catalog, then refresh this page.</td></tr>'}</tbody>
-                </table></div>
-              </details>
-              <div class="new-run-actions">
-                <label for="stopAfterThreeFails">
-                  <input type="checkbox" id="stopAfterThreeFails" checked>
-                  Stop after 3 fails
+            <section id="scenario-list-section" aria-labelledby="scenario-list-title">
+              <h2 id="scenario-list-title">Scenarios</h2>
+              <p class="muted">Choose scenarios, then run them in Copilot Chat with Aro. This page waits for Aro's callback and does not copy Chat transcripts.</p>
+              <div class="toolbar scenario-selection-actions">
+                <button class="action secondary" type="button" id="selectAll">Select all</button>
+                <button class="action secondary" type="button" id="selectNone">Select none</button>
+              </div>
+              ${topScenarioList}
+              <div class="toolbar batch-actions">
+                <label class="on-fail-policy" for="onFailPolicy">
+                  On fail
+                  <select id="onFailPolicy">
+                    <option value="stop" ${currentOnFailPolicy === "stop" ? "selected" : ""}>Stop</option>
+                    <option value="stopAfterThree" ${currentOnFailPolicy === "stopAfterThree" ? "selected" : ""}>Stop after 3</option>
+                    <option value="continue" ${currentOnFailPolicy === "continue" ? "selected" : ""}>Continue</option>
+                  </select>
                 </label>
                 <button class="action" type="button" id="startRegression"
-                  data-enabled="${primaryCanRun}"
-                  ${primaryCanRun ? "" : "disabled"}>
-                  <span class="play-icon" aria-hidden="true">▶</span>Start run
+                  data-action="${batchAction}"
+                  ${currentBatch ? `data-batch="${escapeHtml(currentBatch.id)}"` : ""}
+                  ${continueEligible ? `data-catalog="${escapeHtml(currentProgress.continueCatalogId)}"` : ""}
+                  data-enabled="${batchActionEnabled}"
+                  ${batchActionEnabled ? "" : "disabled"}>
+                  <span class="play-icon" aria-hidden="true">▶</span>${batchActionLabel}
                 </button>
+                ${currentBatchRerunEligible ? `<button class="action secondary" type="button" data-action="rerun-batch"
+                  data-batch="${escapeHtml(currentBatch.id)}"><span class="play-icon" aria-hidden="true">▶</span>Rerun batch</button>` : ""}
+                ${currentBatch ? `<button class="action secondary" type="button" data-action="delete-batch"
+                  data-batch="${escapeHtml(currentBatch.id)}"
+                  ${deleteBlockedForBatch(currentBatch) ? 'disabled title="Stop or settle active automation before deleting this run."' : ""}>Delete run</button>` : ""}
               </div>
             </section>
-            <section class="tab-panel" id="runs-panel" role="tabpanel"
-              aria-labelledby="tab-runs" data-tab-panel="runs" hidden>
-              <div class="stats" aria-label="Selected regression summary">
-                <div class="stat"><strong>${counts.pass}</strong><span>Passed</span></div>
-                <div class="stat"><strong>${counts.fail}</strong><span>Failed</span></div>
-              </div>
-              <div class="progress-row">
-                <span class="muted">${completed}/${total} complete</span>
-                <progress value="${completed}" max="${Math.max(total, 1)}"></progress>
-              </div>
-              <h2 id="runs-title">Runs</h2>
-              <div class="batch-list">${batchRows || '<span class="muted" role="status">No regression runs yet. Choose scenarios in New run, then start a run.</span>'}</div>
-              <div class="toolbar">
-                <button class="action secondary" type="button" data-action="reset">Reset local regression state</button>
-              </div>
-            </section>
+            ${currentBatch ? `
+                <div class="stats" aria-label="Current regression summary">
+                  <div class="stat"><strong>${counts.pass}</strong><span>Passed</span></div>
+                  <div class="stat"><strong>${counts.fail}</strong><span>Failed</span></div>
+                </div>
+                <div class="progress-row">
+                  <span class="muted">${completed}/${total} complete</span>
+                  <progress value="${completed}" max="${Math.max(total, 1)}"></progress>
+                </div>
+            ` : ""}
+            ${historyBatches.length
+              ? `<section id="run-history" aria-labelledby="run-history-title">
+                  <h2 id="run-history-title">Run history</h2>
+                  <div class="batch-list">${historyRows}</div>
+                </section>`
+              : ""}
+            <div class="toolbar reset-actions">
+              <button class="action secondary" type="button" data-action="reset">Reset local regression state</button>
+            </div>
             </section>
           </main>
           <script>
@@ -747,43 +776,6 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
               ...(vscode.getState() ?? {}),
               ...update,
             });
-            const catalogExpectations = document.getElementById("catalog-expectations");
-            if (typeof savedState.catalogExpectationsOpen === "boolean"
-              && catalogExpectations) {
-              catalogExpectations.open = savedState.catalogExpectationsOpen;
-            }
-            const tabButtons = [...document.querySelectorAll("[data-tab]")];
-            const tabPanels = [...document.querySelectorAll("[data-tab-panel]")];
-            const activateTab = (tab, { focus = false, persist = true } = {}) => {
-              const selectedTab = ["new-run", "runs"].includes(tab) ? tab : "new-run";
-              tabButtons.forEach((button) => {
-                const selected = button.dataset.tab === selectedTab;
-                button.setAttribute("aria-selected", String(selected));
-                button.tabIndex = selected ? 0 : -1;
-                if (selected && focus) button.focus();
-              });
-              tabPanels.forEach((panel) => {
-                panel.hidden = panel.dataset.tabPanel !== selectedTab;
-              });
-              if (persist) updateState({ activeTab: selectedTab });
-              return selectedTab;
-            };
-            activateTab(savedState.activeTab, { persist: false });
-            tabButtons.forEach((button, index) => {
-              button.addEventListener("click", () => {
-                activateTab(button.dataset.tab);
-              });
-              button.addEventListener("keydown", (event) => {
-                if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-                event.preventDefault();
-                const nextIndex = event.key === "Home" ? 0
-                  : event.key === "End" ? tabButtons.length - 1
-                    : event.key === "ArrowRight"
-                      ? (index + 1) % tabButtons.length
-                      : (index - 1 + tabButtons.length) % tabButtons.length;
-                activateTab(tabButtons[nextIndex].dataset.tab, { focus: true });
-              });
-            });
             if (savedState.selectedBatchId
               && (savedState.selectedBatchId !== renderedSelection.selectedBatchId
                 || savedState.expandedBatchId !== renderedSelection.expandedBatchId)) {
@@ -791,9 +783,6 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
             } else {
               updateState(renderedSelection);
             }
-            catalogExpectations?.addEventListener("toggle", () => {
-              updateState({ catalogExpectationsOpen: catalogExpectations.open });
-            });
             let scrollFrame = 0;
             window.addEventListener("scroll", () => {
               if (scrollFrame) return;
@@ -805,6 +794,15 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
             if (Number.isFinite(savedState.scrollY)) {
               requestAnimationFrame(() => window.scrollTo(0, savedState.scrollY));
             }
+            const updateStartAvailability = () => {
+              const start = document.getElementById("startRegression");
+              if (!start) return;
+              const scenarioInputs = [...document.querySelectorAll(".scenario")];
+              const needsSelection = scenarioInputs.length > 0;
+              start.disabled = start.dataset.enabled !== "true"
+                || (needsSelection
+                  && !scenarioInputs.some((input) => input.checked));
+            };
             document.getElementById("selectAll")?.addEventListener("click", () => {
               document.querySelectorAll(".scenario").forEach((input) => { input.checked = true; });
               updateStartAvailability();
@@ -813,25 +811,38 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
               document.querySelectorAll(".scenario").forEach((input) => { input.checked = false; });
               updateStartAvailability();
             });
-            const updateStartAvailability = () => {
-              const start = document.getElementById("startRegression");
-              if (!start) return;
-              start.disabled = start.dataset.enabled !== "true"
-                || ![...document.querySelectorAll(".scenario")].some(
-                  (input) => input.checked,
-                );
-            };
             document.querySelectorAll(".scenario").forEach((input) => {
               input.addEventListener("change", updateStartAvailability);
             });
             updateStartAvailability();
             document.getElementById("startRegression")?.addEventListener("click", () => {
+              const start = document.getElementById("startRegression");
+              if (!start || start.disabled) return;
+              if (start.dataset.action === "continue-batch") {
+                vscode.postMessage({
+                  type: "continueBatch",
+                  batchId: start.dataset.batch,
+                  catalogId: start.dataset.catalog,
+                    onFailPolicy: document.getElementById("onFailPolicy")?.value ?? "stopAfterThree",
+                });
+                return;
+              }
+              if (start.dataset.action === "rerun-batch") {
+                vscode.postMessage({
+                  type: "rerunBatch",
+                  batchId: start.dataset.batch,
+                  onFailPolicy: document.getElementById("onFailPolicy")?.value ?? "stopAfterThree",
+                });
+                return;
+              }
+              const checkedCatalogIds = [...document.querySelectorAll(".scenario")]
+                .filter((input) => input.checked)
+                .map((input) => input.dataset.scenario);
+              if (!checkedCatalogIds.length) return;
               vscode.postMessage({
                 type: "startBatch",
-                catalogIds: [...document.querySelectorAll(".scenario:checked")].map(
-                  (input) => input.dataset.scenario,
-                ),
-                stopAfterThreeFails: document.getElementById("stopAfterThreeFails")?.checked !== false,
+                catalogIds: checkedCatalogIds,
+                onFailPolicy: document.getElementById("onFailPolicy")?.value ?? "stopAfterThree",
               });
             });
             document.querySelectorAll(".batch-row[data-batch]").forEach((button) => button.addEventListener("click", () => {
@@ -863,23 +874,33 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
                 batchId: button.dataset.batch,
               });
             }));
-            document.querySelectorAll("[data-action='rerun-batch']").forEach((button) => button.addEventListener("click", () => {
-              vscode.postMessage({
-                type: "startBatch",
-                batchId: button.dataset.batch,
-              });
-            }));
-            document.querySelectorAll("[data-action='continue-batch']").forEach((button) => button.addEventListener("click", () => {
+            document.querySelectorAll("[data-action='continue-batch']:not(#startRegression)").forEach((button) => button.addEventListener("click", () => {
               vscode.postMessage({
                 type: "continueBatch",
                 batchId: button.dataset.batch,
                 catalogId: button.dataset.catalog,
+                onFailPolicy: document.getElementById("onFailPolicy")?.value ?? "stopAfterThree",
+              });
+            }));
+            document.querySelectorAll("[data-action='rerun-batch']").forEach((button) => button.addEventListener("click", () => {
+              if (button.disabled) return;
+              vscode.postMessage({
+                type: "rerunBatch",
+                batchId: button.dataset.batch,
+                onFailPolicy: document.getElementById("onFailPolicy")?.value ?? "stopAfterThree",
               });
             }));
             document.querySelectorAll("[data-action='rerun-scenario']").forEach((button) => button.addEventListener("click", () => {
               vscode.postMessage({
                 type: "rerunScenario",
                 runId: button.dataset.run,
+                catalogId: button.dataset.catalog,
+                batchId: button.dataset.batch,
+              });
+            }));
+            document.querySelectorAll("[data-action='run-scenario']").forEach((button) => button.addEventListener("click", () => {
+              vscode.postMessage({
+                type: "runScenario",
                 catalogId: button.dataset.catalog,
                 batchId: button.dataset.batch,
               });
@@ -902,12 +923,10 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
               vscode.postMessage({ type: "resetState" });
             }));
             document.querySelectorAll("[data-action='open-new-run']").forEach((button) => button.addEventListener("click", () => {
-              activateTab("new-run");
-              const catalogExpectations = document.getElementById("catalog-expectations");
-              if (catalogExpectations) {
-                catalogExpectations.open = true;
-                catalogExpectations.scrollIntoView({ behavior: "smooth", block: "start" });
-              }
+              document.getElementById("scenario-list-section")?.scrollIntoView({
+                behavior: "smooth",
+                block: "start",
+              });
             }));
             function renderRecoveryStatus(status, heading, message) {
               if (typeof status.replaceChildren === "function") {
@@ -923,7 +942,12 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
                 openRun.className = "action secondary";
                 openRun.dataset.action = "open-new-run";
                 openRun.textContent = "Adjust setup and start again";
-                openRun.addEventListener("click", () => activateTab("new-run"));
+                openRun.addEventListener("click", () => {
+                  document.getElementById("scenario-list-section")?.scrollIntoView({
+                    behavior: "smooth",
+                    block: "start",
+                  });
+                });
                 const reset = document.createElement("button");
                 reset.type = "button";
                 reset.className = "action secondary";
@@ -968,14 +992,10 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
                 return;
               }
               if (data?.type === "executionProgress") {
-                if (data.activeTab === "runs") {
-                  updateState({
-                    activeTab: "runs",
-                    selectedBatchId: data.selectedBatchId ?? null,
-                    expandedBatchId: data.expandedBatchId ?? null,
-                  });
-                  activateTab("runs");
-                }
+                updateState({
+                  selectedBatchId: data.selectedBatchId ?? null,
+                  expandedBatchId: data.expandedBatchId ?? null,
+                });
                 const status = document.getElementById("execution-status");
                 const start = document.getElementById("startRegression");
                 if (start) {
@@ -1088,7 +1108,7 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
     });
   }
 
-  async function continueBatch(batchId) {
+  async function continueBatch(batchId, onFailPolicy) {
     if (!runCommandId) {
       throw new Error("Regression run command is unavailable in this extension host.");
     }
@@ -1128,7 +1148,6 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
       type: "executionProgress",
       label: "Continuing regression…",
       message: "Opening the next NOT_STARTED scenario in Copilot Chat.",
-      activeTab: "runs",
       selectedBatchId: batchId,
       expandedBatchId: batchId,
     });
@@ -1140,6 +1159,7 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
       action: "continueBatchAutomation",
       batchId,
       preflight: preflight(),
+      onFailPolicy,
     });
     let renderInProgress = false;
     const progressTimer = setInterval(() => {
@@ -1188,10 +1208,109 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
     await render();
   }
 
-  async function confirmAndStart({ batchId, catalogIds, stopAfterThreeFails }) {
+  async function runScenario({ batchId, catalogId }) {
+    if (!runCommandId) {
+      throw new Error("Regression run command is unavailable in this extension host.");
+    }
+    const confirmation = await vscode.window.showWarningMessage(
+      "Run this regression scenario in Copilot Chat in Aro mode?",
+      { modal: true },
+      "Run scenario",
+    );
+    if (confirmation !== "Run scenario") return;
+    resetCompletedState = false;
+    try {
+      let batch = batchId ? await runner.getBatch(batchId) : null;
+      if (!batch) {
+        const created = await runner.createBatch({
+          catalogIds: [catalogId],
+          onFailPolicy: "stopAfterThree",
+        });
+        if (created.outcome === "NOT_EXECUTABLE" || created.outcome === "FAIL") {
+          throw new Error(created.errors?.join(" ") || "The scenario batch could not be created.");
+        }
+        batch = await runner.getBatch(created.id);
+      }
+      if (!batch) {
+        throw new Error("The regression batch could not be loaded.");
+      }
+      selectedBatchId = batch.id;
+      expandedBatchId = batch.id;
+      await panel?.webview.postMessage({
+        type: "executionProgress",
+        label: "Opening Aro Chat…",
+        message: `Opening ${catalogId} in Copilot Chat and waiting for the callback.`,
+        selectedBatchId: batch.id,
+        expandedBatchId: batch.id,
+      });
+      await render({
+        selectedBatchId: batch.id,
+        expandedBatchId: batch.id,
+      });
+      const result = await vscode.commands.executeCommand(runCommandId, {
+        catalogId,
+        batchId: batch.id,
+        preflight: preflight(),
+        explicitConfirmation: true,
+      });
+      if (result?.accepted === false) {
+        throw Object.assign(
+          new Error(result.reason || "The regression scenario could not start."),
+          result,
+        );
+      }
+      if (result?.outcome === "AWAITING_CALLBACK") {
+        if (callbackRefreshTimer) clearInterval(callbackRefreshTimer);
+        let refreshing = false;
+        callbackRefreshTimer = setInterval(() => {
+          if (refreshing) return;
+          refreshing = true;
+          void render().finally(() => {
+            refreshing = false;
+            if (!runner.automationStatus?.()?.active) {
+              clearInterval(callbackRefreshTimer);
+              callbackRefreshTimer = null;
+            }
+          });
+        }, 750);
+      }
+    } catch (error) {
+      void vscode.window.showErrorMessage(
+        `Regression scenario did not start: ${error?.message || "unknown reason"}`,
+      );
+      await panel?.webview.postMessage({
+        type: "executionError",
+        message: error?.message || "Regression scenario did not start.",
+        outcome: error?.outcome || "EXECUTION_FAILED",
+        activeCorrelationIds: error?.activeCorrelationIds ?? [],
+      });
+    }
+    await render();
+  }
+
+  async function confirmAndStart({
+    batchId,
+    catalogIds,
+    onFailPolicy,
+    onFail,
+    stopAfterThreeFails,
+    rerunBatch = false,
+  }) {
     const selected = batchId ? await runner.getBatch(batchId) : null;
-    const effectiveStopAfterThreeFails = selected?.stopAfterThreeFails
-      ?? (stopAfterThreeFails !== false);
+    const effectiveOnFailPolicy = ["stop", "stopAfterThree", "continue"].includes(onFailPolicy)
+      ? onFailPolicy
+      : ["stop", "stopAfterThree", "continue"].includes(onFail)
+        ? onFail
+        : ["stop", "stopAfterThree", "continue"].includes(selected?.onFailPolicy)
+          ? selected.onFailPolicy
+          : selected?.progress?.onFailPolicy === "continue"
+            || selected?.stopAfterThreeFails === false
+            ? "continue"
+            : typeof stopAfterThreeFails === "boolean"
+              ? stopAfterThreeFails
+                ? "stopAfterThree"
+                : "continue"
+              : "stopAfterThree";
     const scenarioCount = selected?.progress.total ?? catalogIds?.length ?? 0;
     const confirmation = await vscode.window.showWarningMessage(
       `Open Copilot Chat in Aro mode for ${scenarioCount} regression scenario${scenarioCount === 1 ? "" : "s"}? Complete any setup first. Use an isolated development profile so unrelated work is preserved. An unavailable scenario is recorded as FAIL.`,
@@ -1207,40 +1326,39 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
         message: "Opening Copilot Chat in Aro mode and waiting for the result.",
       });
       let batch = selected;
-      if (!batch) {
+      if (!batch && !rerunBatch) {
         const created = await runner.createBatch({
           catalogIds,
-          stopAfterThreeFails: effectiveStopAfterThreeFails,
+          onFailPolicy: effectiveOnFailPolicy,
         });
         if (created.outcome === "NOT_EXECUTABLE" || created.outcome === "FAIL") {
           throw new Error(created.errors.join(" "));
         }
         batch = await runner.getBatch(created.id);
       }
-      selectedBatchId = batch.id;
-      expandedBatchId = batch.id;
+      if (batch) {
+        selectedBatchId = batch.id;
+        expandedBatchId = batch.id;
+      }
       const executionProgress = {
         type: "executionProgress",
         label: "Opening Aro Chat…",
         message: "Opening Copilot Chat in Aro mode and waiting for the result.",
-        activeTab: "runs",
-        selectedBatchId: batch.id,
-        expandedBatchId: batch.id,
+        ...(batch ? { selectedBatchId: batch.id, expandedBatchId: batch.id } : {}),
       };
       await panel?.webview.postMessage(executionProgress);
       await render({
-        selectedBatchId: batch.id,
-        expandedBatchId: batch.id,
+        ...(batch ? { selectedBatchId: batch.id, expandedBatchId: batch.id } : {}),
       });
       await panel?.webview.postMessage(executionProgress);
       if (!runCommandId) {
         throw new Error("Regression run command is unavailable in this extension host.");
       }
       const execution = vscode.commands.executeCommand(runCommandId, {
-        action: "startBatchAutomation",
-        batchId: batch.id,
+        action: rerunBatch ? "rerunBatchAutomation" : "startBatchAutomation",
+        batchId: rerunBatch ? batchId : batch.id,
         preflight: preflight(),
-        stopAfterThreeFails: effectiveStopAfterThreeFails,
+        onFailPolicy: effectiveOnFailPolicy,
       });
       let renderInProgress = false;
       const progressTimer = setInterval(() => {
@@ -1255,6 +1373,10 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
         result = await execution;
       } finally {
         clearInterval(progressTimer);
+      }
+      if (rerunBatch && result?.batchId) {
+        selectedBatchId = result.batchId;
+        expandedBatchId = result.batchId;
       }
       if (result?.accepted === false) {
         const error = new Error(result.reason || result.errors?.join(" ") || "Regression execution failed.");
@@ -1370,13 +1492,36 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
         await confirmAndStart({
           batchId: message.batchId ?? null,
           catalogIds: message.catalogIds ?? [],
+          onFailPolicy: message.onFailPolicy,
+          onFail: message.onFail,
           stopAfterThreeFails: message.stopAfterThreeFails,
+          rerunBatch: Boolean(message.batchId && !message.catalogIds?.length),
+        });
+        return;
+      }
+      if (message.type === "rerunBatch") {
+        if (!message.batchId) return;
+        await confirmAndStart({
+          batchId: message.batchId,
+          catalogIds: [],
+          onFailPolicy: message.onFailPolicy,
+          onFail: message.onFail,
+          stopAfterThreeFails: message.stopAfterThreeFails,
+          rerunBatch: true,
         });
         return;
       }
       if (message.type === "continueBatch") {
         if (!message.batchId) return;
-        await continueBatch(message.batchId);
+        await continueBatch(message.batchId, message.onFailPolicy);
+        return;
+      }
+      if (message.type === "runScenario") {
+        if (!message.catalogId) return;
+        await runScenario({
+          batchId: message.batchId ?? null,
+          catalogId: message.catalogId,
+        });
         return;
       }
       if (message.type === "rerunScenario") {
@@ -1391,13 +1536,28 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
         if (!runCommandId) {
           throw new Error("Regression run command is unavailable in this extension host.");
         }
-        await vscode.commands.executeCommand(runCommandId, {
+        const result = await vscode.commands.executeCommand(runCommandId, {
           catalogId: message.catalogId,
           runId: message.runId,
           batchId: message.batchId,
           preflight: preflight(),
           explicitConfirmation: true,
         });
+        if (result?.outcome === "AWAITING_CALLBACK") {
+          if (callbackRefreshTimer) clearInterval(callbackRefreshTimer);
+          let refreshing = false;
+          callbackRefreshTimer = setInterval(() => {
+            if (refreshing) return;
+            refreshing = true;
+            void render().finally(() => {
+              refreshing = false;
+              if (!runner.automationStatus?.()?.active) {
+                clearInterval(callbackRefreshTimer);
+                callbackRefreshTimer = null;
+              }
+            });
+          }, 750);
+        }
         await render();
         return;
       }

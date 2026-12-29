@@ -182,6 +182,22 @@ function getAgentFilename(agentPath) {
   return path.basename(agentPath.replace(/\\/g, "/"));
 }
 
+function readAgentTextFileIfPresent(filePath) {
+  try {
+    return fs.readFileSync(filePath, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+function readAgentDirectoryIfPresent(directory, options) {
+  try {
+    return fs.readdirSync(directory, options);
+  } catch {
+    return null;
+  }
+}
+
 function getExtensionChatAgentContributions(packageJson) {
   const contributes = packageJson?.contributes;
   const entries = [
@@ -3752,13 +3768,10 @@ function discoverCopilotPluginPackages(directory, marketplaceDepth = 2) {
   const plugins = [];
   let unexpectedLayout = false;
   const visit = (currentDirectory, depth) => {
-    let entries;
-    try {
-      entries = fs.readdirSync(currentDirectory, { withFileTypes: true });
-    } catch (error) {
-      if (error?.code === "ENOENT" || error?.code === "ENOTDIR") return;
-      throw error;
-    }
+    const entries = readAgentDirectoryIfPresent(currentDirectory, {
+      withFileTypes: true,
+    });
+    if (!entries) return;
     for (const entry of entries) {
       if (entry.isDirectory()) {
         visit(path.join(currentDirectory, entry.name), depth + 1);
@@ -3770,17 +3783,19 @@ function discoverCopilotPluginPackages(directory, marketplaceDepth = 2) {
       }
       let manifest;
       let manifestReadable = false;
+      const manifestSource = readAgentTextFileIfPresent(
+        path.join(currentDirectory, entry.name),
+      );
+      if (manifestSource === null) continue;
       try {
-        manifest = JSON.parse(
-          fs.readFileSync(path.join(currentDirectory, entry.name), "utf8"),
-        );
+        manifest = JSON.parse(manifestSource);
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) unexpectedLayout = true;
+      }
+      if (manifest && typeof manifest === "object" && !Array.isArray(manifest)) {
         manifestReadable = typeof manifest?.name === "string"
           && manifest.name.trim().length > 0
           && !Array.isArray(manifest);
-      } catch (error) {
-        if (error?.code !== "ENOENT" && !(error instanceof SyntaxError)) {
-          throw error;
-        }
       }
       if (!manifestReadable) unexpectedLayout = true;
       const relative = path.relative(directory, currentDirectory);
@@ -3808,24 +3823,20 @@ function discoverCopilotPluginPackages(directory, marketplaceDepth = 2) {
 function discoverSyncedCopilotPluginPackages(directory) {
   const plugins = [];
   const readDirectories = (candidate) => {
-    try {
-      return fs.readdirSync(candidate, { withFileTypes: true })
-        .filter((entry) => entry.isDirectory());
-    } catch (error) {
-      if (error?.code === "ENOENT" || error?.code === "ENOTDIR") return [];
-      throw error;
-    }
+    return (readAgentDirectoryIfPresent(candidate, { withFileTypes: true }) ?? [])
+      .filter((entry) => entry.isDirectory());
   };
   for (const sync of readDirectories(directory)) {
     for (const nonce of readDirectories(path.join(directory, sync.name))) {
       const pluginDirectory = path.join(directory, sync.name, nonce.name);
       const manifestPath = path.join(pluginDirectory, ".plugin", "plugin.json");
       let manifest;
+      const manifestSource = readAgentTextFileIfPresent(manifestPath);
+      if (manifestSource === null) continue;
       try {
-        manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-      } catch (error) {
-        if (error?.code === "ENOENT" || error instanceof SyntaxError) continue;
-        throw error;
+        manifest = JSON.parse(manifestSource);
+      } catch {
+        continue;
       }
       plugins.push({
         directory: pluginDirectory,
@@ -4059,61 +4070,60 @@ function discoverCopilotPluginAgents(
       const sourceType = plugin.synced
         ? "VS Code Synced Data"
         : "Copilot plugin";
-      try {
-        for (const entry of fs.readdirSync(agentsDirectory, {
-          withFileTypes: true,
-        })) {
-          if (!(entry.isFile() || entry.isSymbolicLink())
-            || !/\.(?:agent\.)?md$/i.test(entry.name)) continue;
-          const filePath = path.join(agentsDirectory, entry.name);
-          const source = fs.readFileSync(filePath, "utf8");
-          const id = getAgentId(entry.name);
-          if (!id) continue;
-          const name = getAgentDisplayName(parseAgentName(source, id), id);
+      const entries = readAgentDirectoryIfPresent(agentsDirectory, {
+        withFileTypes: true,
+      });
+      if (!entries) continue;
+      for (const entry of entries) {
+        if (!(entry.isFile() || entry.isSymbolicLink())
+          || !/\.(?:agent\.)?md$/i.test(entry.name)) continue;
+        const filePath = path.join(agentsDirectory, entry.name);
+        const source = readAgentTextFileIfPresent(filePath);
+        if (source === null) continue;
+        const id = getAgentId(entry.name);
+        if (!id) continue;
+        const name = getAgentDisplayName(parseAgentName(source, id), id);
 
-          const providerString = plugin.marketplace === "_direct"
-            ? "_direct"
-            : plugin.marketplace;
-          const pluginDescription = provider;
+        const providerString = plugin.marketplace === "_direct"
+          ? "_direct"
+          : plugin.marketplace;
+        const pluginDescription = provider;
 
-          const runtimeId = plugin.synced ? null : `${provider}:${id}`;
-          const providerQualifiedId = plugin.synced ? null : runtimeId;
-          const slashAlias = plugin.synced
-            ? `VS Code Synced Data/${id}`
-            : `${provider}/${id}`;
-          recordDiscoveredAgent(agentsById, createDiscoveredAgentIdentity({
-            id,
-            name,
-            domain: getAgentDomain(id, source, name),
-            enabled: true,
-            filePath,
-            source,
-            provider,
-            manageable: false,
-            provenance: plugin.synced
-              ? "VS Code Synced Data"
-              : `${sourceType} (${plugin.marketplace})`,
-            marketplace: plugin.marketplace,
-            plugin: provider,
-            sourceType,
-            runtimeStatus: plugin.synced
-              ? "Discovered on disk"
-              : "Installed",
-            providerDisplay: providerString,
-            description: pluginDescription,
-          }, {
-            runtimeId,
-            providerQualifiedId,
-            filePath,
-            aliases: [
-              slashAlias,
-              ...(plugin.synced ? [`VS Code Synced Data:${id}`] : []),
-            ],
-          }));
-        }
-      } catch (error) {
-        if (error?.code !== "ENOENT") throw error;
-        }
+        const runtimeId = plugin.synced ? null : `${provider}:${id}`;
+        const providerQualifiedId = plugin.synced ? null : runtimeId;
+        const slashAlias = plugin.synced
+          ? `VS Code Synced Data/${id}`
+          : `${provider}/${id}`;
+        recordDiscoveredAgent(agentsById, createDiscoveredAgentIdentity({
+          id,
+          name,
+          domain: getAgentDomain(id, source, name),
+          enabled: true,
+          filePath,
+          source,
+          provider,
+          manageable: false,
+          provenance: plugin.synced
+            ? "VS Code Synced Data"
+            : `${sourceType} (${plugin.marketplace})`,
+          marketplace: plugin.marketplace,
+          plugin: provider,
+          sourceType,
+          runtimeStatus: plugin.synced
+            ? "Discovered on disk"
+            : "Installed",
+          providerDisplay: providerString,
+          description: pluginDescription,
+        }, {
+          runtimeId,
+          providerQualifiedId,
+          filePath,
+          aliases: [
+            slashAlias,
+            ...(plugin.synced ? [`VS Code Synced Data:${id}`] : []),
+          ],
+        }));
+      }
     }
   }
 }
@@ -4225,7 +4235,8 @@ function getAgents(
       const id = getAgentId(agentPath);
       if (!id) continue;
       const filePath = path.join(extension.extensionPath, agentPath);
-      const source = fs.readFileSync(filePath, "utf8");
+      const source = readAgentTextFileIfPresent(filePath);
+      if (source === null) continue;
       const name = getAgentDisplayName(parseAgentName(source, id), id);
       const manifestName = typeof extension.packageJSON?.name === "string"
         && extension.packageJSON.name.trim()
@@ -4302,51 +4313,52 @@ function getAgents(
   ];
   for (const root of standaloneAgentDirectories) {
     const { directory } = root;
-    try {
-      for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-        if (!(entry.isFile() || entry.isSymbolicLink())
-          || !/\.(?:agent\.)?md$/i.test(entry.name)) continue;
-        const filePath = path.join(directory, entry.name);
-        const source = fs.readFileSync(filePath, "utf8");
-        const id = getAgentId(entry.name);
-        if (!id) continue;
-        const name = getAgentDisplayName(parseAgentName(source, id), id);
-        const aliasAdditions = id === "SpecificationAndCodeReviewer"
-          ? ["code-review"]
-          : id === "GeneralCodingSpecialist"
-            ? ["general-purpose"]
-            : [];
-        const provider = root.provider;
-        const runtimeId = null;
-        const slashAlias = `${provider}/${id}`;
-        recordDiscoveredAgent(discoveredAgents, createDiscoveredAgentIdentity({
-          id,
-          name,
-          domain: getAgentDomain(id, source, name),
-          enabled: true,
-          filePath,
-          source,
-          manageable: false,
-          provenance: root.sourceType,
-          provider,
-          sourceType: root.sourceType,
-          runtimeStatus: "Discovered on disk",
-          discoveryRoot: directory,
-        }, {
-          runtimeId,
-          providerQualifiedId: null,
-          filePath,
-          aliases: [
-            slashAlias,
-            `VS Code Synced Data/${id}`,
-            `VS Code Synced Data:${id}`,
-            `${provider}:${id}`,
-            ...aliasAdditions,
-          ],
-        }));
-      }
-    } catch (error) {
-      if (error?.code !== "ENOENT") throw error;
+    const entries = readAgentDirectoryIfPresent(directory, {
+      withFileTypes: true,
+    });
+    if (!entries) continue;
+    for (const entry of entries) {
+      if (!(entry.isFile() || entry.isSymbolicLink())
+        || !/\.(?:agent\.)?md$/i.test(entry.name)) continue;
+      const filePath = path.join(directory, entry.name);
+      const source = readAgentTextFileIfPresent(filePath);
+      if (source === null) continue;
+      const id = getAgentId(entry.name);
+      if (!id) continue;
+      const name = getAgentDisplayName(parseAgentName(source, id), id);
+      const aliasAdditions = id === "SpecificationAndCodeReviewer"
+        ? ["code-review"]
+        : id === "GeneralCodingSpecialist"
+          ? ["general-purpose"]
+          : [];
+      const provider = root.provider;
+      const runtimeId = null;
+      const slashAlias = `${provider}/${id}`;
+      recordDiscoveredAgent(discoveredAgents, createDiscoveredAgentIdentity({
+        id,
+        name,
+        domain: getAgentDomain(id, source, name),
+        enabled: true,
+        filePath,
+        source,
+        manageable: false,
+        provenance: root.sourceType,
+        provider,
+        sourceType: root.sourceType,
+        runtimeStatus: "Discovered on disk",
+        discoveryRoot: directory,
+      }, {
+        runtimeId,
+        providerQualifiedId: null,
+        filePath,
+        aliases: [
+          slashAlias,
+          `VS Code Synced Data/${id}`,
+          `VS Code Synced Data:${id}`,
+          `${provider}:${id}`,
+          ...aliasAdditions,
+        ],
+      }));
     }
   }
 
