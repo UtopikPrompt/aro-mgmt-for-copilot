@@ -19,9 +19,36 @@ export type HostToWebviewMessage =
 export type WebviewToHostMessage =
   | { type: "openDocumentation" }
   | { type: "copySetupSteps" }
+  | { type: "copyDraft" }
+  | { type: "openDraft" }
   | { type: "copyDiagnostics"; text: string }
   | { type: "openExternal"; url: string }
   | { type: "refresh"; page: PageId }
+  | { type: "openAgentDefinition"; id: string }
+  | { type: "changeClassification"; id: string; domain: string | null }
+  | { type: "dashboardAction"; action: "toggle-routing" | "refresh-inventory" }
+  | { type: "openControl"; control: string }
+  | { type: "openRoutingInsights" }
+  | { type: "openEvolution" }
+  | { type: "openCapabilityImport"; provider?: string }
+  | { type: "selectCapabilityProvider"; provider: string }
+  | { type: "exportCapabilities"; provider: string }
+  | { type: "importCapabilities"; provider: string }
+  | { type: "applyCapabilityImport"; provider: string }
+  | { type: "cancelCapabilityImport"; provider: string }
+  | { type: "refreshInventory" }
+  | { type: "setTab"; tab: "Agents" | "Skills" }
+  | { type: "selectItem"; id: string }
+  | { type: "closeDetail" }
+  | { type: "newProposal"; category: "Agent" | "Skill" }
+  | { type: "seedProposal"; id: string }
+  | { type: "editProposal"; id: string }
+  | { type: "saveProposal"; values: Record<string, unknown> }
+  | { type: "cancelEditor"; dirty: boolean }
+  | { type: "deleteProposal"; id: string }
+  | { type: "previewUpstream"; id: string }
+  | { type: "installAroSkills" }
+  | { type: "feedbackAction"; action: "ignore" | "restore" | "delete"; id: string }
   | { type: "unknownCommand"; command: string };
 
 export interface AroVsCodeApi {

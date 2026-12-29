@@ -7,13 +7,31 @@ test("all host sources are TypeScript and webviews are Lit TypeScript entries", 
   const jsHostFiles = srcFiles.filter((file) => file.endsWith(".js"));
   assert.deepEqual(jsHostFiles, []);
 
-  for (const page of [
+  const pageEntries = [
     "agentCatalog", "capabilityImport", "controlCenter", "diagnostics", "evolution",
     "judgeMetrics", "regressionRunner", "regressionStatus", "routingHealth",
     "routingInsights", "routingMatrix",
-  ]) {
+  ];
+  for (const page of pageEntries) {
     assert.ok(fs.existsSync(`src/webviews/pages/${page}.ts`), `missing Lit entry ${page}`);
   }
+
+  const realPageEntries = fs.readdirSync("src/webviews/pages")
+    .filter((file) => file.endsWith(".ts") && file !== "shared.ts")
+    .map((file) => file.slice(0, -3))
+    .sort();
+  assert.deepEqual([...pageEntries].sort(), realPageEntries);
+});
+
+test("capability import Lit entry has a compiled webview bundle", () => {
+  const buildSource = fs.readFileSync("scripts/build-webviews.mjs", "utf8");
+  const pageSource = fs.readFileSync("src/webviews/pages/capabilityImport.ts", "utf8");
+  assert.match(buildSource, /name === "capabilityImport" \? "capability-import"/);
+  assert.match(pageSource, /Capability Import/);
+  assert.match(pageSource, /exportCapabilities/);
+  assert.match(pageSource, /importCapabilities/);
+  assert.match(pageSource, /applyCapabilityImport/);
+  assert.match(pageSource, /cancelCapabilityImport/);
 });
 
 test("legacy HTML renderers and theme adapters are absent", () => {

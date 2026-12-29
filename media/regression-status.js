@@ -957,7 +957,7 @@ var AroRegressionStatusPage = class extends AroLitPage {
   render() {
     return this.renderPage("Regression", b2`
       <aro-status-notice tone="attention" detail="The executable development runner is not packaged or activated.">
-        Production installations include setup guidance only.
+        Production installations provide setup guidance; live regression execution is available only in the prepared development host.
       </aro-status-notice>
       <aro-card>
         <h2>Setup steps</h2>

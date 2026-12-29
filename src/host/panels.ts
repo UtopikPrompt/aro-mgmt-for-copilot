@@ -1,16 +1,61 @@
 import * as vscode from "vscode";
-import * as path from "node:path";
 import type { PageId } from "../shared/messaging";
 
 export interface AroWebviewPanel {
   readonly webview: vscode.Webview;
 }
 
+export interface AroWebviewController {
+  readonly panel: vscode.WebviewPanel;
+  reveal(): void;
+  postState(payload: unknown): Thenable<boolean>;
+  onDidReceiveMessage(
+    listener: (message: unknown) => unknown,
+  ): vscode.Disposable;
+  onDidDispose(listener: () => unknown): vscode.Disposable;
+}
+
+export function createAroWebviewController(options: {
+  readonly vscode: typeof import("vscode");
+  readonly extensionUri: vscode.Uri;
+  readonly viewType: string;
+  readonly title: string;
+  readonly page: PageId;
+  readonly retainContextWhenHidden?: boolean;
+}): AroWebviewController {
+  const panel = options.vscode.window.createWebviewPanel(
+    options.viewType,
+    options.title,
+    options.vscode.ViewColumn.Active,
+    {
+      enableScripts: true,
+      retainContextWhenHidden: options.retainContextWhenHidden ?? true,
+    },
+  );
+  setAroWebviewHtml(panel, options.extensionUri, options.page);
+  return {
+    panel,
+    reveal: () => panel.reveal(options.vscode.ViewColumn.Active),
+    postState: (payload) => panel.webview.postMessage({
+      type: "state",
+      page: options.page,
+      payload,
+    }),
+    onDidReceiveMessage: (listener) =>
+      panel.webview.onDidReceiveMessage(listener),
+    onDidDispose: (listener) => panel.onDidDispose(listener),
+  };
+}
+
+const initializedWebviews = new WeakSet<vscode.Webview>();
+
 export function setAroWebviewHtml(
   panel: AroWebviewPanel,
   extensionUri: vscode.Uri,
   page: PageId,
 ): void {
+  if (initializedWebviews.has(panel.webview)) return;
+  initializedWebviews.add(panel.webview);
   const scriptUri = panel.webview.asWebviewUri(
     vscode.Uri.joinPath(extensionUri, "media", `${page}.js`),
   );

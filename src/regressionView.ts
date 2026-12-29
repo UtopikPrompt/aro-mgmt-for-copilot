@@ -5,6 +5,7 @@ export function createRegressionView(options: {
   readonly vscode: typeof import("vscode");
   readonly runner: {
     readonly list?: () => Promise<unknown>;
+    readonly readCatalog?: () => unknown | Promise<unknown>;
     readonly [key: string]: unknown;
   };
 }) {
@@ -18,9 +19,18 @@ export function createRegressionView(options: {
     const runnerRecord = typeof runner === "object" && runner !== null
       ? runner
       : {};
-    let status: unknown = catalog;
+    let status: unknown = null;
     if (typeof runnerRecord.list === "function") {
       status = await Promise.resolve(runnerRecord.list());
+    }
+    if (typeof runnerRecord.readCatalog === "function") {
+      try {
+        catalog = await Promise.resolve(runnerRecord.readCatalog());
+      } catch (error) {
+        catalog = {
+          error: error instanceof Error ? error.message : String(error),
+        };
+      }
     }
     await panel.webview.postMessage({
       type: "state",

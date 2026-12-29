@@ -7,3 +7,15 @@ test("Regression Runner is a Lit entry point", () => {
   assert.match(source, /aro-regression-runner-page/);
   assert.match(source, /LitElement|AroLitPage/);
 });
+
+test("Regression host loads readCatalog into its state payload", () => {
+  const source = fs.readFileSync("src/regressionView.ts", "utf8");
+  assert.match(source, /readCatalog/);
+  assert.match(source, /payload:\s*\{\s*status,\s*catalog\s*\}/);
+});
+
+test("Regression host initializes HTML only while creating the panel", () => {
+  const source = fs.readFileSync("src/regressionView.ts", "utf8");
+  const renderBlock = source.slice(source.indexOf("async function render"), source.indexOf("async function show"));
+  assert.doesNotMatch(renderBlock, /setAroWebviewHtml/);
+});

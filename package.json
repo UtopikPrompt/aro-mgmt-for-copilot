@@ -36,6 +36,7 @@
     "onCommand:aro-mgmt.copyDiagnostics",
     "onCommand:aro-mgmt.openModelSettings",
     "onCommand:aro-mgmt.openModelCapabilities",
+    "onCommand:aro-mgmt.openCapabilityImport",
     "onCommand:aro-mgmt.openAgentCatalog",
     "onCommand:aro-mgmt.addMarketplace",
     "onCommand:aro-mgmt.openMarketplace",
@@ -207,6 +208,11 @@
         "command": "aro-mgmt.openModelCapabilities",
         "title": "Aro Management: Open Model Capabilities",
         "icon": "$(symbol-property)"
+      },
+      {
+        "command": "aro-mgmt.openCapabilityImport",
+        "title": "Aro Management: Open Capability Import",
+        "icon": "$(arrow-both)"
       },
       {
         "command": "aro-mgmt.openAgentCatalog",

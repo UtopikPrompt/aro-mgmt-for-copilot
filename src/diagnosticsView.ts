@@ -70,8 +70,6 @@ export function createDiagnosticsView({ vscode }: { vscode: typeof import("vscod
   let currentIncidents: unknown[] = [];
   function render(): void {
     if (!panel) return;
-    const extensionUri = vscode.Uri.file(path.join(__dirname, ".."));
-    setAroWebviewHtml(panel, extensionUri, "diagnostics");
     void panel.webview.postMessage({
       type: "state",
       page: "diagnostics",
@@ -118,6 +116,8 @@ export function createDiagnosticsView({ vscode }: { vscode: typeof import("vscod
         ));
       }
     });
+    const extensionUri = vscode.Uri.file(path.join(__dirname, ".."));
+    setAroWebviewHtml(panel, extensionUri, "diagnostics");
     render();
   }
   return { show };

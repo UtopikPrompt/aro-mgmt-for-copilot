@@ -20,3 +20,10 @@ aro-page {
   gap: var(--aro-space-1);
   margin-top: var(--aro-space-2);
 }
+
+aro-card,
+aro-status-notice,
+aro-empty-state {
+  display: block;
+  margin-bottom: var(--aro-space-2);
+}

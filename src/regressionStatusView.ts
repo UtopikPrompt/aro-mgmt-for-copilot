@@ -13,11 +13,6 @@ const SETUP_STEPS = [
 
 export function createRegressionStatusView({ vscode }: { vscode: typeof import("vscode") }) {
   let panel: import("vscode").WebviewPanel | null = null;
-  function render(): void {
-    if (!panel) return;
-    const extensionUri = vscode.Uri.file(path.join(__dirname, ".."));
-    setAroWebviewHtml(panel, extensionUri, "regression-status");
-  }
   async function show(): Promise<void> {
     if (panel) {
       panel.reveal(vscode.ViewColumn.Active);
@@ -39,7 +34,8 @@ export function createRegressionStatusView({ vscode }: { vscode: typeof import("
         await vscode.window.showInformationMessage("Regression development setup steps copied.");
       }
     });
-    render();
+    const extensionUri = vscode.Uri.file(path.join(__dirname, ".."));
+    setAroWebviewHtml(panel, extensionUri, "regression-status");
   }
   return { show };
 }

@@ -957,26 +957,64 @@ var AroAgentCatalogPage = class extends AroLitPage {
   render() {
     const payload = isRecord(this.state.payload) ? this.state.payload : {};
     const agents = Array.isArray(payload.agents) ? payload.agents.filter(isRecord) : [];
+    const domains = [
+      "Product",
+      "Experience",
+      "Architecture",
+      "Code",
+      "Infrastructure",
+      "Data",
+      "AI",
+      "Security",
+      "Research",
+      "Content",
+      "Coordination"
+    ];
     return this.renderPage("Agents", b2`
       <aro-card>
-        <aro-action-button @click=${this.refresh}>Refresh catalog</aro-action-button>
+        <p>Browse discovered agents and assign the task domain they are best suited to serve.</p>
+        <div class="aro-actions">
+          <aro-action-button @click=${this.refresh}>Refresh catalog</aro-action-button>
+        </div>
         ${agents.length ? b2`<aro-data-table>
-              <table>
-                <thead><tr><th scope="col">Agent</th><th scope="col">Domain</th><th scope="col">State</th></tr></thead>
+              <table aria-label="Discovered agents">
+                <thead><tr><th scope="col">Agent</th><th scope="col">Domain</th><th scope="col">Classification</th><th scope="col">Action</th></tr></thead>
                 <tbody>${agents.map((agent) => {
       const classification = isRecord(agent.classification) ? agent.classification : null;
       const name = typeof agent.name === "string" ? agent.name : "Unknown agent";
       const id = typeof agent.id === "string" ? agent.id : "";
       const domain = classification && typeof classification.domain === "string" ? classification.domain : typeof agent.modelPolicyDomain === "string" ? agent.modelPolicyDomain : "No domain";
-      const state = classification && typeof classification.status === "string" ? classification.status : "Unknown";
+      const state = classification && typeof classification.status === "string" ? classification.status : "unknown";
+      const statusLabel = state.replaceAll("-", " ");
+      const domainValue = domain === "No domain" ? "" : domain;
       return b2`<tr>
                     <td><strong>${name}</strong><br><small>${id}</small></td>
-                    <td>${domain}</td>
-                    <td>${state}</td>
+                    <td>
+                      <select
+                        aria-label=${`Domain for ${name}`}
+                        @change=${(event) => {
+        const value = event.target.value;
+        if (id) this.post({
+          type: "changeClassification",
+          id,
+          domain: value || null
+        });
+      }}>
+                        <option value="" ?selected=${domainValue === ""}>No domain assigned</option>
+                        ${domains.map((candidate) => b2`<option value=${candidate} ?selected=${domainValue === candidate}>${candidate}</option>`)}
+                      </select>
+                    </td>
+                    <td><aro-badge>${statusLabel}</aro-badge></td>
+                    <td>
+                      ${id ? b2`<aro-action-button variant="secondary" @click=${() => this.post({ type: "openAgentDefinition", id })}>Open definition</aro-action-button>` : b2`<span>Unavailable</span>`}
+                    </td>
                   </tr>`;
     })}</tbody>
               </table>
-            </aro-data-table>` : b2`<aro-empty-state heading="No agents discovered" state="empty"></aro-empty-state>`}
+            </aro-data-table>` : b2`
+              <aro-empty-state heading="No agents discovered" state="empty">
+                Refresh catalog discovery after installing or enabling an Aro agent plugin.
+              </aro-empty-state>`}
       </aro-card>
     `);
   }

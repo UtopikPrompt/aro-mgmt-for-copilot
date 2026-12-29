@@ -7,6 +7,10 @@ const extensionSource = readFileSync(
   fileURLToPath(new URL("../src/extension.ts", import.meta.url)),
   "utf8",
 );
+const regressionHostSource = readFileSync(
+  fileURLToPath(new URL("../src/host/regression.ts", import.meta.url)),
+  "utf8",
+);
 const packageJson = JSON.parse(readFileSync(
   fileURLToPath(new URL("../package.json", import.meta.url)),
   "utf8",
@@ -34,13 +38,13 @@ test("aro-mgmt.openJudgeMetrics is activated, contributed, and registered", () =
 });
 
 test("regression run command wires batch Continue to the runner", () => {
-  assert.match(extensionSource, /\["continueBatchAutomation", "continueBatch"\]\.includes\(options\?\.action\)/);
-  assert.match(extensionSource, /regressionRunner\.continueBatchAutomation\(/);
+  assert.match(regressionHostSource, /\["continueBatchAutomation", "continueBatch"\]\.includes\(/);
+  assert.match(regressionHostSource, /runner\.continueBatchAutomation\(/);
 });
 
 test("regression run command routes batch rerun separately from Continue", () => {
-  assert.match(extensionSource, /\["rerunBatchAutomation", "rerunBatch"\]\.includes\(options\?\.action\)/);
-  assert.match(extensionSource, /regressionRunner\.rerunBatchAutomation\(/);
+  assert.match(regressionHostSource, /\["rerunBatchAutomation", "rerunBatch"\]\.includes\(/);
+  assert.match(regressionHostSource, /runner\.rerunBatchAutomation\(/);
 });
 
 test("routing toggle is activated, contributed, and registered", () => {

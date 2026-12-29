@@ -7,6 +7,30 @@ aro-dialog {
   font-family: var(--vscode-font-family);
 }
 
+label {
+  display: grid;
+  gap: var(--aro-space-1);
+  margin: var(--aro-space-2) 0;
+  color: var(--vscode-foreground);
+}
+
+input,
+select,
+textarea {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--vscode-input-border, var(--vscode-panel-border));
+  border-radius: var(--aro-control-radius);
+  padding: 7px 8px;
+  color: var(--vscode-input-foreground);
+  background: var(--vscode-input-background);
+}
+
+textarea {
+  min-height: 92px;
+  resize: vertical;
+}
+
 .aro-card,
 .aro-status-notice,
 .aro-empty-state {

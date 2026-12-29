@@ -955,13 +955,41 @@ function isHostToWebviewMessage(value) {
 var AroRegressionRunnerPage = class extends AroLitPage {
   pageId = "regression-runner";
   render() {
+    const payload = isRecord(this.state.payload) ? this.state.payload : {};
+    const status = isRecord(payload.status) ? payload.status : null;
+    const catalog = isRecord(payload.catalog) ? payload.catalog : null;
     return this.renderPage("Development Regression Runner", b2`
       <aro-status-notice tone="attention" detail="Development-only surface">
-        Live runner callbacks are available only in a prepared development host.
+        Live runner callbacks are available only in a prepared development extension host.
       </aro-status-notice>
       <aro-card>
-        <aro-action-button variant="secondary" @click=${this.refresh}>Refresh</aro-action-button>
-        <aro-empty-state heading="No executable runner state" state="unavailable"></aro-empty-state>
+        <p>Review a regression batch, confirm the requested work in Copilot Chat, and wait for Aro's validated completion callback.</p>
+        <div class="aro-actions">
+          <aro-action-button @click=${this.refresh}>Refresh runner</aro-action-button>
+        </div>
+        ${status ? b2`<aro-data-table>
+              <table aria-label="Regression runner status">
+                <thead><tr><th scope="col">Status field</th><th scope="col">Value</th></tr></thead>
+                <tbody>${Object.entries(status).map(([key, value]) => b2`<tr>
+                  <td><strong>${key}</strong></td>
+                  <td>${typeof value === "object" ? JSON.stringify(value, null, 2) : String(value)}</td>
+                </tr>`)}</tbody>
+              </table>
+            </aro-data-table>` : b2`<aro-empty-state heading="No executable batch selected" state="unavailable">
+              Prepare the development host, then select or start a regression batch to populate runner status.
+            </aro-empty-state>`}
+      </aro-card>
+      <aro-card>
+        <h2>Regression catalog</h2>
+        ${catalog ? b2`<aro-data-table>
+              <table aria-label="Regression catalog">
+                <thead><tr><th scope="col">Catalog field</th><th scope="col">Value</th></tr></thead>
+                <tbody>${Object.entries(catalog).map(([key, value]) => b2`<tr>
+                  <td><strong>${key}</strong></td>
+                  <td>${typeof value === "object" ? JSON.stringify(value, null, 2) : String(value)}</td>
+                </tr>`)}</tbody>
+              </table>
+            </aro-data-table>` : b2`<p>The runner catalog is not loaded until the development host is prepared.</p>`}
       </aro-card>
     `);
   }

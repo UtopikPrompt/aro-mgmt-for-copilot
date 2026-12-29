@@ -2,12 +2,10 @@ import * as vscode from "vscode";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import extensionManifest from "../package.json";
 import { isDeepStrictEqual } from "node:util";
-import { collectDiagnostics } from "./diagnostics";
-import { createDiagnosticsView } from "./diagnosticsView";
+import { createDiagnosticsOrchestration } from "./host/diagnostics";
 import { createAgentSkillsSuggestionState } from "./agentSkillsSuggestions";
-import { PROPOSAL_STORE_KEY, PROPOSAL_CATEGORIES, normalizeProposalStore, serializeProposalStore, createProposal, updateProposal, deleteProposal, findProposalForRequest, blankProposalFormValues, buildProposalFormValues, buildProposalSeedFromRequest, buildUpstreamIssuePreview } from "./agentSkillsProposals";
+import { PROPOSAL_STORE_KEY, PROPOSAL_CATEGORIES, normalizeProposalStore, serializeProposalStore, createProposal, updateProposal, deleteProposal, blankProposalFormValues, buildProposalFormValues, buildProposalSeedFromRequest, buildUpstreamIssuePreview } from "./agentSkillsProposals";
 import { CONTROL_COMMANDS, normalizeDefaultRoutingScope } from "./routingControlView";
 import { getAroMarketplaceCatalogItem, getAroMarketplacePluginNames } from "./marketplaceCatalog";
 import { ensureMarketplaceRegistered, checkMarketplaceRegistered as checkMarketplaceRegisteredImpl } from "./marketplaceDetection";
@@ -16,20 +14,36 @@ import { runPhase2Stage3Cleanup } from "./phase2Cleanup";
 import { createCapabilityTransferHandlers, handleCapabilityTransferMessage } from "./capabilityTransfer";
 import { registerPayloadHashTool } from "./payloadHash";
 import { aggregateAroHealth } from "./healthStatus";
-import { MODEL_DOMAIN_SUITABILITY_KEY, readDomainSuitability, domainSuitabilityState, summarizeDomainSuitability, renderDomainSuitability, renderModelSuitability } from "./domainSuitability";
-import { MODEL_INVENTORY_SNAPSHOT_KEY, MODEL_INVENTORY_SNAPSHOT_TTL_MS, ROUTING_MATRIX_CACHE_KEY, normalizeModelInventorySelection, createModelInventorySnapshot, readModelInventorySnapshot, readFreshModelInventorySnapshot, isLiveModelInventory, reconcileLiveModelInventory, createRoutingMatrixCache, readRoutingMatrixCache } from "./modelInventorySnapshot";
-import { PROVIDER_DISPLAY_NAMES_KEY, getProviderDisplayName, editProviderDisplayName } from "./providerDisplayNames";
-import { MANAGEMENT_EXTENSION_ID, getAgentId, getExtensionChatAgentContributions, evaluateAgentRouteTools, DISPATCH_COORDINATOR_KEY, DISPATCH_COMPLETION_TYPES, normalizeDispatchPrepareInput, normalizePlanFingerprint, normalizeWorkerResultHash, normalizeCauseClasses, normalizeModelCapabilityEvidence, JUDGE_CAUSE_CLASSES, INVOCATION_RETURN_ATTESTATIONS, stableJsonFingerprint, createDispatchRequestId, normalizeDispatchCoordinatorStore, resolveExactAgentIdentity, isApprovedDispatchAliasMatch, evaluateCompetitiveCandidateGate, getAgents, getLiveRuntimeAgentInventory, groupAgentsByDomain, groupAgentsByProvider, MODEL_POLICY_KEY, MODEL_POLICY_MODE_KEY, AGENT_CATALOG_KEY, AGENT_CATALOG_CLASSIFIER_MODEL_KEY, AGENT_CATALOG_CLASSIFIER_PROMPT_KEY, AGENT_CLASSIFICATION_SCHEMA_VERSION, AGENT_CLASSIFICATION_VERIFIED_STATUSES, normalizeAgentClassificationRecord, isVerifiedAgentClassification, resolveAgentClassification, MODEL_CAPABILITIES_KEY, LEGACY_MODEL_CAPABILITIES_KEY, LEGACY_MODEL_POLICY_KEY, PREVIOUS_MODEL_POLICY_KEY, orderRoutingCandidates, MODEL_POLICY_DOMAINS, getCopilotPluginInstallationDetails, getCopilotPluginInstallationStates, getCopilotPluginStateReason, resolveModelPolicyDomain, ROUTING_HISTORY_KEY, USER_FEEDBACK_KEY, MISSING_AGENT_REQUESTS_KEY, MISSING_AGENT_REQUESTS_QUARANTINE_KEY, MISSING_AGENT_REQUESTS_SCHEMA_VERSION, NO_RIGHT_FIT_TARGET_REPOSITORY, MISSING_AGENT_REQUEST_STATES, JUDGE_VERDICTS_KEY, JUDGE_VERDICTS_GLOBAL_KEY, JUDGE_CONTEXT_KEY, DEFECT_CATEGORIES, SCOPE_VIOLATION_TYPES, DEFECT_SEVERITIES, normalizeUserFeedbackHistory, normalizeUserFeedbackRecord, sanitizeMissingAgentText, normalizeMissingAgentRequest, normalizeMissingAgentRequestHistory, normalizeMissingAgentRequestStore, serializeMissingAgentRequestStore, deduplicateMissingAgentRequests, summarizeMissingAgentRequests, getMissingAgentRequestActions, createMissingAgentLocalIssueDraft, buildCreateAgentPrompt, buildMissingAgentIssueGenerationPrompt, validateMissingAgentIssueDraft, buildMissingAgentIssueDraftBody, buildMissingAgentGitHubDraftUrl, createMissingAgentSelectedIssue, getMissingAgentRequestMarker, normalizeCanonicalGitHubIssueUrl, normalizeGitHubCreatorLogin, createMissingAgentIssueDraftFingerprint, createMissingAgentDuplicateSearchFingerprint, normalizeMissingAgentDuplicateSearchState, searchGitHubIssueCandidatesByMarker, getGitHubIssueByNumber, withMissingAgentIssueSyncFailure, refreshMissingAgentIssue, normalizeJudgeVerdictHistory, normalizeJudgeVerdictRecord, normalizeJudgeContextRecord, getJudgeContextByRequestId, summarizeJudgeVerdicts, summarizeJudgeMetrics, summarizeModelJudgeEvidence, normalizeModelPolicy, isModelPolicyEnabled, normalizeWorkspaceModelPolicy, normalizeCandidateOrders, isModelEnabled, groupModelsByProvider, effectiveDisabledModels, effectiveCandidateOrder, resolveEffectiveEligibleModels, normalizeModelCandidate, normalizeModelCapabilities, validateModelCapability, changeModelCapabilityDomain, normalizeModelPolicyMode, normalizeModelPolicyModes, resolveEffectiveModelAssignment, modelRoutingPresentationState, createChatFacingModelPolicyResult, runtimeStatusPresentation, resolveConfiguredMatrixAssignment, resolveDispatchModelAttribution, parseCapabilityCreditBounds, matchesCapabilityCreditBounds, normalizeCapabilityFilterSelections, matchesCapabilityFacets, resolveModelCostProfile, summarizeRoutingHistory, normalizeRoutingHistory, verifiedRoutingHistory, routingInsightsEvidence, normalizeRoutingRecord } from "./agentManager";
-import { BENCHMARK_SUITES, EVALUATION_STATE_KEY, QUALITY_RUBRIC, describeDomainEvidence, readDomainScoreState, summarizeModelEvidence } from "./domainScore";
+import { MODEL_INVENTORY_SNAPSHOT_KEY, isLiveModelInventory } from "./modelInventorySnapshot";
+import { PROVIDER_DISPLAY_NAMES_KEY, getProviderDisplayName } from "./providerDisplayNames";
+import { getAgentId, getExtensionChatAgentContributions, evaluateAgentRouteTools, DISPATCH_COORDINATOR_KEY, DISPATCH_COMPLETION_TYPES, normalizeDispatchPrepareInput, normalizePlanFingerprint, normalizeWorkerResultHash, normalizeCauseClasses, normalizeModelCapabilityEvidence, JUDGE_CAUSE_CLASSES, INVOCATION_RETURN_ATTESTATIONS, stableJsonFingerprint, createDispatchRequestId, resolveExactAgentIdentity, isApprovedDispatchAliasMatch, evaluateCompetitiveCandidateGate, getAgents, getLiveRuntimeAgentInventory, MODEL_POLICY_KEY, MODEL_POLICY_MODE_KEY, AGENT_CATALOG_KEY, AGENT_CATALOG_CLASSIFIER_MODEL_KEY, AGENT_CATALOG_CLASSIFIER_PROMPT_KEY, AGENT_CLASSIFICATION_SCHEMA_VERSION, normalizeAgentClassificationRecord, isVerifiedAgentClassification, resolveAgentClassification, MODEL_CAPABILITIES_KEY, LEGACY_MODEL_CAPABILITIES_KEY, LEGACY_MODEL_POLICY_KEY, PREVIOUS_MODEL_POLICY_KEY, MODEL_POLICY_DOMAINS, getCopilotPluginInstallationDetails, getCopilotPluginInstallationStates, resolveModelPolicyDomain, ROUTING_HISTORY_KEY, USER_FEEDBACK_KEY, MISSING_AGENT_REQUESTS_KEY, MISSING_AGENT_REQUESTS_QUARANTINE_KEY, MISSING_AGENT_REQUESTS_SCHEMA_VERSION, NO_RIGHT_FIT_TARGET_REPOSITORY, JUDGE_VERDICTS_KEY, JUDGE_VERDICTS_GLOBAL_KEY, JUDGE_CONTEXT_KEY, normalizeUserFeedbackHistory, normalizeUserFeedbackRecord, normalizeMissingAgentRequest, normalizeMissingAgentRequestStore, serializeMissingAgentRequestStore, deduplicateMissingAgentRequests, normalizeJudgeVerdictHistory, normalizeJudgeVerdictRecord, normalizeJudgeContextRecord, getJudgeContextByRequestId, summarizeJudgeMetrics, normalizeModelPolicy, isModelPolicyEnabled, normalizeWorkspaceModelPolicy, normalizeCandidateOrders, normalizeModelCandidate, normalizeModelPolicyMode, normalizeModelPolicyModes, isModelEnabled, effectiveDisabledModels, resolveEffectiveEligibleModels, normalizeModelCapabilities, resolveEffectiveModelAssignment, createChatFacingModelPolicyResult, resolveConfiguredMatrixAssignment, resolveDispatchModelAttribution, resolveModelCostProfile, summarizeRoutingHistory, normalizeRoutingHistory, verifiedRoutingHistory, normalizeRoutingRecord } from "./agentManager";
+import { EVALUATION_STATE_KEY, readDomainScoreState } from "./domainScore";
 import { POLICY_SCHEMA_VERSION, migrateLegacyCapabilities, migrateLegacyPolicy, migrateLegacyWorkspacePolicy, migratePreviousPolicy, PREVIOUS_POLICY_SCHEMA_VERSION } from "./policyMigration";
-import { QUALITY_EVIDENCE_KEY, complexityTotal, normalizeComplexity, normalizeEvidenceStore, normalizeSignal, recordExecution, recordJudge, recordLatestLowQualitySignal, serializeEvidenceStore, summarizeModelQuality } from "./qualityEvidence";
-import { createRegressionStatusView } from "./regressionStatusView";
+import { QUALITY_EVIDENCE_KEY, complexityTotal, normalizeComplexity, normalizeEvidenceStore, normalizeSignal, recordExecution, recordJudge, recordLatestLowQualitySignal, serializeEvidenceStore } from "./qualityEvidence";
+import { createRegressionOrchestration } from "./host/regression";
 import { setAroWebviewHtml } from "./host/panels";
-import { describeLearnedQuality, rankReasonLabel } from "./qualityEvidenceView";
-import type { ModelIdentity, ModelInventoryRecord, ModelInventorySnapshot, ModelInventoryState } from "./modelInventorySnapshot";
+import {
+  isRecord,
+  normalizeError,
+  readToolResultValue,
+  type JsonRecord,
+} from "./host/shared";
+import {
+  completionFingerprint,
+  dispatchRouteFingerprint,
+  findRecordedCompletion,
+  readDispatchCoordinatorStore,
+  reuseApprovedRoute,
+  validatePreparationApproval,
+  type DispatchNormalizedInput,
+  type DispatchPreparationRecord,
+} from "./host/dispatch";
+import {
+  ModelInventoryLifecycle,
+} from "./host/modelInventory";
+import type { ModelIdentity, ModelInventoryRecord } from "./modelInventorySnapshot";
 import type { ProposalRecord } from "./agentSkillsProposals";
 
-type JsonRecord = Record<string, unknown>;
 interface MissingAgentMutationRecord {
   [key: string]: unknown;
   id?: string;
@@ -42,9 +56,6 @@ interface MissingAgentMutationRecord {
   issueDraft?: JsonRecord | null;
 }
 type QualityEvidenceStore = ReturnType<typeof normalizeEvidenceStore>;
-type DispatchNormalizedInput = NonNullable<
-  ReturnType<typeof normalizeDispatchPrepareInput>
->;
 type WorkspaceModelPolicyDocument =
   ReturnType<typeof normalizeWorkspaceModelPolicy>;
 
@@ -54,21 +65,6 @@ interface WorkspaceModelPolicyFile {
   error: string | null;
   missing?: boolean | undefined;
   rawDocument?: JsonRecord | undefined;
-}
-
-interface DispatchPreparationRecord extends JsonRecord {
-  input: DispatchNormalizedInput | null;
-  inputFingerprint: string | null;
-  result: JsonRecord;
-  hostInvocation?: JsonRecord | undefined;
-}
-
-type DispatchCompletionRecord = JsonRecord;
-
-interface DispatchCoordinatorStore {
-  schemaVersion: number;
-  preparations: Record<string, DispatchPreparationRecord>;
-  completions: Record<string, DispatchCompletionRecord>;
 }
 
 interface JudgeVerdictRecord extends JsonRecord {
@@ -99,24 +95,6 @@ interface ProposalMutationOutcome {
   [key: string]: unknown;
 }
 
-interface MissingAgentMutationResult {
-  [key: string]: unknown;
-  applied: boolean;
-  readOnly?: unknown;
-  records?: unknown[] | undefined;
-  validation?: unknown;
-  requiredSchemaVersion?: unknown;
-  actualSchemaVersion?: unknown;
-  reason?: unknown;
-  action?: unknown;
-  repairStatus?: string | undefined;
-  repairAvailable?: boolean | undefined;
-  repaired?: boolean | undefined;
-  backupAction?: string | undefined;
-  backupKey?: string | undefined;
-  dataDiscarded?: boolean | undefined;
-  stale?: boolean | undefined;
-}
 interface QualityEvidenceMutationResult {
   store?: QualityEvidenceStore;
   error?: string;
@@ -200,15 +178,6 @@ interface OpenPanelOptions {
   [key: string]: unknown;
 }
 
-type ControlCommandName =
-  | "openEvolution"
-  | "openRoutingHealth"
-  | "openRoutingInsights"
-  | "openControlCenter"
-  | "openJudgeMetrics"
-  | "openAgentCatalog"
-  | "openModelSettings";
-
 interface DispatchCompleteToolInput {
   requestId?: string;
   type?: string;
@@ -291,53 +260,6 @@ interface ModelDisplayRecord extends ModelInventoryRecord {
   readonly id: string;
 }
 
-interface ModelInventoryCommitResult {
-  readonly models: readonly ModelInventoryRecord[];
-  readonly snapshot: ModelInventorySnapshot;
-  readonly committed: true;
-}
-
-interface ModelInventoryPendingResult {
-  readonly pending: true;
-  readonly lateAllowed: true;
-  readonly state: "PENDING_LATE_ALLOWED";
-  readonly models: readonly ModelInventoryRecord[];
-}
-
-type ModelInventoryGenerationResult = ModelInventoryCommitResult | ModelInventoryPendingResult;
-
-interface ModelInventoryGeneration {
-  id: number;
-  state: "ACTIVE" | "PENDING_LATE_ALLOWED" | "SUCCEEDED" | "REJECTED";
-  deadlineAt: number;
-  timer: ReturnType<typeof setTimeout> | null;
-  error: Error | null;
-  waitersReleased: boolean;
-  hostOperation: Promise<readonly vscode.LanguageModelChat[]> | null;
-  operation?: Promise<ModelInventoryGenerationResult>;
-  resolve?: (value: ModelInventoryGenerationResult) => void;
-  reject?: (error: Error) => void;
-  result?: ModelInventoryGenerationResult | undefined;
-}
-
-interface ModelInventorySettlementEvent {
-  generationId: number;
-  state: "SUCCEEDED" | "REJECTED";
-}
-
-interface ModelInventoryView {
-  inventoryStatus: "unavailable" | "cached-stale" | "cached-fresh" | "pending";
-  inventoryAgeMs: number | null;
-  inventoryCheckedAt?: string | undefined;
-  inventoryState?: "SUCCEEDED" | "REJECTED" | "PENDING_LATE_ALLOWED" | undefined;
-  reason?: string | undefined;
-  modelsSource?: "identity-snapshot" | "live" | undefined;
-  models?: readonly (ModelIdentity | ModelInventoryRecord)[] | undefined;
-  rejected?: true | undefined;
-  pending?: true | undefined;
-  lateAllowed?: true | undefined;
-}
-
 interface PluginSupportStatus {
   status: "unknown" | "enabled" | "disabled";
   reason: string;
@@ -410,26 +332,12 @@ interface AroPanelState {
   filter?: string;
   focusAgentId?: string | null;
   uiState?: EvolutionUiState;
-  refreshInventory?: (options?: { force?: boolean; explicitRefresh?: boolean }) => void | Promise<void>;
-  refreshInventoryIfNeeded?: () => void | Promise<void>;
   select?: (
     nextSelection: OpenPanelOptions,
     nextSection?: string,
   ) => void | Promise<void>;
 }
 
-interface RegressionExecutionRequest {
-  query: string;
-  scenarioPrompt: string;
-  runId: string;
-  correlationId: string;
-  requestId: string;
-  callback: Promise<unknown>;
-  signal: AbortSignal;
-  onHandoff: () => void;
-}
-
-const MODEL_POLICY_INVENTORY_TIMEOUT_MS = 10_000;
 const AGENT_CLASSIFICATION_CLASSIFIER_VERSION = 1;
 const AGENT_CLASSIFICATION_MIN_CONFIDENCE = 0.85;
 const AGENT_CLASSIFICATION_MIN_MARGIN = 0.15;
@@ -444,51 +352,10 @@ const DEFAULT_AGENT_CLASSIFICATION_PROMPT = [
   "Do not invent a domain or include markdown, comments, or additional properties.",
 ].join("\n");
 
-function createModelPolicyInventoryCancellationError() {
-  const error = new Error("Model inventory request was cancelled.");
-  error.name = "CancellationError";
-  return error;
-}
-
-function normalizeError(error: unknown): Error {
-  return error instanceof Error ? error : new Error(String(error));
-}
-
-function escapeHtml(value: unknown): string {
-  return String(value)
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
-}
-
-function renderAroProvenanceIcon(
-  kind: string,
-  options: { escapeHtml: (value: unknown) => string; detail?: string },
-): string {
-  const detail = options.detail ?? (
-    kind === "user-confirmed"
-      ? "Attribution confirmed by user"
-      : kind === "user-set-last"
-        ? "Attribution changed by user"
-        : "Attribution set by Aro"
-  );
-  return `<span class="aro-provenance-icon" title="${options.escapeHtml(detail)}" aria-label="${options.escapeHtml(detail)}">✓</span>`;
-}
-
 function getAroProvenanceIcon(
   kind: string,
 ): string {
   return kind === "user-confirmed" || kind === "user-set-last" ? "✓" : "◎";
-}
-
-function isRecord(value: unknown): value is JsonRecord {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
-
-function recordString(record: JsonRecord, key: string, fallback = ""): string {
-  const value = record[key];
-  return typeof value === "string" ? value : fallback;
 }
 
 function isHostChatModel(value: unknown): value is vscode.LanguageModelChat {
@@ -542,100 +409,6 @@ function readCatalogCandidateTools(value: unknown): string[] | null {
   return tools;
 }
 
-function readDispatchCoordinatorStore(value: unknown): DispatchCoordinatorStore {
-  const normalized = normalizeDispatchCoordinatorStore(value);
-  const preparations: Record<string, DispatchPreparationRecord> = {};
-  for (const [requestId, entry] of Object.entries(normalized.preparations)) {
-    if (!isRecord(entry)) continue;
-    const input = isRecord(entry.input)
-      ? normalizeDispatchPrepareInput(entry.input)
-      : null;
-    preparations[requestId] = {
-      ...entry,
-      input,
-      inputFingerprint: typeof entry.inputFingerprint === "string"
-        ? entry.inputFingerprint
-        : null,
-      result: isRecord(entry.result) ? entry.result : {},
-      ...(isRecord(entry.hostInvocation)
-        ? { hostInvocation: entry.hostInvocation }
-        : {}),
-    };
-  }
-  const completions: Record<string, DispatchCompletionRecord> = {};
-  for (const [completionId, entry] of Object.entries(normalized.completions)) {
-    if (isRecord(entry)) completions[completionId] = { ...entry };
-  }
-  return {
-    schemaVersion: normalized.schemaVersion,
-    preparations,
-    completions,
-  };
-}
-
-function isRegressionExecutionRequest(value: unknown): value is RegressionExecutionRequest {
-  if (!isRecord(value)) return false;
-  return typeof value.query === "string"
-    && typeof value.scenarioPrompt === "string"
-    && typeof value.runId === "string"
-    && typeof value.correlationId === "string"
-    && typeof value.requestId === "string"
-    && value.callback instanceof Promise
-    && value.signal instanceof AbortSignal
-    && typeof value.onHandoff === "function";
-}
-
-// Compact header "+" picker for adding a task domain. Adding requires the
-// caller to confirm live inventory; removal is handled by each assigned chip.
-function renderModelDomainAddPicker(
-  model: ModelDisplayRecord,
-  {
-    assignedDomains,
-    canAdd,
-    escapeHtml,
-  }: {
-    assignedDomains: readonly string[];
-    canAdd: boolean;
-    escapeHtml: (value: unknown) => string;
-  },
-) {
-  const modelName = escapeHtml(model.name ?? model.id);
-  const modelAttributes = `data-model-vendor="${escapeHtml(model.vendor ?? "")}" data-model-id="${escapeHtml(model.id)}"`;
-  const availableDomains = MODEL_POLICY_DOMAINS.filter((domain) => !assignedDomains.includes(domain));
-  if (availableDomains.length === 0) return "";
-  const options = availableDomains.map((domain) =>
-    `<button type="button" class="domain-add-option" data-add-model-domain="${escapeHtml(domain)}" ${modelAttributes} ${canAdd ? "" : "disabled"}>${escapeHtml(domain)}</button>`,
-  ).join("");
-  return `<details class="domain-add-menu" ${canAdd ? "" : 'title="Adding task domains requires live model inventory."'}><summary class="domain-add-summary" aria-label="Add task domain to ${modelName}" ${canAdd ? "" : 'aria-disabled="true"'}>+</summary><div class="domain-add-popover" role="group" aria-label="Task domains to add to ${modelName}">${options}</div></details>`;
-}
-
-async function waitForModelPolicyInventory<T>(
-  operation: Promise<T>,
-  token?: vscode.CancellationToken,
-): Promise<T> {
-  if (token?.isCancellationRequested) {
-    return Promise.reject(createModelPolicyInventoryCancellationError());
-  }
-  if (!token) return operation;
-  return new Promise<T>((resolve, reject) => {
-    let cancellationListener: vscode.Disposable | undefined;
-    cancellationListener = token.onCancellationRequested?.(() => {
-      cancellationListener?.dispose?.();
-      reject(createModelPolicyInventoryCancellationError());
-    });
-    operation.then(
-      (value) => {
-        cancellationListener?.dispose?.();
-        resolve(value);
-      },
-      (error) => {
-        cancellationListener?.dispose?.();
-        reject(error);
-      },
-    );
-  });
-}
-
 async function activate(context: vscode.ExtensionContext) {
   let pluginSupportCache: PluginSupportStatus | null = null;
   let agentCatalogMutationQueue: Promise<void> = Promise.resolve();
@@ -649,6 +422,10 @@ async function activate(context: vscode.ExtensionContext) {
   }
 
   const output = vscode.window.createOutputChannel("Aro Management");
+  const diagnosticsHost = createDiagnosticsOrchestration({
+    vscode,
+    output,
+  });
   const hostApi: VscodeHostAdapter = {
     lm: {
       tools: vscode.lm.tools.map((tool) => ({
@@ -742,498 +519,32 @@ async function activate(context: vscode.ExtensionContext) {
   }
   await migrateStoredModelState();
   void showMarketplaceNotification(vscode, context);
-  async function selectModelsForDisplay() {
-    return vscode.lm.selectChatModels();
-  }
-  let modelInventoryGenerationSequence = 0;
-  let modelInventorySnapshotWriteQueue: Promise<boolean> = Promise.resolve(false);
-  let activationModelInventoryRefreshPromise:
-    | Promise<ModelInventoryGenerationResult | void>
-    | null = null;
-  let activeModelInventoryGeneration: ModelInventoryGeneration | null = null;
-  let terminalModelInventoryGeneration: ModelInventoryGeneration | null = null;
-  const modelInventorySettlementChanges = new vscode.EventEmitter<ModelInventorySettlementEvent>();
-  context.subscriptions.push(modelInventorySettlementChanges);
+  const modelInventoryLifecycle = new ModelInventoryLifecycle({
+    vscode,
+    context,
+    selectModels: () => vscode.lm.selectChatModels(),
+    getPluginSupportStatus: () => pluginSupportCache?.status ?? null,
+    getRoutingEnabled: () => isModelPolicyEnabled(getModelPolicy()),
+  });
+  const refreshModelInventorySnapshot = modelInventoryLifecycle.refresh.bind(modelInventoryLifecycle);
+  const readCurrentModelInventorySnapshot = modelInventoryLifecycle.readCurrent.bind(modelInventoryLifecycle);
+  const modelInventorySettlementChanges = modelInventoryLifecycle.settlementChanges;
+  const updateModelInventoryStatusBar = modelInventoryLifecycle.updateStatusBar.bind(modelInventoryLifecycle);
 
-  function isActiveModelInventoryGeneration(
-    generation: ModelInventoryGeneration,
-  ): boolean {
-    return activeModelInventoryGeneration === generation
-      && ["ACTIVE", "PENDING_LATE_ALLOWED"].includes(generation?.state);
-  }
-
-  function toModelInventoryView(state: ModelInventoryState): ModelInventoryView {
-    return {
-      inventoryStatus: state.inventoryStatus,
-      inventoryAgeMs: state.inventoryAgeMs,
-      ...(state.inventoryCheckedAt !== undefined
-        ? { inventoryCheckedAt: state.inventoryCheckedAt }
-        : {}),
-      ...(state.inventoryStatus === "cached-fresh"
-        || state.inventoryStatus === "cached-stale"
-        ? (state.modelsSource
-          ? { modelsSource: state.modelsSource }
-          : {})
-        : {}),
-      ...("models" in state && state.models
-        ? { models: state.models }
-        : {}),
-      ...("inventoryState" in state && state.inventoryState
-        ? { inventoryState: state.inventoryState }
-        : {}),
-      ...("reason" in state && state.reason
-        ? { reason: state.reason }
-        : {}),
-    };
-  }
-
-  function readStoredModelInventorySnapshot(value: unknown): ModelInventoryView {
-    return toModelInventoryView(readFreshModelInventorySnapshot(value));
-  }
-
-  function readCurrentModelInventorySnapshot(value: unknown): ModelInventoryView {
-    const terminal = terminalModelInventoryGeneration;
-    if (terminal?.state === "REJECTED") {
-      return {
-        inventoryStatus: "unavailable",
-        inventoryState: "REJECTED",
-        inventoryAgeMs: null,
-        rejected: true,
-        reason: terminal.error?.message
-          ?? "The VS Code Chat model inventory request was rejected.",
-      };
-    }
-    const liveInventory = reconcileLiveModelInventory(value, terminal);
-    if (liveInventory) return toModelInventoryView(liveInventory);
-    if (activeModelInventoryGeneration) {
-      if (activeModelInventoryGeneration.state === "PENDING_LATE_ALLOWED") {
-        return {
-          inventoryStatus: "pending",
-          inventoryState: "PENDING_LATE_ALLOWED",
-          inventoryAgeMs: null,
-          pending: true,
-          lateAllowed: true,
-          reason: "The VS Code Chat model inventory request is still pending after 10 seconds.",
-        };
-      }
-      return toModelInventoryView(readFreshModelInventorySnapshot(undefined));
-    }
-    return readStoredModelInventorySnapshot(value);
-  }
-
-  function settleModelInventoryGeneration(
-    generation: ModelInventoryGeneration,
-    state: "SUCCEEDED" | "REJECTED",
-    value: ModelInventoryCommitResult | undefined,
-    error: unknown = undefined,
-  ): boolean {
-    if (!isActiveModelInventoryGeneration(generation)) return false;
-    generation.state = state;
-    terminalModelInventoryGeneration = generation;
-    activeModelInventoryGeneration = null;
-    if (generation.timer !== null) clearTimeout(generation.timer);
-    if (error) {
-      generation.error = normalizeError(error);
-      if (!generation.waitersReleased) generation.reject?.(generation.error);
-    } else {
-      if (value) generation.result = value;
-      if (!generation.waitersReleased && value) generation.resolve?.(value);
-    }
-    generation.waitersReleased = true;
-    if (state === "SUCCEEDED" || state === "REJECTED") {
-      modelInventorySettlementChanges.fire({
-        generationId: generation.id,
-        state,
-      });
-    }
-    updateModelInventoryStatusBar();
-    return true;
-  }
-
-  function timeoutModelInventoryGeneration(
-    generation: ModelInventoryGeneration,
-  ): boolean {
-    if (!isActiveModelInventoryGeneration(generation)
-      || generation.state !== "ACTIVE") return false;
-    generation.state = "PENDING_LATE_ALLOWED";
-    if (generation.timer !== null) clearTimeout(generation.timer);
-    generation.result = {
-      pending: true,
-      lateAllowed: true,
-      state: "PENDING_LATE_ALLOWED",
-      models: [],
-    };
-    generation.resolve?.(generation.result);
-    updateModelInventoryStatusBar();
-    generation.waitersReleased = true;
-    return true;
-  }
-
-  async function commitModelInventoryGeneration(
-    generation: ModelInventoryGeneration,
-    selectedModels: readonly vscode.LanguageModelChat[],
-  ): Promise<void> {
-    if (!isActiveModelInventoryGeneration(generation)) return;
-    let normalized;
-    try {
-      normalized = normalizeModelInventorySelection(selectedModels);
-    } catch (error) {
-      settleModelInventoryGeneration(generation, "REJECTED", undefined, error);
-      return;
-    }
-    if (!isActiveModelInventoryGeneration(generation)) return;
-    const snapshot = createModelInventorySnapshot(normalized.identities);
-    const committed = await (modelInventorySnapshotWriteQueue =
-      modelInventorySnapshotWriteQueue.catch(() => {}).then(async () => {
-        if (!isActiveModelInventoryGeneration(generation)) return false;
-        await context.workspaceState.update(MODEL_INVENTORY_SNAPSHOT_KEY, snapshot);
-        return isActiveModelInventoryGeneration(generation);
-      }));
-    if (!committed || !isActiveModelInventoryGeneration(generation)) return;
-    settleModelInventoryGeneration(generation, "SUCCEEDED", {
-      models: normalized.uniqueModels,
-      snapshot,
-      committed: true,
-    });
-  }
-
-  function startModelInventoryGeneration(): ModelInventoryGeneration {
-    const generation: ModelInventoryGeneration = {
-      id: ++modelInventoryGenerationSequence,
-      state: "ACTIVE",
-      deadlineAt: Date.now() + MODEL_POLICY_INVENTORY_TIMEOUT_MS,
-      timer: null,
-      error: null,
-      waitersReleased: false,
-      hostOperation: null,
-    };
-    generation.operation = new Promise<ModelInventoryGenerationResult>((resolve, reject) => {
-      generation.resolve = resolve;
-      generation.reject = (error) => reject(normalizeError(error));
-    });
-    void generation.operation.catch(() => {});
-    activeModelInventoryGeneration = generation;
-    updateModelInventoryStatusBar();
-    generation.timer = setTimeout(
-      () => timeoutModelInventoryGeneration(generation),
-      MODEL_POLICY_INVENTORY_TIMEOUT_MS,
-    );
-    let selection;
-    try {
-      selection = selectModelsForDisplay();
-    } catch (error) {
-      settleModelInventoryGeneration(generation, "REJECTED", undefined, error);
-      return generation;
-    }
-    generation.hostOperation = Promise.resolve(selection);
-    generation.hostOperation.then(
-      (selectedModels) => {
-        void commitModelInventoryGeneration(generation, selectedModels)
-          .catch((error) =>
-            settleModelInventoryGeneration(generation, "REJECTED", undefined, error));
-      },
-      (error) => {
-        settleModelInventoryGeneration(generation, "REJECTED", undefined, error);
-      },
-    );
-    return generation;
-  }
-
-  function refreshModelInventorySnapshot({
-    token,
-    force = false,
-    explicitRefresh = false,
-  }: {
-    token?: vscode.CancellationToken;
-    force?: boolean;
-    explicitRefresh?: boolean;
-  } = {}): Promise<ModelInventoryGenerationResult> {
-    updateModelInventoryStatusBar();
-    if (token?.isCancellationRequested) {
-      return Promise.reject(createModelPolicyInventoryCancellationError());
-    }
-    if (activeModelInventoryGeneration) {
-      if (!activeModelInventoryGeneration.operation) {
-        return Promise.reject(createModelPolicyInventoryCancellationError());
-      }
-      return waitForModelPolicyInventory(
-        activeModelInventoryGeneration.operation,
-        token,
-      );
-    }
-    const terminal = terminalModelInventoryGeneration;
-    if (!force && terminal?.state === "SUCCEEDED") {
-      const inventory = readCurrentModelInventorySnapshot(
-        context.workspaceState.get(MODEL_INVENTORY_SNAPSHOT_KEY),
-      );
-      const terminalResult = terminal.result;
-      if (inventory.inventoryStatus === "cached-fresh"
-        && typeof inventory.inventoryAgeMs === "number"
-        && inventory.inventoryAgeMs < MODEL_INVENTORY_SNAPSHOT_TTL_MS
-        && terminalResult
-        && "snapshot" in terminalResult
-        && inventory.inventoryCheckedAt === terminalResult.snapshot.checkedAt) {
-        return waitForModelPolicyInventory(Promise.resolve(terminalResult), token);
-      }
-    }
-    if (terminal && !force && !explicitRefresh) {
-      if (terminal.state === "REJECTED") {
-        return waitForModelPolicyInventory(
-          Promise.reject(
-            terminal.error
-              ?? new Error("Live model inventory refresh requires an explicit retry."),
-          ),
-          token,
-        );
-      }
-    }
-    const generation = startModelInventoryGeneration();
-    if (!generation.operation) {
-      return Promise.reject(createModelPolicyInventoryCancellationError());
-    }
-    return waitForModelPolicyInventory(generation.operation, token);
-  }
-  const modelInventoryStatusBar = vscode.window.createStatusBarItem(
-    "aro-mgmt.modelInventory",
-    vscode.StatusBarAlignment.Right,
-    1000000,
-  );
-  const aroStatusIcon = "$(aro-logo)";
-  modelInventoryStatusBar.command = "aro-mgmt.openControlCenter";
-  context.subscriptions.push(modelInventoryStatusBar);
-
-  function formatModelInventoryAge(ageMs: number | null | undefined): string {
-    if (typeof ageMs !== "number" || !Number.isFinite(ageMs) || ageMs < 0) return "unknown";
-    if (ageMs < 1_000) return "< 1 second";
-    const seconds = Math.floor(ageMs / 1_000);
-    if (seconds < 60) return `${seconds} second${seconds === 1 ? "" : "s"}`;
-    const minutes = Math.floor(seconds / 60);
-    if (minutes < 60) return `${minutes} minute${minutes === 1 ? "" : "s"}`;
-    const hours = Math.floor(minutes / 60);
-    if (hours < 24) return `${hours} hour${hours === 1 ? "" : "s"}`;
-    const days = Math.floor(hours / 24);
-    return `${days} day${days === 1 ? "" : "s"}`;
-  }
-
-  function summarizeModelInventoryModels(inventory: ModelInventoryView): {
-    modelCount: number;
-    providerCount: number;
-  } {
-    const models = Array.isArray(inventory?.models) ? inventory.models : [];
-    const providers = new Set(
-      models
-        .map((model) => typeof model?.vendor === "string" ? model.vendor.trim() : "")
-        .filter(Boolean),
-    );
-    return { modelCount: models.length, providerCount: providers.size };
-  }
-
-  function setModelInventoryStatusTooltip(lines: readonly string[]): void {
-    if (typeof vscode.MarkdownString === "function") {
-      const tooltip = new vscode.MarkdownString(lines.join("\n\n"));
-      tooltip.supportThemeIcons = true;
-      tooltip.isTrusted = true;
-      modelInventoryStatusBar.tooltip = tooltip;
-      return;
-    }
-    modelInventoryStatusBar.tooltip = lines.join("\n");
-  }
-
-  function updateModelInventoryStatusBar() {
-    const storedValue = context.workspaceState.get(MODEL_INVENTORY_SNAPSHOT_KEY);
-    const inventory = readCurrentModelInventorySnapshot(storedValue);
-    const storedInventory = toModelInventoryView(readModelInventorySnapshot(storedValue));
-    const fallbackInventory =
-      terminalModelInventoryGeneration?.state === "REJECTED"
-        && ["cached-fresh", "cached-stale"].includes(storedInventory.inventoryStatus)
-        ? storedInventory
-        : inventory;
-    const countInventory =
-      fallbackInventory?.models
-        ? fallbackInventory
-        : storedInventory?.models
-          ? storedInventory
-          : inventory;
-    const { modelCount, providerCount } = summarizeModelInventoryModels(countInventory);
-    const copilotExtension = vscode.extensions.getExtension("GitHub.copilot-chat");
-    const copilotPresent = Boolean(copilotExtension);
-    const copilotActive = copilotExtension
-      ? copilotExtension.isActive !== false
-      : false;
-    const pluginSupportStatus = pluginSupportCache?.status ?? null;
-    let routingEnabled = true;
-    try {
-      routingEnabled = isModelPolicyEnabled(getModelPolicy());
-    } catch {
-      routingEnabled = false;
-    }
-    const healthState = aggregateAroHealth({
-      copilotPresent,
-      copilotActive,
-      pluginSupport: pluginSupportStatus,
-      inventory,
-      activeGeneration: activeModelInventoryGeneration ?? undefined,
-      terminalGeneration: terminalModelInventoryGeneration ?? undefined,
-      routingEnabled,
-    });
-
-    modelInventoryStatusBar.text = `${aroStatusIcon} ${healthState}`;
-    const snapshotCheckedAt = inventory.inventoryCheckedAt
-      ?? storedInventory.inventoryCheckedAt
-      ?? fallbackInventory.inventoryCheckedAt;
-    const snapshotAge = inventory.inventoryAgeMs
-      ?? storedInventory.inventoryAgeMs
-      ?? fallbackInventory.inventoryAgeMs;
-    const checkedText = snapshotCheckedAt
-      ? `Last checked: ${snapshotCheckedAt} (${formatModelInventoryAge(snapshotAge)} ago)`
-      : "Last checked: never";
-    const refreshState = activeModelInventoryGeneration?.state
-      ?? terminalModelInventoryGeneration?.state
-      ?? "NOT_STARTED";
-    let inventoryEvidence = "Inventory: unknown";
-    if (activeModelInventoryGeneration?.state === "ACTIVE"
-      || inventory.inventoryStatus === "pending") {
-      inventoryEvidence = "Inventory: checking";
-    } else if (terminalModelInventoryGeneration?.state === "REJECTED"
-      && ["cached-fresh", "cached-stale"].includes(storedInventory.inventoryStatus)) {
-      inventoryEvidence = storedInventory.inventoryStatus === "cached-stale"
-        ? "Inventory: fallback · stale saved snapshot"
-        : "Inventory: fallback · saved snapshot";
-    } else if (inventory.inventoryStatus === "cached-stale"
-      || storedInventory.inventoryStatus === "cached-stale") {
-      inventoryEvidence = "Inventory: stale";
-    } else if (inventory.inventoryStatus === "cached-fresh"
-      && inventory.modelsSource === "identity-snapshot") {
-      inventoryEvidence = "Inventory: fallback · saved snapshot";
-    } else if (isLiveModelInventory(inventory)
-      || terminalModelInventoryGeneration?.state === "SUCCEEDED") {
-      inventoryEvidence = "Inventory: live";
-    } else if (terminalModelInventoryGeneration?.state === "REJECTED") {
-      inventoryEvidence = "Inventory: rejected";
-    } else if (inventory.inventoryStatus === "unavailable") {
-      inventoryEvidence = "Inventory: unavailable";
-    }
-    const copilotEvidence = !copilotPresent
-      ? "Copilot Chat: missing"
-      : !copilotActive
-        ? "Copilot Chat: inactive"
-        : "Copilot Chat: active";
-    const pluginEvidence = pluginSupportCache?.status
-      ? `Plugin support: ${pluginSupportCache.status}`
-      : "Plugin support: checking";
-    const routingEvidence = `Routing Matrix: ${routingEnabled ? "enabled" : "disabled"}`;
-    const reason = inventory.reason ? `\nReason: ${inventory.reason}` : "";
-    setModelInventoryStatusTooltip([
-      `**Aro Health: ${healthState}**`,
-      `${copilotEvidence}\n${pluginEvidence}\n${routingEvidence}`,
-      `**Model inventory evidence**\n${inventoryEvidence}\n${modelCount} model${modelCount === 1 ? "" : "s"} · ${providerCount} provider${providerCount === 1 ? "" : "s"}`,
-      `${checkedText}\nTerminal refresh: ${refreshState}`,
-      `Overall health is conservative: setup and verification evidence are required before Healthy.${reason}`,
-      "[Open Aro Health](command:aro-mgmt.openRoutingHealth) · [Open Control Center](command:aro-mgmt.openControlCenter) · [Refresh inventory](command:aro-mgmt.refreshModelInventory)",
-    ]);
-    modelInventoryStatusBar.accessibilityInformation = {
-      label: `Aro Health: ${healthState}. ${copilotEvidence}. ${pluginEvidence}. ${routingEvidence}. ${inventoryEvidence}; ${modelCount} models; ${providerCount} providers; ${checkedText}; terminal refresh ${refreshState}. Open Aro Health or Control Center, or refresh inventory.`,
-      role: "button",
-    };
-    modelInventoryStatusBar.show();
-  }
-
-  context.subscriptions.push(
-    modelInventorySettlementChanges.event(updateModelInventoryStatusBar),
-  );
-
-  updateModelInventoryStatusBar();
-  activationModelInventoryRefreshPromise = refreshModelInventorySnapshot()
-    .catch((error) => {
-      const caught = normalizeError(error);
-      output.appendLine(
-        `[Aro Management] Startup model inventory refresh failed: ${caught.message}`,
-      );
-    });
   const activationStartedAt = performance.now();
   const timingEnabled = Boolean(vscode.ExtensionMode)
     && context.extensionMode === vscode.ExtensionMode.Development;
-  const loadedManifest = context.extension?.packageJSON ?? {};
-  const loadedCommands = isRecord(loadedManifest)
-    && isRecord(loadedManifest.contributes)
-    && Array.isArray(loadedManifest.contributes.commands)
-    ? loadedManifest.contributes.commands
-    : [];
-  const loadedActivationEvents = isRecord(loadedManifest)
-    && Array.isArray(loadedManifest.activationEvents)
-    ? loadedManifest.activationEvents
-    : [];
-  const regressionStatusView = createRegressionStatusView({ vscode });
-  const diagnosticsView = createDiagnosticsView({ vscode });
-  const regressionContributionIds = {
-    openCommand: ["aro-mgmt", "openRegressionRunner"].join("."),
-    runCommand: ["aro-mgmt", "runRegression"].join("."),
-  };
-  const regressionContributionsLoaded = timingEnabled
-    && loadedCommands.some((entry: unknown) =>
-      isRecord(entry) && entry.command === regressionContributionIds.runCommand)
-    && loadedActivationEvents.includes(`onCommand:${regressionContributionIds.runCommand}`);
-  let regressionRunner: ReturnType<typeof import("./regressionRunner").createRegressionRunner> | null = null;
-  let regressionView: ReturnType<typeof import("./regressionView").createRegressionView> | null = null;
-  if (regressionContributionsLoaded) {
-    const { createRegressionRunner } = await import("./regressionRunner");
-    const { createRegressionChatHandoff } = await import("./regressionChatHandoff");
-    const { createRegressionView } = await import("./regressionView");
-    const openRegressionChat = createRegressionChatHandoff(vscode);
-    regressionRunner = createRegressionRunner({
-      stateStore: context.workspaceState,
-      catalogPath: path.join(context.extensionPath, "docs", "testing", "regression-prompts.md"),
-      execute: async (request: unknown) => {
-        if (!isRegressionExecutionRequest(request)) {
-          throw new Error("Invalid local regression execution request.");
-        }
-        const {
-          query,
-          scenarioPrompt,
-          runId,
-          correlationId,
-          requestId,
-          callback,
-          signal,
-          onHandoff,
-        } = request;
-        if (signal.aborted) throw new Error("The local regression handoff was cancelled.");
-        const abort = new Promise((_, reject) => {
-          signal.addEventListener("abort", () => {
-            reject(new Error("The local regression handoff was cancelled or expired."));
-          }, { once: true });
-        });
-        return Promise.race([
-          openRegressionChat({
-            query,
-            scenarioPrompt,
-            runId,
-            correlationId,
-            requestId,
-            callback,
-            onHandoff,
-          }),
-          abort,
-        ]);
-      },
-    });
-    context.subscriptions.push(vscode.lm.registerTool("aroCompleteRegressionAttempt", {
-      async invoke({ input }) {
-        if (!regressionRunner) {
-          throw new Error("The local regression runner is unavailable.");
-        }
-        return createLanguageModelToolResult(
-          await regressionRunner.complete(input),
-        );
-      },
-    }));
-    if (regressionRunner) {
-      regressionView = createRegressionView({
-        vscode,
-        runner: regressionRunner,
-      });
-    }
-  }
+  const regressionHost = await createRegressionOrchestration({
+    vscode,
+    context,
+    output,
+    timingEnabled,
+    createLanguageModelToolResult,
+  });
+  const regressionStatusView = regressionHost.statusView;
+  const regressionRunner = regressionHost.runner;
+  const regressionView = regressionHost.view;
+  const regressionContributionIds = regressionHost.contributionIds;
   function logTiming(label: string): void {
     if (!timingEnabled) return;
     output.appendLine(
@@ -1252,53 +563,12 @@ async function activate(context: vscode.ExtensionContext) {
       `[Aro Management timing] ${phase} completed in ${(now - startedAt).toFixed(1)} ms (+${(now - activationStartedAt).toFixed(1)} ms since activation start)`,
     );
   }
-  let modelSettingsOpenSequence = 0;
-  function logModelSettingsTiming(
-    openId: number,
-    label: string,
-    openStartedAt: number,
-  ): void {
-    if (!timingEnabled) return;
-    try {
-      output.appendLine(
-        `[Aro Management timing] Model Settings open #${openId}: ${label} (+${(performance.now() - openStartedAt).toFixed(1)} ms since handler entry)`,
-      );
-    } catch {
-      // Timing output must not affect Model Settings behavior.
-    }
-  }
-  function startModelSettingsTiming(
-    openId: number,
-    phase: string,
-    openStartedAt: number,
-  ): { phase: string; startedAt: number; openId: number; openStartedAt: number } | null {
-    if (!timingEnabled) return null;
-    return { phase, startedAt: performance.now(), openId, openStartedAt };
-  }
-  function endModelSettingsTiming(
-    timer: {
-      phase: string;
-      startedAt: number;
-      openId: number;
-      openStartedAt: number;
-    } | null,
-  ): void {
-    if (!timer) return;
-    try {
-      const duration = (performance.now() - timer.startedAt).toFixed(1);
-      const elapsed = (performance.now() - timer.openStartedAt).toFixed(1);
-      output.appendLine(
-        `[Aro Management timing] Model Settings open #${timer.openId}: ${timer.phase} completed in ${duration} ms (+${elapsed} ms since handler entry)`,
-      );
-    } catch {
-      // Timing output must not affect Model Settings behavior.
-    }
-  }
   logTiming("Activation start");
   const treeChanges = new vscode.EventEmitter<void>();
   let controlCenterState: AroPanelState | null = null;
   let modelSettingsState: AroPanelState | null = null;
   let agentCatalogState: AroPanelState | null = null;
+  let capabilityImportState: AroPanelState | null = null;
   let evolutionState:
     | (AroPanelState & { uiState: EvolutionUiState })
     | null = null;
@@ -1310,8 +580,8 @@ async function activate(context: vscode.ExtensionContext) {
     modelSettingsState?.settleInventory?.();
     routingInsightsState?.settleInventory?.();
     routingHealthState?.settleInventory?.();
+    capabilityImportState?.refresh?.();
   });
-  const managementExtension = vscode.extensions.getExtension(MANAGEMENT_EXTENSION_ID);
   let missingAgentRequestQueue = Promise.resolve();
   const enqueueMissingAgentRequestTransaction = <T>(
     transaction: () => T | Promise<T>,
@@ -1517,36 +787,12 @@ async function activate(context: vscode.ExtensionContext) {
   }
 
   const agentDiscoveryStartedAt = startTiming("Agent discovery");
-  let discoveredAgents: DiscoveredAgent[] = [];
   try {
-    discoveredAgents = applyAgentCatalog(discoverHostAgents());
+    applyAgentCatalog(discoverHostAgents());
   } catch {
-    discoveredAgents = getExtensionChatAgentContributions(
-      managementExtension?.packageJSON,
-    )
-      .flatMap((agent) => {
-        if (!isRecord(agent) || typeof agent.path !== "string") return [];
-        const id = getAgentId(agent.path);
-        return typeof id === "string" && id
-          ? [{ id, name: id }]
-          : [];
-      });
+    // Catalog discovery remains best-effort during activation.
   }
   endTiming("Agent discovery", agentDiscoveryStartedAt);
-
-  function refreshDiagnostics(showOutput = true) {
-    const text = collectDiagnostics(vscode);
-    output.clear();
-    output.append(text);
-    if (showOutput) {
-      output.show(true);
-    }
-    return text;
-  }
-
-  function getAgentProviderGroupName(agent: DiscoveredAgent): string | undefined {
-    return groupAgentsByProvider([agent])[0]?.name;
-  }
 
   // Legacy state is only read; the converted copy is persisted once.
   function getStoredGlobalPolicy(): JsonRecord | undefined {
@@ -1753,12 +999,48 @@ async function activate(context: vscode.ExtensionContext) {
     return normalizeModelCapabilities(getStoredCapabilities());
   }
 
-  function getDomainScoreRecords() {
-    return [...readDomainScoreState(context.globalState.get(EVALUATION_STATE_KEY)).records];
+  function getCapabilityModels(): Array<{ vendor: string; id: string; name: string }> {
+    const inventory = readCurrentModelInventorySnapshot(
+      context.workspaceState.get(MODEL_INVENTORY_SNAPSHOT_KEY),
+    );
+    const seen = new Set<string>();
+    const models: Array<{ vendor: string; id: string; name: string }> = [];
+    for (const item of Array.isArray(inventory.models) ? inventory.models : []) {
+      if (!isRecord(item)
+        || typeof item.vendor !== "string"
+        || typeof item.id !== "string") continue;
+      const vendor = item.vendor.trim();
+      const id = item.id.trim();
+      if (!vendor || !id) continue;
+      const key = `${vendor}\u0000${id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      models.push({
+        vendor,
+        id,
+        name: typeof item.name === "string" && item.name.trim()
+          ? item.name.trim()
+          : id,
+      });
+    }
+    return models;
   }
 
-  function getDomainSuitability() {
-    return readDomainSuitability(context.globalState.get(MODEL_DOMAIN_SUITABILITY_KEY));
+  function getCapabilityProviders(): Array<{ id: string; name: string }> {
+    const aliases = context.globalState.get(PROVIDER_DISPLAY_NAMES_KEY, {});
+    const providerIds = [...new Set(
+      getCapabilityModels()
+        .map((model) => model.vendor)
+        .filter((providerId) => Boolean(providerId)),
+    )];
+    return providerIds.map((providerId) => ({
+      id: providerId,
+      name: getProviderDisplayName(providerId, aliases),
+    }));
+  }
+
+  function getDomainScoreRecords() {
+    return [...readDomainScoreState(context.globalState.get(EVALUATION_STATE_KEY)).records];
   }
 
   function getModelPolicyFromWorkspaceDocument(
@@ -1929,15 +1211,6 @@ async function activate(context: vscode.ExtensionContext) {
       : current;
   }
 
-  function getModelPolicyModes() {
-    const globalModes = normalizeModelPolicyModes(
-      context.globalState.get(MODEL_POLICY_MODE_KEY),
-    );
-    return {
-      system: globalModes.system,
-    };
-  }
-
   function getAgentCatalog(): AgentCatalog {
     const catalog = context.globalState.get(AGENT_CATALOG_KEY, {});
     if (!isRecord(catalog)) return {};
@@ -2022,118 +1295,12 @@ async function activate(context: vscode.ExtensionContext) {
 
   function getRoutingMatrixDomainNames(
     agents: readonly DiscoveredAgent[] = [],
-    policy: unknown = null,
   ) {
     return [...new Set([
       ...agents.map((agent) => agent.modelPolicyDomain),
       ...getModelCapabilities().map((capability) => capability.domain),
     ].filter((domain): domain is string =>
       typeof domain === "string" && MODEL_POLICY_DOMAINS.includes(domain)))];
-  }
-
-  async function classifyAgentsWithLanguageModel(
-    agentTargets: readonly DiscoveredAgent[],
-    modelId: string,
-    customPrompt = "",
-  ) {
-    if (!Array.isArray(agentTargets) || agentTargets.length === 0) {
-      throw new Error("No agents selected for classification.");
-    }
-    const { models } = await refreshModelInventorySnapshot();
-    let model: vscode.LanguageModelChat | null = null;
-    for (const item of models) {
-      if (isHostChatModel(item)) {
-        if (item.id === modelId) {
-          model = item;
-          break;
-        }
-        if (!model) model = item;
-      }
-    }
-    if (!model) {
-      throw new Error("No language model is available.");
-    }
-
-    const inventory = agentTargets.map((agent) => ({
-      id: agent.id,
-      name: agent.name,
-      domain: agent.domain,
-      modelPolicyDomain: agent.modelPolicyDomain,
-      description: readAgentSourceDescription(agent.source),
-      provenance: agent.provenance,
-    }));
-    const catalog = getAgentCatalog();
-    const defaultInstructions = [
-      "Classify these VS Code agents into concise human-readable domains.",
-      "Do not assign, infer, or alter modelPolicyDomain. Canonical model policy comes only from an exact discovered frontmatter seed or an explicit persisted catalog assignment.",
-      "Return a JSON object with exactly this shape:",
-      '{"entries":[{"id":"agent-id","domain":"Display domain","description":"Short evidence summary","source":"Aro"}]}',
-      "Do not include markdown, comments, or agents not in the inventory.",
-      "Preserve the agent id exactly.",
-    ].join("\n");
-    const prompt = [
-      typeof customPrompt === "string" && customPrompt.trim()
-        ? customPrompt.trim()
-        : defaultInstructions,
-      "Output requirements: return only a valid JSON object with exactly this shape:",
-      '{"entries":[{"id":"agent-id","domain":"Display domain","description":"Short evidence summary","source":"Aro"}]}',
-      "Never return modelPolicyDomain; the caller resolves it from deterministic evidence.",
-      "Preserve each agent id exactly and do not include agents outside the inventory.",
-      JSON.stringify({
-        inventory,
-        existingCatalog: catalog,
-        modelPolicyDomains: MODEL_POLICY_DOMAINS,
-      }, null, 2),
-    ].join("\n\n");
-
-    const cancellation = new vscode.CancellationTokenSource();
-    let text = "";
-    try {
-      const response = await model.sendRequest(
-        [vscode.LanguageModelChatMessage.User(prompt)],
-        {},
-        cancellation.token,
-      );
-      for await (const chunk of response.text) {
-        text += languageModelResponseChunkText(chunk);
-      }
-    } finally {
-      cancellation.dispose();
-    }
-    const jsonStart = text.indexOf("{");
-    const jsonEnd = text.lastIndexOf("}");
-    if (jsonStart < 0 || jsonEnd < jsonStart) {
-      throw new Error("Classifier returned no JSON result.");
-    }
-    const parsed: unknown = JSON.parse(text.slice(jsonStart, jsonEnd + 1));
-    if (!isRecord(parsed) || !Array.isArray(parsed.entries)) {
-      throw new Error("Classifier returned an invalid response.");
-    }
-    const allowedIds = new Set(inventory.map((agent) => agent.id));
-    if (parsed.entries.length !== inventory.length) {
-      throw new Error("Classifier must return exactly one entry for every selected agent.");
-    }
-    const seenIds = new Set();
-    return parsed.entries.map((entry: unknown) => {
-      if (!isRecord(entry) || typeof entry.id !== "string" || !allowedIds.has(entry.id)
-        || seenIds.has(entry.id)
-        || typeof entry.domain !== "string" || !entry.domain.trim()) {
-        throw new Error("Classifier returned an invalid or unexpected agent entry.");
-      }
-      seenIds.add(entry.id);
-      const declaredModelPolicyDomain =
-        inventory.find((agent) => agent.id === entry.id)?.modelPolicyDomain;
-      const modelPolicyDomain = typeof declaredModelPolicyDomain === "string"
-        ? resolveModelPolicyDomain(declaredModelPolicyDomain)
-        : null;
-      return {
-        id: entry.id,
-        domain: entry.domain.trim(),
-        ...(modelPolicyDomain ? { modelPolicyDomain } : {}),
-        description: typeof entry.description === "string" ? entry.description : "",
-        source: "Aro",
-      };
-    });
   }
 
   function readAgentSourceDescription(source: unknown): string {
@@ -3165,192 +2332,6 @@ async function activate(context: vscode.ExtensionContext) {
     return result;
   }
 
-  function readToolResultValue(result: vscode.LanguageModelToolResult): JsonRecord {
-    const firstPart: unknown = Array.isArray(result.content)
-      ? result.content[0]
-      : null;
-    const value = isRecord(firstPart) && typeof firstPart.value === "string"
-      ? firstPart.value
-      : null;
-    if (typeof value !== "string") throw new Error("The internal tool result was unavailable.");
-    const parsed: unknown = JSON.parse(value);
-    if (!isRecord(parsed)) throw new Error("The internal tool result was not an object.");
-    return parsed;
-  }
-
-  function completionFingerprint(record: unknown): string {
-    const stableRecord: JsonRecord = isRecord(record) ? { ...record } : {};
-    delete stableRecord.timestamp;
-    return stableJsonFingerprint(stableRecord);
-  }
-
-  function dispatchRouteFingerprint(result: JsonRecord): string {
-    return stableJsonFingerprint({
-      candidateAgentId: result.candidateAgentId,
-      candidateAgentName: result.candidateAgentName,
-      domain: result.domain,
-      complexity: result.complexity,
-      modelArgument: result.modelArgument ?? null,
-      modelOmissionReason: result.modelOmissionReason ?? null,
-    });
-  }
-
-  function reuseApprovedRoute(
-    store: DispatchCoordinatorStore,
-    normalized: DispatchNormalizedInput,
-    result: JsonRecord,
-  ): void {
-    if (normalized.purpose !== "execution") return;
-    const approvalRecord = findRecordedCompletion(
-      store,
-      typeof normalized.preflightApprovalRequestId === "string"
-        ? normalized.preflightApprovalRequestId
-        : "",
-      "judge",
-      "preflight",
-    )?.approval;
-    const approval = isRecord(approvalRecord) ? approvalRecord : null;
-    if (approval?.verdict !== "approved"
-      || approval.approvedModelRouteFingerprint === dispatchRouteFingerprint(result)) return;
-    const approved = Object.values(store.preparations).find((entry) =>
-      entry?.result?.status === "ready"
-      && entry.result.routeFingerprint === approval.approvedModelRouteFingerprint)?.result;
-    if (approved && !approved.modelArgument) {
-      delete result.modelArgument;
-      delete result.selectionMatrixApplied;
-      delete result.selectionMode;
-      delete result.selectionDegraded;
-      delete result.selectionLabel;
-      delete result.selectionReason;
-      result.modelOmissionReason =
-        approved.modelOmissionReason ?? "preflight-approved-selected-chat-route";
-      return;
-    }
-    if (!approved?.modelArgument || !result.modelArgument) return;
-    const policy = isRecord(result.policy) ? result.policy : null;
-    const candidates = Array.isArray(policy?.candidates) ? policy.candidates : [];
-    const stillEligible = candidates.some((candidate: unknown) =>
-      isRecord(candidate) && candidate.modelArgument === approved.modelArgument);
-    if (!stillEligible) return;
-    for (const key of [
-      "policy", "modelArgument", "selectionMatrixApplied", "selectionMode",
-      "selectionDegraded", "selectionLabel", "selectionReason",
-    ]) {
-      if (approved[key] === undefined) delete result[key];
-      else result[key] = approved[key];
-    }
-  }
-
-  function findRecordedCompletion(
-    store: DispatchCoordinatorStore,
-    requestId: string,
-    type: string,
-    reviewPhase: string | null,
-  ): JsonRecord | null {
-    return store.completions[`${requestId}|${type}|${reviewPhase ?? ""}`] ?? null;
-  }
-
-  function validatePreparationApproval(
-    store: DispatchCoordinatorStore,
-    normalized: DispatchNormalizedInput,
-    result: JsonRecord,
-  ): string | null {
-    if (normalized.purpose === "planning") return null;
-    if (normalized.purpose === "preflight") {
-      if (normalized.reviewPhase !== "preflight"
-        || !normalized.planId || !normalized.planFingerprint) {
-        return "preflight-plan-reference-required";
-      }
-      const planned = Object.values(store.preparations).some((entry) =>
-        entry?.result?.status === "ready"
-        && entry.input?.purpose === "planning"
-        && entry.input.planId === normalized.planId
-        && entry.input.planFingerprint === normalized.planFingerprint);
-      if (!planned) {
-        return "preflight-plan-reference-conflict";
-      }
-      return null;
-    }
-    if (normalized.purpose === "execution") {
-      if (normalized.reviewPhase
-        || !normalized.planId || !normalized.planFingerprint
-        || !normalized.preflightApprovalRequestId) {
-        return "execution-approval-reference-required";
-      }
-      const completion = findRecordedCompletion(
-        store,
-        typeof normalized.preflightApprovalRequestId === "string"
-          ? normalized.preflightApprovalRequestId
-          : "",
-        "judge",
-        "preflight",
-      );
-      const approval = isRecord(completion?.approval)
-        ? completion.approval
-        : null;
-      const completionResult = isRecord(completion?.result)
-        ? completion.result
-        : null;
-      if (completionResult?.recorded !== true || approval?.verdict !== "approved") {
-        return "preflight-approval-not-recorded";
-      }
-      if (approval.planId !== normalized.planId
-        || approval.planFingerprint !== normalized.planFingerprint
-        || approval.approvedWorkerAgentId !== normalized.candidateAgentId
-        || approval.approvedWorkerAgentName !== normalized.candidateAgentName
-        || approval.approvedModelRouteFingerprint !== dispatchRouteFingerprint(result)) {
-        return "preflight-approval-conflict";
-      }
-      return null;
-    }
-    if (normalized.purpose === "final") {
-      if (normalized.reviewPhase !== "final"
-        || !normalized.workerCompletionRequestId || !normalized.workerResultHash) {
-        return "worker-completion-link-required";
-      }
-      const completion = findRecordedCompletion(
-        store,
-        typeof normalized.workerCompletionRequestId === "string"
-          ? normalized.workerCompletionRequestId
-          : "",
-        "routing",
-        "",
-      );
-      if (!completion) return "worker-completion-not-recorded";
-      const completionResult = isRecord(completion?.result)
-        ? completion.result
-        : null;
-      if (completionResult?.recorded !== true) return "worker-completion-not-recorded";
-      if (completion.purpose !== "execution") {
-        return "worker-completion-purpose-conflict";
-      }
-      if (completion.workerResultHash !== normalized.workerResultHash) {
-        return "worker-result-hash-conflict";
-      }
-      const approvalRecord = findRecordedCompletion(
-        store,
-        typeof completion.preflightApprovalRequestId === "string"
-          ? completion.preflightApprovalRequestId
-          : "",
-        "judge",
-        "preflight",
-      )?.approval;
-      const approval = isRecord(approvalRecord) ? approvalRecord : null;
-      if (approval?.verdict !== "approved") {
-        return "preflight-approval-not-recorded";
-      }
-      if (completion.planId !== approval.planId
-        || completion.planFingerprint !== approval.planFingerprint
-        || completion.workerAgentId !== approval.approvedWorkerAgentId
-        || completion.workerAgentName !== approval.approvedWorkerAgentName
-        || completion.workerRouteFingerprint
-          !== approval.approvedModelRouteFingerprint) {
-        return "worker-completion-approval-conflict";
-      }
-    }
-    return null;
-  }
-
   const COMPACT_ARO_RUNTIME_NAMES: Readonly<Record<string, string>> = Object.freeze({
     Generalist: "arogeneralist",
     SpecificationAndCodeReviewer: "arospecificationandcodereviewer",
@@ -3530,16 +2511,6 @@ async function activate(context: vscode.ExtensionContext) {
       && /^vscode-agent-/i.test(input.candidateAgentId);
     const runtimeAttestation = isRecord(input.runtimeAttestation)
       ? input.runtimeAttestation
-      : null;
-    const liveHostCandidate = opaqueCandidate
-      ? agents.find((agent) =>
-        agent?.runtimeExposed === true
-        && isRecord(agent.runtimeExposureEvidence)
-        && agent.runtimeExposureEvidence.runtimeAgentId === input.candidateAgentId
-        && (
-          agent.runtimeExposureEvidence.runtimeAgentName === input.candidateAgentName
-          || isCompactAroNameMatch(agent, input.candidateAgentName)
-        ))
       : null;
     const suppliedRuntimeAttested = Boolean(
       opaqueCandidate
@@ -5347,36 +4318,6 @@ async function activate(context: vscode.ExtensionContext) {
     return vscode.lm.registerTool("aroGetModelPolicy", provider);
   }
 
-  function formatModelCredit(value: unknown): string | null {
-    return typeof value === "number" && Number.isFinite(value)
-      ? value.toLocaleString(undefined, { maximumFractionDigits: 6 })
-      : null;
-  }
-
-  function calculateScoreAndRarity(
-    rank: unknown,
-    rankOf: unknown,
-  ): { score: number | null; rarity: string | null } {
-    if (typeof rank !== "number" || typeof rankOf !== "number"
-      || !Number.isInteger(rank) || !Number.isInteger(rankOf)
-      || rank < 1 || rankOf < 1 || rank > rankOf) {
-      return { score: null, rarity: null };
-    }
-    const score = Math.round(rank / rankOf * 100);
-    const rarity = score < 20
-      ? "poor"
-      : score < 40
-        ? "common"
-        : score < 60
-          ? "uncommon"
-          : score < 80
-            ? "rare"
-            : score < 100
-              ? "epic"
-              : "legendary";
-    return { score, rarity };
-  }
-
   async function openAgentCatalog(options: OpenPanelOptions = {}): Promise<void> {
     if (agentCatalogState?.panel) {
       agentCatalogState.filter = typeof options?.filter === "string" ? options.filter : "";
@@ -5393,6 +4334,7 @@ async function activate(context: vscode.ExtensionContext) {
       vscode.ViewColumn.Active,
       { enableScripts: true, retainContextWhenHidden: true },
     );
+    setAroWebviewHtml(panel, context.extensionUri, "agent-catalog");
     let availableModels: ModelDisplayRecord[] = [];
     const storedClassifierModelId = context.globalState.get(
       AGENT_CATALOG_CLASSIFIER_MODEL_KEY,
@@ -5401,27 +4343,13 @@ async function activate(context: vscode.ExtensionContext) {
     let classifierModelId = typeof storedClassifierModelId === "string"
       ? storedClassifierModelId
       : "";
-    let classifierPrompt = context.globalState.get(
-      AGENT_CATALOG_CLASSIFIER_PROMPT_KEY,
-      DEFAULT_AGENT_CLASSIFICATION_PROMPT,
-    );
-
     function render() {
       if (!classifierModelId && availableModels.length > 0) {
         const firstModel = availableModels[0];
         if (firstModel) classifierModelId = firstModel.id;
       }
-      const modelOptions = availableModels
-        .slice()
-        .sort((left, right) => `${left.name ?? left.id}`.localeCompare(right.name ?? right.id))
-        .map((model) =>
-          `<option value="${escapeHtml(model.id)}" ${model.id === classifierModelId ? "selected" : ""}>${escapeHtml(model.name ?? model.id)} (${escapeHtml(model.vendor)})</option>`,
-        )
-        .join("");
       const filter = agentCatalogState?.filter
         ?? (typeof options?.filter === "string" ? options.filter : "");
-      const focusAgentId = agentCatalogState?.focusAgentId
-        ?? (typeof options?.focus === "string" ? options.focus : null);
       let classifiedAgents: DiscoveredAgent[] = [];
       try {
         classifiedAgents = applyAgentCatalog(discoverHostAgents());
@@ -5488,53 +4416,6 @@ async function activate(context: vscode.ExtensionContext) {
             modelPolicyDomain: agent.modelPolicyDomain ?? null,
           }))
           : manifestAgents;
-      const providerGroups = groupAgentsByProvider(visibleAgents);
-      const classificationGroups = providerGroups
-        .map((providerGroup) => {
-          const rows = providerGroup.members.map((agent) => {
-          const normalizedClassification =
-            normalizeAgentClassificationRecord(agent.classification);
-          const classification: AgentClassificationRecord =
-            normalizedClassification ?? { status: "unknown" };
-          const domain = isVerifiedAgentClassification(classification)
-            ? classification.domain
-            : "";
-          const provenanceKind = classification.setLastBy === "user"
-            ? "user-set-last"
-            : classification.setLastBy === "aro"
-              ? "aro-set-last"
-              : null;
-          const provenanceIcon = provenanceKind
-            ? renderAroProvenanceIcon(provenanceKind, { escapeHtml })
-            : "";
-          const provenanceSlot = `<span class="domain-provenance-slot" aria-hidden="${provenanceIcon ? "false" : "true"}">${provenanceIcon}</span>`;
-          const optionsHtml = `<option value="">No domain assigned</option>${MODEL_POLICY_DOMAINS
-            .map((candidate) =>
-              `<option value="${escapeHtml(candidate)}" ${candidate === domain ? "selected" : ""}>${escapeHtml(candidate)}</option>`)
-            .join("")}`;
-          const readOnly = hasAgentSourceModelPolicyDomain(agent.source);
-          const saveIcon = `<svg class="icon-glyph" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 2.5h9l2 2v9h-11z"/><path d="M5 2.5v4h6v-4M5 13.5v-5h6v5"/></svg>`;
-          const broomIcon = `<svg class="icon-glyph" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m14 2-7 7"/><path d="m9 7 3 3-5 5-4-4z"/><path d="m4 12 4 4"/><path d="M2.5 14.5h5"/></svg>`;
-          const openName = `<button class="agent-name-button" type="button" data-open-definition title="Open definition" aria-label="Open definition for ${escapeHtml(agent.name)}">${escapeHtml(agent.name)}</button>`;
-          return `<tr data-classification-row data-agent="${escapeHtml(agent.id)}">
-            <td>${openName}<br><span class="muted">${escapeHtml(agent.id)}</span></td>
-            <td><div class="domain-control"><select data-domain-change aria-label="Domain for ${escapeHtml(agent.name)}" ${readOnly ? "disabled" : ""}>${optionsHtml}</select>${provenanceSlot}</div></td>
-            <td><button class="icon-action" type="button" data-save ${readOnly ? "disabled" : ""} title="Save" aria-label="Save domain assignment for ${escapeHtml(agent.name)}">${saveIcon}</button></td>
-            <td><button class="icon-action" type="button" data-clear ${readOnly || !domain ? "disabled" : ""} title="Clear" aria-label="Clear domain assignment for ${escapeHtml(agent.name)}">${broomIcon}</button></td>
-          </tr>`;
-          }).join("");
-          return `<details class="agent-provider-group">
-            <summary><span>${escapeHtml(providerGroup.sourceType)}: ${escapeHtml(providerGroup.name)}</span><span class="muted">(${providerGroup.members.length})</span></summary>
-            <div class="table-wrap">
-              <table class="classification-table">
-                <thead><tr><th>Agent</th><th>Domain</th><th>Save</th><th>Clear</th></tr></thead>
-                <tbody>${rows}</tbody>
-              </table>
-            </div>
-          </details>`;
-        }).join("");
-
-      setAroWebviewHtml(panel, context.extensionUri, "agent-catalog");
       setTimeout(() => {
         void panel.webview.postMessage({
           type: "state",
@@ -5643,22 +4524,6 @@ async function activate(context: vscode.ExtensionContext) {
     });
   }
 
-  async function openMissingAgentRequests(
-    focusRecordId?: string,
-  ): Promise<void> {
-    await openEvolution(focusRecordId);
-  }
-
-  function modelScoreSummary(candidate: JsonRecord): string {
-    const score = typeof candidate.qualityScore === "number"
-      ? `Score ${candidate.qualityScore}/100 · ${candidate.confidence} confidence`
-      : "Score unavailable";
-    const rank = typeof candidate.rank === "number"
-      ? `#${candidate.rank} of ${typeof candidate.rankOf === "number" ? candidate.rankOf : "?"}`
-      : "Unranked";
-    return `${rank} · ${score}`;
-  }
-
   async function openEvolution(
     focusRecordId?: string,
   ): Promise<void> {
@@ -5682,6 +4547,7 @@ async function activate(context: vscode.ExtensionContext) {
       vscode.ViewColumn.Active,
       { enableScripts: true, retainContextWhenHidden: true },
     );
+    setAroWebviewHtml(panel, context.extensionUri, "evolution");
     const persisted = context.workspaceState.get(
       "aro-mgmt.evolution",
       createAgentSkillsSuggestionState(),
@@ -5737,11 +4603,23 @@ async function activate(context: vscode.ExtensionContext) {
 
     function refresh() {
       const data = readEvolutionData();
-      setAroWebviewHtml(panel, context.extensionUri, "evolution");
       void panel.webview.postMessage({
         type: "state",
         page: "evolution",
-        payload: data,
+        payload: {
+          ...data,
+          uiState,
+          editor: editor
+            ? {
+              mode: editor.mode,
+              category: editor.category,
+              proposalId: editor.proposalId,
+              sourceRequestId: editor.sourceRequestId,
+              values: editor.values,
+              error: editor.error,
+            }
+            : null,
+        },
       });
     }
 
@@ -6061,50 +4939,21 @@ async function activate(context: vscode.ExtensionContext) {
       vscode.ViewColumn.Active,
       { enableScripts: true, retainContextWhenHidden: true },
     );
+    setAroWebviewHtml(panel, context.extensionUri, "routing-insights");
     let modelInventory: (ModelIdentity | ModelInventoryRecord)[] = [];
-    let modelInventoryStatus = "loading";
-    let modelInventoryError = null;
 
     function render() {
       const history = verifiedRoutingHistory(
         context.workspaceState.get(ROUTING_HISTORY_KEY, []),
       );
-      const feedback = normalizeUserFeedbackHistory(
-        context.workspaceState.get(USER_FEEDBACK_KEY, []),
-      );
-      const normalizedMissingAgentStore = normalizeMissingAgentRequestStore(
-        context.workspaceState.get(MISSING_AGENT_REQUESTS_KEY, undefined),
-      );
-      const missingAgentRequests = Array.isArray(normalizedMissingAgentStore.records)
-        ? normalizedMissingAgentStore.records.filter((entry): entry is JsonRecord => isRecord(entry))
-        : [];
-      const missingAgentSummary = summarizeMissingAgentRequests(missingAgentRequests);
-      const missingAgentStatusLabels: Record<string, string> = {
-        review: "Recorded",
-        edited: "Edited",
-        reviewed: "Reviewed",
-        deferred: "Deferred",
-        suppressed: "Not needed",
-        routed: "Local agent draft ready",
-        duplicate: "Existing issue linked",
-        dismissed: "Dismissed",
-      };
-      const missingAgentRows = [...missingAgentRequests].reverse().slice(0, 20).map((record) => `
-          <tr>
-            <td><strong>${escapeHtml(recordString(record, "suggestedRole"))}</strong><br><span class="muted">${escapeHtml(recordString(record, "requestedTask"))}</span></td>
-            <td><code>${escapeHtml(recordString(record, "dedupKey"))}</code></td>
-            <td><span role="status">${escapeHtml(missingAgentStatusLabels[recordString(record, "status")] ?? recordString(record, "status"))}</span></td>
-            <td>${escapeHtml(recordString(record, "targetRepository"))}</td>
-          </tr>`).join("");
       const modelGroups = new Map<string, RoutingModelGroup>();
       for (const record of history) {
         if (!isRecord(record)) continue;
-        const modelId =
-          typeof record.requestedModelVerifiedId === "string"
-            ? record.requestedModelVerifiedId
-            : typeof record.requestedModelId === "string"
-              ? record.requestedModelId
-              : "Unknown";
+        const modelId = typeof record.requestedModelVerifiedId === "string"
+          ? record.requestedModelVerifiedId
+          : typeof record.requestedModelId === "string"
+            ? record.requestedModelId
+            : "Unknown";
         const domain = typeof record.domain === "string" ? record.domain : "Unknown";
         const key = `${modelId}|${domain}`;
         if (!modelGroups.has(key)) {
@@ -6127,165 +4976,26 @@ async function activate(context: vscode.ExtensionContext) {
         if (record.outcome === "needs_revision") row.revision++;
         if (record.outcome === "needs_input") row.needsInput++;
       }
-      const rows = [...modelGroups.values()]
-        .sort((left, right) =>
-          left.domain.localeCompare(right.domain)
-          || right.approved - left.approved
-          || left.modelId.localeCompare(right.modelId),
-        )
-        .map((row) => `
-          <tr>
-            <td><strong>${escapeHtml(row.modelId)}</strong></td>
-            <td>${escapeHtml(row.domain)}</td>
-            <td>${row.total}</td>
-            <td>${row.approved}</td>
-            <td>${row.revision}</td>
-            <td>${row.needsInput}</td>
-            <td>${row.rejected}</td>
-            <td>${row.inputCost === null ? "Unknown" : `$${row.inputCost.toFixed(row.inputCost < 1 ? 2 : 2)} / 1M input`}</td>
-          </tr>`)
-        .join("");
-      const feedbackRows = [...feedback].reverse().map((record) => {
-        if (!isRecord(record)) return "";
-        const categoryLabels: Record<string, string> = {
-          model_answer: "Model answer",
-          agent_prompt: "Agent / prompt",
-          tool: "Tool",
-          process: "Process",
-          not_sure: "Not sure",
-        };
-        const category = typeof record.category === "string"
-          ? categoryLabels[record.category] ?? "Not sure"
-          : "Not sure";
-        const attribution = (value: unknown, state: unknown) =>
-          `${escapeHtml(value)}${state === "confirmed"
-            ? ` ${renderAroProvenanceIcon("user-confirmed", { escapeHtml, detail: "Attribution confirmed" })}`
-            : state === "corrected"
-              ? ` ${renderAroProvenanceIcon("user-set-last", { escapeHtml, detail: "Attribution changed by user" })}`
-              : ""}`;
-        return `
-          <tr class="${record.ignoredAt ? "ignored" : ""}">
-            <td>${escapeHtml(typeof record.timestamp === "string" ? record.timestamp : "")}</td>
-            <td>${escapeHtml(category)}</td>
-            <td>${attribution(record.modelId, record.modelAttribution)}</td>
-            <td>${attribution(record.domain, record.domainAttribution)}</td>
-            <td>${attribution(record.difficulty, record.difficultyAttribution)}</td>
-            <td>${record.ignoredAt ? "Ignored / misattributed" : "Recorded"}</td>
-            <td>
-              ${record.ignoredAt
-            ? `<button class="action" data-action="restore" data-id="${escapeHtml(recordString(record, "id"))}">Restore</button>`
-            : `<button class="action" data-action="ignore" data-id="${escapeHtml(recordString(record, "id"))}">Mark ignored</button>`}
-              <button class="action" data-action="delete" data-id="${escapeHtml(recordString(record, "id"))}">Remove</button>
-            </td>
-          </tr>`;
-      }).join("");
-      const eligibleTaskModels = new Map();
-      let disabledPolicyModels: Array<{ vendor: string; id: string }> = [];
-      let eligibilityError = null;
-      if (["loaded", "pending", "error"].includes(modelInventoryStatus)) {
-        try {
-          const policy = getModelPolicy();
-          disabledPolicyModels = effectiveDisabledModels(
-            policy,
-            isRecord(policy) ? policy.workspacePolicy : null,
-          );
-          const capabilities = getModelCapabilities();
-          const assignments = new Map<string, JsonRecord>();
-          for (const row of modelGroups.values()) {
-            const taskKey = row.domain;
-            if (!assignments.has(taskKey)) {
-              const resolveOptions = {
-                policy,
-                target: { domain: row.domain },
-                capabilities,
-                qualityEvidence: readQualityEvidence(),
-                evaluationRecords: getDomainScoreRecords(),
-                eligibleModels: modelInventory,
-              };
-              assignments.set(taskKey, modelInventoryStatus === "loaded"
-                ? resolveEffectiveModelAssignment(resolveOptions)
-                : resolveConfiguredMatrixAssignment(resolveOptions));
-            }
-            const assignment = assignments.get(taskKey);
-            const candidates = isRecord(assignment)
-              && Array.isArray(assignment.candidates)
-              ? assignment.candidates
-              : [];
-            const candidate = candidates.find((item: unknown) =>
-              isRecord(item)
-              && typeof item.id === "string"
-              && item.id === row.modelId,
-            );
-            if (assignment?.eligible === true && candidate) {
-              eligibleTaskModels.set(`${taskKey}\u0000${row.modelId}`, {
-                source: modelInventoryStatus === "loaded" ? "live" : "fallback",
-                inventoryStatus: modelInventoryStatus,
-                candidate,
-              });
-            }
-          }
-        } catch (error) {
-          eligibilityError = normalizeError(error).message;
-        }
-      }
-      const rankingRows = [...modelGroups.values()]
-        .sort((left, right) =>
-          left.domain.localeCompare(right.domain)
-          || left.modelId.localeCompare(right.modelId),
-        )
-        .map((row) => {
-          const taskKey = row.domain;
-          const eligibleState = eligibleTaskModels.get(`${taskKey}\u0000${row.modelId}`);
-          const disabled = disabledPolicyModels.some((model) =>
-            model.id === row.modelId,
-          );
-          const presentation = modelRoutingPresentationState({
-            inventoryStatus: modelInventoryStatus,
-            candidateCount: 1,
-            eligibleCandidateCount: eligibleState ? 1 : 0,
-            disabled,
-            liveDetected: eligibleState?.source === "live",
-            modelRoutable: eligibleState?.source === "fallback",
-            executionProven: row.total > 0,
-          });
-          const presentationRoute = isRecord(presentation.route)
-            ? presentation.route
-            : null;
-          const rankBasis = modelInventoryStatus === "loading"
-            ? "Checking eligibility…"
-            : modelInventoryStatus === "pending"
-              ? eligibleState
-                ? "Fallback routable · live inventory pending"
-                : typeof presentationRoute?.label === "string"
-                  ? presentationRoute.label
-                  : "Routing state unavailable"
-              : modelInventoryStatus === "error"
-                ? eligibleState
-                  ? "Fallback routable · inventory rejected"
-                  : typeof presentationRoute?.label === "string"
-                    ? presentationRoute.label
-                    : "Routing state unavailable"
-              : eligibilityError
-                ? "Eligibility unavailable"
-              : !eligibleState
-                ? typeof presentationRoute?.label === "string"
-                  ? presentationRoute.label
-                  : "Routing state unavailable"
-                : modelScoreSummary(eligibleState.candidate);
-          return `<tr>
-            <td class="model-name">${escapeHtml(row.modelId)}</td>
-            <td>${escapeHtml(row.domain)}</td>
-            <td>${row.total} exact outcome${row.total === 1 ? "" : "s"}</td>
-            <td>${escapeHtml(rankBasis)}</td>
-          </tr>`;
-        }).join("");
-      setAroWebviewHtml(panel, context.extensionUri, "routing-insights");
       void panel.webview.postMessage({
         type: "state",
         page: "routing-insights",
         payload: {
-          ranking: rankingRows,
-          routingHistory: summarizeRoutingHistory(normalizeRoutingHistory(context.workspaceState.get(ROUTING_HISTORY_KEY, []))),
+          ranking: [...modelGroups.values()]
+            .sort((left, right) =>
+              left.domain.localeCompare(right.domain)
+              || left.modelId.localeCompare(right.modelId),
+            )
+            .map((row) => ({
+              modelId: row.modelId,
+              domain: row.domain,
+              total: row.total,
+              rankBasis: row.total > 0
+                ? `${row.approved} approved · ${row.revision} needs revision · ${row.needsInput} needs input · ${row.rejected} rejected`
+                : "Routing state recorded",
+            })),
+          routingHistory: summarizeRoutingHistory(normalizeRoutingHistory(
+            context.workspaceState.get(ROUTING_HISTORY_KEY, []),
+          )),
         },
       });
     }
@@ -6333,34 +5043,6 @@ async function activate(context: vscode.ExtensionContext) {
     });
 
     function settleInventory() {
-      const inventory = readCurrentModelInventorySnapshot(
-        context.workspaceState.get(MODEL_INVENTORY_SNAPSHOT_KEY),
-      );
-      if (inventory.inventoryStatus === "cached-fresh"
-        && inventory.modelsSource === "live"
-        && Array.isArray(inventory.models)) {
-        modelInventory = Array.isArray(inventory.models)
-          ? inventory.models.map((model) => ({
-            ...model,
-            id: model.id,
-            vendor: model.vendor,
-            name: model.name ?? model.id,
-          }))
-          : [];
-        modelInventoryStatus = "loaded";
-        modelInventoryError = null;
-      } else if (inventory.inventoryStatus === "pending"
-        || inventory.inventoryState === "PENDING_LATE_ALLOWED") {
-        modelInventoryStatus = "pending";
-        modelInventoryError = null;
-      } else if (activeModelInventoryGeneration) {
-        modelInventoryStatus = "loading";
-        modelInventoryError = null;
-      } else {
-        modelInventoryStatus = "error";
-        modelInventoryError = inventory.reason
-          ?? "The VS Code Chat model inventory is unavailable.";
-      }
       render();
     }
 
@@ -6373,8 +5055,6 @@ async function activate(context: vscode.ExtensionContext) {
       if (routingInsightsState?.panel === panel) routingInsightsState = null;
     });
     async function refreshInventory({ force = false, explicitRefresh = false } = {}) {
-      modelInventoryStatus = "loading";
-      modelInventoryError = null;
       if (routingInsightsState?.panel === panel) render();
       try {
         const refreshed = await refreshModelInventorySnapshot({
@@ -6382,8 +5062,6 @@ async function activate(context: vscode.ExtensionContext) {
           explicitRefresh,
         });
         if ("pending" in refreshed && refreshed.pending === true) {
-          modelInventoryStatus = "pending";
-          modelInventoryError = null;
           if (routingInsightsState?.panel === panel) render();
           return;
         }
@@ -6405,7 +5083,6 @@ async function activate(context: vscode.ExtensionContext) {
                 : model.id,
             }]
             : []);
-        modelInventoryStatus = "loaded";
         try {
           await retryAutomaticAgentClassificationAfterInventoryRefresh(modelInventory);
         } catch (error) {
@@ -6415,8 +5092,7 @@ async function activate(context: vscode.ExtensionContext) {
           );
         }
       } catch (error) {
-        modelInventoryStatus = "error";
-        modelInventoryError = normalizeError(error).message;
+        if (routingInsightsState?.panel === panel) render();
       }
       if (routingInsightsState?.panel === panel) render();
     }
@@ -6437,6 +5113,7 @@ async function activate(context: vscode.ExtensionContext) {
       vscode.ViewColumn.Active,
       { enableScripts: true, retainContextWhenHidden: true },
     );
+    setAroWebviewHtml(panel, context.extensionUri, "control-center");
 
     function render() {
       let policy;
@@ -6451,54 +5128,22 @@ async function activate(context: vscode.ExtensionContext) {
         void vscode.window.showErrorMessage(normalizeError(error).message);
       }
       const enabled = isModelPolicyEnabled(policy);
-      const scope = workspaceFile?.document?.enabled !== undefined
-        ? "workspace"
-        : getRoutingDefaultScopeSetting();
       const inventory = readCurrentModelInventorySnapshot(
         context.workspaceState.get(MODEL_INVENTORY_SNAPSHOT_KEY),
       );
-      const inventoryModels = Array.isArray(inventory.models) ? inventory.models : [];
-      const providerCount = new Set(
-        inventoryModels
-          .map((model) => typeof model?.vendor === "string" ? model.vendor.trim() : "")
-          .filter(Boolean),
-      ).size;
       const history = normalizeRoutingHistory(
         context.workspaceState.get(ROUTING_HISTORY_KEY, []),
       );
-      const judgeVerdicts = getCombinedJudgeVerdicts();
       const proposalStore = normalizeProposalStore(
         context.workspaceState.get(PROPOSAL_STORE_KEY, undefined),
       );
-      const agentCatalog = getAgentCatalog();
-      const agentCount = Object.keys(agentCatalog).length;
       const routeCount = history.length;
-      const approvedCount = history.filter((record) =>
-        ["approved", "needs_revision"].includes(record.outcome)
-      ).length;
-      const judgeCount = judgeVerdicts.length;
       const inventoryStatus = isLiveModelInventory(inventory)
         ? "Live"
         : inventory.inventoryStatus === "pending"
           || inventory.inventoryState === "PENDING_LATE_ALLOWED"
           ? "Checking"
           : "Unavailable";
-      const activities = [
-        ...history.slice(-5).reverse().map((record) => ({
-          tone: record.outcome === "approved" ? "ready"
-            : record.outcome === "rejected" ? "attention"
-              : "info",
-          title: record.workerName || record.agentId || "Routing completed",
-          detail: `${record.domain || "Unknown domain"} · ${record.outcome}`,
-        })),
-        ...judgeVerdicts.slice(-3).reverse().map((record) => ({
-          tone: record.verdict === "approved" ? "ready"
-            : record.verdict === "rejected" ? "attention"
-              : "info",
-          title: record.judgeName || record.judgeId || "Judge result",
-          detail: `${record.domain || "Unknown domain"} · ${record.verdict || "Result unavailable"}`,
-        })),
-      ].slice(0, 5);
       const nextActions = [];
       if (!enabled) nextActions.push("Enable routing before starting routed Aro tasks.");
       if (inventoryStatus !== "Live") {
@@ -6513,7 +5158,6 @@ async function activate(context: vscode.ExtensionContext) {
       if (nextActions.length === 0) {
         nextActions.push("Run an Aro task, then review its routing and Judge evidence.");
       }
-      setAroWebviewHtml(panel, context.extensionUri, "control-center");
       void panel.webview.postMessage({
         type: "state",
         page: "control-center",
@@ -6598,13 +5242,11 @@ async function activate(context: vscode.ExtensionContext) {
       vscode.ViewColumn.Active,
       { enableScripts: true, retainContextWhenHidden: true },
     );
+    setAroWebviewHtml(panel, context.extensionUri, "routing-health");
     let providerRefreshError: string | null = null;
     let providerRefreshing = false;
 
     function render() {
-      const history = normalizeRoutingHistory(
-        context.workspaceState.get(ROUTING_HISTORY_KEY, []),
-      );
       const providerInventory = readCurrentModelInventorySnapshot(
         context.workspaceState.get(MODEL_INVENTORY_SNAPSHOT_KEY),
       );
@@ -6620,28 +5262,18 @@ async function activate(context: vscode.ExtensionContext) {
       const providerInventoryPending =
         providerInventory.inventoryStatus === "pending"
         || providerInventory.inventoryState === "PENDING_LATE_ALLOWED";
-      const providerInventoryUnavailable =
-        (!providerInventoryFresh && !providerInventoryPending)
-        || providerRefreshError !== null;
       const routingPolicy = getModelPolicy();
-      const routingCapabilities = getModelCapabilities();
-      const routingHistory = normalizeRoutingHistory(
-        context.workspaceState.get(ROUTING_HISTORY_KEY, []),
-      );
       const routingTargets = getRoutingMatrixDomainNames(
         discoverHostAgents(),
-        routingPolicy,
       ).map((domain) => ({ domain }));
       const routingMatrixEnabled = isModelPolicyEnabled(routingPolicy);
       const hasExactRoutingCandidate = (assignment: unknown): boolean => {
-        if (!isRecord(assignment)) return false;
-        if (!assignment?.eligible
+        if (!isRecord(assignment)
+          || assignment.eligible !== true
           || typeof assignment.source !== "string"
-          || !["workspace", "domain", "auto"].includes(assignment.source)) {
-          return false;
-        }
-        const modelArgument = getAgentModelArgument(assignment);
-        return typeof modelArgument === "string" && modelArgument.length > 0;
+          || !["workspace", "domain", "auto"].includes(assignment.source)) return false;
+        return typeof getAgentModelArgument(assignment) === "string"
+          && getAgentModelArgument(assignment).length > 0;
       };
       const liveRoutingEligible = routingMatrixEnabled
         && providerInventoryFresh
@@ -6659,277 +5291,25 @@ async function activate(context: vscode.ExtensionContext) {
           resolveConfiguredMatrixAssignment({
             policy: routingPolicy,
             target,
-            capabilities: routingCapabilities,
+            capabilities: getModelCapabilities(),
             qualityEvidence: readQualityEvidence(),
           }),
         ));
-      const formatInventoryAge = (ageMs: unknown): string | null => {
-        if (typeof ageMs !== "number") return null;
-        if (!Number.isFinite(ageMs) || ageMs < 0) return null;
-        if (ageMs < 1_000) return "< 1 second";
-        const seconds = Math.floor(ageMs / 1_000);
-        if (seconds < 60) return `${seconds} second${seconds === 1 ? "" : "s"}`;
-        const minutes = Math.floor(seconds / 60);
-        if (minutes < 60) return `${minutes} minute${minutes === 1 ? "" : "s"}`;
-        const hours = Math.floor(minutes / 60);
-        if (hours < 24) return `${hours} hour${hours === 1 ? "" : "s"}`;
-        const days = Math.floor(hours / 24);
-        return `${days} day${days === 1 ? "" : "s"}`;
-      };
-      const providerInventoryStatus = providerInventoryPending
-        ? "Checking"
-        : !providerInventoryUnavailable
-          ? providerModels.length >= 1 ? "Available" : "No models found"
-          : "Check unavailable";
-      const providerInventoryTone = providerInventoryPending
-        ? "info"
-        : providerInventoryUnavailable
-          ? "error"
-          : providerModels.length >= 1
-            ? "ready"
-            : "attention";
-      const providerInventoryDetail = providerInventoryPending
-        ? "VS Code is still checking the models offered by your providers. Aro is using saved routing choices until the live check finishes."
-        : !providerInventoryUnavailable
-        ? `${providerModels.length} model${providerModels.length === 1 ? "" : "s"} from ${providerCount} provider${providerCount === 1 ? "" : "s"} found.`
-        : "VS Code could not confirm live models. Use Refresh inventory to retry or check provider sign-in and model availability.";
-      const providerInventoryTechnicalDetail = providerInventoryPending
-        ? "Technical status: PENDING. Live-attested eligibility is unavailable; fallback eligibility is evaluated independently."
-        : !providerInventoryUnavailable
-          ? `Technical status: OPERATIONAL. Live inventory has ${providerModels.length} model${providerModels.length === 1 ? "" : "s"} across ${providerCount} provider${providerCount === 1 ? "" : "s"}.${providerInventory.inventoryCheckedAt ? ` Checked ${providerInventory.inventoryCheckedAt}.` : ""}${formatInventoryAge(providerInventory.inventoryAgeMs) ? ` Inventory age: ${formatInventoryAge(providerInventory.inventoryAgeMs)}.` : ""}`
-          : `Technical status: REJECTED. ${providerRefreshError || providerInventory.reason || "Provider inventory unavailable."} Live-attested eligibility is unavailable; fallback eligibility is evaluated independently.`;
-      const routingMatrixStatus = providerInventoryFresh
+      const routingStatus = providerInventoryFresh
         ? liveRoutingEligible
           ? "Routing normally"
           : "Using selected Chat model"
         : fallbackRoutingEligible
           ? "Limited routing · saved choices"
           : "Routing unavailable";
-      const routingMatrixTone = providerInventoryFresh
+      const routingDetail = providerInventoryFresh
         ? liveRoutingEligible
-          ? "ready"
-          : "attention"
+          ? "Your Routing Matrix has an available model match, so Aro can use it as expected. Technical: OPERATIONAL · LIVE."
+          : "No Routing Matrix model is currently available. Adjust the Routing Matrix settings or use the model selected in Chat. Technical: NO MATCH / SELECTED CHAT."
         : fallbackRoutingEligible
-          ? "attention"
-          : "error";
-      const routingMatrixDetail = providerInventoryFresh
-        ? liveRoutingEligible
-          ? "Your Routing Matrix has an available model match, so Aro can use it as expected."
-          : "No Routing Matrix model is currently available. Adjust the Routing Matrix settings or use the model selected in Chat."
-        : fallbackRoutingEligible
-          ? "The live check could not finish. Use Refresh to try again; routing works with saved choices."
-          : "The live check could not finish. Use Refresh to try again or adjust the Routing Matrix settings.";
-      const routingMatrixTechnicalDetail = providerInventoryFresh
-        ? liveRoutingEligible
-          ? "Technical: OPERATIONAL · LIVE. An exact Routing Matrix candidate has a usable model."
-          : "Technical: NO MATCH / SELECTED CHAT. No exact Routing Matrix candidate is available."
-        : fallbackRoutingEligible
-          ? "Technical: DEGRADED / SAVED AVAILABLE. Live check unavailable; saved or derived candidate is eligible."
-          : "Technical: DEGRADED / UNAVAILABLE. Live check unavailable and no fallback candidate is eligible.";
-      const verifiedEvents = verifiedRoutingHistory(history);
-      const health = summarizeRoutingHistory(verifiedEvents);
-      
-      const metrics = [
-        ["Verified routing attempts", health.total],
-        ["Approved results", health.approved],
-        ["Needs revision", health.needs_revision],
-        ["Needs input", health.needs_input],
-        ["Rejected", health.rejected],
-        ["Model uses confirmed by execution", health.resolvedModelVerified],
-      ].map(([label, count]) => `
-        <div class="metric" title="${escapeHtml(label === "Verified routing attempts"
-          ? "Count of routing attempts that Aro could verify."
-          : label === "Approved results"
-            ? "Requests that passed the judge and completed successfully."
-            : label === "Needs revision"
-              ? "Requests whose result should be revised and retried."
-              : label === "Needs input"
-                ? "Requests stopped because more user information was required."
-                : label === "Rejected"
-                  ? "Requests that failed validation or were rejected."
-                  : "Requests where execution confirmed the model that handled the work.")}">
-          <span>${escapeHtml(label)}</span>
-          <strong>${count}</strong>
-        </div>`).join("");
-      const copilotChatExtension = vscode.extensions.getExtension("GitHub.copilot-chat");
-      const pluginStates = getCopilotPluginInstallationStates();
-      const copilotChatState = copilotChatExtension
-        ? (copilotChatExtension.isActive === false ? "Inactive" : "Active")
-        : "Missing";
-      const services = [
-        ["Aro Management", "Ready", "This management window is active.", "Aro Management extension: Active", "ready"],
-        ["Copilot Chat", copilotChatState === "Active" ? "Ready"
-          : copilotChatState === "Inactive" ? "Needs activation"
-            : "Setup needed",
-          copilotChatState === "Missing"
-            ? "Install Copilot Chat to use Aro features."
-            : copilotChatState === "Inactive"
-              ? "Enable Copilot Chat, then reload VS Code."
-              : "Copilot Chat is ready to receive Aro features.",
-          `Technical state: Copilot Chat is ${copilotChatState}.`,
-          copilotChatState === "Active" ? "ready" : copilotChatState === "Inactive" ? "attention" : "error"],
-        ["Aro Agents", pluginStates["aro-agents"] === "Installed" ? "Ready"
-          : pluginStates["aro-agents"] === "Unknown" ? "Status unavailable"
-            : "Setup needed",
-          pluginStates["aro-agents"] === "Missing"
-            ? "Install the Aro Agents plugin to add specialized agents."
-            : pluginStates["aro-agents"] === "Unknown"
-              ? "Reload VS Code and check the plugin installation."
-              : "The Aro Agents plugin is available.",
-          `Technical state: ${pluginStates["aro-agents"]}. ${getCopilotPluginStateReason(pluginStates["aro-agents"]) || "No plugin issue reported."}`,
-          pluginStates["aro-agents"] === "Installed" ? "ready" : pluginStates["aro-agents"] === "Unknown" ? "info" : "error"],
-        ["Aro Skills", pluginStates["aro-skills"] === "Installed" ? "Ready"
-          : pluginStates["aro-skills"] === "Unknown" ? "Status unavailable"
-            : "Setup needed",
-          pluginStates["aro-skills"] === "Missing"
-            ? "Install the Aro Skills plugin to add workflow guidance."
-            : pluginStates["aro-skills"] === "Unknown"
-              ? "Reload VS Code and check the plugin installation."
-              : "The Aro Skills plugin is available.",
-          `Technical state: ${pluginStates["aro-skills"]}. ${getCopilotPluginStateReason(pluginStates["aro-skills"]) || "No plugin issue reported."}`,
-          pluginStates["aro-skills"] === "Installed" ? "ready" : pluginStates["aro-skills"] === "Unknown" ? "info" : "error"],
-        ["Aro Agent Monitor", pluginStates["aro-agent-monitor"] === "Installed" ? "Ready"
-          : pluginStates["aro-agent-monitor"] === "Unknown" ? "Status unavailable"
-            : "Setup needed",
-          pluginStates["aro-agent-monitor"] === "Missing"
-            ? "Install the Aro Agent Monitor canvas to monitor session agent activity."
-            : pluginStates["aro-agent-monitor"] === "Unknown"
-              ? "Reload VS Code and check the plugin installation."
-              : "The Aro Agent Monitor canvas is available.",
-          `Technical state: ${pluginStates["aro-agent-monitor"]}. ${getCopilotPluginStateReason(pluginStates["aro-agent-monitor"]) || "No plugin issue reported."}`,
-          pluginStates["aro-agent-monitor"] === "Installed" ? "ready" : pluginStates["aro-agent-monitor"] === "Unknown" ? "info" : "error"],
-      ].map(([label, state, detail, technicalDetail, tone]) => `
-        <div class="health-item status-${tone}" title="${escapeHtml(`${detail} ${technicalDetail}`)}">
-          <span>${escapeHtml(label)}</span>
-          <strong><span class="status-dot" aria-hidden="true"></span>${escapeHtml(state)}</strong>
-          <span class="health-item-detail">${escapeHtml(detail)}</span>
-        </div>`).join("");
-      const configuredAroTools = extensionManifest.contributes.languageModelTools
-        .filter((tool) => typeof tool?.name === "string" && tool.name)
-        .map((tool) => ({
-          name: tool.name,
-          label: tool.displayName || tool.name,
-          aliases: [tool.name, tool.toolReferenceName].filter(Boolean),
-        }));
-      const runtimeToolInventory = vscode.lm?.tools;
-      const runtimeToolNames = Array.isArray(runtimeToolInventory)
-        ? new Set(runtimeToolInventory.flatMap((tool) =>
-          [tool?.name, tool?.toolReferenceName].filter(Boolean),
-        ))
-        : null;
-      const aroToolHealth = configuredAroTools.map((tool) => ({
-        ...tool,
-        status: runtimeToolNames === null
-          ? "Unknown"
-          : tool.aliases.some((alias) => runtimeToolNames.has(alias))
-            ? "Connected"
-            : "Unavailable",
-      }));
-      const connectedAroToolCount = aroToolHealth
-        .filter((tool) => tool.status === "Connected").length;
-      const aroToolStatus = runtimeToolNames === null
-        ? "Unknown"
-        : connectedAroToolCount === aroToolHealth.length
-          ? "Connected"
-          : "Unavailable";
-      const aroToolStatusCopy = runtimeToolNames === null
-        ? "Status unavailable"
-        : connectedAroToolCount === aroToolHealth.length
-          ? "Ready"
-          : "Needs attention";
-      const aroToolTone = aroToolStatus === "Connected"
-        ? "ready"
-        : aroToolStatus === "Unknown"
-          ? "info"
-          : "attention";
-      const aroToolReason = aroToolStatus === "Connected"
-        ? `Aro features are available to Copilot Chat.`
-        : aroToolStatus === "Unknown"
-          ? "VS Code could not confirm the available features. Reload the window after Copilot Chat and Aro Management are active."
-          : `Some Aro features are unavailable. Reload VS Code and check both extensions.`;
-      const aroToolTechnicalReason = aroToolStatus === "Connected"
-        ? `${connectedAroToolCount} of ${aroToolHealth.length} configured Aro tools are exposed to Copilot Chat.`
-        : aroToolStatus === "Unknown"
-          ? "VS Code did not expose a runtime tool inventory."
-          : `${connectedAroToolCount} of ${aroToolHealth.length} configured Aro tools are exposed.`;
-      const aroAgentsToolsFailures = [
-        copilotChatState === "Missing" || copilotChatState === "Inactive"
-          ? `Copilot Chat is ${copilotChatState.toLowerCase()}` : null,
-        pluginStates["aro-agents"] === "Missing" ? "Aro Agents plugin is missing" : null,
-        pluginStates["aro-skills"] === "Missing" ? "Aro Skills plugin is missing" : null,
-        pluginStates["aro-agent-monitor"] === "Missing" ? "Aro Agent Monitor plugin is missing" : null,
-        aroToolStatus === "Unavailable" ? "One or more Aro tools are unavailable" : null,
-      ].filter(Boolean);
-      const aroAgentsToolsStatus = aroAgentsToolsFailures.length
-        ? "Provider issue detected"
-        : "No issues detected";
-      const aroAgentsToolsStatusCopy = aroAgentsToolsFailures.length
-        ? "Needs attention"
-        : "No changes detected";
-      const aroAgentsToolsTone = aroAgentsToolsFailures.length ? "attention" : "ready";
-      const aroAgentsToolsDetail = aroAgentsToolsFailures.length
-        ? "A provider issue may affect routing, but Copilot and Aro do not need to be reinstalled. Check the technical details below."
-        : "Aro is available and provider inventory status does not require changes.";
-      const aroTools = aroToolHealth.map((tool) => `
-        <li class="status-${tool.status === "Connected" ? "ready" : tool.status === "Unavailable" ? "error" : "info"}">
-          <div title="${escapeHtml(`Tool name: ${tool.name}${tool.aliases.length > 1 ? `; reference name: ${tool.aliases[1]}` : ""}; technical status: ${tool.status}.`)}">
-            <strong>${escapeHtml(tool.label)}</strong>
-            <span><span class="status-dot" aria-hidden="true"></span>${escapeHtml(tool.status === "Connected" ? "Ready" : tool.status === "Unavailable" ? "Unavailable" : "Status unavailable")}</span>
-          </div>
-        </li>`).join("");
-      const recentOutcomes = verifiedEvents.slice(-8).reverse().map((record) => {
-        const worker = record.workerName || record.agentId || "Unknown worker";
-        const outcomeStatus = record.outcome === "approved"
-          ? "Approved"
-          : record.outcome === "needs_revision"
-            ? "Needs revision"
-            : record.outcome === "rejected"
-              ? "Rejected"
-              : record.outcome === "needs_input"
-                ? "Needs input"
-                : record.outcome || "Result unavailable";
-        let timestampDisplay = "Time unavailable";
-        if (record.timestamp) {
-          const parsedTimestamp = new Date(record.timestamp);
-          timestampDisplay = Number.isNaN(parsedTimestamp.getTime())
-            ? escapeHtml(String(record.timestamp))
-            : escapeHtml(parsedTimestamp.toLocaleString([], {
-                dateStyle: "medium",
-                timeStyle: "short",
-              }));
-        }
-        const details = [
-          ["Judge result", record.judgeVerdict],
-          ["Requested model", record.requestedModelId],
-          ["Model used", record.requestedModelVerifiedId || record.requestedModelId],
-          ["Confirmed during run", record.resolvedModelVerified ? "Yes" : "No"],
-        ].map(([label, value]) => `
-          <div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value || "Not recorded")}</dd></div>`)
-          .join("");
-        const complexityValue = record.complexity ? complexityTotal(record.complexity) : null;
-        const outcomeTone = record.outcome === "approved"
-          ? "ready"
-          : record.outcome === "needs_revision"
-            ? "attention"
-            : record.outcome === "rejected"
-              ? "error"
-              : "info";
-        return `
-          <li class="outcome status-${outcomeTone}">
-            <div class="outcome-heading">
-              <strong>${escapeHtml(worker)}</strong>
-              <span class="outcome-status"><span class="status-dot" aria-hidden="true"></span>${escapeHtml(outcomeStatus)}</span>
-            </div>
-            <span class="outcome-time">${timestampDisplay}</span>
-            <p>Task complexity: ${complexityValue === null ? "not recorded" : `${complexityValue}/100`}${record.domain ? ` · Task type: ${escapeHtml(record.domain)}` : ""}</p>
-            <details>
-              <summary>Technical outcome details</summary>
-              <dl>${details}</dl>
-            </details>
-          </li>`;
-      }).join("");
+          ? "The live check could not finish. Use Refresh to try again; routing works with saved choices. Technical: DEGRADED / SAVED AVAILABLE."
+          : "The live check could not finish. Use Refresh to try again or adjust the Routing Matrix settings. Technical: DEGRADED / UNAVAILABLE.";
 
-      setAroWebviewHtml(panel, context.extensionUri, "routing-health");
       void panel.webview.postMessage({
         type: "state",
         page: "routing-health",
@@ -6944,6 +5324,8 @@ async function activate(context: vscode.ExtensionContext) {
           policyEnabled: routingMatrixEnabled,
           providerCount,
           modelCount: providerModels.length,
+          routingStatus,
+          routingDetail,
         },
       });
     }
@@ -7015,6 +5397,7 @@ async function activate(context: vscode.ExtensionContext) {
       vscode.ViewColumn.Active,
       { enableScripts: true, retainContextWhenHidden: true },
     );
+    setAroWebviewHtml(panel, context.extensionUri, "judge-metrics");
     judgeMetricsState = { panel, refresh: render };
     panel.onDidDispose(() => {
       if (judgeMetricsState?.panel === panel) judgeMetricsState = null;
@@ -7022,7 +5405,6 @@ async function activate(context: vscode.ExtensionContext) {
 
     function render() {
       const verdicts = getCombinedJudgeVerdicts();
-      const summary = summarizeJudgeVerdicts(verdicts);
       const metrics = summarizeJudgeMetrics(verdicts);
       const metricsRecord = isRecord(metrics) ? metrics : null;
       const topModels = Array.isArray(metricsRecord?.topModels)
@@ -7041,160 +5423,9 @@ async function activate(context: vscode.ExtensionContext) {
             : 0;
         return bTime - aTime;
       });
-
-      function escapeHtml(text: unknown): string {
-        if (text == null) return "";
-        return String(text)
-          .replace(/&/g, "&amp;")
-          .replace(/</g, "&lt;")
-          .replace(/>/g, "&gt;")
-          .replace(/"/g, "&quot;")
-          .replace(/'/g, "&#039;");
-      }
-
-      function getVerdictLabel(verdict: unknown): string {
-        const labels: Record<string, string> = {
-          approved: "Approved",
-          needs_revision: "Needs revision",
-          needs_input: "Needs input",
-          rejected: "Rejected",
-        };
-        return typeof verdict === "string"
-          ? labels[verdict] ?? "Result unavailable"
-          : "Result unavailable";
-      }
-
-      function getModelDisplay(record: JudgeVerdictRecord): string {
-        if (record.requestedModelVerifiedId) {
-          return `${renderAroProvenanceIcon("user-confirmed", { escapeHtml, detail: "Model confirmed by execution" })}${escapeHtml(record.requestedModelVerifiedId)}`;
-        } else if (record.resolvedModelId) {
-          return record.resolvedModelVerified
-            ? `${renderAroProvenanceIcon("user-confirmed", { escapeHtml, detail: "Model confirmed by execution" })}${escapeHtml(record.resolvedModelId)}`
-            : escapeHtml(record.resolvedModelId);
-        } else if (record.requestedModelId) {
-          return escapeHtml(record.requestedModelId) + " (Unknown)";
-        }
-        return "Unknown/Unverified";
-      }
-
-      function getJudgeDisplay(record: JudgeVerdictRecord): string {
-        const judgeName = record.judgeName;
-        const judgeId = record.judgeId;
-        if (judgeName && judgeId && judgeName !== judgeId) {
-          return escapeHtml(judgeName) + `<br><small>` + escapeHtml(judgeId) + `</small>`;
-        } else if (judgeName) {
-          return escapeHtml(judgeName);
-        }
-        return "Unknown";
-      }
-
-      function getAgentJudgedDisplay(record: JudgeVerdictRecord): string {
-        const judgedAgentName = record.judgedAgentName;
-        const judgedAgentId = record.judgedAgentId;
-        if (judgedAgentName && judgedAgentId) {
-          return escapeHtml(judgedAgentName) + `<br><small>` + escapeHtml(judgedAgentId) + `</small>`;
-        } else if (judgedAgentName) {
-          return escapeHtml(judgedAgentName);
-        } else if (judgedAgentId) {
-          return escapeHtml(judgedAgentId);
-        }
-        return "Unknown";
-      }
-
-      const verdictRows = allVerdicts.length === 0
-        ? `<tr><td colspan="6" class="muted" role="status">No Judge results yet. Start an Aro task and have its work reviewed to see results here.</td></tr>`
-        : allVerdicts.map((record) => {
-          const judge = getJudgeDisplay(record);
-          const agentJudged = getAgentJudgedDisplay(record);
-          const model = getModelDisplay(record);
-          const domain = escapeHtml(record.domain || "Unknown");
-          const normalizedComplexity = normalizeComplexity(record.complexity);
-          const complexity = normalizedComplexity
-            ? `${complexityTotal(normalizedComplexity)}/100`
-            : "Unavailable";
-          const request = escapeHtml(record.requestId || "—");
-          const verdict = escapeHtml(getVerdictLabel(record.verdict));
-          const timestamp = typeof record.timestamp === "string" || typeof record.timestamp === "number"
-            ? new Date(record.timestamp).toLocaleString()
-            : "—";
-          const causeClasses = Array.isArray(record.causeClasses) && record.causeClasses.length
-            ? escapeHtml(record.causeClasses.filter((entry): entry is string => typeof entry === "string").join(", "))
-            : "—";
-          const capabilityEvidence = Array.isArray(record.modelCapabilityEvidence) && record.modelCapabilityEvidence.length
-            ? record.modelCapabilityEvidence.flatMap((entry) =>
-              isRecord(entry)
-              && typeof entry.vendor === "string"
-              && typeof entry.modelId === "string"
-              && typeof entry.domain === "string"
-                ? [`${entry.vendor}/${entry.modelId} · ${entry.domain}`]
-                : []).map(escapeHtml).join("<br>")
-            : "—";
-          const audit = record.workerCompletionRequestId
-            ? [
-              `Worker completion: ${record.workerCompletionRequestId}`,
-              `Result: ${record.workerResultHash}`,
-              `Plan: ${record.planId} / ${record.planFingerprint}`,
-              `Worker: ${record.workerAgentName} / ${record.workerAgentId}`,
-              `Route: ${record.workerRouteFingerprint}`,
-            ].map(escapeHtml).join("<br>")
-            : "—";
-          const details = [
-            `<div><strong>Task</strong><br>Domain: ${domain}<br>Complexity: ${complexity}</div>`,
-            `<div><strong>Request</strong><br>${request}</div>`,
-            `<div><strong>Cause classes</strong><br>${causeClasses}</div>`,
-            `<div><strong>Capability evidence</strong><br>${capabilityEvidence}</div>`,
-            `<div><strong>Final linkage</strong><br>${audit}</div>`,
-          ].join("");
-          return `<tr><td>${timestamp}</td><td>${verdict}</td><td>${judge}</td><td>${agentJudged}</td><td>${model}</td><td><details class="result-details"><summary>Details</summary><div class="result-details-grid">${details}</div></details></td></tr>`;
-        }).join("");
-      const verdictLabels: readonly (readonly [string, string])[] = [
-        ["approved", "Approved"],
-        ["needs_revision", "Needs revision"],
-        ["rejected", "Rejected"],
-        ["needs_input", "Needs input"],
-      ];
       const topModelSampleTotal = topModels.reduce((sum, model) =>
         sum + (typeof model.sampleCount === "number" ? model.sampleCount : 0), 0);
-      const topModelRows = topModels.length > 0
-        ? topModels.map((model) => {
-          const byVerdict = isRecord(model.byVerdict) ? model.byVerdict : null;
-          const counts = verdictLabels.map(([verdict, label]) =>
-            `${label} ${typeof byVerdict?.[verdict] === "number" ? byVerdict[verdict] : 0}`).join(", ");
-          const sampleCount = typeof model.sampleCount === "number"
-            ? model.sampleCount
-            : 0;
-          const sharePercent = topModelSampleTotal > 0
-            ? Math.round((sampleCount / topModelSampleTotal) * 100)
-            : 0;
-          const verdictPercent = (count: number) =>
-            sampleCount > 0 ? Math.round((count / sampleCount) * 100) : 0;
-          const segments = verdictLabels.map(([verdict, label]) => {
-            const count = typeof byVerdict?.[verdict] === "number"
-              ? byVerdict[verdict]
-              : 0;
-            if (count <= 0) return "";
-            const widthPercent = sampleCount > 0
-              ? (count / sampleCount) * 100
-              : 0;
-            const text = `${count} · ${verdictPercent(count)}%`;
-            // Hide in-bar text on narrow segments to avoid overcrowding; the title keeps it available.
-            const barText = widthPercent >= 12 ? text : "";
-            return `<span class="verdict-segment ${verdict}" style="width: ${widthPercent}%" title="${escapeHtml(`${label}: ${text}`)}">${barText}</span>`;
-          }).join("");
-          return `<div class="model-chart-row">
-            <div class="model-chart-label"><strong>${escapeHtml(typeof model.label === "string" ? model.label : "Unknown")}</strong><span>${sampleCount} sample${sampleCount === 1 ? "" : "s"} · ${sharePercent}% of shown samples</span></div>
-            <div class="verdict-bar" role="img" aria-label="${escapeHtml(`${model.label}: ${counts}`)}">${segments}</div>
-            <div class="verdict-counts">${verdictLabels.map(([verdict, label]) => {
-              const count = typeof byVerdict?.[verdict] === "number"
-                ? byVerdict[verdict]
-                : 0;
-              return `<span class="${verdict}">${escapeHtml(label)} <strong>${count}</strong> · ${verdictPercent(count)}%</span>`;
-            }).join("")}</div>
-          </div>`;
-        }).join("")
-        : '<p class="muted" role="status">No model comparisons yet. Complete more tasks and record outcomes to compare models.</p>';
 
-      setAroWebviewHtml(panel, context.extensionUri, "judge-metrics");
       void panel.webview.postMessage({
         type: "state",
         page: "judge-metrics",
@@ -7202,6 +5433,19 @@ async function activate(context: vscode.ExtensionContext) {
           verdictCount: verdicts.length,
           topModels,
           sampleCount: topModelSampleTotal,
+          verdicts: allVerdicts.map((record) => ({
+            timestamp: record.timestamp,
+            verdict: record.verdict,
+            judgeName: record.judgeName,
+            judgeId: record.judgeId,
+            judgedAgentName: record.judgedAgentName,
+            judgedAgentId: record.judgedAgentId,
+            requestedModelId: record.requestedModelId,
+            requestedModelVerifiedId: record.requestedModelVerifiedId,
+            resolvedModelId: record.resolvedModelId,
+            domain: record.domain,
+            requestId: record.requestId,
+          })),
         },
       });
     }
@@ -7215,19 +5459,359 @@ async function activate(context: vscode.ExtensionContext) {
     render();
   }
 
+  async function openCapabilityImport(
+    selection: OpenPanelOptions = {},
+  ): Promise<void> {
+    let selectedProvider = typeof selection.provider === "string"
+      ? selection.provider
+      : "";
+    let capabilityImportPreviewResolver: ((apply: boolean) => void) | null = null;
+    let capabilityImportPayloadPreview: unknown = null;
+    let capabilityImportPayloadStatus: string | null = null;
+    let capabilityImportPayloadStatusTone: "info" | "ready" | "error" = "info";
+    let capabilityImportPayloadMode: "selection" | "preview" | "result" = "selection";
+
+    const getModels = (): Array<{ vendor: string; id: string; name: string }> =>
+      getCapabilityModels();
+
+    function buildCapabilityImportPayload(): JsonRecord {
+      const inventory = readCurrentModelInventorySnapshot(
+        context.workspaceState.get(MODEL_INVENTORY_SNAPSHOT_KEY),
+      );
+      const providers = getCapabilityProviders();
+      if (!selectedProvider && providers.length > 0) {
+        selectedProvider = providers[0]?.id ?? "";
+      }
+      if (selectedProvider && !providers.some((provider) => provider.id === selectedProvider)) {
+        selectedProvider = providers[0]?.id ?? "";
+      }
+      const modelProviderCount = new Map<string, number>();
+      for (const model of getModels()) {
+        modelProviderCount.set(model.vendor, (modelProviderCount.get(model.vendor) ?? 0) + 1);
+      }
+      const providerPayload = providers.map((provider) => ({
+        ...provider,
+        modelCount: modelProviderCount.get(provider.id) ?? 0,
+      }));
+      const aliases = context.globalState.get(PROVIDER_DISPLAY_NAMES_KEY, {});
+      const capabilities = getModelCapabilities();
+      const modelPayload = getModels()
+        .filter((model) => model.vendor === selectedProvider)
+        .map((model) => ({
+          ...model,
+          providerName: getProviderDisplayName(model.vendor, aliases),
+          domains: capabilities
+            .filter((capability) =>
+              capability.vendor === model.vendor && capability.id === model.id,
+            )
+            .map((capability) => capability.domain),
+        }));
+      const inventoryStatus = isLiveModelInventory(inventory)
+        ? "Live"
+        : inventory.inventoryStatus === "pending"
+          || inventory.inventoryState === "PENDING_LATE_ALLOWED"
+          ? "Checking"
+          : inventory.inventoryStatus === "cached-fresh"
+            ? "Cached"
+            : "Unavailable";
+      return {
+        mode: capabilityImportPayloadMode,
+        selectedProvider,
+        providers: providerPayload,
+        models: modelPayload,
+        capabilities: capabilities.map((capability) => ({ ...capability })),
+        domainTasks: [...MODEL_POLICY_DOMAINS],
+        inventoryStatus,
+        ...(capabilityImportPayloadStatus
+          ? {
+            status: capabilityImportPayloadStatus,
+            statusTone: capabilityImportPayloadStatusTone,
+          }
+          : {}),
+        ...(capabilityImportPayloadPreview
+          ? { preview: capabilityImportPayloadPreview }
+          : {}),
+      };
+    }
+
+    const postPayload = async (panel: vscode.WebviewPanel): Promise<void> => {
+      await panel.webview.postMessage({
+        type: "state",
+        page: "capability-import",
+        payload: buildCapabilityImportPayload(),
+      });
+    };
+
+    const providers = getCapabilityProviders();
+    if (selectedProvider && !providers.some((provider) => provider.id === selectedProvider)) {
+      selectedProvider = providers[0]?.id ?? "";
+    }
+    if (!selectedProvider) selectedProvider = providers[0]?.id ?? "";
+
+    const transferHandlers = createCapabilityTransferHandlers({
+      showOpenDialog: (options) => vscode.window.showOpenDialog(options),
+      showSaveDialog: (options) => vscode.window.showSaveDialog(options),
+      createDefaultUri: (filename) =>
+        vscode.Uri.joinPath(context.globalStorageUri, filename),
+      readTextFile: async (uri) =>
+        new TextDecoder("utf-8").decode(await vscode.workspace.fs.readFile(uri)),
+      writeTextFile: async (uri, text) =>
+        { await vscode.workspace.fs.writeFile(uri, new TextEncoder().encode(text)); },
+      showErrorMessage: async (message) => {
+        await vscode.window.showErrorMessage(message);
+      },
+      showPreview: (preview) => new Promise<boolean>((resolve) => {
+        capabilityImportPreviewResolver?.(false);
+        capabilityImportPreviewResolver = resolve;
+        capabilityImportPayloadMode = "preview";
+        capabilityImportPayloadStatus = "Review the capability changes before applying.";
+        capabilityImportPayloadStatusTone = "info";
+        const document = isRecord(preview.document) ? preview.document : null;
+        capabilityImportPayloadPreview = {
+          document,
+          importedCapabilities: preview.importedCapabilities.map((capability) => ({ ...capability })),
+          additions: preview.additions.map((capability) => ({ ...capability })),
+          alreadyPresent: preview.alreadyPresent.map((capability) => ({ ...capability })),
+        };
+        if (capabilityImportState?.panel) {
+          void postPayload(capabilityImportState.panel);
+        }
+      }),
+      getModels,
+      getDomainTasks: () => [...MODEL_POLICY_DOMAINS],
+      getCapabilities: () => getModelCapabilities(),
+      updateCapabilities: async (capabilities) => {
+        await context.globalState.update(
+          MODEL_CAPABILITIES_KEY,
+          normalizeModelCapabilities(capabilities),
+        );
+        modelSettingsState?.refresh?.();
+      },
+    });
+
+    if (capabilityImportState?.panel) {
+      capabilityImportState.panel.reveal(vscode.ViewColumn.Active);
+      await postPayload(capabilityImportState.panel);
+      return;
+    }
+
+    const panel = vscode.window.createWebviewPanel(
+      "aro-mgmt.capabilityImport",
+      "Capability Import",
+      vscode.ViewColumn.Active,
+      { enableScripts: true, retainContextWhenHidden: true },
+    );
+    capabilityImportState = {
+      panel,
+      refresh: () => { void postPayload(panel); },
+    };
+    panel.onDidDispose(() => {
+      if (capabilityImportState?.panel === panel) capabilityImportState = null;
+      capabilityImportPreviewResolver?.(false);
+      capabilityImportPreviewResolver = null;
+    });
+    panel.webview.onDidReceiveMessage(async (message) => {
+      if (!isRecord(message) || typeof message.type !== "string") return;
+
+      if (message.type === "refresh") {
+        try {
+          await refreshModelInventorySnapshot({
+            force: true,
+            explicitRefresh: true,
+          });
+        } catch (error) {
+          capabilityImportPayloadStatus = error instanceof Error
+            ? error.message
+            : "Could not refresh model inventory.";
+          capabilityImportPayloadStatusTone = "error";
+        }
+        capabilityImportPayloadMode = "selection";
+        capabilityImportPayloadPreview = null;
+        await postPayload(panel);
+        return;
+      }
+      if (message.type === "selectCapabilityProvider"
+        && typeof message.provider === "string") {
+        selectedProvider = message.provider;
+        capabilityImportPayloadMode = "selection";
+        capabilityImportPayloadPreview = null;
+        capabilityImportPayloadStatus = null;
+        await postPayload(panel);
+        return;
+      }
+      if (message.type === "applyCapabilityImport") {
+        capabilityImportPreviewResolver?.(true);
+        capabilityImportPreviewResolver = null;
+        return;
+      }
+      if (message.type === "cancelCapabilityImport") {
+        capabilityImportPreviewResolver?.(false);
+        capabilityImportPreviewResolver = null;
+        capabilityImportPayloadMode = "selection";
+        capabilityImportPayloadPreview = null;
+        capabilityImportPayloadStatus = "Capability import cancelled.";
+        capabilityImportPayloadStatusTone = "info";
+        await postPayload(panel);
+        return;
+      }
+      if (message.type !== "exportCapabilities"
+        && message.type !== "importCapabilities") return;
+
+      let actionResult: unknown = null;
+      const handled = await handleCapabilityTransferMessage(
+        message,
+        getCapabilityProviders().map((provider) => ({
+          id: provider.id,
+          name: provider.name,
+        })),
+        {
+          exportProvider: async (provider) => {
+            actionResult = await transferHandlers.exportProvider(provider);
+            return actionResult;
+          },
+          importProvider: async (provider) => {
+            actionResult = await transferHandlers.importProvider(provider);
+            return actionResult;
+          },
+        },
+      );
+      if (!handled) return;
+      if (isRecord(actionResult) && actionResult.exported === true) {
+        capabilityImportPayloadMode = "selection";
+        capabilityImportPayloadPreview = null;
+        capabilityImportPayloadStatus = "Capabilities exported successfully.";
+        capabilityImportPayloadStatusTone = "ready";
+      } else if (isRecord(actionResult) && actionResult.applied === true) {
+        const added = typeof actionResult.added === "number" ? actionResult.added : 0;
+        const alreadyPresent = typeof actionResult.alreadyPresent === "number"
+          ? actionResult.alreadyPresent
+          : 0;
+        capabilityImportPayloadMode = "result";
+        capabilityImportPayloadPreview = null;
+        capabilityImportPayloadStatus = `Applied ${added} capability assignment${added === 1 ? "" : "s"}; ${alreadyPresent} already present.`;
+        capabilityImportPayloadStatusTone = "ready";
+      } else if (isRecord(actionResult)
+        && actionResult.cancelled === true
+        && capabilityImportPayloadMode !== "preview") {
+        capabilityImportPayloadMode = "selection";
+        capabilityImportPayloadPreview = null;
+        capabilityImportPayloadStatus = "Capability import cancelled.";
+        capabilityImportPayloadStatusTone = "info";
+      } else if (isRecord(actionResult) && actionResult.error instanceof Error) {
+        capabilityImportPayloadMode = "selection";
+        capabilityImportPayloadPreview = null;
+        capabilityImportPayloadStatus = actionResult.error.message;
+        capabilityImportPayloadStatusTone = "error";
+      }
+      await postPayload(panel);
+    });
+
+    setAroWebviewHtml(panel, context.extensionUri, "capability-import");
+    await postPayload(panel);
+  }
+
   async function openModelSettings(
     selection: OpenPanelOptions = {},
   ): Promise<void> {
-    const requestedSection = typeof selection.section === "string"
-      && ["matrix", "capabilities"].includes(selection.section)
-      ? selection.section
-      : "matrix";
+    const requestedSection: "matrix" | "capabilities" =
+      selection.section === "capabilities" ? "capabilities" : "matrix";
+    function buildRoutingMatrixPayload(
+      section: "matrix" | "capabilities",
+      targetType: unknown,
+    ): JsonRecord {
+      let policyEnabled = false;
+      let domains: Array<{ domain: string; model: string; source: string }> = [];
+      let modelCount = 0;
+      let inventoryStatus = "Unavailable";
+      try {
+        const policy = getModelPolicy();
+        policyEnabled = isModelPolicyEnabled(policy);
+        const inventory = readCurrentModelInventorySnapshot(
+          context.workspaceState.get(MODEL_INVENTORY_SNAPSHOT_KEY),
+        );
+        const models = Array.isArray(inventory.models) ? inventory.models : [];
+        modelCount = models.length;
+        inventoryStatus = isLiveModelInventory(inventory)
+          ? "Live"
+          : inventory.inventoryStatus === "pending"
+            || inventory.inventoryState === "PENDING_LATE_ALLOWED"
+            ? "Checking"
+            : "Unavailable";
+        const targetDomains = getRoutingMatrixDomainNames(discoverHostAgents());
+        domains = targetDomains.map((domain) => {
+          let model = "Use selected Chat model";
+          let source = "Default";
+          try {
+            const assignment = resolveEffectiveModelAssignment({
+              policy,
+              target: { domain },
+              qualityEvidence: readQualityEvidence(),
+              evaluationRecords: getDomainScoreRecords(),
+              eligibleModels: models,
+            });
+            const candidates = isRecord(assignment) && Array.isArray(assignment.candidates)
+              ? assignment.candidates.filter(isRecord)
+              : [];
+            const candidate = candidates[0];
+            if (candidate) {
+              const id = typeof candidate.id === "string" ? candidate.id : "";
+              const vendor = typeof candidate.vendor === "string" ? candidate.vendor : "";
+              model = id || "Use selected Chat model";
+              source = typeof assignment?.source === "string"
+                ? assignment.source
+                : vendor ? vendor : "Routing policy";
+            }
+          } catch {
+            source = "Routing state unavailable";
+          }
+          return { domain, model, source };
+        });
+      } catch {
+        inventoryStatus = "Unavailable";
+      }
+      return {
+        section,
+        targetType: targetType === "workspace" ? "workspace" : "global",
+        policyEnabled,
+        inventoryStatus,
+        modelCount,
+        domains,
+        ...(section === "capabilities"
+          ? {
+            providers: getCapabilityProviders().map((provider) => ({
+              ...provider,
+              modelCount: getCapabilityModels().filter(
+                (model) => model.vendor === provider.id,
+              ).length,
+            })),
+            models: getCapabilityModels().map((model) => ({
+              ...model,
+              providerName: getProviderDisplayName(
+                model.vendor,
+                context.globalState.get(PROVIDER_DISPLAY_NAMES_KEY, {}),
+              ),
+              domains: getModelCapabilities()
+                .filter((capability) =>
+                  capability.vendor === model.vendor
+                  && capability.id === model.id,
+                )
+                .map((capability) => capability.domain),
+            })),
+            capabilities: getModelCapabilities().map((capability) => ({ ...capability })),
+          }
+          : {}),
+      };
+    }
+
     if (modelSettingsState?.panel) {
       modelSettingsState.panel.reveal(vscode.ViewColumn.Active);
       await modelSettingsState.panel.webview.postMessage({
         type: "state",
         page: "routing-matrix",
-        payload: { section: requestedSection, targetType: selection?.targetType ?? "global" },
+        payload: buildRoutingMatrixPayload(
+          requestedSection,
+          selection?.targetType ?? "global",
+        ),
       });
       return;
     }
@@ -7246,11 +5830,12 @@ async function activate(context: vscode.ExtensionContext) {
         await panel.webview.postMessage({
           type: "state",
           page: "routing-matrix",
-          payload: { section: nextSection, targetType: nextSelection?.targetType ?? "global" },
+          payload: buildRoutingMatrixPayload(
+            nextSection === "capabilities" ? "capabilities" : "matrix",
+            nextSelection?.targetType ?? "global",
+          ),
         });
       },
-      async refreshInventory() {},
-      async refreshInventoryIfNeeded() {},
     };
     panel.onDidDispose(() => { modelSettingsState = null; });
     panel.webview.onDidReceiveMessage(async (message) => {
@@ -7259,24 +5844,47 @@ async function activate(context: vscode.ExtensionContext) {
         await panel.webview.postMessage({
           type: "state",
           page: "routing-matrix",
-          payload: { section: requestedSection, targetType: selection?.targetType ?? "global" },
+          payload: buildRoutingMatrixPayload(
+            requestedSection,
+            selection?.targetType ?? "global",
+          ),
         });
+      } else if ("type" in message && message.type === "openCapabilityImport") {
+        await openCapabilityImport();
+      } else if ("type" in message && message.type === "refreshInventory") {
+        try {
+          await refreshModelInventorySnapshot({
+            force: true,
+            explicitRefresh: true,
+          });
+        } finally {
+          await panel.webview.postMessage({
+            type: "state",
+            page: "routing-matrix",
+            payload: buildRoutingMatrixPayload(
+              requestedSection,
+              selection?.targetType ?? "global",
+            ),
+          });
+        }
       }
     });
     setAroWebviewHtml(panel, context.extensionUri, "routing-matrix");
     await panel.webview.postMessage({
       type: "state",
       page: "routing-matrix",
-      payload: { section: requestedSection, targetType: selection?.targetType ?? "global" },
+      payload: buildRoutingMatrixPayload(
+        requestedSection,
+        selection?.targetType ?? "global",
+      ),
     });
   }
 
   function toAgentNode(
     agent: DiscoveredAgent,
     {
-      checkable = true,
       description,
-    }: { checkable?: boolean; description?: string } = {},
+    }: { description?: string } = {},
   ): AroTreeItem {
     const node: AroTreeItem = new vscode.TreeItem(agent.name, vscode.TreeItemCollapsibleState.None);
     node.id = `aro-mgmt.agent.${agent.id}`;
@@ -7659,6 +6267,12 @@ async function activate(context: vscode.ExtensionContext) {
           "Open Capabilities",
         ),
         commandNode(
+          "Capability Import",
+          "arrow-both",
+          "aro-mgmt.openCapabilityImport",
+          "Import or export model capabilities",
+        ),
+        commandNode(
           "Routing Matrix",
           "table",
           "aro-mgmt.openModelSettings",
@@ -7697,24 +6311,6 @@ async function activate(context: vscode.ExtensionContext) {
       return [agentInventory, marketplace, modelPolicy, operations];
     },
   };
-
-  async function collectActiveRegressionCorrelationIds(): Promise<string[]> {
-    if (!regressionRunner) return [];
-    const listed: unknown = await regressionRunner.list();
-    if (!Array.isArray(listed)) return [];
-    const ids: string[] = [];
-    for (const run of listed) {
-      if (!isRecord(run) || !Array.isArray(run.attempts)) continue;
-      for (const attempt of run.attempts) {
-        if (!isRecord(attempt)
-          || typeof attempt.state !== "string"
-          || typeof attempt.correlationId !== "string"
-          || !["PREFLIGHT", "EXECUTING", "CANCELLING"].includes(attempt.state)) continue;
-        ids.push(attempt.correlationId);
-      }
-    }
-    return ids;
-  }
 
   function getCombinedJudgeVerdicts(): JudgeVerdictRecord[] {
     const workspaceVerdicts = normalizeJudgeVerdictHistory(
@@ -7783,94 +6379,10 @@ async function activate(context: vscode.ExtensionContext) {
         regressionContributionIds.openCommand,
         () => regressionView?.show(),
       ),
-      vscode.commands.registerCommand(regressionContributionIds.runCommand, async (options) => {
-        try {
-          const result = ["rerunBatchAutomation", "rerunBatch"].includes(options?.action)
-            ? await regressionRunner.rerunBatchAutomation(
-              options.batchId,
-              options.preflight,
-              {
-                onFailPolicy: options.onFailPolicy ?? options.onFail,
-                stopAfterThreeFails: options.stopAfterThreeFails,
-              },
-            )
-            : options?.action === "startBatchAutomation"
-            ? await regressionRunner.startBatchAutomation(
-              options.batchId,
-              options.preflight,
-              {
-                onFailPolicy: options.onFailPolicy ?? options.onFail,
-                stopAfterThreeFails: options.stopAfterThreeFails,
-              },
-            )
-            : ["continueBatchAutomation", "continueBatch"].includes(options?.action)
-              ? await regressionRunner.continueBatchAutomation(
-                options.batchId,
-                options.preflight,
-                {
-                  onFailPolicy: options.onFailPolicy ?? options.onFail,
-                  stopAfterThreeFails: options.stopAfterThreeFails,
-                },
-              )
-              : await regressionRunner.begin({
-                catalogId: options?.catalogId,
-                runId: options?.runId,
-                batchId: options?.batchId,
-                preflight: options?.preflight,
-                explicitConfirmation: options?.explicitConfirmation,
-              });
-          const resultRecord = isRecord(result) ? result : null;
-          if (!resultRecord) {
-            throw new Error("Regression runner did not return a result object.");
-          }
-          if (!["AWAITING_CALLBACK", "PASS", "FAIL", "SKIPPED"]
-            .includes(typeof resultRecord.outcome === "string" ? resultRecord.outcome : "")) {
-            const reason = Array.isArray(resultRecord.errors)
-              ? resultRecord.errors.filter((entry): entry is string => typeof entry === "string").join(" ")
-              : "Regression execution did not complete.";
-            output.appendLine(
-              `[Aro Management regression] ERROR execution incomplete: ${String(resultRecord.outcome)}: ${reason}`,
-            );
-            regressionView?.refresh();
-            return {
-              accepted: false,
-              outcome: typeof resultRecord.outcome === "string"
-                ? resultRecord.outcome
-                : "EXECUTION_FAILED",
-              reason,
-              activeCorrelationIds: await collectActiveRegressionCorrelationIds(),
-              runId: typeof resultRecord.runId === "string" ? resultRecord.runId : undefined,
-              correlationId: typeof resultRecord.correlationId === "string" ? resultRecord.correlationId : undefined,
-              requestId: typeof resultRecord.requestId === "string" ? resultRecord.requestId : undefined,
-            };
-          }
-          regressionView?.refresh();
-          return {
-            accepted: true,
-            outcome: typeof resultRecord.outcome === "string" ? resultRecord.outcome : "UNKNOWN",
-            runId: typeof resultRecord.runId === "string" ? resultRecord.runId : undefined,
-            correlationId: typeof resultRecord.correlationId === "string" ? resultRecord.correlationId : undefined,
-            requestId: typeof resultRecord.requestId === "string" ? resultRecord.requestId : undefined,
-          };
-        } catch (error) {
-          const caught = normalizeError(error);
-          const caughtRecord = isRecord(error) ? error : null;
-          output.appendLine(
-            `[Aro Management regression] ERROR execution failed: ${caught.message
-              || "runner did not return an accepted result."}`,
-          );
-          regressionView?.refresh();
-          return {
-            accepted: false,
-            outcome: "EXECUTION_FAILED",
-            reason: caught.message || "Regression Language Model execution failed.",
-            activeCorrelationIds: await collectActiveRegressionCorrelationIds(),
-            runId: typeof caughtRecord?.runId === "string" ? caughtRecord.runId : undefined,
-            correlationId: typeof caughtRecord?.correlationId === "string" ? caughtRecord.correlationId : undefined,
-            requestId: typeof caughtRecord?.requestId === "string" ? caughtRecord.requestId : undefined,
-          };
-        }
-      }),
+      vscode.commands.registerCommand(
+        regressionContributionIds.runCommand,
+        (options) => regressionHost.execute(options),
+      ),
     ] : []),
     vscode.commands.registerCommand("aro-mgmt.openModelSettings", openModelSettings),
     vscode.commands.registerCommand("aro-mgmt.refreshModelInventory", () =>
@@ -7880,6 +6392,7 @@ async function activate(context: vscode.ExtensionContext) {
       })),
     vscode.commands.registerCommand("aro-mgmt.openModelCapabilities", (selection) =>
       openModelSettings({ ...selection, section: "capabilities" })),
+    vscode.commands.registerCommand("aro-mgmt.openCapabilityImport", openCapabilityImport),
     vscode.commands.registerCommand("aro-mgmt.openAgentCatalog", openAgentCatalog),
     vscode.commands.registerCommand(
       "aro-mgmt.openEvolution",
@@ -7995,48 +6508,14 @@ async function activate(context: vscode.ExtensionContext) {
     vscode.commands.registerCommand("aro-mgmt.updateAroAgentMonitor", () =>
       vscode.commands.executeCommand("aro-mgmt.installAroAgentMonitor"),
     ),
-    vscode.commands.registerCommand("aro-mgmt.openDiagnostics", async () => {
-      refreshDiagnostics(true);
-      await diagnosticsView.show([
-        {
-          category: "Health/State",
-          status: "info",
-          summary: "Diagnostics collected",
-          timestamp: new Date().toISOString(),
-        },
-      ]);
-    }),
-    vscode.commands.registerCommand("aro-mgmt.runHealthCheck", async () => {
-      const text = refreshDiagnostics(true);
-      const requiredExtensions = [
-        "GitHub.copilot-chat",
-      ];
-      const missing = requiredExtensions.filter(
-        (extensionId) => !vscode.extensions.getExtension(extensionId),
-      );
-      const inactive = requiredExtensions.filter((extensionId) => {
-        const extension = vscode.extensions.getExtension(extensionId);
-        return extension?.isActive === false;
-      });
-
-      if (missing.length === 0 && inactive.length === 0) {
-        vscode.window.showInformationMessage(
-          "Aro Management: VS Code extension health passed. Native plugin setup remains separately attested as Unknown or Confirmed.",
-        );
-      } else {
-        const issues = [];
-        if (missing.length > 0) {
-          issues.push(`missing ${missing.length}`);
-        }
-        if (inactive.length > 0) {
-          issues.push(`inactive ${inactive.length}`);
-        }
-        vscode.window.showWarningMessage(
-          `Aro Management: health check found ${issues.join(" and ")} required extension(s).`,
-        );
-      }
-      return text;
-    }),
+    vscode.commands.registerCommand(
+      "aro-mgmt.openDiagnostics",
+      () => diagnosticsHost.open(),
+    ),
+    vscode.commands.registerCommand(
+      "aro-mgmt.runHealthCheck",
+      () => diagnosticsHost.runHealthCheck(),
+    ),
     vscode.commands.registerCommand("aro-mgmt.showAgentContent", async (item) => {
       try {
         await openAgentDefinition(item?.agent);
@@ -8057,11 +6536,10 @@ async function activate(context: vscode.ExtensionContext) {
         }
       }
     }),
-    vscode.commands.registerCommand("aro-mgmt.copyDiagnostics", async () => {
-      const text = refreshDiagnostics(false);
-      await vscode.env.clipboard.writeText(text);
-      vscode.window.showInformationMessage("Aro Management diagnostics copied.");
-    }),
+    vscode.commands.registerCommand(
+      "aro-mgmt.copyDiagnostics",
+      () => diagnosticsHost.copy(),
+    ),
   );
   endTiming("Tree provider and command registration", registrationStartedAt);
   void scheduleAutomaticAgentClassification();

@@ -956,14 +956,48 @@ var AroDiagnosticsPage = class extends AroLitPage {
   pageId = "diagnostics";
   copy() {
     const payload = isRecord(this.state.payload) ? this.state.payload : {};
-    this.post({ type: "copyDiagnostics", text: JSON.stringify(payload, null, 2) });
+    const incidents = Array.isArray(payload.incidents) ? payload.incidents.filter(isRecord) : [];
+    const text = incidents.map((incident) => {
+      const category = typeof incident.category === "string" ? incident.category : "Unknown";
+      const status = typeof incident.status === "string" ? incident.status : "Unknown";
+      const summary = typeof incident.summary === "string" ? incident.summary : "";
+      return `[${category}] ${status}${summary ? `
+Summary: ${summary}` : ""}`;
+    }).join("\n\n");
+    this.post({ type: "copyDiagnostics", text: text || "No incidents found." });
   }
   render() {
+    const payload = isRecord(this.state.payload) ? this.state.payload : {};
+    const incidents = Array.isArray(payload.incidents) ? payload.incidents.filter(isRecord) : [];
     return this.renderPage("Diagnostics", b2`
       <aro-card>
-        <aro-action-button @click=${this.refresh}>Refresh</aro-action-button>
-        <aro-action-button variant="secondary" @click=${this.copy}>Copy diagnostics</aro-action-button>
-        ${this.state.payload ? b2`<aro-data-table><pre>${JSON.stringify(this.state.payload, null, 2)}</pre></aro-data-table>` : b2`<aro-empty-state heading="No incidents" state="empty"></aro-empty-state>`}
+        <p>Review collected Aro health and state incidents. Sensitive values are redacted before issue drafts are generated.</p>
+        <div class="aro-actions">
+          <aro-action-button @click=${this.refresh}>Refresh</aro-action-button>
+          <aro-action-button variant="secondary" @click=${this.copy}>Copy diagnostics</aro-action-button>
+          <aro-action-button variant="secondary" @click=${() => this.post({ type: "copyDraft" })}>Copy issue draft</aro-action-button>
+          <aro-action-button variant="secondary" @click=${() => this.post({ type: "openDraft" })}>Open GitHub draft</aro-action-button>
+        </div>
+        ${incidents.length ? b2`<aro-data-table>
+              <table aria-label="Aro diagnostics incidents">
+                <thead><tr><th scope="col">Incident</th><th scope="col">Status</th><th scope="col">Summary</th><th scope="col">Recommended fix</th></tr></thead>
+                <tbody>${incidents.map((incident) => {
+      const category = typeof incident.category === "string" ? incident.category : "Unknown";
+      const status = typeof incident.status === "string" ? incident.status : "Unknown";
+      const summary = typeof incident.summary === "string" ? incident.summary : "No summary recorded.";
+      const fix = typeof incident.suggestedFix === "string" ? incident.suggestedFix : typeof incident.observed === "string" ? incident.observed : "Review the incident details in VS Code.";
+      const timestamp = typeof incident.timestamp === "string" ? incident.timestamp : "";
+      return b2`<tr>
+                    <td><strong>${category}</strong>${timestamp ? b2`<br><small>${timestamp}</small>` : null}</td>
+                    <td><aro-badge>${status}</aro-badge></td>
+                    <td>${summary}</td>
+                    <td>${fix}</td>
+                  </tr>`;
+    })}</tbody>
+              </table>
+            </aro-data-table>` : b2`<aro-empty-state heading="No incidents collected" state="empty">
+              Run a health check or refresh diagnostics after the relevant Aro action.
+            </aro-empty-state>`}
       </aro-card>
     `);
   }
