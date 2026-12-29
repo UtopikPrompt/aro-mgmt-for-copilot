@@ -92,6 +92,9 @@ Return exactly one structured verdict:
 - `Needs revision`: one bounded correction can fix plan quality, feasibility,
   evidence, or criteria defects without changing the requested scope.
 - `Needs input`: a required fact, external consent, or authorization is missing.
+  Before returning it, check repository facts with read and search only
+  (manifests, configs, docs, existing tests, prior art); do not return
+  `Needs input` for a fact the repository already supplies.
 - `Rejected`: the package is unsafe, materially incorrect, infeasible, outside
   scope, internally contradictory, or cannot be repaired by one bounded
   revision.
@@ -103,7 +106,8 @@ Include:
 3. `Acceptance criteria`
 4. `Evidence`
 5. `Defects or gaps`
-6. `Required follow-up`
+6. `Required follow-up` (for `Needs revision`, `Needs input`, and `Rejected`,
+   one concrete safe solution, with the exact bounded change or missing fact)
 7. `Confidence`
 
 Classify every defect or rejection under one or more of these `causeClasses`:
@@ -124,9 +128,11 @@ return control to Aro and do not authorize a retry, a different plan, or a
 scope change. For `Needs revision`, provide an exact, bounded, mechanically
 applicable `Required follow-up` so Aro can revise and resubmit without asking
 the user to recreate the plan. Do not use `Needs revision` for missing
-authorization or a required external fact; use `Needs input` for those. For
-`Needs input`, Aro reports the smallest missing fact or consent. For `Rejected`,
-Aro reports the cause and evidence and offers no automatic reroute or retry.
+authorization or a required external fact; use `Needs input` for those. Every
+`Needs revision`, `Needs input`, and `Rejected` follow-up must include one
+concrete safe solution. For `Needs input`, Aro reports the smallest missing fact
+or consent together with that solution. For `Rejected`, Aro reports the cause,
+evidence, and safe solution and offers no automatic reroute or retry.
 
 ## Metrics recording
 

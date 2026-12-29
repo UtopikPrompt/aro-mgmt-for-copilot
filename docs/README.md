@@ -25,6 +25,7 @@ Labels used by the documentation:
 
 ## Architecture and contracts
 
+- [Full TypeScript and Lit migration plan](architecture/typescript-lit-migration-plan.md) — proposed gate for complete extension and webview conversion
 - [Aro UX and provenance contract](architecture/aro-ux-contract.md) — cross-page
   automatic behavior, provenance states, accessibility, and validation rules.
 - [System architecture](architecture/system-architecture.md)

@@ -7,6 +7,14 @@ const QUALITY_EVIDENCE_SCHEMA_VERSION = 2;
 const COMPLEXITY_FACTORS = Object.freeze([
   "scope", "dependencies", "uncertainty", "consequences", "verification",
 ]);
+const NEUTRAL_COMPLEXITY = Object.freeze({
+  scope: 10,
+  dependencies: 10,
+  uncertainty: 10,
+  consequences: 10,
+  verification: 10,
+  confidence: 1,
+});
 const COMPLEXITY_FACTOR_MAX = 20;
 const SIGNAL_WEIGHTS = Object.freeze({ judge: 0.5, specialist: 0.3, rating: 0.2 });
 const FRESHNESS_DAYS = 180;
@@ -342,11 +350,10 @@ function summarizeModelQuality(storeValue, model, domain, complexity = null, now
     : storeValue;
   const all = store.learningEnabled ? modelObservations(store, model, domain, now) : [];
   const fresh = all.filter((entry) => entry.ageDays <= FRESHNESS_DAYS);
-  const similar = complexity
-    ? fresh.filter((entry) => entry.observation.complexity
-      && complexityDistance(entry.observation.complexity, complexity)
-        <= MAX_COMPLEXITY_DIFFERENCE)
-    : [];
+  const taskComplexity = normalizeComplexity(complexity) ?? NEUTRAL_COMPLEXITY;
+  const similar = fresh.filter((entry) => entry.observation.complexity
+    && complexityDistance(entry.observation.complexity, taskComplexity)
+      <= MAX_COMPLEXITY_DIFFERENCE);
   const byComplexity = supportedQuality(similar);
   const byDomain = supportedQuality(fresh);
   const supported = byComplexity ?? byDomain;
@@ -372,6 +379,7 @@ module.exports = {
   FRESHNESS_DAYS,
   LOW_QUALITY_SIGNALS,
   MAX_OBSERVATIONS,
+  NEUTRAL_COMPLEXITY,
   QUALITY_EVIDENCE_KEY,
   QUALITY_EVIDENCE_SCHEMA_VERSION,
   complexityTotal,

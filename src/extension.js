@@ -25,9 +25,9 @@ const {
   buildUpstreamIssuePreview,
 } = require("./agentSkillsProposals");
 const {
-  ARO_OPERATIONS_CSS,
   getAroProvenanceIcon,
   renderAroProvenanceIcon,
+  renderAroWebviewHead,
 } = require("./webviewTheme");
 const {
   CONTROL_COMMANDS,
@@ -216,7 +216,6 @@ const {
 } = require("./policyMigration");
 const {
   QUALITY_EVIDENCE_KEY,
-  COMPLEXITY_FACTORS,
   complexityTotal,
   normalizeComplexity,
   normalizeEvidenceStore,
@@ -4515,8 +4514,8 @@ async function activate(context) {
       panel.webview.html = `<!doctype html>
         <html>
           <head>
+            ${renderAroWebviewHead(panel, vscode)}
             <style>
-              ${ARO_OPERATIONS_CSS}
               :root { color-scheme: light dark; }
               body {
                 margin: 0;
@@ -4824,6 +4823,7 @@ async function activate(context) {
     function refresh() {
       const data = readEvolutionData();
       panel.webview.html = buildAgentSkillsSuggestionsHtml({
+        webviewHead: renderAroWebviewHead(panel, vscode),
         activeTab: uiState.activeTab,
         proposals: data.proposals,
         proposalStore: data.proposalStore,
@@ -5288,9 +5288,9 @@ async function activate(context) {
       panel.webview.html = `<!doctype html>
         <html>
           <head>
+            ${renderAroWebviewHead(panel, vscode)}
             <meta name="viewport" content="width=device-width, initial-scale=1.0">
             <style>
-              ${ARO_OPERATIONS_CSS}
               :root { color-scheme: light dark; --border: var(--vscode-panel-border); --muted: var(--vscode-descriptionForeground); --raised: var(--vscode-editorWidget-background); }
               * { box-sizing: border-box; }
               body { margin: 0; color: var(--vscode-foreground); background: var(--vscode-editor-background); font: 13px/1.45 var(--vscode-font-family); }
@@ -5637,8 +5637,7 @@ async function activate(context) {
         nextActions.push("Run an Aro task, then review its routing and Judge evidence.");
       }
       panel.webview.html = `<!doctype html>
-        <html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><style>
-          ${ARO_OPERATIONS_CSS}
+        <html><head>${renderAroWebviewHead(panel, vscode)}<style>
           body { margin: 0; color: var(--vscode-foreground); background: var(--vscode-editor-background); font: 13px/1.45 var(--vscode-font-family); }
           .topbar { min-height: 48px; padding: 8px 20px; border-bottom: 1px solid var(--vscode-panel-border); color: var(--vscode-descriptionForeground); }
           .page { width: min(1180px, 100%); margin: 0 auto; padding: 24px; }
@@ -6093,8 +6092,8 @@ async function activate(context) {
       panel.webview.html = `<!doctype html>
         <html>
           <head>
+            ${renderAroWebviewHead(panel, vscode)}
             <style>
-              ${ARO_OPERATIONS_CSS}
               :root { color-scheme: light dark; }
               body {
                 margin: 0;
@@ -6526,9 +6525,8 @@ async function activate(context) {
         : '<p class="muted" role="status">No model comparisons yet. Complete more tasks and record outcomes to compare models.</p>';
 
       panel.webview.html = `<!doctype html>
-        <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+        <html lang="en"><head>${renderAroWebviewHead(panel, vscode)}
         <style>
-          ${ARO_OPERATIONS_CSS}
           * { box-sizing: border-box; }
           body { margin: 0; color: var(--vscode-foreground); background: var(--vscode-editor-background); font: 13px/1.55 var(--vscode-font-family); }
           .page { width: min(1120px, 100%); margin: 0 auto; padding: 24px; }
@@ -6842,14 +6840,6 @@ async function activate(context) {
     let modelOptions = [];
     let modelInventoryStatus = "idle";
     let modelInventoryError = null;
-    let matrixTaskComplexity = normalizeComplexity({
-      scope: 10,
-      dependencies: 10,
-      uncertainty: 10,
-      consequences: 10,
-      verification: 10,
-      confidence: 0.9,
-    });
     let modelInventorySource = available.length
       ? (savedInventory.inventoryStatus === "cached-fresh" ? "saved" : "stale")
       : "live";
@@ -6933,8 +6923,7 @@ async function activate(context) {
         vscode.ViewColumn.Active,
         { enableScripts: true, retainContextWhenHidden: false },
       );
-      panel.webview.html = `<!doctype html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><style>
-        ${ARO_OPERATIONS_CSS}
+      panel.webview.html = `<!doctype html><html><head>${renderAroWebviewHead(panel, vscode)}<style>
         body { padding: 18px; color: var(--vscode-foreground); font-family: var(--vscode-font-family); }
         h1 { font-size: 20px; } .note { color: var(--vscode-descriptionForeground); }
         .model { border: 1px solid var(--vscode-widget-border); border-radius: 6px; padding: 10px; margin: 10px 0; }
@@ -7202,7 +7191,7 @@ async function activate(context) {
           const ranking = orderRoutingCandidates({
             models: eligibleCandidates,
             domain,
-            complexity: matrixTaskComplexity,
+            complexity: null,
             evaluationRecords: domainScoreRecords,
             qualityEvidence,
             candidateOrder: effectiveDraftCandidateOrder(domain),
@@ -7242,7 +7231,7 @@ async function activate(context) {
           const excludedCandidates = universe.map((candidate) => ({
             ...candidate,
             learnedQuality: summarizeModelQuality(
-              qualityEvidence, candidate, domain, matrixTaskComplexity,
+              qualityEvidence, candidate, domain, null,
             ),
           })).filter((candidate) => !displayedIdentities.has(keyOf(candidate))
             && candidate.learnedQuality.exclusion === "auto");
@@ -7286,7 +7275,7 @@ async function activate(context) {
               const learnedText = describeLearnedQuality(
                 stats?.learnedQuality
                   ?? summarizeModelQuality(
-                    qualityEvidence, candidate, domain, matrixTaskComplexity,
+                    qualityEvidence, candidate, domain, null,
                   ),
               );
               const reasonText = isRanked ? rankReasonLabel(stats.rankReason) : "Unavailable";
@@ -7806,14 +7795,6 @@ async function activate(context) {
             refreshButtonMarkup: `<button class="action" id="refresh-routing-models" ${modelInventoryStatus === "loading" ? "disabled" : ""}>Refresh inventory</button>`,
           })}
         </div>
-        <fieldset class="task-complexity-control" aria-label="Task complexity">
-          <legend>Task complexity / total <strong id="task-complexity-total">${complexityTotal(matrixTaskComplexity)}/100</strong></legend>
-          ${COMPLEXITY_FACTORS.map((factor) => {
-            const label = factor[0].toUpperCase() + factor.slice(1);
-            return `<label class="task-complexity-factor"><span>${escapeHtml(label)}</span><input type="range" min="0" max="20" step="1" id="task-complexity-${factor}" data-task-complexity-factor="${factor}" value="${matrixTaskComplexity[factor]}" aria-label="${escapeHtml(`Task complexity ${label}, 0 to 20`)}"><output id="task-complexity-${factor}-value">${matrixTaskComplexity[factor]}</output></label>`;
-          }).join("")}
-          <p class="muted small">Task complexity is separate from model fit and ranking evidence.</p>
-        </fieldset>
         <div class="capability-filter-toolbar matrix-filter-toolbar" role="search" aria-label="Filter routing matrix candidates">
           <div class="capability-search-row">
             <label class="capability-search"><span class="field-label">Search</span><input type="search" id="matrix-filter-search" placeholder="Search models or providers" aria-label="Search routing matrix models"></label>
@@ -7899,12 +7880,6 @@ async function activate(context) {
           .result-count { flex: 0 0 auto; color: var(--muted); font-size: 12px; }
           .active-filter-count { display: inline-grid; place-items: center; min-width: 18px; height: 18px; margin-left: 4px; border-radius: 9px; color: var(--button-text); background: var(--button); font-size: 11px; }
           .matrix-head { align-items: center; flex-wrap: wrap; margin: 0; }
-          .task-complexity-control { display: grid; grid-template-columns: repeat(5, minmax(100px, 1fr)); gap: 8px 12px; margin: 12px 0 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 4px; }
-          .task-complexity-control legend { padding: 0 4px; }
-          .task-complexity-control p { grid-column: 1 / -1; margin: 0; }
-          .task-complexity-factor { display: grid; grid-template-columns: minmax(70px, 1fr) 110px 24px; align-items: center; gap: 6px; font-size: 12px; }
-          .task-complexity-factor input { width: 110px; }
-          .task-complexity-factor output { text-align: right; font-variant-numeric: tabular-nums; }
           .routing-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-left: auto; max-width: 100%; }
           .routing-status { display: flex; flex-wrap: wrap; gap: 8px; }
           .policy-status-line { display: flex; flex-wrap: wrap; gap: 6px 10px; margin-top: 8px; padding: 8px 10px; border: 1px solid var(--border); border-left: 3px solid var(--vscode-charts-green); border-radius: 4px; background: var(--raised); color: var(--muted); font-size: 12px; }
@@ -8112,33 +8087,6 @@ async function activate(context) {
           const vscode = acquireVsCodeApi();
           {
             const state = vscode.getState() ?? {};
-            const restoredComplexityFactors = ${JSON.stringify(COMPLEXITY_FACTORS)};
-            const restoredMatrixTaskComplexity = {};
-            restoredComplexityFactors.forEach((factor) => {
-              const numeric = Number(state.matrixTaskComplexity?.[factor]);
-              restoredMatrixTaskComplexity[factor] = Number.isInteger(numeric)
-                && numeric >= 0 && numeric <= 20
-                ? numeric
-                : 10;
-            });
-            restoredComplexityFactors.forEach((factor) => {
-              const input = document.getElementById("task-complexity-" + factor);
-              const output = document.getElementById("task-complexity-" + factor + "-value");
-              if (input) input.value = String(restoredMatrixTaskComplexity[factor]);
-              if (output) output.textContent = String(restoredMatrixTaskComplexity[factor]);
-            });
-            const restoredMatrixTaskTotal = restoredComplexityFactors.reduce(
-              (sum, factor) => sum + restoredMatrixTaskComplexity[factor],
-              0,
-            );
-            const restoredMatrixTaskTotalOutput = document.getElementById("task-complexity-total");
-            if (restoredMatrixTaskTotalOutput) {
-              restoredMatrixTaskTotalOutput.textContent = restoredMatrixTaskTotal + "/100";
-            }
-            vscode.setState({
-              ...state,
-              matrixTaskComplexity: { ...restoredMatrixTaskComplexity, confidence: 0.9 },
-            });
             const expandedProviders = new Set(
               Array.isArray(state.expandedCapabilityProviders)
                 ? state.expandedCapabilityProviders
@@ -8299,32 +8247,6 @@ async function activate(context) {
           document.getElementById("reset")?.addEventListener("click", () => vscode.postMessage({ type: "reset" }));
           document.getElementById("refresh-models")?.addEventListener("click", () => vscode.postMessage({ type: "refreshModels" }));
           document.getElementById("refresh-routing-models")?.addEventListener("click", () => vscode.postMessage({ type: "refreshModels" }));
-          const complexityFactors = ${JSON.stringify(COMPLEXITY_FACTORS)};
-          document.querySelectorAll("[data-task-complexity-factor]").forEach((input) => {
-            input.addEventListener("input", () => {
-              const complexity = {};
-              complexityFactors.forEach((factor) => {
-                const value = document.getElementById("task-complexity-" + factor);
-                const numeric = value ? Number(value.value) : 10;
-                const normalized = Number.isInteger(numeric) && numeric >= 0 && numeric <= 20
-                  ? numeric
-                  : 10;
-                complexity[factor] = normalized;
-                const output = document.getElementById("task-complexity-" + factor + "-value");
-                if (output) output.textContent = String(normalized);
-              });
-              const total = complexityFactors.reduce((sum, factor) =>
-                sum + complexity[factor], 0);
-              const totalOutput = document.getElementById("task-complexity-total");
-              if (totalOutput) totalOutput.textContent = total + "/100";
-              const state = vscode.getState() ?? {};
-              vscode.setState({ ...state, matrixTaskComplexity: complexity });
-              vscode.postMessage({
-                type: "setTaskComplexity",
-                complexity: { ...complexity, confidence: 0.9 },
-              });
-            });
-          });
           const parseCapabilityCreditBounds = ${parseCapabilityCreditBounds.toString()};
           const matchesCapabilityCreditBounds = ${matchesCapabilityCreditBounds.toString()};
           const normalizeCapabilityFilterSelections = ${normalizeCapabilityFilterSelections.toString()};
@@ -8928,13 +8850,6 @@ async function activate(context) {
     }
 
     panel.webview.onDidReceiveMessage(async (message) => {
-      if (message?.type === "setTaskComplexity") {
-        const next = normalizeComplexity(message.complexity);
-        if (!next) return;
-        matrixTaskComplexity = next;
-        render();
-        return;
-      }
       if (message?.type === "setRoutingEnabled") {
         if (!["on", "off", "inherit"].includes(message.value)
           || (activeTargetType === "global" && message.value === "inherit")) return;

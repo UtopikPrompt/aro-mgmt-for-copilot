@@ -21,28 +21,24 @@ const componentIndexSource = readFileSync(
   fileURLToPath(new URL("../src/webview/components/index.ts", import.meta.url)),
   "utf8",
 );
+const scssSource = readFileSync(
+  fileURLToPath(new URL("../src/webview/styles/theme.scss", import.meta.url)),
+  "utf8",
+);
 
 test("Aro Operations webviews share a VS Code theme and accessibility foundation", () => {
-  assert.match(themeSource, /--vscode-foreground/);
-  assert.match(themeSource, /--aro-space-1: 6px/);
-  assert.match(themeSource, /--aro-space-2: 12px/);
-  assert.match(themeSource, /--aro-space-3: 18px/);
-  assert.match(themeSource, /--aro-space-4: 24px/);
-  assert.match(themeSource, /--aro-radius-control: 4px/);
-  assert.match(themeSource, /--aro-radius-panel: 6px/);
-  assert.match(themeSource, /--aro-content-width: 1120px/);
-  assert.match(themeSource, /prefers-reduced-motion/);
-  assert.match(themeSource, /:where\(button, input, select, textarea, summary, \[tabindex\]\):focus-visible/);
-  assert.match(themeSource, /--vscode-button-secondaryHoverBackground/);
-  assert.match(themeSource, /border: 1px solid var\(--vscode-button-border/);
-  assert.match(themeSource, /button:disabled, \.action:disabled/);
-  assert.match(themeSource, /@media \(max-width: 760px\)/);
-  assert.match(themeSource, /\.notice/);
-  assert.match(themeSource, /\.table-wrap/);
-  assert.match(themeSource, /\.status-ready/);
-  assert.match(themeSource, /\.empty/);
-  assert.match(themeSource, /@media \(forced-colors: active\)/);
-  assert.match(themeSource, /2px solid Highlight/);
+  assert.match(scssSource, /--aro-space-1:.*\$space-1/);
+  assert.match(scssSource, /--aro-space-2:.*\$space-2/);
+  assert.match(scssSource, /--aro-space-3:.*\$space-3/);
+  assert.match(scssSource, /--aro-space-4:.*\$space-4/);
+  assert.match(scssSource, /--aro-radius-control:.*\$control-radius/);
+  assert.match(scssSource, /--aro-radius-panel:.*\$panel-radius/);
+  assert.match(scssSource, /--aro-content-width:.*\$content-width/);
+  assert.match(scssSource, /prefers-reduced-motion/);
+  assert.match(scssSource, /forced-colors/);
+  assert.match(themeSource, /renderAroWebviewHead/);
+  assert.match(themeSource, /aro-theme\.css/);
+  assert.match(themeSource, /aro-webviews\.js/);
 });
 
 test("Lit component exports include the complete shared design-system surface", () => {
@@ -106,14 +102,14 @@ test("Regression action controls have classic button surfaces and semantic butto
 
 test("Operations webviews consume the shared theme without changing Routing Matrix", () => {
   assert.match(extensionSource, /require\("\.\/webviewTheme"\)/);
-  assert.match(extensionSource, /\$\{ARO_OPERATIONS_CSS\}/);
+  assert.match(extensionSource, /renderAroWebviewHead/);
   assert.match(regressionStatusSource, /require\("\.\/webviewTheme"\)/);
-  assert.match(regressionStatusSource, /\$\{ARO_OPERATIONS_CSS\}/);
+  assert.match(regressionStatusSource, /renderAroWebviewHead/);
   assert.match(regressionSource, /require\("\.\/webviewTheme"\)/);
-  assert.match(regressionSource, /\$\{ARO_OPERATIONS_CSS\}/);
+  assert.match(regressionSource, /renderAroWebviewHead/);
 
   const matrixStart = extensionSource.indexOf(":root { color-scheme: light dark; --surface:");
   const matrixEnd = extensionSource.indexOf("</style></head>", matrixStart);
   const matrixSource = extensionSource.slice(matrixStart, matrixEnd);
-  assert.doesNotMatch(matrixSource, /ARO_OPERATIONS_CSS/);
+  assert.doesNotMatch(matrixSource, /aro-theme\.css|aro-webviews\.js/);
 });

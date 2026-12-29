@@ -200,7 +200,7 @@ test("Update detail shows current versus proposed behaviour", () => {
   assert.match(html, /Security and performance review/);
 });
 
-test("Evolution uses the shared operations theme and dialog keyboard behavior", () => {
+test("Evolution uses its page styles and dialog keyboard behavior", () => {
   const html = buildAgentSkillsSuggestionsHtml({
     editor: {
       mode: "create",
@@ -209,7 +209,6 @@ test("Evolution uses the shared operations theme and dialog keyboard behavior", 
     },
   });
 
-  assert.match(html, /:where\(button, input, select, textarea, summary, \[tabindex\]\):focus-visible/);
   assert.match(html, /<meta name="viewport"/);
   assert.match(html, /event\.key === "Tab" && dialog/);
   assert.match(html, /event\.preventDefault\(\)[\s\S]*first\.focus\(\)/);

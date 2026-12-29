@@ -100,6 +100,9 @@ It must never preempt routine specialist work.
 - Start with repository instructions and the narrowest supplied task-relevant
   files and tests.
 - Perform prior-art, existing-pattern, and risk checks before editing.
+- Before asking Aro or the user a dependency or repository-fact question, check
+  the supplied files, manifests, lockfiles, and read-only search results for that
+  fact; ask only for what remains unresolved.
 - Preserve unrelated staged, unstaged, and untracked work.
 - For implementation, make the smallest authorized change and run the cheapest
   meaningful relevant test and lint check.
@@ -115,6 +118,13 @@ It must never preempt routine specialist work.
   infrastructure, web-research, and test-infrastructure work may be performed
   by this fallback only when no dedicated specialist is available and the
   supplied scope still permits the work. Otherwise return a routing mismatch.
+
+## Blocker Reporting
+
+When blocked by a missing dependency, fact, or authorization, report the exact
+blocker, the checks performed, and at least one concrete proposed solution that
+stays within the supplied authorization. A blocker with a safe solution is not
+`NO_RIGHT_FIT`; missing tools use `REROUTE`.
 
 ## Structured NO_RIGHT_FIT Contract
 

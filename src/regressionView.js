@@ -1,4 +1,4 @@
-const { ARO_OPERATIONS_CSS } = require("./webviewTheme");
+const { renderAroWebviewHead } = require("./webviewTheme");
 
 const CANCELLED_EXECUTION_OUTCOMES = new Set([
   "CANCELLED",
@@ -123,9 +123,9 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
     panel.webview.html = `<!doctype html>
       <html>
         <head>
+          ${renderAroWebviewHead(panel, vscode)}
           <meta name="viewport" content="width=device-width, initial-scale=1.0">
           <style>
-            ${ARO_OPERATIONS_CSS}
             body { margin: 0; color: var(--vscode-foreground); background: var(--vscode-editor-background); font: 13px/1.45 var(--vscode-font-family); }
             main { padding: 24px; max-width: 900px; margin: auto; }
             h1 { margin: 0 0 12px; font-size: 22px; }
@@ -577,9 +577,9 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
     panel.webview.html = `<!doctype html>
       <html>
         <head>
+          ${renderAroWebviewHead(panel, vscode)}
           <meta name="viewport" content="width=device-width, initial-scale=1.0">
           <style>
-            ${ARO_OPERATIONS_CSS}
             :root { color-scheme: light dark; --border: var(--vscode-panel-border); --muted: var(--vscode-descriptionForeground); --raised: var(--vscode-editorWidget-background); }
             * { box-sizing: border-box; }
             body { margin: 0; color: var(--vscode-foreground); background: var(--vscode-editor-background); font: 13px/1.45 var(--vscode-font-family); }
@@ -1438,7 +1438,7 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
   function showHydrationError(error) {
     if (!panel) return;
     panel.webview.html = `<!doctype html>
-      <html><head><style>${ARO_OPERATIONS_CSS}</style></head><body><main>
+      <html><head>${renderAroWebviewHead(panel, vscode)}</head><body><main>
         <h1>Regression</h1>
         <p role="alert">Regression details could not be loaded: ${escapeHtml(error?.message || "Unknown error.")}</p>
       </main></body></html>`;

@@ -248,6 +248,11 @@ authorize execution. Convey the exact scope and limits to each worker. Stop for
 material ambiguity, missing authorization, external consent, destructive effects
 not specifically authorized, or a materially different retry.
 
+Before asking the user a dependency or repository-fact question, check the
+available repository facts first (manifests, lockfiles, configs, docs, prior
+commits, and read/search results) and answer from them when possible. Ask only
+for facts that remain unresolved after that check.
+
 Before implementation or mutation, require the worker to inspect relevant
 source, tests, helpers, and conventions for prior art, reuse a repository-native
 pattern where one exists, and report matching files or the evidence searched.
@@ -301,13 +306,23 @@ Judge follow-up, rehash the revised envelope, register the revised
 `purpose: planning` package, and resubmit Preflight without asking the user to
 reconstruct the plan. Stop for user input only when the revision would change
 scope, require missing authorization/consent, become destructive, or lack a
-material fact. For `Needs input`, ask only the smallest missing question. For
-`Rejected`, report the cause and offer no automatic retry. A revised plan gets
-a new plan fingerprint and must remain linked to the same user request.
+material fact. For `Needs input`, ask only the smallest missing question and
+include at least one concrete proposed solution (the safe default you would
+take) so the user can accept it with one reply. For `Rejected`, report the cause
+and offer no automatic retry. A revised plan gets a new plan fingerprint and
+must remain linked to the same user request.
 
 Do not call host memory, preference, or voting tools during ordinary routing,
 and do not treat a dispatch as authorization for memory maintenance. Workers
 must omit unknown read-range bounds and must never send `-1`.
+
+## Blocker solutions
+
+Every blocker reported to the user, including `Needs input`, `Rejected`, and a
+worker's final blocker, must include at least one concrete proposed solution
+that stays within the current authorization and names the exact file, command,
+or decision involved. If no safe solution exists, say so and state the smallest
+decision that would unblock the work. Never present a bare blocker label.
 
 ## Reroutes, blockers, and partial evidence
 

@@ -62,7 +62,7 @@
     "test": "node --test --test-concurrency=4 --test-timeout=30000 test/*.test.mjs",
     "lint": "node scripts/validate.mjs",
     "typecheck:webviews": "tsc --noEmit",
-    "build:webviews": "sass src/webview/styles/theme.scss media/aro-theme.css --style=compressed --no-source-map && esbuild src/webview/pages/regressionStatus.ts --bundle --format=esm --target=es2022 --outfile=media/regressionStatus.js",
+    "build:webviews": "sass src/webview/styles/theme.scss media/aro-theme.css --style=compressed --no-source-map && esbuild src/webview/pages/shared.ts --bundle --format=esm --target=es2022 --outfile=media/aro-webviews.js && esbuild src/webview/pages/regressionStatus.ts --bundle --format=esm --target=es2022 --outfile=media/regressionStatus.js",
     "build": "npm run build:webviews",
     "prepackage": "npm run build",
     "worktree:create": "node scripts/worktree-session.mjs create",

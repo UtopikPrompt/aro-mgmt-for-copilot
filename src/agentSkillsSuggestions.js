@@ -5,11 +5,9 @@ const {
   buildUpstreamIssuePreview,
   findProposalForRequest,
 } = require("./agentSkillsProposals");
-const { ARO_OPERATIONS_CSS } = require("./webviewTheme");
-
 const TAB_CATEGORY = Object.freeze({ Agents: "Agent", Skills: "Skill" });
 
-const EVOLUTION_STYLE = `${ARO_OPERATIONS_CSS}
+const EVOLUTION_STYLE = `
   :root { color-scheme: light dark; }
   body { margin: 0; font-family: var(--vscode-font-family); color: var(--vscode-foreground); background: var(--vscode-editor-background); }
   .page { max-width: 1120px; margin: 0 auto; padding: 20px; }
@@ -404,6 +402,7 @@ function buildAgentSkillsSuggestionsHtml({
   selectedId = null,
   detailOpen = false,
   editor = null,
+  webviewHead = "",
 } = {}) {
   const tab = activeTab === "Skills" ? "Skills" : "Agents";
   const category = TAB_CATEGORY[tab];
@@ -446,6 +445,7 @@ function buildAgentSkillsSuggestionsHtml({
   return `<!doctype html>
     <html>
       <head>
+        ${webviewHead}
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <style>${EVOLUTION_STYLE}</style>

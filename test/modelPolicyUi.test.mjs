@@ -1925,42 +1925,24 @@ test("Capability transfer preview uses assignment terminology without clear cont
   assert.match(transfer, /domain capability assignment|domain assignment/i);
 });
 
-test("Routing Matrix separates task complexity total from model fit and rank evidence", () => {
+test("Routing Matrix has no manual task complexity controls or persistence", () => {
   const source = readFileSync(
     fileURLToPath(new URL("../src/extension.js", import.meta.url)),
     "utf8",
   );
-  assert.match(source, /Task complexity \/ total/);
-  assert.match(source, /task-complexity-\$\{factor\}/);
   assert.match(source, /Model fit \$\{escapeHtml\(scoreLabel\)\}/);
   assert.match(source, /Rank #\$\{stats\.rank\} of \$\{stats\.rankOf\}/);
-  assert.match(source, /complexity: matrixTaskComplexity/);
+  assert.doesNotMatch(source, /matrixTaskComplexity|setTaskComplexity|task-complexity|Task complexity \/ total|state\.matrixTaskComplexity/);
   assert.doesNotMatch(source, /Task score/);
 });
 
-test("Routing Matrix restores and persists normalized task complexity state", () => {
+test("Routing Matrix uses no-task complexity context explicitly", () => {
   const source = readFileSync(
     fileURLToPath(new URL("../src/extension.js", import.meta.url)),
     "utf8",
   );
-  assert.match(source, /const state = vscode\.getState\(\) \?\? \{\}/);
-  assert.match(source, /state\.matrixTaskComplexity/);
-  assert.match(source, /restoredMatrixTaskComplexity/);
-  assert.match(source, /numeric >= 0 && numeric <= 20/);
-  assert.match(source, /: 10/);
-  assert.match(source, /matrixTaskComplexity: \{ \.\.\.restoredMatrixTaskComplexity, confidence: 0\.9 \}/);
-  assert.match(source, /vscode\.setState\(\{ \.\.\.state, matrixTaskComplexity: complexity \}\)/);
-});
-
-test("Routing Matrix defaults absent and invalid factors independently to 10", () => {
-  const source = readFileSync(
-    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
-    "utf8",
-  );
-  assert.match(source, /Number\(state\.matrixTaskComplexity\?\.\[factor\]\)/);
-  assert.match(source, /Number\.isInteger\(numeric\)[\s\S]*numeric >= 0 && numeric <= 20[\s\S]*: 10/);
-  assert.match(source, /restoredMatrixTaskComplexity\[factor\]/);
-  assert.match(source, /restoredMatrixTaskTotal \+ "\/100"/);
+  assert.match(source, /models: eligibleCandidates,[\s\S]*?domain,[\s\S]*?complexity: null,/);
+  assert.match(source, /summarizeModelQuality\([\s\S]*?domain, null,/);
 });
 
 test("Models and Routing Matrix share the MODEL_POLICY_DOMAINS registry order", () => {

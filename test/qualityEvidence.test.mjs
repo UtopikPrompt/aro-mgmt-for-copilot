@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const {
   MAX_OBSERVATIONS,
+  NEUTRAL_COMPLEXITY,
   complexityTotal,
   confirmModel,
   detectLowQualityUserSignal,
@@ -72,6 +73,7 @@ const summarize = (store, model = alpha, complexity = null) =>
 test("complexity needs exactly five bounded integer factors and a confidence", () => {
   const valid = complexityOf(20);
   assert.deepEqual(normalizeComplexity(valid), valid);
+  assert.deepEqual(NEUTRAL_COMPLEXITY, complexityOf(10, 1));
   assert.equal(complexityTotal(valid), 100);
   assert.equal(complexityTotal(complexityOf(0)), 0);
   for (const invalid of [
@@ -91,8 +93,8 @@ test("quality support needs five confident results no older than 180 days", () =
   assert.equal(summarize(observeMany(4)).support, null);
   assert.equal(summarize(observeMany(5)).quality, 80);
   assert.equal(summarize(observeMany(5, { confidence: 0.69 })).support, null);
-  assert.equal(summarize(observeMany(5, { confidence: 0.7 })).support, "domain");
-  assert.equal(summarize(observeMany(5, { age: 180 })).support, "domain");
+  assert.equal(summarize(observeMany(5, { confidence: 0.7 })).support, "complexity");
+  assert.equal(summarize(observeMany(5, { age: 180 })).support, "complexity");
   const stale = summarize(observeMany(5, { age: 181 }));
   assert.equal(stale.support, null);
   assert.equal(stale.staleSamples, 5);
@@ -133,6 +135,24 @@ test("routing ranking passes task complexity to learned quality without changing
   assert.equal(ranking.candidates[0].learnedQuality.support, "complexity");
   assert.equal(ranking.candidates[0].learnedQuality.quality, 90);
   assert.equal(complexityTotal(near), 30);
+});
+
+test("routing ranking uses an explicit neutral default when task complexity is absent", () => {
+  const neutralStore = observeMany(5, {
+    model: alpha,
+    quality: 90,
+    complexity: NEUTRAL_COMPLEXITY,
+  });
+  const ranking = orderRoutingCandidates({
+    models: live,
+    domain: "Code",
+    complexity: null,
+    qualityEvidence: neutralStore,
+    now,
+  });
+  assert.equal(ranking.candidates[0].id, "alpha");
+  assert.equal(ranking.candidates[0].learnedQuality.support, "complexity");
+  assert.equal(ranking.candidates[0].learnedQuality.quality, 90);
 });
 
 test("trivial routing favors credits while high complexity reranks toward capacity evidence", () => {
@@ -263,7 +283,7 @@ test("ordering keeps every model and applies automatic low-quality exclusion", (
 
   const learned = observeMany(5, { model: beta, quality: 95 });
   assert.equal(ids(order({ qualityEvidence: learned }))[0], "beta");
-  assert.equal(order({ qualityEvidence: learned }).candidates[0].rankReason, "learned-domain");
+  assert.equal(order({ qualityEvidence: learned }).candidates[0].rankReason, "learned-complexity");
 
   const low = observeMany(5, { quality: 20 });
   assert.deepEqual(order({ qualityEvidence: low }).excluded.map(({ id }) => id), ["alpha"]);

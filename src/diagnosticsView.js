@@ -1,4 +1,4 @@
-const { ARO_OPERATIONS_CSS } = require("./webviewTheme");
+const { renderAroWebviewHead } = require("./webviewTheme");
 
 function sanitizeForMarkdown(text) {
   if (!text) return "";
@@ -209,6 +209,7 @@ function createDiagnosticsView({ vscode }) {
     panel.webview.html = `<!doctype html>
       <html>
         <head>
+          ${renderAroWebviewHead(panel, vscode)}
           <meta charset="utf-8">
           <meta
             http-equiv="Content-Security-Policy"
@@ -216,7 +217,6 @@ function createDiagnosticsView({ vscode }) {
           >
           <meta name="viewport" content="width=device-width, initial-scale=1.0">
           <style>
-            ${ARO_OPERATIONS_CSS}
             main { max-width: 900px; margin: auto; padding: 24px; }
             h1 { margin: 0 0 20px; font-size: 22px; }
             .diagnostics-header {
