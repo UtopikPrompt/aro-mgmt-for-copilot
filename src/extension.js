@@ -708,7 +708,16 @@ async function activate(context) {
     regressionRunner = createRegressionRunner({
       stateStore: context.workspaceState,
       catalogPath: path.join(context.extensionPath, "docs", "testing", "regression-prompts.md"),
-      execute: async ({ query, callback, signal, onHandoff }) => {
+      execute: async ({
+        query,
+        scenarioPrompt,
+        runId,
+        correlationId,
+        requestId,
+        callback,
+        signal,
+        onHandoff,
+      }) => {
         if (signal.aborted) throw new Error("The local regression handoff was cancelled.");
         const abort = new Promise((_, reject) => {
           signal.addEventListener("abort", () => {
@@ -716,7 +725,15 @@ async function activate(context) {
           }, { once: true });
         });
         return Promise.race([
-          openRegressionChat({ query, callback, onHandoff }),
+          openRegressionChat({
+            query,
+            scenarioPrompt,
+            runId,
+            correlationId,
+            requestId,
+            callback,
+            onHandoff,
+          }),
           abort,
         ]);
       },
@@ -2313,8 +2330,10 @@ async function activate(context) {
   }
 
   function getAgentModelArgument(model) {
-    if (model.vendor === "copilot") return model.id;
-    if (model.vendor === "customendpoint") {
+    if (typeof model?.vendor === "string"
+      && model.vendor.trim().toLowerCase() === "copilot") return model.id;
+    if (typeof model?.vendor === "string"
+      && model.vendor.trim().toLowerCase() === "customendpoint") {
       const providerName = getProviderDisplayName(
         model.vendor,
         context.globalState.get(PROVIDER_DISPLAY_NAMES_KEY, {}),
@@ -2322,6 +2341,140 @@ async function activate(context) {
       return `${model.vendor}/${providerName}/${model.id}`;
     }
     return `${model.vendor}/${model.id}`;
+  }
+
+  function normalizeHostModelIdentityModel(value) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+    const vendor = typeof value.vendor === "string"
+      ? value.vendor.trim().toLowerCase()
+      : typeof value.modelVendor === "string"
+        ? value.modelVendor.trim().toLowerCase()
+        : null;
+    const id = typeof value.id === "string"
+      ? value.id.trim()
+      : typeof value.modelId === "string"
+        ? value.modelId.trim()
+        : null;
+    return vendor && id ? { vendor, id } : null;
+  }
+
+  function hostPreStartFailureEvidence(value) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+    const candidates = [
+      value.code,
+      value.errorCode,
+      value.reason,
+      value.kind,
+      value.type,
+      value.name,
+      value.message,
+      value.preStartFailure,
+      value.failure?.code,
+      value.failure?.reason,
+      value.failure?.message,
+    ].filter((entry) => typeof entry === "string");
+    const compact = candidates.join(" ").toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "");
+    const knownCode = [
+      "host-pre-start-failure",
+      "host-prestart-failure",
+      "typed-host-pre-start-failure",
+      "model-route-pre-start-failure",
+      "model-route-prestart-failure",
+      "model-not-found",
+      "model-not-available",
+      "model-unavailable",
+      "model-route-unavailable",
+    ].some((code) => compact.includes(code))
+      || /(?:model.*(?:not-found|not-available|unavailable|pre-start)|pre-start.*(?:model|route))/i.test(compact);
+    const explicitlyTyped = value.typed === true
+      || value.typedHostPreStartFailure === true
+      || value.hostPreStartFailure === true
+      || value.preStartFailure === true
+      || compact.includes("typed-host-pre-start");
+    if (!knownCode && !explicitlyTyped) return null;
+
+    const noWorkerToolExecuted = value.noWorkerToolExecuted === true
+      || value.noToolsExecuted === true
+      || value.workerToolExecuted === false
+      || value.toolExecuted === false
+      || value.failure?.noWorkerToolExecuted === true
+      || value.failure?.noToolsExecuted === true
+      || value.failure?.workerToolExecuted === false
+      || (/model.*(?:not-found|not-available|unavailable|pre-start)|pre-start.*(?:model|route)/i.test(compact));
+    if (!noWorkerToolExecuted) return null;
+
+    const nested = [
+      value.model,
+      value.modelRoute,
+      value.route,
+      value.failure?.model,
+      value.failure?.modelRoute,
+    ].map(normalizeHostModelIdentityModel).find(Boolean);
+    const direct = normalizeHostModelIdentityModel(value);
+    return {
+      code: candidates[0] ?? "typed-host-pre-start-failure",
+      evidenceIdentity: nested ?? direct,
+    };
+  }
+
+  function classifyTypedHostPreStartFailure(value, preparation) {
+    const evidence = hostPreStartFailureEvidence(value);
+    if (!evidence) return null;
+    const policy = preparation?.result?.policy;
+    const attempted = typeof policy?.vendor === "string"
+      && typeof policy?.modelId === "string"
+      && policy.vendor.trim()
+      && policy.modelId.trim()
+      ? {
+        vendor: policy.vendor.trim().toLowerCase(),
+        id: policy.modelId.trim(),
+      }
+      : null;
+    if (!attempted) return null;
+    if (evidence.evidenceIdentity
+      && (evidence.evidenceIdentity.vendor !== attempted.vendor
+        || evidence.evidenceIdentity.id !== attempted.id)) {
+      return null;
+    }
+    const modelArgument = typeof preparation.result.modelArgument === "string"
+      && preparation.result.modelArgument
+      ? preparation.result.modelArgument
+      : getAgentModelArgument({ ...attempted });
+    return {
+      reason: "typed-host-pre-start-failure",
+      retryable: true,
+      attemptedModel: {
+        ...attempted,
+        modelArgument,
+      },
+      excludeModels: [{ ...attempted }],
+      workerToolExecuted: false,
+      preStartFailure: {
+        code: evidence.code,
+      },
+    };
+  }
+
+  function readTypedHostPreStartResult(hostResult, preparation) {
+    if (!hostResult || !Array.isArray(hostResult.content)) return null;
+    for (const part of hostResult.content) {
+      const text = typeof part?.value === "string"
+        ? part.value
+        : typeof part?.text === "string"
+          ? part.text
+          : null;
+      if (!text) continue;
+      try {
+        const parsed = JSON.parse(text);
+        const classified = classifyTypedHostPreStartFailure(parsed, preparation);
+        if (classified) return classified;
+      } catch {
+        // Non-JSON worker output is not evidence of a typed pre-start failure.
+      }
+    }
+    return null;
   }
 
   let dispatchCoordinatorQueue = Promise.resolve();
@@ -2488,6 +2641,13 @@ async function activate(context) {
   function isCompactAroCanonicalName(value, canonicalId) {
     const expected = COMPACT_ARO_RUNTIME_NAMES[canonicalId];
     return Boolean(expected) && compactAgentName(value) === expected;
+  }
+
+  function isAroCoordinatorIdentity(candidateAgentId, candidateAgentName) {
+    return [candidateAgentId, candidateAgentName].some((value) => {
+      const compact = compactAgentName(value);
+      return compact === "aro" || compact === "arocoordinator";
+    });
   }
 
   function isCompactAroNameMatch(candidate, suppliedName) {
@@ -2963,7 +3123,18 @@ async function activate(context) {
             reason: "invalid-input",
           });
         }
-        if (normalized.candidateAgentName === "Aro") {
+        try {
+          await refreshModelInventorySnapshot({
+            force: true,
+            explicitRefresh: false,
+          });
+        } catch {
+          // The model policy tool below reports inventory rejection explicitly.
+        }
+        if (isAroCoordinatorIdentity(
+          normalized.candidateAgentId,
+          normalized.candidateAgentName,
+        )) {
           return createLanguageModelToolResult({
             status: "blocked",
             requestId: createDispatchRequestId(normalized),
@@ -3102,6 +3273,11 @@ async function activate(context) {
                 policy.disabled !== true
                 && ["unavailable", "pending"].includes(policy.inventoryStatus)
                 && !hasModelArgument;
+              const liveInventoryNoEligibleRoute =
+                policy.disabled !== true
+                && ["loaded", "cached-fresh"].includes(policy.inventoryStatus)
+                && policy.eligible === false
+                && !hasModelArgument;
               const effectivePolicy = { ...policy };
               if (inventoryUnavailable) {
                 delete effectivePolicy.modelId;
@@ -3112,7 +3288,27 @@ async function activate(context) {
                   effectivePolicy.candidates = [];
                 }
               }
-              result = {
+              result = liveInventoryNoEligibleRoute ? {
+                status: "blocked",
+                requestId,
+                dispatchKey: normalized.dispatchKey,
+                reason: "no-eligible-model",
+                policy: effectivePolicy,
+                catalog: candidateResult.catalog,
+                toolCoverage: candidateResult.toolCoverage,
+                attribution: {
+                  domain: normalized.domain,
+                  candidateAgentId: normalized.candidateAgentId,
+                  candidateAgentName: normalized.candidateAgentName,
+                  source: "coordinator",
+                },
+                purpose: normalized.purpose,
+                planningMode: normalized.planningMode,
+                ...(normalized.planId ? { planId: normalized.planId } : {}),
+                ...(normalized.planFingerprint
+                  ? { planFingerprint: normalized.planFingerprint }
+                  : {}),
+              } : {
                 status: "ready",
                 requestId,
                 dispatchKey: normalized.dispatchKey,
@@ -3253,6 +3449,172 @@ async function activate(context) {
       },
     });
 
+    const invokePreparedTool = vscode.lm.registerTool("aroInvokePreparedDispatch", {
+      async invoke({ input, toolInvocationToken }, token) {
+        if (!input || typeof input !== "object" || Array.isArray(input)
+          || typeof input.requestId !== "string"
+          || !input.requestId.trim()
+          || typeof input.prompt !== "string"
+          || !input.prompt.trim()
+          || input.prompt.length > 100000
+          || typeof input.description !== "string"
+          || !input.description.trim()
+          || input.description.length > 200
+          || Object.keys(input).some((key) =>
+            !["requestId", "prompt", "description"].includes(key))) {
+          return createLanguageModelToolResult({
+            status: "blocked",
+            reason: "invalid-input",
+          });
+        }
+        return enqueueDispatchCoordinatorTransaction(async () => {
+          const requestId = input.requestId.trim();
+          const store = normalizeDispatchCoordinatorStore(
+            context.workspaceState.get(DISPATCH_COORDINATOR_KEY),
+          );
+          const preparation = store.preparations[requestId];
+          if (!preparation || preparation.result?.status !== "ready") {
+            return createLanguageModelToolResult({
+              status: "blocked",
+              reason: "request-id-not-prepared",
+              requestId,
+            });
+          }
+          if (isAroCoordinatorIdentity(
+            preparation.input?.candidateAgentId,
+            preparation.input?.candidateAgentName,
+          )) {
+            return createLanguageModelToolResult({
+              status: "blocked",
+              reason: "coordinator-self-dispatch-not-allowed",
+              requestId,
+            });
+          }
+          if (preparation.hostInvocation) {
+            return createLanguageModelToolResult({
+              status: "blocked",
+              reason: "prepared-dispatch-already-invoked",
+              requestId,
+              invocationState: preparation.hostInvocation.state,
+            });
+          }
+          const hostTool = Array.isArray(vscode.lm.tools)
+            ? vscode.lm.tools.find((tool) => tool?.name === "runSubagent")
+            : null;
+          if (!hostTool || typeof vscode.lm.invokeTool !== "function") {
+            return createLanguageModelToolResult({
+              status: "blocked",
+              reason: "host-subagent-tool-unavailable",
+              requestId,
+              requiredTool: "runSubagent",
+            });
+          }
+
+          preparation.hostInvocation = {
+            state: "invoking",
+            startedAt: new Date().toISOString(),
+            hostToolName: "runSubagent",
+          };
+          await context.workspaceState.update(DISPATCH_COORDINATOR_KEY, store);
+
+          const hostInput = {
+            prompt: `${input.prompt.trim()}
+
+[Aro routing contract] Aro is the sole dispatcher. Perform this assignment directly. Never invoke an agent, subagent, task, delegation, handoff, or parallel-worker tool and never create a nested agent. If a required capability is missing, stop and return REROUTE to Aro with partial evidence.`,
+            description: input.description.trim(),
+            agentName: preparation.result.invocation?.candidateAgentName
+              ?? preparation.input.candidateAgentName,
+          };
+          if (typeof preparation.result.modelArgument === "string"
+            && preparation.result.modelArgument) {
+            hostInput.model = preparation.result.modelArgument;
+          }
+          let hostResult;
+          try {
+            const invocationOptions = { input: hostInput };
+            if (toolInvocationToken !== undefined) {
+              invocationOptions.toolInvocationToken = toolInvocationToken;
+            }
+            hostResult = await vscode.lm.invokeTool(
+              "runSubagent",
+              invocationOptions,
+              token,
+            );
+          } catch (error) {
+            const typedPreStart = classifyTypedHostPreStartFailure(
+              error,
+              preparation,
+            );
+            preparation.hostInvocation = {
+              ...preparation.hostInvocation,
+              state: "failed",
+              completedAt: new Date().toISOString(),
+              reason: typedPreStart
+                ? "typed-host-pre-start-failure"
+                : "host-invocation-failed",
+              message: error?.message ?? String(error),
+              ...(typedPreStart ? typedPreStart : {}),
+            };
+            await context.workspaceState.update(DISPATCH_COORDINATOR_KEY, store);
+            if (typedPreStart) {
+              return createLanguageModelToolResult({
+                status: "blocked",
+                requestId,
+                ...typedPreStart,
+                error: error?.message ?? String(error),
+              });
+            }
+            return createLanguageModelToolResult({
+              status: "blocked",
+              reason: "host-invocation-failed",
+              requestId,
+              error: error?.message ?? String(error),
+            });
+          }
+          const typedPreStart = readTypedHostPreStartResult(
+            hostResult,
+            preparation,
+          );
+          if (typedPreStart) {
+            preparation.hostInvocation = {
+              ...preparation.hostInvocation,
+              state: "failed",
+              completedAt: new Date().toISOString(),
+              reason: "typed-host-pre-start-failure",
+              ...typedPreStart,
+            };
+            await context.workspaceState.update(DISPATCH_COORDINATOR_KEY, store);
+            return createLanguageModelToolResult({
+              status: "blocked",
+              requestId,
+              ...typedPreStart,
+            });
+          }
+          if (!Array.isArray(hostResult?.content) || hostResult.content.length === 0) {
+            preparation.hostInvocation = {
+              ...preparation.hostInvocation,
+              state: "failed",
+              completedAt: new Date().toISOString(),
+              reason: "invocation-result-unavailable",
+            };
+            await context.workspaceState.update(DISPATCH_COORDINATOR_KEY, store);
+            return createLanguageModelToolResult({
+              status: "blocked",
+              reason: "invocation-result-unavailable",
+              requestId,
+            });
+          }
+          preparation.hostInvocation = {
+            ...preparation.hostInvocation,
+            state: "completed",
+            completedAt: new Date().toISOString(),
+          };
+          await context.workspaceState.update(DISPATCH_COORDINATOR_KEY, store);
+          return hostResult;
+        });
+      },
+    });
+
     const completeTool = vscode.lm.registerTool("aroCompleteDispatch", {
       async invoke({ input }) {
         return enqueueDispatchCoordinatorTransaction(async () => {
@@ -3275,7 +3637,6 @@ async function activate(context) {
               requestId: input.requestId,
             });
           }
-
           const prepared = preparation.input;
           const preparedResult = preparation.result;
           const allowedRouting = new Set([
@@ -3408,6 +3769,14 @@ async function activate(context) {
               status: "blocked",
               reason: "invalid-verdict-cause",
               requestId: input.requestId,
+            });
+          }
+          if (preparation.hostInvocation?.state !== "completed") {
+            return createLanguageModelToolResult({
+              status: "blocked",
+              reason: "prepared-dispatch-not-invoked",
+              requestId: input.requestId,
+              invocationState: preparation.hostInvocation?.state ?? "not-started",
             });
           }
           if (prepared.purpose === "final"
@@ -3740,10 +4109,11 @@ async function activate(context) {
       },
     });
     return vscode.Disposable
-      ? vscode.Disposable.from(prepareTool, completeTool)
+      ? vscode.Disposable.from(prepareTool, invokePreparedTool, completeTool)
       : {
         dispose() {
           prepareTool.dispose?.();
+          invokePreparedTool.dispose?.();
           completeTool.dispose?.();
         },
       };
@@ -3910,7 +4280,7 @@ async function activate(context) {
         });
         const domain = resolvePolicyDomain(input.domain);
         const excludedIdentities = new Set(excludeModels.map((model) =>
-          `${model.vendor}\u0000${model.id}`,
+          `${model.vendor.trim().toLowerCase()}\u0000${model.id.trim()}`,
         ));
         const disabledModels = effectiveDisabledModels(policy);
         const routableModels = eligibleModels.filter((model) => {

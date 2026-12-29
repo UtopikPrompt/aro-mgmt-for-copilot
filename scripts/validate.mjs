@@ -74,6 +74,17 @@ const aroAgent = fs.readFileSync("./agents/Aro.agent.md", "utf8");
 const preflightJudgeAgent = fs.readFileSync("./agents/PreflightJudge.agent.md", "utf8");
 const qualityJudgeAgent = fs.readFileSync("./agents/QualityJudge.agent.md", "utf8");
 const generalistAgent = fs.readFileSync("./agents/Generalist.agent.md", "utf8");
+const aroFrontmatter = aroAgent.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] ?? "";
+const aroToolsDeclaration =
+  aroFrontmatter.match(/^tools:\s*\[(.*)\]\s*$/m)?.[1] ?? "";
+if (
+  /\bagent\b/i.test(aroToolsDeclaration)
+  || !aroToolsDeclaration.includes("aroInvokePreparedDispatch")
+  || !tools.some((entry) => entry.name === "aroInvokePreparedDispatch")
+) {
+  console.error("Aro must dispatch only through aroInvokePreparedDispatch.");
+  process.exit(1);
+}
 if (
   !/^name:\s*"Aro · Preflight Judge"/m.test(preflightJudgeAgent)
   || !/^name:\s*"Aro · Quality Judge"/m.test(qualityJudgeAgent)
@@ -102,8 +113,9 @@ for (const [path, source] of [
     process.exit(1);
   }
 }
-if (!/^tools:\s*\[\s*read,\s*search,\s*edit,\s*execute\s*\]\s*$/m.test(generalistAgent)) {
-  console.error("Generalist must expose only read, search, edit, and justified execution tools.");
+if (!/^tools:\s*\[\s*"\*"\s*\]\s*$/m.test(generalistAgent)
+  || !/preToolUse:[\s\S]*permissionDecision:"deny"/.test(generalistAgent)) {
+  console.error("Generalist must retain wildcard coverage with delegation denied by hook.");
   process.exit(1);
 }
 for (const judge of [preflightJudgeAgent, qualityJudgeAgent]) {
@@ -190,7 +202,7 @@ const prepareRegistration = dispatchExtensionSource.indexOf(
   'const prepareTool = vscode.lm.registerTool("aroPrepareDispatch"',
 );
 const canonicalSelfBlock = dispatchExtensionSource.indexOf(
-  'normalized.candidateAgentName === "Aro"',
+  "isAroCoordinatorIdentity(",
   prepareRegistration,
 );
 const opaqueSelfBlock = dispatchExtensionSource.indexOf(
@@ -239,8 +251,8 @@ const aroToolNames = [...aroTools.matchAll(/"([^"]+)"|\b(agent)\b/g)]
 if (!/^strict-tools-list:\s*true\s*$/m.test(aroAgent)
   || !/^deferred-tool-loading:\s*false\s*$/m.test(aroAgent)
   || JSON.stringify(aroToolNames) !== JSON.stringify([
-  "agent",
   "UtopikPrompt.aro-mgmt-for-copilot/aroPrepareDispatch",
+  "UtopikPrompt.aro-mgmt-for-copilot/aroInvokePreparedDispatch",
   "UtopikPrompt.aro-mgmt-for-copilot/aroCompleteDispatch",
   "UtopikPrompt.aro-mgmt-for-copilot/aroHashPayload",
   "UtopikPrompt.aro-mgmt-for-copilot/aroRecordLowQualitySignal",
@@ -393,6 +405,7 @@ if (
   || regressionChatHandoffSource.includes("vscode.lm")
   || regressionChatHandoffSource.includes("sendRequest")
   || !regressionChatHandoffSource.includes('const CHAT_MODE = "Aro"')
+  || regressionChatHandoffSource.includes("@Aro")
   || !fs.readFileSync("./src/extension.js", "utf8")
     .includes('registerTool("aroCompleteRegressionAttempt"')
 ) {

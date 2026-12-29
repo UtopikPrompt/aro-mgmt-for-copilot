@@ -23,6 +23,7 @@
     "onView:aro-mgmt.agentManagement",
     "onLanguageModelTool:aroGetModelPolicy",
     "onLanguageModelTool:aroPrepareDispatch",
+    "onLanguageModelTool:aroInvokePreparedDispatch",
     "onLanguageModelTool:aroCompleteDispatch",
     "onLanguageModelTool:aroEvaluateAgentRouteTools",
     "onLanguageModelTool:aroUpdateAgentCatalog",
@@ -470,6 +471,40 @@
             "evidence",
             "dedup_key",
             "target_repository"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "aroInvokePreparedDispatch",
+        "displayName": "Invoke prepared Aro dispatch",
+        "toolReferenceName": "aroInvokePreparedDispatch",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Invoke exactly one worker route through a previously prepared Aro dispatch.",
+        "modelDescription": "The only invocation path from Aro to a worker or Judge. Supply the exact ready requestId returned by aroPrepareDispatch, plus the bounded worker prompt and a short description. The coordinator derives the exact agent and model route from stored preparation; candidate identity, model, and route cannot be supplied or changed here. Aro itself is rejected, each preparation can be invoked only once, and completion is blocked until this host invocation returns. Workers must execute directly and return REROUTE to Aro instead of delegating.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 300
+            },
+            "prompt": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100000
+            },
+            "description": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          "required": [
+            "requestId",
+            "prompt",
+            "description"
           ],
           "additionalProperties": false
         }

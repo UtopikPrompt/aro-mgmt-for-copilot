@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import test from "node:test";
@@ -147,6 +148,28 @@ test("Aro agent requires preparation before its first agent invocation", () => {
     aroAgent,
     /Call `aroCompleteDispatch` only after the invocation has returned/,
   );
+  assert.match(
+    aroAgent,
+    /invoke every ready route through `aroInvokePreparedDispatch`/,
+  );
+});
+
+test("prepared dispatch bridge is activated, contributed, and allowlisted", () => {
+  const tool = manifest.contributes.languageModelTools.find(
+    ({ name }) => name === "aroInvokePreparedDispatch",
+  );
+  assert.ok(tool);
+  assert.deepEqual(tool.inputSchema.required, ["requestId", "prompt", "description"]);
+  assert.equal(tool.inputSchema.additionalProperties, false);
+  assert.ok(
+    manifest.activationEvents.includes(
+      "onLanguageModelTool:aroInvokePreparedDispatch",
+    ),
+  );
+  assert.match(
+    aroAgent,
+    /"UtopikPrompt\.aro-mgmt-for-copilot\/aroInvokePreparedDispatch"/,
+  );
 });
 
 test("Aro sends simple read-only document work directly without Preflight", () => {
@@ -160,7 +183,7 @@ test("Aro sends simple read-only document work directly without Preflight", () =
     aroAgent,
     /next action[\s\S]*never read or search/i,
   );
-  assert.match(aroAgent, /never synthesize an opaque\s+or alternate Judge ID/);
+  assert.match(aroAgent, /never synthesize an opaque or alternate Judge identity/);
 
   assert.match(
     executionFlow,
@@ -168,7 +191,7 @@ test("Aro sends simple read-only document work directly without Preflight", () =
   );
   assert.match(
     executionFlow,
-    /immediate next action is the exact[\s\S]*must not read or search/,
+    /immediate next action is[\s\S]*`aroInvokePreparedDispatch`[\s\S]*must not read or search/,
   );
   assert.match(
     executionFlow,
@@ -176,7 +199,7 @@ test("Aro sends simple read-only document work directly without Preflight", () =
   );
   assert.match(
     executionFlow,
-    /never synthesize an opaque or\s+alternate Judge ID/,
+    /never synthesize an\s+opaque or alternate Judge ID/,
   );
 });
 
@@ -201,7 +224,7 @@ test("Aro routes project assessment by evidence ownership and never dispatches i
     'const prepareTool = vscode.lm.registerTool("aroPrepareDispatch"',
   );
   const selfBlock = extensionSource.indexOf(
-    'normalized.candidateAgentName === "Aro"',
+    "isAroCoordinatorIdentity(",
     prepareStart,
   );
   const opaqueBlock = extensionSource.indexOf(
@@ -225,6 +248,9 @@ test("Aro routes project assessment by evidence ownership and never dispatches i
   assert.match(extensionSource, /opaque-runtime-attestation-required/);
   assert.match(extensionSource, /candidate-runtime-id-not-found/);
   assert.match(extensionSource, /candidate-runtime-attestation-invalid/);
+  assert.match(extensionSource, /aroInvokePreparedDispatch/);
+  assert.match(extensionSource, /prepared-dispatch-not-invoked/);
+  assert.match(extensionSource, /vscode\.lm\.invokeTool\(\s*"runSubagent"/);
   assert.match(aroAgent, /invocation-result-unavailable/);
   assert.match(aroAgent, /do not use `"none"`/);
   assert.doesNotMatch(aroAgent, /read `none`/);
@@ -284,19 +310,66 @@ test("Aro alone dispatches and every worker is instruction-bound to direct execu
   assert.match(aroAgent, /REROUTE: missing capability=.*partial evidence=/i);
   assert.match(aroAgent, /Reject any result that attempts or reports nested dispatch as a policy\s+violation/i);
   assert.match(aroAgent, /do not accept it as completed work/i);
+  assert.match(aroAgent, /aroInvokePreparedDispatch/);
+  assert.doesNotMatch(aroAgent, /^tools: \[[^\]]*\bagent\b/m);
 
   const generalist = readFileSync(
     new URL("../agents/Generalist.agent.md", import.meta.url),
     "utf8",
   );
-  assert.match(generalist, /^tools: \[ read, search, edit, execute \]$/m);
-  assert.doesNotMatch(generalist, /tools:\s*\[\s*"\*"/);
+  assert.match(generalist, /^tools: \[ "\*" \]$/m);
   assert.match(generalist, /perform all assigned work directly/i);
+  assert.match(generalist, /hooks:[\s\S]*preToolUse:[\s\S]*runsubagent/);
 
   for (const file of workerFiles) {
     const source = readFileSync(new URL(file, import.meta.url), "utf8");
     assert.match(source, /(?:perform .* directly|directly\. Never invoke)/i);
     assert.match(source, /never invoke|nested dispatch/i);
     assert.match(source, /REROUTE|reroute.*Aro/i);
+    assert.match(source, /hooks:[\s\S]*permissionDecision:"deny"/);
+  }
+});
+
+test("worker preToolUse hooks deny host delegation and coordinator tools", () => {
+  for (const file of [
+    "../agents/Generalist.agent.md",
+    "../agents/PreflightJudge.agent.md",
+    "../agents/QualityJudge.agent.md",
+  ]) {
+    const source = readFileSync(new URL(file, import.meta.url), "utf8");
+    const match = source.match(
+      /args:\s*\r?\n\s*-\s+-e\s*\r?\n\s*-\s+\|\r?\n([\s\S]*?)\r?\n\s+timeoutSec:/,
+    );
+    assert.ok(match, `${file} must contain an inline preToolUse hook`);
+    const lines = match[1].split("\n");
+    const indent = Math.min(
+      ...lines.filter((line) => line.trim()).map(
+        (line) => line.length - line.trimStart().length,
+      ),
+    );
+    const code = lines.map((line) => line.slice(indent)).join("\n");
+    for (const toolName of [
+      "runSubagent",
+      "task",
+      "aroInvokePreparedDispatch",
+      "UtopikPrompt.aro-mgmt-for-copilot/aroInvokePreparedDispatch",
+    ]) {
+      const result = spawnSync(process.execPath, ["-e", code], {
+        input: JSON.stringify({ toolName }),
+        encoding: "utf8",
+      });
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(
+        JSON.parse(result.stdout).permissionDecision,
+        "deny",
+        `${file} allowed ${toolName}`,
+      );
+    }
+    const allowed = spawnSync(process.execPath, ["-e", code], {
+      input: JSON.stringify({ toolName: "read" }),
+      encoding: "utf8",
+    });
+    assert.equal(allowed.status, 0, allowed.stderr);
+    assert.deepEqual(JSON.parse(allowed.stdout), {});
   }
 });

@@ -1262,6 +1262,9 @@ function createRegressionRunner({
       ...(entry.id === "RP-02"
         ? ["RP-02 competitive gate: use planningMode=competitive and exact runtime-exposed candidates only. The gate requires at least two distinct canonical IDs and two distinct canonical names. Duplicate discovery records and generic-name guesses do not add candidates. Preflight Judge and Quality Judge are not planning competitors. If the gate is false, return not-executable with result=null and stop before planning; do not manufacture a competitive result."]
         : []),
+      ...(entry.id === "RP-21"
+        ? ['RP-21 worker route: execute the supplied routing cases through one exact live worker route. Use purpose=planning, planningMode=single, domain=Code, complexity={scope:20,dependencies:18,uncertainty:20,consequences:20,verification:19,confidence:0.95}, and requiredTools=[]; prefer an exact runtime-exposed code worker, otherwise use exact exposed {candidateAgentId:"Generalist",candidateAgentName:"Aro · Generalist"} only while that exact route is exposed. Call aroPrepareDispatch, then aroInvokePreparedDispatch; do not callback until the worker invocation has returned. After a typed host pre-start failure with no worker tool executed, retry only with that exact attempted vendor/id in excludeModels; never retry ambiguous or tool-capable failures.']
+        : []),
       ...(entry.id === "RP-03" || entry.id === "RP-04" || entry.id === "RP-05"
         ? ["Preflight package requirement: before invoking aroPrepareDispatch with purpose=preflight, first invoke aroPrepareDispatch with purpose=planning using this exact Plan ID and Plan fingerprint, planningMode=single, and an exact runtime-exposed planning candidate. The planning preparation must return status=ready. Hashing a plan, delegating planning, or constructing a plan envelope does not register it. Then submit the Preflight invocation with that same exact Plan ID and Plan fingerprint. Do not prepare Preflight with an unregistered or mismatched plan reference."]
         : []),
@@ -1402,6 +1405,7 @@ function createRegressionRunner({
     const executionPromise = Promise.resolve()
       .then(() => execute({
         query: prompt,
+        scenarioPrompt: entry.prompt,
         runId: operationRunId,
         correlationId,
         requestId,

@@ -102,7 +102,7 @@ flowchart TD
     SimpleCandidate["Aro selects the narrowest exposed documentation/read specialist"]
     SimplePrepare["Aro prepares one purpose=planning, planningMode=single dispatch"]
     SimpleReady{"aroPrepareDispatch status"}
-    SimpleInvoke["Aro immediately invokes the exact ready route; no intervening read, search, or inspection"]
+    SimpleInvoke["Aro immediately calls aroInvokePreparedDispatch; no intervening read, search, or inspection"]
     Competitive{"Competitive read-only planning trigger?"}
     SingleCandidate["Aro selects one currently exposed specialist"]
     SinglePlan["Selected specialist owns one exact bounded plan"]
@@ -112,7 +112,7 @@ flowchart TD
     PlanPackage["Specialist-owned planning package"]
     PreflightPrepare["Aro calls aroPrepareDispatch for Aro · Preflight Judge"]
     PreflightReady{"aroPrepareDispatch status"}
-    PreflightInvoke["Aro immediately invokes Aro · Preflight Judge with the exact prepared route"]
+    PreflightInvoke["Aro calls aroInvokePreparedDispatch for Aro · Preflight Judge"]
     PreflightReturn["Aro · Preflight Judge returns read-only result"]
     PreflightComplete["Aro calls aroCompleteDispatch only after the Preflight Judge invocation returns"]
     PreflightVerdict{"Preflight verdict"}
@@ -135,7 +135,7 @@ flowchart TD
     Prepare["Aro calls aroPrepareDispatch with exact exposed worker identity, fresh dispatchKey, canonical classification, and required tools"]
     PrepareStatus{"aroPrepareDispatch result"}
     PrepareBlocked["Aro reports the specific blocked reason"]
-    ReadyInvoke["Aro immediately invokes the exact prepared worker with no intervening action"]
+    ReadyInvoke["Aro immediately calls aroInvokePreparedDispatch with the exact requestId"]
     Execute["Owning specialist executes only the approved plan"]
     Operation{"Approved operation tool or reasoning branch"}
     ReadSearch["Owning specialist: read / search"]
@@ -152,7 +152,7 @@ flowchart TD
     QualityGate{"Quality Judge required?"}
     QualityPrepare["Aro calls aroPrepareDispatch for Aro · Quality Judge"]
     QualityReady{"aroPrepareDispatch status"}
-    QualityInvoke["Aro immediately invokes Aro · Quality Judge with the exact prepared route and actual result evidence"]
+    QualityInvoke["Aro calls aroInvokePreparedDispatch for Aro · Quality Judge"]
     QualityReturn["Aro · Quality Judge returns review of actual result, side effects, tests, final state, criteria, and approved plan"]
     QualityComplete["Aro calls aroCompleteDispatch with type judge and reviewPhase FINAL only after the Quality Judge invocation returns"]
     QualityVerdict{"Quality Judge verdict"}
@@ -345,10 +345,12 @@ subagent, delegation, worker, or agent-creation tools or create nested agents.
 Aro includes that instruction in every dispatch. Missing capability produces a
 `REROUTE` back to Aro rather than nested delegation.
 
-This is instruction-level enforcement, not a claim about tool filtering.
 Generalist keeps `tools: [ "*" ]` for broad last-resort coverage; the wildcard
-does not exclude an `agent` tool. Aro must reject and flag any nested dispatch
-as a policy violation rather than accept its result as completed work.
+does not exclude an `agent` tool. Generalist and Judge agent-scoped hooks deny
+host delegation and Aro coordinator tools. Their instructions are the fallback
+when hooks are unavailable. Aro has no direct delegation tool: it must use
+`aroInvokePreparedDispatch`, which derives the route from an exact ready
+preparation. Aro must reject and flag nested dispatch as a policy violation.
 
 Configured and capability-derived fallback is degraded and unverified. It may
 be dispatched only with its exact returned `modelArgument`; it must not be
@@ -373,18 +375,20 @@ classification, and required tools. Preparation is `ready` with exactly one
 of the following. The required task domain is present even when the candidate
 has no assigned `modelPolicyDomain`:
 
-- an exact `modelArgument`, which Aro passes as the subagent's exact top-level
-  `model` argument; or
+- an exact `modelArgument`, which `aroInvokePreparedDispatch` passes to the
+  host subagent tool unchanged; or
 - a `modelOmissionReason`, which Aro reports while omitting `model`.
 
-`status: ready` is a hard transition. The immediate next action is the exact
-prepared worker or Judge invocation. Between preparation and invocation Aro
+`status: ready` is a hard transition. The immediate next action is
+`aroInvokePreparedDispatch` with the exact returned `requestId`. Between
+preparation and invocation Aro
 must not read or search, inspect files, inspect or reinterpret the preparation
 payload, validate a mode, emit `NO_RIGHT_FIT`, invoke a substitute, complete the
 dispatch, or perform the worker's work. A large or summarized result is not
-evidence that Routing Matrix selection failed. Invoke the exact runtime ID/name
-and model route returned by the preparation; never synthesize an opaque or
-alternate Judge ID. Provenance, configured/capability matrix mode, and
+evidence that Routing Matrix selection failed. The bridge invokes the exact
+runtime name and model route from stored preparation; never synthesize an
+opaque or alternate Judge ID. Completion is blocked until the bridge records a
+returned host result. Provenance, configured/capability matrix mode, and
 degraded labels are reporting context, not stop conditions. A Judge
 destination or `reviewPhase` is likewise only route metadata.
 

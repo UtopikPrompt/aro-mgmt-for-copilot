@@ -93,12 +93,16 @@ async function activateCoordinator({
   extraExtensions = [],
   workspaceFolders = undefined,
   runtimeAgents = DEFAULT_RUNTIME_AGENTS,
+  inventoryModels,
+  hostInvocationHandler,
 } = {}) {
   const tools = new Map();
+  const hostToolInvocations = [];
   let modelInventorySelections = 0;
-  const models = [["cheap", 1], ["costly", 9]].map(([id, price]) => ({
-    vendor: "provider", id, name: id, family: id, inputCost: price, outputCost: price,
-  }));
+  const models = inventoryModels ?? [["cheap", 1], ["costly", 9]]
+    .map(([id, price]) => ({
+      vendor: "provider", id, name: id, family: id, inputCost: price, outputCost: price,
+    }));
   const extension = {
     id: `${manifest.publisher}.${manifest.name}`,
     extensionPath: root,
@@ -120,12 +124,35 @@ async function activateCoordinator({
       },
     },
   };
+  const runSubagentTool = {
+    name: "runSubagent",
+    description: "Invoke a host-exposed agent.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        prompt: { type: "string" },
+        description: { type: "string" },
+        agentName: { type: "string" },
+        model: { type: "string" },
+      },
+      required: ["prompt", "description"],
+    },
+  };
   const vscode = inert({
     lm: inert({
-      tools: [runtimeAgentTool],
+      tools: [runtimeAgentTool, runSubagentTool],
       registerTool: (name, provider) => {
         tools.set(name, provider);
         return { dispose() {} };
+      },
+      invokeTool: async (name, options) => {
+        hostToolInvocations.push({ name, input: structuredClone(options.input) });
+        if (typeof hostInvocationHandler === "function") {
+          return hostInvocationHandler(name, options);
+        }
+        return new vscode.LanguageModelToolResult([
+          new vscode.LanguageModelTextPart(`host-result:${options.input.agentName}`),
+        ]);
       },
       selectChatModels: async () => {
         modelInventorySelections += 1;
@@ -169,9 +196,17 @@ async function activateCoordinator({
     const result = await tools.get(name).invoke({ input });
     return JSON.parse(result.content[0].value);
   };
+  const invokeRaw = async (name, input) => tools.get(name).invoke({ input });
+  const invokePrepared = async (requestId) => invokeRaw(
+    "aroInvokePreparedDispatch",
+    { requestId, prompt: "Perform the prepared bounded assignment.", description: "Run prepared assignment" },
+  );
   return {
     context,
     invoke,
+    invokeRaw,
+    invokePrepared,
+    getHostToolInvocations: () => structuredClone(hostToolInvocations),
     getModelInventorySelections: () => modelInventorySelections,
   };
 }
@@ -179,6 +214,237 @@ async function activateCoordinator({
 test("activation refreshes the VS Code model inventory", async () => {
   const coordinator = await activateCoordinator();
   assert.equal(coordinator.getModelInventorySelections(), 1);
+});
+
+test("live model inventory normalizes Copilot vendors and selects exact runtime IDs", async () => {
+  const coordinator = await activateCoordinator({
+    inventoryModels: [
+      {
+        vendor: "Copilot",
+        id: "claude-haiku-5.5",
+        name: "Claude Haiku 5.5",
+        inputCost: 1,
+        outputCost: 2,
+      },
+      {
+        vendor: "Copilot",
+        id: "gpt-6-luna",
+        name: "GPT 6 Luna",
+        inputCost: 8,
+        outputCost: 10,
+      },
+    ],
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  const prepared = await coordinator.invoke("aroPrepareDispatch", {
+    candidateAgentId: "Generalist",
+    candidateAgentName: "Aro · Generalist",
+    domain: "Code",
+    complexity: {
+      scope: 20, dependencies: 18, uncertainty: 20,
+      consequences: 20, verification: 19, confidence: 0.95,
+    },
+    requiredTools: [],
+    dispatchKey: "rp21-live-inventory",
+    purpose: "planning",
+  });
+  assert.equal(prepared.status, "ready", JSON.stringify(prepared));
+  assert.equal(prepared.policy.vendor, "copilot");
+  assert.equal(prepared.modelArgument, "claude-haiku-5.5");
+});
+
+test("typed model-route pre-start failure returns exact retry exclusion and stops after exhaustion", async () => {
+  const inventoryModels = [
+    {
+      vendor: "Copilot",
+      id: "claude-haiku-5.5",
+      name: "Claude Haiku 5.5",
+      inputCost: 1,
+      outputCost: 2,
+    },
+    {
+      vendor: "Copilot",
+      id: "gpt-6-luna",
+      name: "GPT 6 Luna",
+      inputCost: 8,
+      outputCost: 10,
+    },
+  ];
+  const coordinator = await activateCoordinator({
+    inventoryModels,
+    hostInvocationHandler: (_name, options) => {
+      if (options.input.model === "claude-haiku-5.5") {
+        throw Object.assign(
+          new Error("The requested model route could not start."),
+          {
+            code: "MODEL_ROUTE_PRE_START_FAILED",
+            noWorkerToolExecuted: true,
+            model: { vendor: "copilot", id: "claude-haiku-5.5" },
+          },
+        );
+      }
+      if (options.input.model === "gpt-6-luna") {
+        throw Object.assign(
+          new Error("The requested model route could not start."),
+          {
+            code: "MODEL_ROUTE_PRE_START_FAILED",
+            noWorkerToolExecuted: true,
+            model: { vendor: "copilot", id: "gpt-6-luna" },
+          },
+        );
+      }
+      throw new Error("Unexpected model route in RP-21 typed-failure test.");
+    },
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  const first = await coordinator.invoke("aroPrepareDispatch", {
+    candidateAgentId: "Generalist",
+    candidateAgentName: "Aro · Generalist",
+    domain: "Code",
+    complexity: {
+      scope: 20, dependencies: 18, uncertainty: 20,
+      consequences: 20, verification: 19, confidence: 0.95,
+    },
+    requiredTools: [],
+    dispatchKey: "rp21-typed-failure-1",
+    purpose: "planning",
+  });
+  assert.equal(first.status, "ready", JSON.stringify(first));
+  assert.equal(first.modelArgument, "claude-haiku-5.5");
+
+  const failed = await coordinator.invoke("aroInvokePreparedDispatch", {
+    requestId: first.requestId,
+    prompt: "Evaluate the two supplied RP-21 routing cases.",
+    description: "Run RP-21 routing",
+  });
+  assert.equal(failed.status, "blocked");
+  assert.equal(failed.reason, "typed-host-pre-start-failure");
+  assert.equal(failed.workerToolExecuted, false);
+  assert.deepEqual(failed.excludeModels, [
+    { vendor: "copilot", id: "claude-haiku-5.5" },
+  ]);
+
+  const second = await coordinator.invoke("aroPrepareDispatch", {
+    candidateAgentId: "Generalist",
+    candidateAgentName: "Aro · Generalist",
+    domain: "Code",
+    complexity: {
+      scope: 20, dependencies: 18, uncertainty: 20,
+      consequences: 20, verification: 19, confidence: 0.95,
+    },
+    requiredTools: [],
+    dispatchKey: "rp21-typed-failure-2",
+    purpose: "planning",
+    excludeModels: [{ vendor: "copilot", id: "claude-haiku-5.5" }],
+  });
+  assert.equal(second.status, "ready", JSON.stringify(second));
+  assert.equal(second.modelArgument, "gpt-6-luna");
+
+  const secondFailed = await coordinator.invoke("aroInvokePreparedDispatch", {
+    requestId: second.requestId,
+    prompt: "Evaluate the two supplied RP-21 routing cases.",
+    description: "Run RP-21 routing",
+  });
+  assert.equal(secondFailed.status, "blocked");
+  assert.equal(secondFailed.reason, "typed-host-pre-start-failure");
+  assert.deepEqual(secondFailed.excludeModels, [
+    { vendor: "copilot", id: "gpt-6-luna" },
+  ]);
+
+  const exhausted = await coordinator.invoke("aroPrepareDispatch", {
+    candidateAgentId: "Generalist",
+    candidateAgentName: "Aro · Generalist",
+    domain: "Code",
+    complexity: {
+      scope: 20, dependencies: 18, uncertainty: 20,
+      consequences: 20, verification: 19, confidence: 0.95,
+    },
+    requiredTools: [],
+    dispatchKey: "rp21-typed-failure-exhausted",
+    purpose: "planning",
+    excludeModels: [
+      { vendor: "copilot", id: "claude-haiku-5.5" },
+      { vendor: "copilot", id: "gpt-6-luna" },
+    ],
+  });
+  assert.equal(exhausted.status, "blocked");
+  assert.equal(exhausted.reason, "no-eligible-model");
+});
+
+test("plain model-unavailable host errors become typed pre-start failures", async () => {
+  const coordinator = await activateCoordinator({
+    inventoryModels: [
+      {
+        vendor: "Copilot",
+        id: "claude-haiku-5.5",
+        name: "Claude Haiku 5.5",
+        inputCost: 1,
+        outputCost: 2,
+      },
+    ],
+    hostInvocationHandler: () => {
+      throw Object.assign(
+        new Error("The Claude Haiku 5.5 model route is unavailable before worker start."),
+        {
+          model: { vendor: "copilot", id: "claude-haiku-5.5" },
+        },
+      );
+    },
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  const prepared = await coordinator.invoke("aroPrepareDispatch", {
+    candidateAgentId: "Generalist",
+    candidateAgentName: "Aro · Generalist",
+    domain: "Code",
+    complexity: {
+      scope: 20, dependencies: 18, uncertainty: 20,
+      consequences: 20, verification: 19, confidence: 0.95,
+    },
+    requiredTools: [],
+    dispatchKey: "rp21-plain-model-unavailable",
+    purpose: "planning",
+  });
+  assert.equal(prepared.status, "ready", JSON.stringify(prepared));
+  const failed = await coordinator.invoke("aroInvokePreparedDispatch", {
+    requestId: prepared.requestId,
+    prompt: "Evaluate RP-21.",
+    description: "Run RP-21 routing",
+  });
+  assert.equal(failed.status, "blocked");
+  assert.equal(failed.reason, "typed-host-pre-start-failure");
+  assert.equal(failed.workerToolExecuted, false);
+  assert.deepEqual(failed.excludeModels, [
+    { vendor: "copilot", id: "claude-haiku-5.5" },
+  ]);
+});
+
+test("ambiguous host invocation failures do not produce a model retry", async () => {
+  const coordinator = await activateCoordinator({
+    hostInvocationHandler: () => {
+      throw new Error("The host subagent process failed without typed evidence.");
+    },
+  });
+  const prepared = await coordinator.invoke("aroPrepareDispatch", {
+    candidateAgentId: "Generalist",
+    candidateAgentName: "Aro · Generalist",
+    domain: "Code",
+    complexity: {
+      scope: 2, dependencies: 1, uncertainty: 1,
+      consequences: 1, verification: 2, confidence: 0.9,
+    },
+    requiredTools: [],
+    dispatchKey: "ambiguous-host-failure",
+    purpose: "planning",
+  });
+  assert.equal(prepared.status, "ready", JSON.stringify(prepared));
+  const failed = await coordinator.invoke("aroInvokePreparedDispatch", {
+    requestId: prepared.requestId,
+    prompt: "Stop on ambiguous host failure.",
+    description: "Test fail-fast",
+  });
+  assert.equal(failed.status, "blocked");
+  assert.equal(failed.reason, "host-invocation-failed");
+  assert.equal(failed.excludeModels, undefined);
 });
 
 test("dispatch preparation reports complexity totals of 0 and 100", async () => {
@@ -519,7 +785,7 @@ test("no-domain candidate routes ready and dispatch evidence uses task policy", 
     rmSync(extensionPath, { recursive: true, force: true });
   });
 
-  const { context, invoke } = await activateCoordinator({
+  const { context, invoke, invokePrepared } = await activateCoordinator({
     extraExtensions: [noDomainExtension],
   });
   const complexity = {
@@ -639,6 +905,7 @@ test("no-domain candidate routes ready and dispatch evidence uses task policy", 
   });
   assert.equal(invalidHash.reason, "invocation-return-attestation-required");
 
+  await invokePrepared(planning.requestId);
   const planningCompletion = await invoke("aroCompleteDispatch", {
     ...returned,
     requestId: planning.requestId,
@@ -717,6 +984,7 @@ test("no-domain candidate routes ready and dispatch evidence uses task policy", 
   assert.equal(wrongReviewCompletion.preparedPurpose, "preflight");
   assert.equal(wrongReviewCompletion.expectedCompletionType, "judge");
 
+  await invokePrepared(review.requestId);
   const approval = await invoke("aroCompleteDispatch", {
     ...returned, ...plan, requestId: review.requestId, type: "judge",
     reviewPhase: "preflight", verdict: "approved", confidence: "high",
@@ -740,6 +1008,7 @@ test("no-domain candidate routes ready and dispatch evidence uses task policy", 
     validatedOutcomeScore: 101, validatedOutcomeConfidence: 0.9,
   });
   assert.equal(rejected.reason, "invalid-quality-score");
+  await invokePrepared(execution.requestId);
   const completion = await invoke("aroCompleteDispatch", {
     ...returned, requestId: execution.requestId, type: "routing", outcome: "approved",
     validatedOutcomeScore: 70, validatedOutcomeConfidence: 0.9,
@@ -751,6 +1020,7 @@ test("no-domain candidate routes ready and dispatch evidence uses task policy", 
     workerCompletionRequestId: execution.requestId, workerResultHash,
   });
   assert.equal(finalReview.status, "ready", JSON.stringify(finalReview));
+  await invokePrepared(finalReview.requestId);
   const verdict = await invoke("aroCompleteDispatch", {
     ...returned, requestId: finalReview.requestId, type: "judge", reviewPhase: "final",
     verdict: "approved", confidence: "high", quality: 90, qualityConfidence: 0.8,
@@ -953,6 +1223,15 @@ test("project assessment routing replays supplied evidence, collector, and block
   assert.equal(opaqueSelf.status, "blocked");
   assert.equal(opaqueSelf.reason, "coordinator-self-dispatch-not-allowed");
 
+  const aliasSelf = await invoke("aroPrepareDispatch", {
+    ...assessment,
+    candidateAgentId: "Aro Coordinator",
+    candidateAgentName: "ARO COORDINATOR",
+    dispatchKey: "alias-self",
+  });
+  assert.equal(aliasSelf.status, "blocked");
+  assert.equal(aliasSelf.reason, "coordinator-self-dispatch-not-allowed");
+
   const opaqueGeneralist = await invoke("aroPrepareDispatch", {
     ...assessment,
     candidateAgentId: "vscode-agent-generalist",
@@ -986,6 +1265,66 @@ test("project assessment routing replays supplied evidence, collector, and block
     mismatchedAttestation.reason,
     "candidate-runtime-attestation-invalid",
   );
+});
+
+test("prepared dispatch bridge is the only worker invocation and is single-use", async () => {
+  const { invoke, invokeRaw, getHostToolInvocations } = await activateCoordinator();
+  const prepared = await invoke("aroPrepareDispatch", {
+    candidateAgentId: "vscode-agent-generalist",
+    candidateAgentName: "Aro · Generalist",
+    runtimeAttestation: {
+      runtimeAgentId: "vscode-agent-generalist",
+      runtimeAgentName: "Aro · Generalist",
+      exposed: true,
+      source: "live-agent-inventory",
+    },
+    domain: "Code",
+    complexity: {
+      scope: 2, dependencies: 1, uncertainty: 1,
+      consequences: 1, verification: 2, confidence: 0.9,
+    },
+    requiredTools: [],
+    dispatchKey: "bridge-only",
+    purpose: "planning",
+  });
+  assert.equal(prepared.status, "ready", JSON.stringify(prepared));
+
+  const completionWithoutInvocation = await invoke("aroCompleteDispatch", {
+    requestId: prepared.requestId,
+    type: "routing",
+    outcome: "approved",
+    invocationReturnAttestation: "coordinator-attested",
+    workerResultHash: "a".repeat(64),
+  });
+  assert.equal(completionWithoutInvocation.reason, "prepared-dispatch-not-invoked");
+
+  const result = await invokeRaw("aroInvokePreparedDispatch", {
+    requestId: prepared.requestId,
+    prompt: "Inspect the bounded source.",
+    description: "Inspect source",
+  });
+  assert.equal(result.content[0].value, "host-result:Aro · Generalist");
+  const [hostInvocation] = getHostToolInvocations();
+  assert.equal(hostInvocation.name, "runSubagent");
+  assert.equal(hostInvocation.input.agentName, "Aro · Generalist");
+  assert.match(hostInvocation.input.prompt, /Aro is the sole dispatcher/);
+
+  const replay = await invokeRaw("aroInvokePreparedDispatch", {
+    requestId: prepared.requestId,
+    prompt: "Inspect the bounded source again.",
+    description: "Replay source",
+  });
+  assert.equal(JSON.parse(replay.content[0].value).reason, "prepared-dispatch-already-invoked");
+  assert.equal(getHostToolInvocations().length, 1);
+
+  const completed = await invoke("aroCompleteDispatch", {
+    requestId: prepared.requestId,
+    type: "routing",
+    outcome: "approved",
+    invocationReturnAttestation: "coordinator-attested",
+    workerResultHash: "a".repeat(64),
+  });
+  assert.equal(completed.status, "recorded", JSON.stringify(completed));
 });
 
 test("RP-03 preflight accepts only a prepared matching Generalist plan", async () => {

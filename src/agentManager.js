@@ -728,7 +728,7 @@ function normalizeDispatchExcludedModels(value) {
   const normalized = [];
   const seen = new Set();
   for (const entry of value) {
-    const vendor = normalizeDispatchText(entry?.vendor);
+    const vendor = normalizeDispatchText(entry?.vendor)?.toLowerCase();
     const id = normalizeDispatchText(entry?.id);
     if (!vendor || !id) return null;
     const key = `${vendor}\u0000${id}`;
@@ -917,16 +917,16 @@ function normalizeModelCandidate(candidate) {
   if (
     !candidate
     || typeof candidate.id !== "string"
-    || !candidate.id
+    || !candidate.id.trim()
     || typeof candidate.vendor !== "string"
-    || !candidate.vendor
+    || !candidate.vendor.trim()
   ) {
     return null;
   }
   return {
-    id: candidate.id,
-    vendor: candidate.vendor,
-    name: typeof candidate.name === "string" ? candidate.name : candidate.id,
+    id: candidate.id.trim(),
+    vendor: candidate.vendor.trim().toLowerCase(),
+    name: typeof candidate.name === "string" ? candidate.name : candidate.id.trim(),
   };
 }
 
@@ -954,7 +954,10 @@ function normalizeCandidateOrders(value) {
     for (const entry of Array.isArray(value[domain]) ? value[domain] : []) {
       if (typeof entry?.vendor !== "string" || !entry.vendor.trim()
         || typeof entry?.id !== "string" || !entry.id.trim()) continue;
-      const candidate = { vendor: entry.vendor.trim(), id: entry.id.trim() };
+      const candidate = {
+        vendor: entry.vendor.trim().toLowerCase(),
+        id: entry.id.trim(),
+      };
       const key = `${candidate.vendor}\u0000${candidate.id}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -968,7 +971,8 @@ function normalizeCandidateOrders(value) {
 function isModelEnabled(model, disabledModels = []) {
   if (!Array.isArray(disabledModels)) return true;
   return !disabledModels.some((candidate) =>
-    candidate.id === model?.id && candidate.vendor === model?.vendor,
+    candidate.id === model?.id
+    && candidate.vendor?.trim().toLowerCase() === model?.vendor?.trim().toLowerCase(),
   );
 }
 
@@ -1699,7 +1703,9 @@ function resolveConfiguredMatrixAssignment({
   now = new Date(),
 }) {
   const excluded = new Set((Array.isArray(excludeModels) ? excludeModels : [])
-    .map((model) => `${model?.vendor}\u0000${model?.id}`));
+    .map((model) => `${typeof model?.vendor === "string"
+      ? model.vendor.trim().toLowerCase()
+      : ""}\u0000${typeof model?.id === "string" ? model.id.trim() : ""}`));
   const normalized = normalizeModelPolicy(policy);
   // Without live inventory, only identities already known locally can be named.
   const knownModels = normalizeModelCandidateList([

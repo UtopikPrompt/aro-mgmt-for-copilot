@@ -578,8 +578,13 @@ read/search/terminal access, and must not wait for a permission prompt.
 > complexity separate from model fit/domain score; return `complexity` and
 > `complexityTotal` in the output. Report exactly one of the two documented
 > factor sets above (including confidence 0-1); do not invent or mix a third
-> factor set. The seven catalog fields plus this complexity pair are the complete
-> callback contract for this prompt.
+> factor set. Execute the supplied work through one exact live worker route:
+> prepare `purpose=planning`, `planningMode=single`, `domain=Code`, use the
+> high-complexity factor set, and use `requiredTools=[]`; prefer an exact
+> runtime-exposed code worker, otherwise use exact exposed
+> `Aro · Generalist` canonical fallback. Invoke the prepared route and return
+> only after that worker invocation has returned. The seven catalog fields plus
+> this complexity pair are the complete callback contract for this prompt.
 
 - `route: live`
 - `mode: single`

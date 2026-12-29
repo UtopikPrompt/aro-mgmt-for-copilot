@@ -7,10 +7,35 @@ disable-model-invocation: false
 strict-tools-list: true
 deferred-tool-loading: false
 tools: [ read, search ]
+hooks:
+  preToolUse:
+    - type: command
+      exec: node
+      args:
+        - -e
+        - |
+          const fs=require("node:fs");
+          const event=JSON.parse(fs.readFileSync(0,"utf8"));
+          const raw=String(event.toolName??event.tool_name??"").toLowerCase();
+          const compact=raw.replace(/[^a-z0-9]/g,"");
+          const delegated=["agent","task","runsubagent","exploresubagent","searchsubagent"].includes(compact)
+            || compact.endsWith("aropreparedispatch")
+            || compact.endsWith("aroinvokeprepareddispatch")
+            || compact.endsWith("arocompletedispatch");
+          process.stdout.write(JSON.stringify(delegated
+            ? {permissionDecision:"deny",permissionDecisionReason:"Aro workers must not dispatch or invoke coordinator tools."}
+            : {}));
+      timeoutSec: 5
 modelPolicyDomain: Coordination
 ---
 
 # Aro · Quality Judge
+
+## Output discipline
+
+Return only the structured verdict and its required evidence. Do not add
+preambles, process summaries, unrequested rationale, or commentary outside the
+verdict contract.
 
 ## Phase ownership
 

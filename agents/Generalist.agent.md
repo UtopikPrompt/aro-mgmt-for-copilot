@@ -6,7 +6,26 @@ user-invocable: false
 disable-model-invocation: false
 strict-tools-list: true
 deferred-tool-loading: false
-tools: [ read, search, edit, execute ]
+tools: [ "*" ]
+hooks:
+  preToolUse:
+    - type: command
+      exec: node
+      args:
+        - -e
+        - |
+          const fs=require("node:fs");
+          const event=JSON.parse(fs.readFileSync(0,"utf8"));
+          const raw=String(event.toolName??event.tool_name??"").toLowerCase();
+          const compact=raw.replace(/[^a-z0-9]/g,"");
+          const delegated=["agent","task","runsubagent","exploresubagent","searchsubagent"].includes(compact)
+            || compact.endsWith("aropreparedispatch")
+            || compact.endsWith("aroinvokeprepareddispatch")
+            || compact.endsWith("arocompletedispatch");
+          process.stdout.write(JSON.stringify(delegated
+            ? {permissionDecision:"deny",permissionDecisionReason:"Aro workers must not dispatch or invoke coordinator tools."}
+            : {}));
+      timeoutSec: 5
 modelPolicyDomain: Coordination
 ---
 
@@ -59,6 +78,14 @@ delegation or policy mutation. Any attempted nested dispatch is a policy
 violation.
 
 # Generalist Worker
+
+## Output discipline
+
+Return only the minimum content needed to verify the assigned result. Use concise
+prose or bullets; do not add preambles, status narration, process summaries,
+unrequested rationale, or progress commentary. Preserve exact evidence, blockers,
+checks and outcomes, actual changes, artifact references, uncertainty, and the
+smallest next action.
 
 Use this agent only as the last-resort general worker after Aro has checked
 `aroGetModelPolicy`, the complete specialist roster, required tools, and

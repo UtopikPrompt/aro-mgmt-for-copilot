@@ -1771,6 +1771,45 @@ test("rerunScenario reports a rejected command result as an execution error like
     && message.outcome === "BLOCKED"));
 });
 
+test("individual rerun forwards exact run, batch, and scenario IDs through the run command", async () => {
+  const current = batch({ completed: 1 });
+  const failed = {
+    id: "run-fail",
+    batchId: current.id,
+    catalogId: "RP-01",
+    attempts: [{
+      id: "attempt-fail",
+      correlationId: "correlation-fail",
+      requestId: "request-fail",
+      state: "FAIL",
+      terminalOutcome: "FAIL",
+    }],
+    events: [],
+  };
+  let commandOptions = null;
+  const harness = await renderHarness({
+    batches: [current],
+    runs: [failed],
+    showWarningMessage: async () => "Start scenario again",
+    executeCommand: async (_command, options) => {
+      commandOptions = options;
+      return { accepted: true, outcome: "AWAITING_CALLBACK" };
+    },
+  });
+
+  await harness.send({
+    type: "rerunScenario",
+    runId: "run-fail",
+    catalogId: "RP-01",
+    batchId: current.id,
+  });
+
+  assert.equal(commandOptions.runId, "run-fail");
+  assert.equal(commandOptions.batchId, current.id);
+  assert.equal(commandOptions.catalogId, "RP-01");
+  assert.equal(commandOptions.explicitConfirmation, true);
+});
+
 test("run history exposes a confirmed Delete run control and deletion leaves the current run", async () => {
   const latest = batch({ completed: 2 });
   latest.id = "batch-current";

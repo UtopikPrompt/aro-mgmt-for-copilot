@@ -199,6 +199,9 @@ test("RP-21 Operations/Regression complexity-aware routing contract is explicit"
   assert.match(rp21.prompt, /higher-capacity evidence/);
   assert.match(rp21.prompt, /complexity separate from model fit\/domain score/);
   assert.match(rp21.prompt, /`complexity` and\s*`complexityTotal`/);
+  assert.match(rp21.prompt, /Execute the supplied work through one exact live worker route/);
+  assert.match(rp21.prompt, /Invoke the prepared route/);
+  assert.match(rp21.prompt, /Aro · Generalist/);
   assert.deepEqual(rp21.expected.route, ["live"]);
   assert.deepEqual(rp21.expected.model_verification, ["live-exact"]);
 
@@ -249,6 +252,39 @@ test("RP-21 Operations/Regression complexity-aware routing contract is explicit"
     ...trivial,
     complexity: { scope: 2, dependencies: 1, uncertainty: 1, consequences: 1, verification: 2 },
   }, "RP-21"), null);
+});
+
+test("RP-21 handoff requires a worker route and accepts its paired complexity callback", async () => {
+  const harness = createHarness();
+  const completed = await harness.runner.begin({
+    catalogId: "RP-21",
+    preflight: preflight(),
+  });
+  assert.equal(completed.accepted, true);
+  assert.equal(completed.outcome, "PASS");
+  assert.equal(harness.executions.length, 1);
+  const request = harness.executions[0];
+  assert.match(request.query, /RP-21 worker route/);
+  assert.match(request.query, /purpose=planning/);
+  assert.match(request.query, /planningMode=single/);
+  assert.match(request.query, /aroInvokePreparedDispatch/);
+  assert.match(request.query, /typed host pre-start failure/);
+  assert.match(request.query, /only with that exact attempted vendor\/id in excludeModels/);
+  assert.match(request.query, /Run ID: run-/);
+  assert.match(request.query, /Correlation ID: correlation-/);
+  assert.match(request.query, /Request ID: request-/);
+  const run = await harness.runner.get(completed.runId);
+  assert.equal(run.attempts[0].completionMethod, "aro-chat-callback");
+  assert.equal(run.attempts[0].terminalOutcome, "PASS");
+  assert.deepEqual(run.events.at(-1).result.complexity, {
+    scope: 20,
+    dependencies: 18,
+    uncertainty: 20,
+    consequences: 20,
+    verification: 19,
+    confidence: 0.95,
+  });
+  assert.equal(run.events.at(-1).result.complexityTotal, 97);
 });
 
 test("catalog alternatives are general, validated enum lists; RP-01 topology and RP-12/RP-13 provenance stay distinct", () => {

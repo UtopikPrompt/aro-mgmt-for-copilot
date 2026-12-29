@@ -18,7 +18,7 @@ function normalizeModelInventorySelection(models) {
       || typeof model.id !== "string") {
       throw new Error("The VS Code Chat model inventory contains a malformed model identity.");
     }
-    const vendor = model.vendor.trim();
+    const vendor = model.vendor.trim().toLowerCase();
     const id = model.id.trim();
     if (!vendor || !id || vendor.length > 300 || id.length > 300) {
       throw new Error("The VS Code Chat model inventory contains a malformed model identity.");
@@ -137,12 +137,26 @@ function reconcileLiveModelInventory(value, terminal, now = Date.now()) {
     || snapshot.inventoryCheckedAt !== terminal.result.snapshot.checkedAt) {
     return null;
   }
+  let normalized;
+  try {
+    normalized = normalizeModelInventorySelection(terminal.result.models);
+  } catch {
+    return null;
+  }
+  const snapshotKeys = new Set(snapshot.models.map(({ vendor, id }) =>
+    `${vendor}\u0000${id}`));
+  const terminalKeys = new Set(normalized.identities.map(({ vendor, id }) =>
+    `${vendor}\u0000${id}`));
+  if (snapshotKeys.size !== terminalKeys.size
+    || [...snapshotKeys].some((key) => !terminalKeys.has(key))) {
+    return null;
+  }
   return {
     ...snapshot,
     inventoryStatus: "cached-fresh",
     inventoryState: "SUCCEEDED",
     modelsSource: "live",
-    models: terminal.result.models,
+    models: normalized.uniqueModels,
   };
 }
 
