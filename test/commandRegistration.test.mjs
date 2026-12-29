@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const extensionSource = readFileSync(
@@ -15,6 +15,15 @@ const packageJson = JSON.parse(readFileSync(
   fileURLToPath(new URL("../package.json", import.meta.url)),
   "utf8",
 ));
+
+test("deleted Specialist agent is no longer registered in chatAgents", () => {
+  const chatAgents = packageJson.contributes.chatAgents ?? [];
+  assert.equal(
+    chatAgents.some((entry) => /SpecificationAndCodeReviewer\.agent\.md$/i.test(entry.path)),
+    false,
+  );
+  assert.equal(existsSync("agents/SpecificationAndCodeReviewer.agent.md"), false);
+});
 
 const registeredCommandIds = [...extensionSource.matchAll(
   /registerCommand\(\s*"([^"]+)"/g,

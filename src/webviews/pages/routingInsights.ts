@@ -9,28 +9,23 @@ export class AroRoutingInsightsPage extends AroLitPage {
     const payload = isRecord(this.state.payload) ? this.state.payload : {};
     const routingHistory = isRecord(payload.routingHistory) ? payload.routingHistory : {};
     const ranking = Array.isArray(payload.ranking) ? payload.ranking.filter(isRecord) : [];
+    const feedback = Array.isArray(payload.feedback) ? payload.feedback.filter(isRecord) : [];
     return this.renderPage("Routing Insights", html`
       <aro-card>
-        <p>Compare verified routing outcomes and model assignments across task domains.</p>
+        <h2>Routing summary</h2>
+        <p class="muted">Counts include only verified routing outcomes.</p>
+        <div class="aro-summary-grid">
+          <div class="aro-summary-card"><span>Verified attempts</span><strong>${typeof routingHistory.total === "number" ? routingHistory.total : 0}</strong></div>
+          <div class="aro-summary-card approved"><span>Approved</span><strong>${typeof routingHistory.approved === "number" ? routingHistory.approved : 0}</strong></div>
+          <div class="aro-summary-card revision"><span>Needs revision</span><strong>${typeof routingHistory.needs_revision === "number" ? routingHistory.needs_revision : 0}</strong></div>
+          <div class="aro-summary-card input"><span>Needs input</span><strong>${typeof routingHistory.needs_input === "number" ? routingHistory.needs_input : 0}</strong></div>
+          <div class="aro-summary-card rejected"><span>Rejected</span><strong>${typeof routingHistory.rejected === "number" ? routingHistory.rejected : 0}</strong></div>
+          <div class="aro-summary-card"><span>Confirmed model uses</span><strong>${typeof routingHistory.resolvedModelVerified === "number" ? routingHistory.resolvedModelVerified : 0}</strong></div>
+        </div>
         <div class="aro-actions">
           <aro-action-button @click=${this.refresh}>Refresh evidence</aro-action-button>
           <aro-action-button variant="secondary" @click=${() => this.post({ type: "openEvolution" })}>Open Evolution</aro-action-button>
         </div>
-      </aro-card>
-      <aro-card>
-        <h2>Routing summary</h2>
-        <aro-data-table>
-          <table aria-label="Routing outcome summary">
-            <tbody>
-              <tr><th scope="row">Verified attempts</th><td>${typeof routingHistory.total === "number" ? routingHistory.total : 0}</td></tr>
-              <tr><th scope="row">Approved</th><td>${typeof routingHistory.approved === "number" ? routingHistory.approved : 0}</td></tr>
-              <tr><th scope="row">Needs revision</th><td>${typeof routingHistory.needs_revision === "number" ? routingHistory.needs_revision : 0}</td></tr>
-              <tr><th scope="row">Needs input</th><td>${typeof routingHistory.needs_input === "number" ? routingHistory.needs_input : 0}</td></tr>
-              <tr><th scope="row">Rejected</th><td>${typeof routingHistory.rejected === "number" ? routingHistory.rejected : 0}</td></tr>
-              <tr><th scope="row">Confirmed model uses</th><td>${typeof routingHistory.resolvedModelVerified === "number" ? routingHistory.resolvedModelVerified : 0}</td></tr>
-            </tbody>
-          </table>
-        </aro-data-table>
       </aro-card>
       <aro-card>
         <h2>Model ranking</h2>
@@ -50,6 +45,31 @@ export class AroRoutingInsightsPage extends AroLitPage {
               Complete routed Aro tasks to build verified model outcomes and comparisons.
             </aro-empty-state>`}
       </aro-card>
+      ${feedback.length
+        ? html`<aro-card>
+            <h2>User feedback</h2>
+            ${feedback.map((item) => html`
+              <div class="aro-actions">
+                <span>${typeof item.description === "string" ? item.description : "Feedback record"}</span>
+                <aro-action-button
+                  variant="secondary"
+                  @click=${() => this.post({
+                    type: "feedbackAction",
+                    id: String(item.id ?? ""),
+                    action: item.ignored === true ? "restore" : "ignore",
+                  })}>
+                  ${item.ignored === true ? "Restore" : "Ignore"}
+                </aro-action-button>
+                <aro-action-button
+                  variant="secondary"
+                  @click=${() => this.post({
+                    type: "feedbackAction",
+                    id: String(item.id ?? ""),
+                    action: "delete",
+                  })}>Delete</aro-action-button>
+              </div>`)}
+          </aro-card>`
+        : null}
     `);
   }
 }

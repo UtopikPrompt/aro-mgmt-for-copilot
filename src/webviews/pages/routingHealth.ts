@@ -24,10 +24,9 @@ export class AroRoutingHealthPage extends AroLitPage {
       ? payload.routingDetail
       : "Review the Routing Matrix or refresh model inventory to verify routing availability.";
     return this.renderPage("Routing Health", html`
-      <aro-card>
+      <div class="aro-section-head">
         <aro-status-notice
-          tone=${inventoryError ? "error" : inventoryStatus === "Live" ? "ready" : "attention"}
-          detail=${providerRefreshing ? "Refreshing model inventory" : `Inventory status: ${inventoryStatus}`}>
+          tone=${inventoryError ? "error" : inventoryStatus === "Live" ? "ready" : "attention"}>
           ${providerRefreshing
             ? "Checking provider inventory and live model availability."
             : inventoryError
@@ -39,24 +38,27 @@ export class AroRoutingHealthPage extends AroLitPage {
             ${providerRefreshing ? "Refreshing inventory…" : "Refresh inventory"}
           </aro-action-button>
           <aro-action-button variant="secondary" @click=${() => this.post({ type: "openRoutingInsights" })}>
-            Open Routing Insights
+            View routing details
           </aro-action-button>
         </div>
-      </aro-card>
+      </div>
       <aro-card>
-        <h2>Provider inventory</h2>
-        <aro-data-table>
-          <table aria-label="Routing health summary">
-            <tbody>
-              <tr><th scope="row">Inventory</th><td>${inventoryStatus}</td></tr>
-              <tr><th scope="row">Providers detected</th><td>${providerCount}</td></tr>
-              <tr><th scope="row">Models detected</th><td>${modelCount}</td></tr>
-              <tr><th scope="row">Routing policy</th><td>${policyEnabled ? "Enabled" : "Disabled"}</td></tr>
-              <tr><th scope="row">Routing state</th><td>${routingStatus}</td></tr>
-            </tbody>
-          </table>
-        </aro-data-table>
-        <p>${routingDetail}</p>
+        <h2>Available models and routing impact</h2>
+        <p class="muted">Live provider inventory is kept separate from saved fallback eligibility.</p>
+        <div class="aro-health-grid">
+          <div class="aro-health-item status-${inventoryError ? "error" : inventoryStatus === "Live" ? "ready" : "attention"}">
+            <span>Available models</span><strong>${providerRefreshing ? "Checking" : inventoryStatus}</strong>
+            <p class="muted">${modelCount} model${modelCount === 1 ? "" : "s"} from ${providerCount} provider${providerCount === 1 ? "" : "s"}.</p>
+          </div>
+          <div class="aro-health-item status-${policyEnabled ? "ready" : "attention"}">
+            <span>Routing policy</span><strong>${policyEnabled ? "Enabled" : "Disabled"}</strong>
+            <p class="muted">${routingStatus}</p>
+          </div>
+          <div class="aro-health-item status-${inventoryError ? "error" : "info"}">
+            <span>Routing impact</span><strong>${inventoryError ? "Needs review" : inventoryStatus === "Live" ? "Live" : "Degraded"}</strong>
+            <p class="muted">${routingDetail}</p>
+          </div>
+        </div>
       </aro-card>
     `);
   }

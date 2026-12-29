@@ -43,9 +43,11 @@ catalog alias does not determine policy.
 Subsequent candidates are obtained by adding every attempted exact
 `{vendor,id}` to `excludeModels`.
 
-**Contract:** Copilot-hosted models use their runtime ID as `modelArgument`;
-other providers use `vendor/id`. Custom endpoints use
-`customendpoint/<provider-name>/<model-id>`.
+**Contract:** Models discovered in live inventory use the host's qualified
+`name (vendor)` identity as `modelArgument`. The canonical vendor/ID pair
+remains the policy identity for ranking, exclusions, and evidence. Identity-only
+fallback state preserves the prior canonical argument because live display
+metadata is unavailable; that route is explicitly unverified.
 
 ## Task domains
 

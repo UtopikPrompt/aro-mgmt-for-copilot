@@ -16,6 +16,9 @@ export class AroPage extends LitElement {
     @media (max-width: 760px) {
       main { padding: var(--aro-space-3, 18px) var(--aro-space-2, 12px); }
     }
+    @media (max-width: 440px) {
+      main { padding: 14px 10px; }
+    }
   `;
 
   protected override render(): TemplateResult {

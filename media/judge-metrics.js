@@ -1,6 +1,5 @@
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
-var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
 var __decorateClass = (decorators, target, key, kind) => {
   var result = kind > 1 ? void 0 : kind ? __getOwnPropDesc(target, key) : target;
   for (var i5 = decorators.length - 1, decorator; i5 >= 0; i5--)
@@ -9,7 +8,6 @@ var __decorateClass = (decorators, target, key, kind) => {
   if (kind && result) __defProp(target, key, result);
   return result;
 };
-var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value);
 
 // node_modules/@lit/reactive-element/decorators/custom-element.js
 var t = (t4) => (e5, o6) => {
@@ -605,8 +603,11 @@ o5?.({ LitElement: i4 });
 
 // src/webviews/components/aro-action-button.ts
 var AroActionButton = class extends i4 {
-  variant = "primary";
-  disabled = false;
+  constructor() {
+    super(...arguments);
+    this.variant = "primary";
+    this.disabled = false;
+  }
   render() {
     return b2`
       <button class=${this.variant} type="button" ?disabled=${this.disabled}>
@@ -615,11 +616,11 @@ var AroActionButton = class extends i4 {
     `;
   }
 };
-__publicField(AroActionButton, "styles", i`
+AroActionButton.styles = i`
     button {
       min-height: 30px;
       border: 1px solid var(--vscode-button-border, var(--vscode-contrastBorder, var(--vscode-button-background)));
-      border-radius: var(--aro-control-radius, 4px);
+      border-radius: var(--aro-radius-control, 4px);
       padding: 6px 12px;
       cursor: pointer;
       color: var(--vscode-button-foreground);
@@ -632,13 +633,20 @@ __publicField(AroActionButton, "styles", i`
       border-color: var(--vscode-button-border, var(--vscode-contrastBorder, var(--vscode-button-secondaryBackground)));
     }
     button:hover:not(:disabled) {
-      filter: brightness(1.08);
+      background: var(--vscode-button-hoverBackground);
+    }
+    button.secondary:hover:not(:disabled) {
+      background: var(--vscode-button-secondaryHoverBackground);
     }
     button:disabled {
       cursor: not-allowed;
       opacity: 0.55;
     }
-  `);
+    button:focus-visible {
+      outline: 2px solid var(--vscode-focusBorder);
+      outline-offset: 2px;
+    }
+  `;
 __decorateClass([
   n3({ type: String })
 ], AroActionButton.prototype, "variant", 2);
@@ -655,7 +663,7 @@ var AroBadge = class extends i4 {
     return b2`<slot></slot>`;
   }
 };
-__publicField(AroBadge, "styles", i`
+AroBadge.styles = i`
     :host {
       display: inline-block;
       padding: 2px 7px;
@@ -665,8 +673,9 @@ __publicField(AroBadge, "styles", i`
       background: var(--vscode-badge-background);
       font-size: 11px;
       line-height: 1.25;
+      overflow-wrap: anywhere;
     }
-  `);
+  `;
 AroBadge = __decorateClass([
   t("aro-badge")
 ], AroBadge);
@@ -677,16 +686,17 @@ var AroCard = class extends i4 {
     return b2`<article><slot></slot></article>`;
   }
 };
-__publicField(AroCard, "styles", i`
+AroCard.styles = i`
     :host {
       display: block;
       min-width: 0;
+      margin-bottom: var(--aro-space-2, 12px);
       border: 1px solid var(--vscode-panel-border);
       border-radius: var(--aro-radius-panel, 6px);
       background: var(--vscode-editorWidget-background);
     }
-    article { padding: var(--aro-space-2, 12px); }
-  `);
+    article { min-width: 0; padding: var(--aro-space-2, 12px) var(--aro-space-3, 18px); }
+  `;
 AroCard = __decorateClass([
   t("aro-card")
 ], AroCard);
@@ -697,26 +707,29 @@ var AroDataTable = class extends i4 {
     return b2`<slot></slot>`;
   }
 };
-__publicField(AroDataTable, "styles", i`
+AroDataTable.styles = i`
     :host { display: block; max-width: 100%; overflow-x: auto; }
     table {
       width: 100%;
       border-collapse: collapse;
     }
     ::slotted(table) { width: 100%; border-collapse: collapse; }
-  `);
+  `;
 AroDataTable = __decorateClass([
   t("aro-data-table")
 ], AroDataTable);
 
 // src/webviews/components/aro-dialog.ts
 var AroDialog = class extends i4 {
-  label = "Dialog";
+  constructor() {
+    super(...arguments);
+    this.label = "Dialog";
+  }
   render() {
     return b2`<section role="dialog" aria-modal="true" aria-label=${this.label}><slot></slot></section>`;
   }
 };
-__publicField(AroDialog, "styles", i`
+AroDialog.styles = i`
     :host {
       position: fixed;
       z-index: 20;
@@ -734,7 +747,7 @@ __publicField(AroDialog, "styles", i`
       background: var(--vscode-editor-background);
       box-shadow: 0 12px 32px color-mix(in srgb, var(--vscode-widget-shadow) 25%, transparent);
     }
-  `);
+  `;
 __decorateClass([
   n3({ type: String })
 ], AroDialog.prototype, "label", 2);
@@ -744,11 +757,15 @@ AroDialog = __decorateClass([
 
 // src/webviews/components/aro-empty-state.ts
 var AroEmptyState = class extends i4 {
+  constructor() {
+    super(...arguments);
+    this.heading = "";
+  }
   render() {
-    return b2`<slot></slot>`;
+    return b2`${this.heading ? b2`<strong>${this.heading}</strong>` : b2``}<slot></slot>`;
   }
 };
-__publicField(AroEmptyState, "styles", i`
+AroEmptyState.styles = i`
     :host {
       display: block;
       padding: var(--aro-space-4, 24px);
@@ -757,7 +774,11 @@ __publicField(AroEmptyState, "styles", i`
       color: var(--vscode-descriptionForeground);
       text-align: center;
     }
-  `);
+    strong { display: block; }
+  `;
+__decorateClass([
+  n3({ type: String })
+], AroEmptyState.prototype, "heading", 2);
 AroEmptyState = __decorateClass([
   t("aro-empty-state")
 ], AroEmptyState);
@@ -768,7 +789,7 @@ var AroPage = class extends i4 {
     return b2`<main><slot></slot></main>`;
   }
 };
-__publicField(AroPage, "styles", i`
+AroPage.styles = i`
     :host {
       display: block;
       min-height: 100vh;
@@ -781,14 +802,20 @@ __publicField(AroPage, "styles", i`
     @media (max-width: 760px) {
       main { padding: var(--aro-space-3, 18px) var(--aro-space-2, 12px); }
     }
-  `);
+    @media (max-width: 440px) {
+      main { padding: 14px 10px; }
+    }
+  `;
 AroPage = __decorateClass([
   t("aro-page")
 ], AroPage);
 
 // src/webviews/components/aro-page-header.ts
 var AroPageHeader = class extends i4 {
-  heading = "";
+  constructor() {
+    super(...arguments);
+    this.heading = "";
+  }
   render() {
     return b2`
       <header>
@@ -798,7 +825,7 @@ var AroPageHeader = class extends i4 {
     `;
   }
 };
-__publicField(AroPageHeader, "styles", i`
+AroPageHeader.styles = i`
     header {
       display: flex;
       align-items: flex-start;
@@ -814,7 +841,7 @@ __publicField(AroPageHeader, "styles", i`
     @media (max-width: 760px) {
       header { flex-wrap: wrap; }
     }
-  `);
+  `;
 __decorateClass([
   n3({ type: String })
 ], AroPageHeader.prototype, "heading", 2);
@@ -824,12 +851,15 @@ AroPageHeader = __decorateClass([
 
 // src/webviews/components/aro-section-header.ts
 var AroSectionHeader = class extends i4 {
-  heading = "";
+  constructor() {
+    super(...arguments);
+    this.heading = "";
+  }
   render() {
     return b2`<header><h2>${this.heading}</h2><slot></slot></header>`;
   }
 };
-__publicField(AroSectionHeader, "styles", i`
+AroSectionHeader.styles = i`
     header {
       display: flex;
       align-items: center;
@@ -838,7 +868,7 @@ __publicField(AroSectionHeader, "styles", i`
       margin: var(--aro-space-3, 18px) 0 var(--aro-space-1, 6px);
     }
     h2 { margin: 0; font-size: 15px; }
-  `);
+  `;
 __decorateClass([
   n3({ type: String })
 ], AroSectionHeader.prototype, "heading", 2);
@@ -848,25 +878,32 @@ AroSectionHeader = __decorateClass([
 
 // src/webviews/components/aro-status-notice.ts
 var AroStatusNotice = class extends i4 {
-  tone = "info";
+  constructor() {
+    super(...arguments);
+    this.tone = "info";
+  }
   render() {
     return b2`<div class="notice ${this.tone}" role="status" aria-live="polite"><slot></slot></div>`;
   }
 };
-__publicField(AroStatusNotice, "styles", i`
+AroStatusNotice.styles = i`
     .notice {
       display: block;
       padding: var(--aro-space-2, 12px) var(--aro-space-3, 18px);
       border: 1px solid var(--vscode-panel-border);
       border-left: 3px solid var(--vscode-focusBorder);
-      border-radius: var(--aro-control-radius, 4px);
+      border-radius: var(--aro-radius-control, 4px);
       color: var(--vscode-descriptionForeground);
       background: var(--vscode-editorWidget-background);
     }
     .attention { border-left-color: var(--vscode-editorWarning-foreground); }
     .error { border-left-color: var(--vscode-errorForeground); }
-    .ready { border-left-color: var(--vscode-testing-iconPassed); }
-  `);
+    .ready { border-left-color: var(--vscode-testing-iconPassed, var(--vscode-charts-green)); }
+    .notice:focus-visible {
+      outline: 2px solid var(--vscode-focusBorder);
+      outline-offset: 2px;
+    }
+  `;
 __decorateClass([
   n3({ type: String })
 ], AroStatusNotice.prototype, "tone", 2);
@@ -880,7 +917,7 @@ var AroToolbar = class extends i4 {
     return b2`<slot></slot>`;
   }
 };
-__publicField(AroToolbar, "styles", i`
+AroToolbar.styles = i`
     :host {
       display: flex;
       flex-wrap: wrap;
@@ -888,44 +925,418 @@ __publicField(AroToolbar, "styles", i`
       gap: var(--aro-space-1, 6px);
       margin: var(--aro-space-2, 12px) 0;
     }
-  `);
+  `;
 AroToolbar = __decorateClass([
   t("aro-toolbar")
 ], AroToolbar);
 
 // src/webviews/pages/shared.ts
 document.documentElement.dataset.aroBundleLoaded = "true";
+var pageStyles = i`
+  :host {
+    display: block;
+    min-height: 100vh;
+    color: var(--vscode-foreground);
+    background: var(--vscode-editor-background);
+    font: 13px/1.5 var(--vscode-font-family);
+  }
+
+  * { box-sizing: border-box; }
+
+  .aro-topbar {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 48px;
+    padding: 8px 20px;
+    border-bottom: 1px solid var(--vscode-panel-border);
+    color: var(--vscode-descriptionForeground);
+  }
+
+  .aro-topbar strong {
+    color: var(--vscode-foreground);
+    font-weight: 500;
+  }
+
+  .page-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 18px;
+    margin-bottom: 18px;
+  }
+
+  .page-header h1 {
+    margin: 0;
+    font-size: 21px;
+    line-height: 1.25;
+    font-weight: 600;
+  }
+
+  .page-header p {
+    max-width: 760px;
+    margin: 5px 0 0;
+    color: var(--vscode-descriptionForeground);
+  }
+
+  h2 {
+    margin: 0 0 10px;
+    font-size: 15px;
+    line-height: 1.35;
+  }
+
+  h3 {
+    margin: 16px 0 8px;
+    font-size: 13px;
+  }
+
+  p {
+    margin: 5px 0 10px;
+  }
+
+  ul,
+  ol {
+    margin: 8px 0;
+    padding-left: 22px;
+  }
+
+  li + li { margin-top: 5px; }
+
+  code,
+  pre {
+    font-family: var(--vscode-editor-font-family);
+    overflow-wrap: anywhere;
+  }
+
+  pre {
+    padding: 10px;
+    overflow: auto;
+    border-radius: 4px;
+    background: var(--vscode-textCodeBlock-background);
+  }
+
+  aro-card + aro-card,
+  aro-card + aro-status-notice,
+  aro-status-notice + aro-card {
+    margin-top: 12px;
+  }
+
+  aro-status-notice,
+  aro-empty-state {
+    display: block;
+    margin-bottom: 12px;
+  }
+
+  aro-data-table {
+    margin-top: 8px;
+    border: 1px solid var(--vscode-panel-border);
+    border-radius: 4px;
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+  }
+
+  th,
+  td {
+    padding: 9px 10px;
+    border-bottom: 1px solid var(--vscode-panel-border);
+    text-align: left;
+    vertical-align: top;
+    overflow-wrap: anywhere;
+  }
+
+  th {
+    color: var(--vscode-descriptionForeground);
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  tr:last-child td,
+  tr:last-child th { border-bottom: 0; }
+
+  tbody tr:hover { background: var(--vscode-list-hoverBackground); }
+
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
+  }
+
+  button:not(.agent-name),
+  select,
+  input,
+  textarea {
+    border: 1px solid var(--vscode-input-border, var(--vscode-widget-border));
+    border-radius: var(--aro-radius-control, 4px);
+  }
+
+  button:not(.agent-name) {
+    min-height: 30px;
+    padding: 6px 12px;
+    cursor: pointer;
+    color: var(--vscode-button-foreground);
+    background: var(--vscode-button-background);
+  }
+
+  button:not(.agent-name):hover:not(:disabled) {
+    background: var(--vscode-button-hoverBackground);
+  }
+
+  button:not(.agent-name):disabled {
+    cursor: not-allowed;
+    opacity: .55;
+  }
+
+  input,
+  select,
+  textarea {
+    width: 100%;
+    min-width: 0;
+    padding: 6px 8px;
+    color: var(--vscode-input-foreground);
+    background: var(--vscode-input-background);
+  }
+
+  input[type="checkbox"],
+  input[type="radio"] {
+    width: auto;
+    accent-color: var(--vscode-focusBorder);
+  }
+
+  textarea {
+    min-height: 82px;
+    resize: vertical;
+    line-height: 1.45;
+  }
+
+  label {
+    display: grid;
+    gap: 5px;
+    margin: 10px 0;
+  }
+
+  details > summary { cursor: pointer; }
+
+  :where(button, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 2px solid var(--vscode-focusBorder);
+    outline-offset: 2px;
+  }
+
+  .aro-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 14px;
+  }
+
+  .aro-actions > label {
+    min-width: 190px;
+    margin: 0;
+  }
+
+  .aro-summary-grid,
+  .aro-metric-grid,
+  .aro-health-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 10px;
+    margin: 12px 0 0;
+  }
+
+  .aro-summary-card,
+  .aro-metric,
+  .aro-health-item {
+    min-width: 0;
+    padding: 12px 14px;
+    border: 1px solid var(--vscode-panel-border);
+    border-radius: 6px;
+    background: var(--vscode-editor-background);
+  }
+
+  .aro-summary-card span,
+  .aro-metric span,
+  .aro-health-item span {
+    display: block;
+    color: var(--vscode-descriptionForeground);
+    font-size: 11px;
+  }
+
+  .aro-summary-card strong,
+  .aro-metric strong,
+  .aro-health-item strong {
+    display: block;
+    margin-top: 4px;
+    font-size: 21px;
+    line-height: 1.2;
+  }
+
+  .aro-summary-card.approved { border-top: 3px solid var(--vscode-charts-green); }
+  .aro-summary-card.revision { border-top: 3px solid var(--vscode-charts-orange); }
+  .aro-summary-card.rejected { border-top: 3px solid var(--vscode-charts-red); }
+  .aro-summary-card.input { border-top: 3px solid var(--vscode-charts-blue); }
+
+  .muted,
+  .subtle,
+  small {
+    color: var(--vscode-descriptionForeground);
+  }
+
+  .empty,
+  .muted-row {
+    color: var(--vscode-descriptionForeground);
+  }
+
+  .aro-section {
+    margin-top: 20px;
+  }
+
+  .aro-section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .aro-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-bottom: 14px;
+    border-bottom: 1px solid var(--vscode-widget-border);
+  }
+
+  .aro-tab {
+    border: 0 !important;
+    border-bottom: 2px solid transparent !important;
+    border-radius: 0 !important;
+    color: var(--vscode-descriptionForeground) !important;
+    background: transparent !important;
+  }
+
+  .aro-tab[aria-selected="true"] {
+    border-bottom-color: var(--vscode-focusBorder) !important;
+    color: var(--vscode-foreground) !important;
+    font-weight: 600;
+  }
+
+  .aro-panel-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.5fr) minmax(260px, 1fr);
+    gap: 10px;
+  }
+
+  .aro-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .aro-list li {
+    padding: 9px 0;
+    border-bottom: 1px solid var(--vscode-panel-border);
+  }
+
+  .aro-list li:last-child { border-bottom: 0; }
+
+  .status-ready { border-left-color: var(--vscode-testing-iconPassed) !important; }
+  .status-attention { border-left-color: var(--vscode-editorWarning-foreground) !important; }
+  .status-error { border-left-color: var(--vscode-errorForeground) !important; }
+  .status-info { border-left-color: var(--vscode-focusBorder) !important; }
+
+  @media (max-width: 760px) {
+    .aro-topbar { padding-inline: 14px; }
+    .page-header { flex-wrap: wrap; }
+    .aro-panel-grid { grid-template-columns: 1fr; }
+    .aro-summary-grid,
+    .aro-metric-grid,
+    .aro-health-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+
+  @media (max-width: 440px) {
+    .aro-topbar { padding: 7px 10px; }
+    .aro-actions { align-items: stretch; flex-direction: column; }
+    .aro-actions > * { width: 100%; }
+    .aro-summary-grid,
+    .aro-metric-grid,
+    .aro-health-grid { grid-template-columns: 1fr; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      scroll-behavior: auto !important;
+      transition-duration: .01ms !important;
+      animation-duration: .01ms !important;
+      animation-iteration-count: 1 !important;
+    }
+  }
+
+  @media (forced-colors: active) {
+    table,
+    th,
+    td,
+    button,
+    input,
+    select,
+    textarea,
+    aro-card,
+    aro-status-notice,
+    aro-empty-state {
+      border-color: CanvasText;
+    }
+  }
+`;
 var AroLitPage = class extends i4 {
-  state = { title: "Aro", payload: null, loading: false, error: null };
-  localPayload = null;
-  vscode = acquireVsCodeApi();
+  constructor() {
+    super(...arguments);
+    this.state = { title: "Aro", payload: null, loading: false, error: null };
+    this.localPayload = null;
+    this.vscode = acquireVsCodeApi();
+    this.receiveHostMessage = (event) => {
+      if (!isHostToWebviewMessage(event.data) || event.data.page !== this.pageId) return;
+      if (event.data.type === "loading") {
+        this.state = { ...this.state, loading: true, error: null };
+      } else if (event.data.type === "error") {
+        this.state = { ...this.state, loading: false, error: event.data.message };
+      } else {
+        this.localPayload = event.data.payload;
+        this.state = { ...this.state, payload: event.data.payload, loading: false, error: null };
+      }
+    };
+  }
   post(message) {
     this.vscode.postMessage(message);
   }
   connectedCallback() {
     super.connectedCallback();
     window.addEventListener("message", this.receiveHostMessage);
-    queueMicrotask(() => this.post({ type: "refresh", page: this.pageId }));
+    const requestState = () => this.post({ type: "refresh", page: this.pageId });
+    queueMicrotask(requestState);
+    window.setTimeout(requestState, 0);
   }
   disconnectedCallback() {
     window.removeEventListener("message", this.receiveHostMessage);
     super.disconnectedCallback();
   }
-  receiveHostMessage = (event) => {
-    if (!isHostToWebviewMessage(event.data) || event.data.page !== this.pageId) return;
-    if (event.data.type === "loading") {
-      this.state = { ...this.state, loading: true, error: null };
-    } else if (event.data.type === "error") {
-      this.state = { ...this.state, loading: false, error: event.data.message };
-    } else {
-      this.localPayload = event.data.payload;
-      this.state = { ...this.state, payload: event.data.payload, loading: false, error: null };
-    }
-  };
-  renderPage(title, content) {
+  renderPage(title, content, subtitle = pageDescriptions[title] ?? "") {
     return b2`
+      <div class="aro-topbar">
+        <span>Aro Management</span><span aria-hidden="true">/</span><strong>${title}</strong>
+      </div>
       <aro-page>
-        <aro-page-header heading="${title}"></aro-page-header>
+        <header class="page-header">
+          <div>
+            <h1>${title}</h1>
+            ${subtitle ? b2`<p>${subtitle}</p>` : null}
+          </div>
+        </header>
         ${this.state.loading ? b2`<aro-empty-state heading="Loading" state="loading"></aro-empty-state>` : this.state.error ? b2`<aro-status-notice tone="error" detail="${this.state.error}">${this.state.error}</aro-status-notice>` : content}
       </aro-page>
     `;
@@ -933,7 +1344,9 @@ var AroLitPage = class extends i4 {
   refresh() {
     this.post({ type: "refresh", page: this.pageId });
   }
-  static styles = i`:host { display: block; }`;
+  static {
+    this.styles = pageStyles;
+  }
 };
 __decorateClass([
   n3({ attribute: false })
@@ -941,6 +1354,19 @@ __decorateClass([
 __decorateClass([
   r4()
 ], AroLitPage.prototype, "localPayload", 2);
+var pageDescriptions = Object.freeze({
+  "Agents": "Assign domains and manage model enablement.",
+  "Aro Control Center": "Review routing health and open the controls used to manage Aro.",
+  "Aro Evolution": "Turn workspace needs and missing-agent requests into reusable agents and skills.",
+  "Capability Import": "Review and transfer provider capability assignments safely.",
+  "Development Regression Runner": "Run development-only regression scenarios in the isolated profile.",
+  "Diagnostics": "Review collected incidents, copy evidence, and prepare a redacted issue draft.",
+  "Judge Metrics": "Review Judge outcomes and compare recorded model performance.",
+  "Regression": "Prepare the isolated development host for regression validation.",
+  "Routing Health": "See which models are available and whether Aro can route requests.",
+  "Routing Insights": "Compare verified routing outcomes and model assignments across task domains.",
+  "Routing Matrix": "Configure model priorities, enablement, and capability coverage by scope."
+});
 function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -953,7 +1379,10 @@ function isHostToWebviewMessage(value) {
 
 // src/webviews/pages/judgeMetrics.ts
 var AroJudgeMetricsPage = class extends AroLitPage {
-  pageId = "judge-metrics";
+  constructor() {
+    super(...arguments);
+    this.pageId = "judge-metrics";
+  }
   render() {
     const payload = isRecord(this.state.payload) ? this.state.payload : {};
     const verdictCount = typeof payload.verdictCount === "number" ? payload.verdictCount : 0;
@@ -966,44 +1395,53 @@ var AroJudgeMetricsPage = class extends AroLitPage {
       needs_input: "Needs input",
       rejected: "Rejected"
     };
+    const verdictTotal = (key) => verdicts.filter((verdict) => verdict.verdict === key).length;
     return this.renderPage("Judge Metrics", b2`
       <aro-card>
-        <p>Review Judge outcomes and compare model performance across recorded task samples.</p>
-        <div class="aro-actions">
+        <div class="aro-section-head">
+          <div>
+            <h2>Evidence overview</h2>
+            <p class="muted">${verdictCount} Judge result${verdictCount === 1 ? "" : "s"} recorded across ${sampleCount} model comparison sample${sampleCount === 1 ? "" : "s"}.</p>
+          </div>
           <aro-action-button @click=${this.refresh}>Refresh metrics</aro-action-button>
+        </div>
+        <div class="aro-summary-grid">
+          <div class="aro-summary-card"><span>Total results</span><strong>${verdictCount}</strong></div>
+          <div class="aro-summary-card approved"><span>Approved</span><strong>${verdictTotal("approved")}</strong></div>
+          <div class="aro-summary-card revision"><span>Needs revision</span><strong>${verdictTotal("needs_revision")}</strong></div>
+          <div class="aro-summary-card rejected"><span>Rejected</span><strong>${verdictTotal("rejected")}</strong></div>
+          <div class="aro-summary-card input"><span>Needs input</span><strong>${verdictTotal("needs_input")}</strong></div>
         </div>
       </aro-card>
       <aro-card>
-        <h2>Evidence summary</h2>
-        <aro-data-table>
-          <table aria-label="Judge evidence summary">
-            <tbody>
-              <tr><th scope="row">Recorded Judge verdicts</th><td>${verdictCount}</td></tr>
-              <tr><th scope="row">Model comparison samples</th><td>${sampleCount}</td></tr>
-              <tr><th scope="row">Models compared</th><td>${topModels.length}</td></tr>
-            </tbody>
-          </table>
-        </aro-data-table>
-      </aro-card>
-      <aro-card>
-        <h2>Model comparisons</h2>
-        ${topModels.length ? b2`<aro-data-table>
-              <table aria-label="Model Judge comparisons">
-                <thead><tr><th scope="col">Model</th><th scope="col">Samples</th><th scope="col">Approved</th><th scope="col">Needs revision</th><th scope="col">Needs input</th><th scope="col">Rejected</th></tr></thead>
-                <tbody>${topModels.map((model) => {
+        <h2>Verdict Results by Top Models</h2>
+        <p class="muted">Models are ranked by verdict sample count. Up to five attributed models are shown.</p>
+        ${topModels.length ? b2`<div class="model-chart">
+              ${topModels.map((model) => {
       const byVerdict = isRecord(model.byVerdict) ? model.byVerdict : {};
       const count = (key) => typeof byVerdict[key] === "number" ? byVerdict[key] : 0;
-      return b2`<tr>
-                    <td><strong>${typeof model.label === "string" ? model.label : "Unknown"}</strong></td>
-                    <td>${typeof model.sampleCount === "number" ? model.sampleCount : 0}</td>
-                    <td>${count("approved")}</td>
-                    <td>${count("needs_revision")}</td>
-                    <td>${count("needs_input")}</td>
-                    <td>${count("rejected")}</td>
-                  </tr>`;
-    })}</tbody>
-              </table>
-            </aro-data-table>` : b2`<aro-empty-state heading="No model comparisons yet" state="empty">
+      const modelSamples = typeof model.sampleCount === "number" ? model.sampleCount : 0;
+      const width = (value) => modelSamples > 0 ? `${value / modelSamples * 100}%` : "0%";
+      return b2`<div class="model-chart-row">
+                    <div class="model-chart-label">
+                      <strong>${typeof model.label === "string" ? model.label : "Unknown"}</strong>
+                      <span>${modelSamples} sample${modelSamples === 1 ? "" : "s"}</span>
+                    </div>
+                    <div class="verdict-bar" role="img" aria-label=${`${count("approved")} approved, ${count("needs_revision")} needs revision, ${count("needs_input")} needs input, ${count("rejected")} rejected`}>
+                      <span class="approved" style=${`width:${width(count("approved"))}`}></span>
+                      <span class="needs_revision" style=${`width:${width(count("needs_revision"))}`}></span>
+                      <span class="needs_input" style=${`width:${width(count("needs_input"))}`}></span>
+                      <span class="rejected" style=${`width:${width(count("rejected"))}`}></span>
+                    </div>
+                    <div class="verdict-counts">
+                      <span class="approved">Approved ${count("approved")}</span>
+                      <span class="needs_revision">Needs revision ${count("needs_revision")}</span>
+                      <span class="needs_input">Needs input ${count("needs_input")}</span>
+                      <span class="rejected">Rejected ${count("rejected")}</span>
+                    </div>
+                  </div>`;
+    })}
+            </div>` : b2`<aro-empty-state heading="No model comparisons yet" state="empty">
               Complete more routed tasks and record Judge outcomes to compare models.
             </aro-empty-state>`}
       </aro-card>
@@ -1033,6 +1471,29 @@ var AroJudgeMetricsPage = class extends AroLitPage {
     `);
   }
 };
+AroJudgeMetricsPage.styles = [pageStyles, i`
+    .model-chart { display: grid; gap: 14px; padding: 14px; border: 1px solid var(--vscode-panel-border); border-radius: 6px; background: var(--vscode-editor-background); }
+    .model-chart-label { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 5px; }
+    .model-chart-label strong { overflow-wrap: anywhere; }
+    .model-chart-label span { color: var(--vscode-descriptionForeground); font-size: 11px; }
+    .verdict-bar { display: flex; min-height: 22px; overflow: hidden; border-radius: 3px; background: var(--vscode-input-background); }
+    .verdict-bar span { min-width: 0; }
+    .verdict-bar .approved { background: var(--vscode-charts-green); }
+    .verdict-bar .needs_revision { background: var(--vscode-charts-orange); }
+    .verdict-bar .needs_input { background: var(--vscode-charts-blue); }
+    .verdict-bar .rejected { background: var(--vscode-charts-red); }
+    .verdict-counts { display: flex; flex-wrap: wrap; gap: 5px 12px; margin-top: 5px; font-size: 11px; }
+    .verdict-counts span { display: inline-flex; align-items: center; gap: 4px; background: transparent; }
+    .verdict-counts span::before { width: 7px; height: 7px; border-radius: 50%; content: ""; background: currentColor; }
+    .verdict-counts .approved { color: var(--vscode-charts-green); }
+    .verdict-counts .needs_revision { color: var(--vscode-charts-orange); }
+    .verdict-counts .needs_input { color: var(--vscode-charts-blue); }
+    .verdict-counts .rejected { color: var(--vscode-charts-red); }
+    @media (max-width: 760px) {
+      .model-chart-label { align-items: flex-start; flex-direction: column; gap: 2px; }
+      .verdict-counts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+  `];
 AroJudgeMetricsPage = __decorateClass([
   t("aro-judge-metrics-page")
 ], AroJudgeMetricsPage);

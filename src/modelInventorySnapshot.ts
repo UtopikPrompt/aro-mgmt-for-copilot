@@ -58,6 +58,21 @@ function normalizeModelInventorySelection(models: unknown): {
   return { identities, uniqueModels };
 }
 
+function getModelHostInvocationArgument(model: unknown): string {
+  if (!isPlainObject(model)
+    || typeof model.id !== "string"
+    || !model.id.trim()) return "";
+  const vendor = typeof model.vendor === "string"
+    ? model.vendor.trim()
+    : "";
+  const name = typeof model.name === "string"
+    ? model.name.trim()
+    : "";
+  if (name && vendor) return `${name} (${vendor.toLowerCase()})`;
+  if (vendor.toLowerCase() === "copilot") return model.id.trim();
+  return vendor ? `${vendor}/${model.id.trim()}` : model.id.trim();
+}
+
 function createModelInventorySnapshot(identities: readonly ModelIdentity[], now = Date.now()): ModelInventorySnapshot {
   return {
     schema: MODEL_INVENTORY_SNAPSHOT_SCHEMA,
@@ -349,6 +364,7 @@ export { MODEL_INVENTORY_SNAPSHOT_KEY,
   ROUTING_MATRIX_CACHE_KEY,
   ROUTING_MATRIX_CACHE_SCHEMA,
   normalizeModelInventorySelection,
+  getModelHostInvocationArgument,
   createModelInventorySnapshot,
   readModelInventorySnapshot,
   readFreshModelInventorySnapshot,

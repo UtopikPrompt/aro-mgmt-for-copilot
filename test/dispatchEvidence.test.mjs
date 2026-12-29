@@ -235,7 +235,7 @@ test("activation refreshes the VS Code model inventory", async () => {
   assert.equal(coordinator.getModelInventorySelections(), 1);
 });
 
-test("live model inventory normalizes Copilot vendors and selects exact runtime IDs", async () => {
+test("live model inventory normalizes Copilot vendors and selects qualified model names", async () => {
   const coordinator = await activateCoordinator({
     inventoryModels: [
       {
@@ -269,7 +269,8 @@ test("live model inventory normalizes Copilot vendors and selects exact runtime 
   });
   assert.equal(prepared.status, "ready", JSON.stringify(prepared));
   assert.equal(prepared.policy.vendor, "copilot");
-  assert.equal(prepared.modelArgument, "claude-haiku-5.5");
+  assert.equal(prepared.policy.modelId, "claude-haiku-5.5");
+  assert.equal(prepared.modelArgument, "Claude Haiku 5.5 (copilot)");
 });
 
 test("typed model-route pre-start failure returns exact retry exclusion and stops after exhaustion", async () => {
@@ -292,7 +293,7 @@ test("typed model-route pre-start failure returns exact retry exclusion and stop
   const coordinator = await activateCoordinator({
     inventoryModels,
     hostInvocationHandler: (_name, options) => {
-      if (options.input.model === "claude-haiku-5.5") {
+      if (options.input.model === "Claude Haiku 5.5 (copilot)") {
         throw Object.assign(
           new Error("The requested model route could not start."),
           {
@@ -302,7 +303,7 @@ test("typed model-route pre-start failure returns exact retry exclusion and stop
           },
         );
       }
-      if (options.input.model === "gpt-6-luna") {
+      if (options.input.model === "GPT 6 Luna (copilot)") {
         throw Object.assign(
           new Error("The requested model route could not start."),
           {
@@ -329,7 +330,7 @@ test("typed model-route pre-start failure returns exact retry exclusion and stop
     purpose: "planning",
   });
   assert.equal(first.status, "ready", JSON.stringify(first));
-  assert.equal(first.modelArgument, "claude-haiku-5.5");
+  assert.equal(first.modelArgument, "Claude Haiku 5.5 (copilot)");
 
   const failed = await coordinator.invoke("aroInvokePreparedDispatch", {
     requestId: first.requestId,
@@ -357,7 +358,7 @@ test("typed model-route pre-start failure returns exact retry exclusion and stop
     excludeModels: [{ vendor: "copilot", id: "claude-haiku-5.5" }],
   });
   assert.equal(second.status, "ready", JSON.stringify(second));
-  assert.equal(second.modelArgument, "gpt-6-luna");
+  assert.equal(second.modelArgument, "GPT 6 Luna (copilot)");
 
   const secondFailed = await coordinator.invoke("aroInvokePreparedDispatch", {
     requestId: second.requestId,
@@ -866,7 +867,11 @@ test("no-domain candidate routes ready and dispatch evidence uses task policy", 
   assert.equal(planning.catalog.agents[0].modelPolicyDomain, null);
   assert.equal(planning.domain, "Code");
   assert.equal(planning.policy.domain, "Code");
-  assert.equal(context.globalState.get("aro-mgmt.agentCatalog.v1"), undefined);
+  const catalogState = context.globalState.get("aro-mgmt.agentCatalog.v1");
+  assert.equal(
+    catalogState?.NoDomainWorker?.classification?.domain,
+    undefined,
+  );
   assert.match(planning.routeFingerprint, /^[a-f0-9]{64}$/);
   assert.equal(planning.modelIdentityEvidence.resolved, null);
 

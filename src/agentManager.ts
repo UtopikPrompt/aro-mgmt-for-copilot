@@ -139,20 +139,19 @@ interface CopilotPluginPackage {
 }
 
 interface ChatAgentToolApi {
-  inputSchema?: JsonRecord;
-  [key: string]: unknown;
+  inputSchema?: unknown;
 }
 
 interface VscodeApi {
   lm?: {
-    tools?: ChatAgentToolApi[];
+    tools?: readonly ChatAgentToolApi[];
   };
   extensions?: {
     getExtension?: (extensionId: string) => ExtensionApi | undefined;
-    all?: ExtensionApi[];
+    all?: readonly ExtensionApi[];
   };
   workspace?: {
-    workspaceFolders?: Array<{ uri: { fsPath: string } }>;
+    workspaceFolders?: readonly { uri: { fsPath: string } }[] | undefined;
   };
   [key: string]: unknown;
 }
@@ -162,7 +161,6 @@ interface ExtensionApi {
   packageJSON?: JsonRecord;
   extensionPath?: string | undefined;
   isActive?: boolean;
-  [key: string]: unknown;
 }
 
 interface CreditBounds {
@@ -325,6 +323,12 @@ interface JudgeContextRecord {
 
 function isJsonRecord(value: unknown): value is JsonRecord {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function isHostRecord(value: unknown): value is JsonRecord {
+  return Boolean(value)
+    && (typeof value === "object" || typeof value === "function")
+    && !Array.isArray(value);
 }
 
 const MANAGEMENT_EXTENSION_ID = "UtopikPrompt.aro-mgmt-for-copilot";
@@ -527,7 +531,7 @@ function readAgentDirectoryIfPresent(
 }
 
 function getExtensionChatAgentContributions(packageJson: unknown): JsonRecord[] {
-  if (!isJsonRecord(packageJson)) return [];
+  if (!isHostRecord(packageJson)) return [];
   const contributes = packageJson?.contributes;
   const contributesRecord = isJsonRecord(contributes) ? contributes : null;
   const entries = [
@@ -613,7 +617,7 @@ function getLiveRuntimeAgentInventory(
   checkedAt: string = new Date().toISOString(),
 ): RuntimeAgentInventory {
   const agents: RuntimeAgentInventoryAgent[] = [];
-  const lm = isJsonRecord(vscode) && isJsonRecord(vscode.lm)
+  const lm = isHostRecord(vscode) && isHostRecord(vscode.lm)
     ? vscode.lm
     : null;
   const tools = lm && Array.isArray(lm.tools) ? lm.tools : [];
@@ -4544,8 +4548,8 @@ function getExtensionProviderName(
   extension: unknown,
   extensionId: unknown,
 ): string {
-  const extensionRecord = isJsonRecord(extension) ? extension : null;
-  const packageJSON = isJsonRecord(extensionRecord?.packageJSON)
+  const extensionRecord = isHostRecord(extension) ? extension : null;
+  const packageJSON = isHostRecord(extensionRecord?.packageJSON)
     ? extensionRecord.packageJSON
     : null;
   const displayName = typeof packageJSON?.displayName === "string"
@@ -5088,15 +5092,15 @@ function getAgents(
   const resolvedCopilotHome: string = typeof copilotHome === "string"
     ? copilotHome
     : path.join(os.homedir(), ".copilot");
-  const extensionsApi = isJsonRecord(vscode)
-    && isJsonRecord(vscode.extensions)
+  const extensionsApi = isHostRecord(vscode)
+    && isHostRecord(vscode.extensions)
     ? vscode.extensions
     : null;
   const normalizeHostExtension = (value: unknown): ExtensionApi | null => {
-    if (!isJsonRecord(value) || typeof value.id !== "string") return null;
+    if (!isHostRecord(value) || typeof value.id !== "string") return null;
     return {
       id: value.id,
-      ...(isJsonRecord(value.packageJSON)
+      ...(isHostRecord(value.packageJSON)
         ? { packageJSON: value.packageJSON }
         : {}),
       ...(typeof value.extensionPath === "string"
@@ -5133,12 +5137,21 @@ function getAgents(
     .filter(({ extension }) => (
       getExtensionChatAgentContributions(extension?.packageJSON).length > 0
     ));
+  const explicitSources = (Array.isArray(resolvedOptions.extensionSources)
+    ? resolvedOptions.extensionSources
+      .map(normalizeHostExtension)
+      .filter((extension): extension is ExtensionApi => Boolean(extension))
+      .map((extension) => ({
+        extensionId: extension.id,
+        extension,
+      }))
+    : []);
   const sourcesById = new Map<string, {
     extensionId: string;
     providerName?: string;
     extension: ExtensionApi;
   }>();
-  for (const source of [...knownSources, ...installedSources]) {
+  for (const source of [...explicitSources, ...knownSources, ...installedSources]) {
     if (!source.extensionId || sourcesById.has(source.extensionId)) continue;
     sourcesById.set(source.extensionId, source);
   }
@@ -5200,8 +5213,8 @@ function getAgents(
 
   const userAgentsDirectory = path.join(resolvedCopilotHome, "agents");
   const externalDirectories = [];
-  const workspaceApi = isJsonRecord(vscode)
-    && isJsonRecord(vscode.workspace)
+  const workspaceApi = isHostRecord(vscode)
+    && isHostRecord(vscode.workspace)
     ? vscode.workspace
     : null;
   const workspaceFolders = Array.isArray(workspaceApi?.workspaceFolders)

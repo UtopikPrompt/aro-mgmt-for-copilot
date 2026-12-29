@@ -7,11 +7,12 @@ export class AroCard extends LitElement {
     :host {
       display: block;
       min-width: 0;
+      margin-bottom: var(--aro-space-2, 12px);
       border: 1px solid var(--vscode-panel-border);
       border-radius: var(--aro-radius-panel, 6px);
       background: var(--vscode-editorWidget-background);
     }
-    article { padding: var(--aro-space-2, 12px); }
+    article { min-width: 0; padding: var(--aro-space-2, 12px) var(--aro-space-3, 18px); }
   `;
 
   protected override render(): TemplateResult {

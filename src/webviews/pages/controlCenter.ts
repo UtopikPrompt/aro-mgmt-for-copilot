@@ -17,7 +17,7 @@ export class AroControlCenterPage extends AroLitPage {
       ? payload.nextActions.filter((action): action is string => typeof action === "string")
       : [];
     return this.renderPage("Aro Control Center", html`
-      <aro-card>
+      <div class="aro-section-head">
         <aro-status-notice tone=${enabled ? "ready" : "attention"}>
           Routing is ${enabled ? "enabled" : "disabled"}. Model inventory is ${inventoryStatus.toLowerCase()}.
         </aro-status-notice>
@@ -32,27 +32,26 @@ export class AroControlCenterPage extends AroLitPage {
             Refresh model inventory
           </aro-action-button>
         </div>
-      </aro-card>
+      </div>
+      <div class="aro-summary-grid">
+        <div class="aro-summary-card ${enabled ? "approved" : "input"}">
+          <span>Routing state</span><strong>${enabled ? "Enabled" : "Disabled"}</strong>
+        </div>
+        <div class="aro-summary-card ${inventoryStatus === "Live" ? "approved" : "revision"}">
+          <span>Model inventory</span><strong>${inventoryStatus}</strong>
+        </div>
+        <div class="aro-summary-card">
+          <span>Verified routing records</span><strong>${routeCount}</strong>
+        </div>
+        <div class="aro-summary-card">
+          <span>Evolution proposals</span><strong>${proposalCount}</strong>
+        </div>
+      </div>
       <aro-card>
-        <h2>Workspace summary</h2>
-        <aro-data-table>
-          <table aria-label="Aro workspace summary">
-            <tbody>
-              <tr><th scope="row">Routing</th><td>${enabled ? "Enabled" : "Disabled"}</td></tr>
-              <tr><th scope="row">Model inventory</th><td>${inventoryStatus}</td></tr>
-              <tr><th scope="row">Verified routing records</th><td>${routeCount}</td></tr>
-              <tr><th scope="row">Evolution proposals</th><td>${proposalCount}</td></tr>
-            </tbody>
-          </table>
-        </aro-data-table>
-      </aro-card>
-      <aro-card>
-        <h2>Recommended next actions</h2>
-        ${nextActions.length
-          ? html`<ol>${nextActions.map((action) => html`<li>${action}</li>`)}</ol>`
-          : html`<p>Aro is ready. Run a task and review Routing Insights and Judge Metrics for outcomes.</p>`}
+        <h2>Controls</h2>
+        <p class="muted">Open a focused Aro management surface without losing the current dashboard.</p>
         <div class="aro-actions">
-          <aro-action-button variant="secondary" @click=${() =>
+          <aro-action-button @click=${() =>
             this.post({ type: "openControl", control: "matrix" })}>Open Routing Matrix</aro-action-button>
           <aro-action-button variant="secondary" @click=${() =>
             this.post({ type: "openControl", control: "openRoutingHealth" })}>Open Health</aro-action-button>
@@ -61,6 +60,12 @@ export class AroControlCenterPage extends AroLitPage {
           <aro-action-button variant="secondary" @click=${() =>
             this.post({ type: "openControl", control: "openEvolution" })}>Open Evolution</aro-action-button>
         </div>
+      </aro-card>
+      <aro-card>
+        <h2>Recommended next actions</h2>
+        ${nextActions.length
+          ? html`<ol class="aro-list">${nextActions.map((action) => html`<li>${action}</li>`)}</ol>`
+          : html`<p>Aro is ready. Run a task and review Routing Insights and Judge Metrics for outcomes.</p>`}
       </aro-card>
     `);
   }

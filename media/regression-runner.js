@@ -1,6 +1,5 @@
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
-var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
 var __decorateClass = (decorators, target, key, kind) => {
   var result = kind > 1 ? void 0 : kind ? __getOwnPropDesc(target, key) : target;
   for (var i5 = decorators.length - 1, decorator; i5 >= 0; i5--)
@@ -9,18 +8,10 @@ var __decorateClass = (decorators, target, key, kind) => {
   if (kind && result) __defProp(target, key, result);
   return result;
 };
-var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value);
-
-// node_modules/@lit/reactive-element/decorators/custom-element.js
-var t = (t4) => (e5, o6) => {
-  void 0 !== o6 ? o6.addInitializer(() => {
-    customElements.define(t4, e5);
-  }) : customElements.define(t4, e5);
-};
 
 // node_modules/@lit/reactive-element/css-tag.js
-var t2 = globalThis;
-var e = t2.ShadowRoot && (void 0 === t2.ShadyCSS || t2.ShadyCSS.nativeShadow) && "adoptedStyleSheets" in Document.prototype && "replace" in CSSStyleSheet.prototype;
+var t = globalThis;
+var e = t.ShadowRoot && (void 0 === t.ShadyCSS || t.ShadyCSS.nativeShadow) && "adoptedStyleSheets" in Document.prototype && "replace" in CSSStyleSheet.prototype;
 var s = /* @__PURE__ */ Symbol();
 var o = /* @__PURE__ */ new WeakMap();
 var n = class {
@@ -53,7 +44,7 @@ var i = (t4, ...e5) => {
 var S = (s4, o6) => {
   if (e) s4.adoptedStyleSheets = o6.map((t4) => t4 instanceof CSSStyleSheet ? t4 : t4.styleSheet);
   else for (const e5 of o6) {
-    const o7 = document.createElement("style"), n5 = t2.litNonce;
+    const o7 = document.createElement("style"), n5 = t.litNonce;
     void 0 !== n5 && o7.setAttribute("nonce", n5), o7.textContent = e5.cssText, s4.appendChild(o7);
   }
 };
@@ -285,50 +276,15 @@ var y = class extends HTMLElement {
 };
 y.elementStyles = [], y.shadowRootOptions = { mode: "open" }, y[d("elementProperties")] = /* @__PURE__ */ new Map(), y[d("finalized")] = /* @__PURE__ */ new Map(), p?.({ ReactiveElement: y }), (a.reactiveElementVersions ??= []).push("2.1.2");
 
-// node_modules/@lit/reactive-element/decorators/property.js
-var o3 = { attribute: true, type: String, converter: u, reflect: false, hasChanged: f };
-var r3 = (t4 = o3, e5, r6) => {
-  const { kind: n5, metadata: i5 } = r6;
-  let s4 = globalThis.litPropertyMetadata.get(i5);
-  if (void 0 === s4 && globalThis.litPropertyMetadata.set(i5, s4 = /* @__PURE__ */ new Map()), "setter" === n5 && ((t4 = Object.create(t4)).wrapped = true), s4.set(r6.name, t4), "accessor" === n5) {
-    const { name: o6 } = r6;
-    return { set(r7) {
-      const n6 = e5.get.call(this);
-      e5.set.call(this, r7), this.requestUpdate(o6, n6, t4, true, r7);
-    }, init(e6) {
-      return void 0 !== e6 && this.C(o6, void 0, t4, e6), e6;
-    } };
-  }
-  if ("setter" === n5) {
-    const { name: o6 } = r6;
-    return function(r7) {
-      const n6 = this[o6];
-      e5.call(this, r7), this.requestUpdate(o6, n6, t4, true, r7);
-    };
-  }
-  throw Error("Unsupported decorator location: " + n5);
-};
-function n3(t4) {
-  return (e5, o6) => "object" == typeof o6 ? r3(t4, e5, o6) : ((t5, e6, o7) => {
-    const r6 = e6.hasOwnProperty(o7);
-    return e6.constructor.createProperty(o7, t5), r6 ? Object.getOwnPropertyDescriptor(e6, o7) : void 0;
-  })(t4, e5, o6);
-}
-
-// node_modules/@lit/reactive-element/decorators/state.js
-function r4(r6) {
-  return n3({ ...r6, state: true, attribute: false });
-}
-
 // node_modules/lit-html/lit-html.js
-var t3 = globalThis;
+var t2 = globalThis;
 var i3 = (t4) => t4;
-var s2 = t3.trustedTypes;
-var e4 = s2 ? s2.createPolicy("lit-html", { createHTML: (t4) => t4 }) : void 0;
+var s2 = t2.trustedTypes;
+var e3 = s2 ? s2.createPolicy("lit-html", { createHTML: (t4) => t4 }) : void 0;
 var h2 = "$lit$";
-var o4 = `lit$${Math.random().toFixed(9).slice(2)}$`;
-var n4 = "?" + o4;
-var r5 = `<${n4}>`;
+var o3 = `lit$${Math.random().toFixed(9).slice(2)}$`;
+var n3 = "?" + o3;
+var r3 = `<${n3}>`;
 var l2 = document;
 var c3 = () => l2.createComment("");
 var a2 = (t4) => null === t4 || "object" != typeof t4 && "function" != typeof t4;
@@ -353,7 +309,7 @@ var C = /* @__PURE__ */ new WeakMap();
 var P = l2.createTreeWalker(l2, 129);
 function V(t4, i5) {
   if (!u2(t4) || !t4.hasOwnProperty("raw")) throw Error("invalid template strings array");
-  return void 0 !== e4 ? e4.createHTML(i5) : i5;
+  return void 0 !== e3 ? e3.createHTML(i5) : i5;
 }
 var N = (t4, i5) => {
   const s4 = t4.length - 1, e5 = [];
@@ -363,7 +319,7 @@ var N = (t4, i5) => {
     let a3, u3, d3 = -1, f3 = 0;
     for (; f3 < s5.length && (c4.lastIndex = f3, u3 = c4.exec(s5), null !== u3); ) f3 = c4.lastIndex, c4 === v ? "!--" === u3[1] ? c4 = _ : void 0 !== u3[1] ? c4 = m : void 0 !== u3[2] ? (y2.test(u3[2]) && (n5 = RegExp("</" + u3[2], "g")), c4 = p2) : void 0 !== u3[3] && (c4 = p2) : c4 === p2 ? ">" === u3[0] ? (c4 = n5 ?? v, d3 = -1) : void 0 === u3[1] ? d3 = -2 : (d3 = c4.lastIndex - u3[2].length, a3 = u3[1], c4 = void 0 === u3[3] ? p2 : '"' === u3[3] ? $ : g) : c4 === $ || c4 === g ? c4 = p2 : c4 === _ || c4 === m ? c4 = v : (c4 = p2, n5 = void 0);
     const x2 = c4 === p2 && t4[i6 + 1].startsWith("/>") ? " " : "";
-    l3 += c4 === v ? s5 + r5 : d3 >= 0 ? (e5.push(a3), s5.slice(0, d3) + h2 + s5.slice(d3) + o4 + x2) : s5 + o4 + (-2 === d3 ? i6 : x2);
+    l3 += c4 === v ? s5 + r3 : d3 >= 0 ? (e5.push(a3), s5.slice(0, d3) + h2 + s5.slice(d3) + o3 + x2) : s5 + o3 + (-2 === d3 ? i6 : x2);
   }
   return [V(t4, l3 + (t4[s4] || "<?>") + (2 === i5 ? "</svg>" : 3 === i5 ? "</math>" : "")), e5];
 };
@@ -380,21 +336,21 @@ var S2 = class _S {
     for (; null !== (r6 = P.nextNode()) && d3.length < u3; ) {
       if (1 === r6.nodeType) {
         if (r6.hasAttributes()) for (const t5 of r6.getAttributeNames()) if (t5.endsWith(h2)) {
-          const i6 = v2[a3++], s4 = r6.getAttribute(t5).split(o4), e6 = /([.?@])?(.*)/.exec(i6);
+          const i6 = v2[a3++], s4 = r6.getAttribute(t5).split(o3), e6 = /([.?@])?(.*)/.exec(i6);
           d3.push({ type: 1, index: l3, name: e6[2], strings: s4, ctor: "." === e6[1] ? I : "?" === e6[1] ? L : "@" === e6[1] ? z : H }), r6.removeAttribute(t5);
-        } else t5.startsWith(o4) && (d3.push({ type: 6, index: l3 }), r6.removeAttribute(t5));
+        } else t5.startsWith(o3) && (d3.push({ type: 6, index: l3 }), r6.removeAttribute(t5));
         if (y2.test(r6.tagName)) {
-          const t5 = r6.textContent.split(o4), i6 = t5.length - 1;
+          const t5 = r6.textContent.split(o3), i6 = t5.length - 1;
           if (i6 > 0) {
             r6.textContent = s2 ? s2.emptyScript : "";
             for (let s4 = 0; s4 < i6; s4++) r6.append(t5[s4], c3()), P.nextNode(), d3.push({ type: 2, index: ++l3 });
             r6.append(t5[i6], c3());
           }
         }
-      } else if (8 === r6.nodeType) if (r6.data === n4) d3.push({ type: 2, index: l3 });
+      } else if (8 === r6.nodeType) if (r6.data === n3) d3.push({ type: 2, index: l3 });
       else {
         let t5 = -1;
-        for (; -1 !== (t5 = r6.data.indexOf(o4, t5 + 1)); ) d3.push({ type: 7, index: l3 }), t5 += o4.length - 1;
+        for (; -1 !== (t5 = r6.data.indexOf(o3, t5 + 1)); ) d3.push({ type: 7, index: l3 }), t5 += o3.length - 1;
       }
       l3++;
     }
@@ -562,8 +518,8 @@ var Z = class {
     M(this, t4);
   }
 };
-var B = t3.litHtmlPolyfillSupport;
-B?.(S2, k), (t3.litHtmlVersions ??= []).push("3.3.3");
+var B = t2.litHtmlPolyfillSupport;
+B?.(S2, k), (t2.litHtmlVersions ??= []).push("3.3.3");
 var D = (t4, i5, s4) => {
   const e5 = s4?.renderBefore ?? i5;
   let h3 = e5._$litPart$;
@@ -599,14 +555,59 @@ var i4 = class extends y {
   }
 };
 i4._$litElement$ = true, i4["finalized"] = true, s3.litElementHydrateSupport?.({ LitElement: i4 });
-var o5 = s3.litElementPolyfillSupport;
-o5?.({ LitElement: i4 });
+var o4 = s3.litElementPolyfillSupport;
+o4?.({ LitElement: i4 });
 (s3.litElementVersions ??= []).push("4.2.2");
+
+// node_modules/@lit/reactive-element/decorators/custom-element.js
+var t3 = (t4) => (e5, o6) => {
+  void 0 !== o6 ? o6.addInitializer(() => {
+    customElements.define(t4, e5);
+  }) : customElements.define(t4, e5);
+};
+
+// node_modules/@lit/reactive-element/decorators/property.js
+var o5 = { attribute: true, type: String, converter: u, reflect: false, hasChanged: f };
+var r4 = (t4 = o5, e5, r6) => {
+  const { kind: n5, metadata: i5 } = r6;
+  let s4 = globalThis.litPropertyMetadata.get(i5);
+  if (void 0 === s4 && globalThis.litPropertyMetadata.set(i5, s4 = /* @__PURE__ */ new Map()), "setter" === n5 && ((t4 = Object.create(t4)).wrapped = true), s4.set(r6.name, t4), "accessor" === n5) {
+    const { name: o6 } = r6;
+    return { set(r7) {
+      const n6 = e5.get.call(this);
+      e5.set.call(this, r7), this.requestUpdate(o6, n6, t4, true, r7);
+    }, init(e6) {
+      return void 0 !== e6 && this.C(o6, void 0, t4, e6), e6;
+    } };
+  }
+  if ("setter" === n5) {
+    const { name: o6 } = r6;
+    return function(r7) {
+      const n6 = this[o6];
+      e5.call(this, r7), this.requestUpdate(o6, n6, t4, true, r7);
+    };
+  }
+  throw Error("Unsupported decorator location: " + n5);
+};
+function n4(t4) {
+  return (e5, o6) => "object" == typeof o6 ? r4(t4, e5, o6) : ((t5, e6, o7) => {
+    const r6 = e6.hasOwnProperty(o7);
+    return e6.constructor.createProperty(o7, t5), r6 ? Object.getOwnPropertyDescriptor(e6, o7) : void 0;
+  })(t4, e5, o6);
+}
+
+// node_modules/@lit/reactive-element/decorators/state.js
+function r5(r6) {
+  return n4({ ...r6, state: true, attribute: false });
+}
 
 // src/webviews/components/aro-action-button.ts
 var AroActionButton = class extends i4 {
-  variant = "primary";
-  disabled = false;
+  constructor() {
+    super(...arguments);
+    this.variant = "primary";
+    this.disabled = false;
+  }
   render() {
     return b2`
       <button class=${this.variant} type="button" ?disabled=${this.disabled}>
@@ -615,11 +616,11 @@ var AroActionButton = class extends i4 {
     `;
   }
 };
-__publicField(AroActionButton, "styles", i`
+AroActionButton.styles = i`
     button {
       min-height: 30px;
       border: 1px solid var(--vscode-button-border, var(--vscode-contrastBorder, var(--vscode-button-background)));
-      border-radius: var(--aro-control-radius, 4px);
+      border-radius: var(--aro-radius-control, 4px);
       padding: 6px 12px;
       cursor: pointer;
       color: var(--vscode-button-foreground);
@@ -632,21 +633,28 @@ __publicField(AroActionButton, "styles", i`
       border-color: var(--vscode-button-border, var(--vscode-contrastBorder, var(--vscode-button-secondaryBackground)));
     }
     button:hover:not(:disabled) {
-      filter: brightness(1.08);
+      background: var(--vscode-button-hoverBackground);
+    }
+    button.secondary:hover:not(:disabled) {
+      background: var(--vscode-button-secondaryHoverBackground);
     }
     button:disabled {
       cursor: not-allowed;
       opacity: 0.55;
     }
-  `);
+    button:focus-visible {
+      outline: 2px solid var(--vscode-focusBorder);
+      outline-offset: 2px;
+    }
+  `;
 __decorateClass([
-  n3({ type: String })
+  n4({ type: String })
 ], AroActionButton.prototype, "variant", 2);
 __decorateClass([
-  n3({ type: Boolean })
+  n4({ type: Boolean })
 ], AroActionButton.prototype, "disabled", 2);
 AroActionButton = __decorateClass([
-  t("aro-action-button")
+  t3("aro-action-button")
 ], AroActionButton);
 
 // src/webviews/components/aro-badge.ts
@@ -655,7 +663,7 @@ var AroBadge = class extends i4 {
     return b2`<slot></slot>`;
   }
 };
-__publicField(AroBadge, "styles", i`
+AroBadge.styles = i`
     :host {
       display: inline-block;
       padding: 2px 7px;
@@ -665,10 +673,11 @@ __publicField(AroBadge, "styles", i`
       background: var(--vscode-badge-background);
       font-size: 11px;
       line-height: 1.25;
+      overflow-wrap: anywhere;
     }
-  `);
+  `;
 AroBadge = __decorateClass([
-  t("aro-badge")
+  t3("aro-badge")
 ], AroBadge);
 
 // src/webviews/components/aro-card.ts
@@ -677,18 +686,19 @@ var AroCard = class extends i4 {
     return b2`<article><slot></slot></article>`;
   }
 };
-__publicField(AroCard, "styles", i`
+AroCard.styles = i`
     :host {
       display: block;
       min-width: 0;
+      margin-bottom: var(--aro-space-2, 12px);
       border: 1px solid var(--vscode-panel-border);
       border-radius: var(--aro-radius-panel, 6px);
       background: var(--vscode-editorWidget-background);
     }
-    article { padding: var(--aro-space-2, 12px); }
-  `);
+    article { min-width: 0; padding: var(--aro-space-2, 12px) var(--aro-space-3, 18px); }
+  `;
 AroCard = __decorateClass([
-  t("aro-card")
+  t3("aro-card")
 ], AroCard);
 
 // src/webviews/components/aro-data-table.ts
@@ -697,26 +707,29 @@ var AroDataTable = class extends i4 {
     return b2`<slot></slot>`;
   }
 };
-__publicField(AroDataTable, "styles", i`
+AroDataTable.styles = i`
     :host { display: block; max-width: 100%; overflow-x: auto; }
     table {
       width: 100%;
       border-collapse: collapse;
     }
     ::slotted(table) { width: 100%; border-collapse: collapse; }
-  `);
+  `;
 AroDataTable = __decorateClass([
-  t("aro-data-table")
+  t3("aro-data-table")
 ], AroDataTable);
 
 // src/webviews/components/aro-dialog.ts
 var AroDialog = class extends i4 {
-  label = "Dialog";
+  constructor() {
+    super(...arguments);
+    this.label = "Dialog";
+  }
   render() {
     return b2`<section role="dialog" aria-modal="true" aria-label=${this.label}><slot></slot></section>`;
   }
 };
-__publicField(AroDialog, "styles", i`
+AroDialog.styles = i`
     :host {
       position: fixed;
       z-index: 20;
@@ -734,21 +747,25 @@ __publicField(AroDialog, "styles", i`
       background: var(--vscode-editor-background);
       box-shadow: 0 12px 32px color-mix(in srgb, var(--vscode-widget-shadow) 25%, transparent);
     }
-  `);
+  `;
 __decorateClass([
-  n3({ type: String })
+  n4({ type: String })
 ], AroDialog.prototype, "label", 2);
 AroDialog = __decorateClass([
-  t("aro-dialog")
+  t3("aro-dialog")
 ], AroDialog);
 
 // src/webviews/components/aro-empty-state.ts
 var AroEmptyState = class extends i4 {
+  constructor() {
+    super(...arguments);
+    this.heading = "";
+  }
   render() {
-    return b2`<slot></slot>`;
+    return b2`${this.heading ? b2`<strong>${this.heading}</strong>` : b2``}<slot></slot>`;
   }
 };
-__publicField(AroEmptyState, "styles", i`
+AroEmptyState.styles = i`
     :host {
       display: block;
       padding: var(--aro-space-4, 24px);
@@ -757,9 +774,13 @@ __publicField(AroEmptyState, "styles", i`
       color: var(--vscode-descriptionForeground);
       text-align: center;
     }
-  `);
+    strong { display: block; }
+  `;
+__decorateClass([
+  n4({ type: String })
+], AroEmptyState.prototype, "heading", 2);
 AroEmptyState = __decorateClass([
-  t("aro-empty-state")
+  t3("aro-empty-state")
 ], AroEmptyState);
 
 // src/webviews/components/aro-page.ts
@@ -768,7 +789,7 @@ var AroPage = class extends i4 {
     return b2`<main><slot></slot></main>`;
   }
 };
-__publicField(AroPage, "styles", i`
+AroPage.styles = i`
     :host {
       display: block;
       min-height: 100vh;
@@ -781,14 +802,20 @@ __publicField(AroPage, "styles", i`
     @media (max-width: 760px) {
       main { padding: var(--aro-space-3, 18px) var(--aro-space-2, 12px); }
     }
-  `);
+    @media (max-width: 440px) {
+      main { padding: 14px 10px; }
+    }
+  `;
 AroPage = __decorateClass([
-  t("aro-page")
+  t3("aro-page")
 ], AroPage);
 
 // src/webviews/components/aro-page-header.ts
 var AroPageHeader = class extends i4 {
-  heading = "";
+  constructor() {
+    super(...arguments);
+    this.heading = "";
+  }
   render() {
     return b2`
       <header>
@@ -798,7 +825,7 @@ var AroPageHeader = class extends i4 {
     `;
   }
 };
-__publicField(AroPageHeader, "styles", i`
+AroPageHeader.styles = i`
     header {
       display: flex;
       align-items: flex-start;
@@ -814,22 +841,25 @@ __publicField(AroPageHeader, "styles", i`
     @media (max-width: 760px) {
       header { flex-wrap: wrap; }
     }
-  `);
+  `;
 __decorateClass([
-  n3({ type: String })
+  n4({ type: String })
 ], AroPageHeader.prototype, "heading", 2);
 AroPageHeader = __decorateClass([
-  t("aro-page-header")
+  t3("aro-page-header")
 ], AroPageHeader);
 
 // src/webviews/components/aro-section-header.ts
 var AroSectionHeader = class extends i4 {
-  heading = "";
+  constructor() {
+    super(...arguments);
+    this.heading = "";
+  }
   render() {
     return b2`<header><h2>${this.heading}</h2><slot></slot></header>`;
   }
 };
-__publicField(AroSectionHeader, "styles", i`
+AroSectionHeader.styles = i`
     header {
       display: flex;
       align-items: center;
@@ -838,40 +868,47 @@ __publicField(AroSectionHeader, "styles", i`
       margin: var(--aro-space-3, 18px) 0 var(--aro-space-1, 6px);
     }
     h2 { margin: 0; font-size: 15px; }
-  `);
+  `;
 __decorateClass([
-  n3({ type: String })
+  n4({ type: String })
 ], AroSectionHeader.prototype, "heading", 2);
 AroSectionHeader = __decorateClass([
-  t("aro-section-header")
+  t3("aro-section-header")
 ], AroSectionHeader);
 
 // src/webviews/components/aro-status-notice.ts
 var AroStatusNotice = class extends i4 {
-  tone = "info";
+  constructor() {
+    super(...arguments);
+    this.tone = "info";
+  }
   render() {
     return b2`<div class="notice ${this.tone}" role="status" aria-live="polite"><slot></slot></div>`;
   }
 };
-__publicField(AroStatusNotice, "styles", i`
+AroStatusNotice.styles = i`
     .notice {
       display: block;
       padding: var(--aro-space-2, 12px) var(--aro-space-3, 18px);
       border: 1px solid var(--vscode-panel-border);
       border-left: 3px solid var(--vscode-focusBorder);
-      border-radius: var(--aro-control-radius, 4px);
+      border-radius: var(--aro-radius-control, 4px);
       color: var(--vscode-descriptionForeground);
       background: var(--vscode-editorWidget-background);
     }
     .attention { border-left-color: var(--vscode-editorWarning-foreground); }
     .error { border-left-color: var(--vscode-errorForeground); }
-    .ready { border-left-color: var(--vscode-testing-iconPassed); }
-  `);
+    .ready { border-left-color: var(--vscode-testing-iconPassed, var(--vscode-charts-green)); }
+    .notice:focus-visible {
+      outline: 2px solid var(--vscode-focusBorder);
+      outline-offset: 2px;
+    }
+  `;
 __decorateClass([
-  n3({ type: String })
+  n4({ type: String })
 ], AroStatusNotice.prototype, "tone", 2);
 AroStatusNotice = __decorateClass([
-  t("aro-status-notice")
+  t3("aro-status-notice")
 ], AroStatusNotice);
 
 // src/webviews/components/aro-toolbar.ts
@@ -880,7 +917,7 @@ var AroToolbar = class extends i4 {
     return b2`<slot></slot>`;
   }
 };
-__publicField(AroToolbar, "styles", i`
+AroToolbar.styles = i`
     :host {
       display: flex;
       flex-wrap: wrap;
@@ -888,44 +925,418 @@ __publicField(AroToolbar, "styles", i`
       gap: var(--aro-space-1, 6px);
       margin: var(--aro-space-2, 12px) 0;
     }
-  `);
+  `;
 AroToolbar = __decorateClass([
-  t("aro-toolbar")
+  t3("aro-toolbar")
 ], AroToolbar);
 
 // src/webviews/pages/shared.ts
 document.documentElement.dataset.aroBundleLoaded = "true";
+var pageStyles = i`
+  :host {
+    display: block;
+    min-height: 100vh;
+    color: var(--vscode-foreground);
+    background: var(--vscode-editor-background);
+    font: 13px/1.5 var(--vscode-font-family);
+  }
+
+  * { box-sizing: border-box; }
+
+  .aro-topbar {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 48px;
+    padding: 8px 20px;
+    border-bottom: 1px solid var(--vscode-panel-border);
+    color: var(--vscode-descriptionForeground);
+  }
+
+  .aro-topbar strong {
+    color: var(--vscode-foreground);
+    font-weight: 500;
+  }
+
+  .page-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 18px;
+    margin-bottom: 18px;
+  }
+
+  .page-header h1 {
+    margin: 0;
+    font-size: 21px;
+    line-height: 1.25;
+    font-weight: 600;
+  }
+
+  .page-header p {
+    max-width: 760px;
+    margin: 5px 0 0;
+    color: var(--vscode-descriptionForeground);
+  }
+
+  h2 {
+    margin: 0 0 10px;
+    font-size: 15px;
+    line-height: 1.35;
+  }
+
+  h3 {
+    margin: 16px 0 8px;
+    font-size: 13px;
+  }
+
+  p {
+    margin: 5px 0 10px;
+  }
+
+  ul,
+  ol {
+    margin: 8px 0;
+    padding-left: 22px;
+  }
+
+  li + li { margin-top: 5px; }
+
+  code,
+  pre {
+    font-family: var(--vscode-editor-font-family);
+    overflow-wrap: anywhere;
+  }
+
+  pre {
+    padding: 10px;
+    overflow: auto;
+    border-radius: 4px;
+    background: var(--vscode-textCodeBlock-background);
+  }
+
+  aro-card + aro-card,
+  aro-card + aro-status-notice,
+  aro-status-notice + aro-card {
+    margin-top: 12px;
+  }
+
+  aro-status-notice,
+  aro-empty-state {
+    display: block;
+    margin-bottom: 12px;
+  }
+
+  aro-data-table {
+    margin-top: 8px;
+    border: 1px solid var(--vscode-panel-border);
+    border-radius: 4px;
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+  }
+
+  th,
+  td {
+    padding: 9px 10px;
+    border-bottom: 1px solid var(--vscode-panel-border);
+    text-align: left;
+    vertical-align: top;
+    overflow-wrap: anywhere;
+  }
+
+  th {
+    color: var(--vscode-descriptionForeground);
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  tr:last-child td,
+  tr:last-child th { border-bottom: 0; }
+
+  tbody tr:hover { background: var(--vscode-list-hoverBackground); }
+
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
+  }
+
+  button:not(.agent-name),
+  select,
+  input,
+  textarea {
+    border: 1px solid var(--vscode-input-border, var(--vscode-widget-border));
+    border-radius: var(--aro-radius-control, 4px);
+  }
+
+  button:not(.agent-name) {
+    min-height: 30px;
+    padding: 6px 12px;
+    cursor: pointer;
+    color: var(--vscode-button-foreground);
+    background: var(--vscode-button-background);
+  }
+
+  button:not(.agent-name):hover:not(:disabled) {
+    background: var(--vscode-button-hoverBackground);
+  }
+
+  button:not(.agent-name):disabled {
+    cursor: not-allowed;
+    opacity: .55;
+  }
+
+  input,
+  select,
+  textarea {
+    width: 100%;
+    min-width: 0;
+    padding: 6px 8px;
+    color: var(--vscode-input-foreground);
+    background: var(--vscode-input-background);
+  }
+
+  input[type="checkbox"],
+  input[type="radio"] {
+    width: auto;
+    accent-color: var(--vscode-focusBorder);
+  }
+
+  textarea {
+    min-height: 82px;
+    resize: vertical;
+    line-height: 1.45;
+  }
+
+  label {
+    display: grid;
+    gap: 5px;
+    margin: 10px 0;
+  }
+
+  details > summary { cursor: pointer; }
+
+  :where(button, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 2px solid var(--vscode-focusBorder);
+    outline-offset: 2px;
+  }
+
+  .aro-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 14px;
+  }
+
+  .aro-actions > label {
+    min-width: 190px;
+    margin: 0;
+  }
+
+  .aro-summary-grid,
+  .aro-metric-grid,
+  .aro-health-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 10px;
+    margin: 12px 0 0;
+  }
+
+  .aro-summary-card,
+  .aro-metric,
+  .aro-health-item {
+    min-width: 0;
+    padding: 12px 14px;
+    border: 1px solid var(--vscode-panel-border);
+    border-radius: 6px;
+    background: var(--vscode-editor-background);
+  }
+
+  .aro-summary-card span,
+  .aro-metric span,
+  .aro-health-item span {
+    display: block;
+    color: var(--vscode-descriptionForeground);
+    font-size: 11px;
+  }
+
+  .aro-summary-card strong,
+  .aro-metric strong,
+  .aro-health-item strong {
+    display: block;
+    margin-top: 4px;
+    font-size: 21px;
+    line-height: 1.2;
+  }
+
+  .aro-summary-card.approved { border-top: 3px solid var(--vscode-charts-green); }
+  .aro-summary-card.revision { border-top: 3px solid var(--vscode-charts-orange); }
+  .aro-summary-card.rejected { border-top: 3px solid var(--vscode-charts-red); }
+  .aro-summary-card.input { border-top: 3px solid var(--vscode-charts-blue); }
+
+  .muted,
+  .subtle,
+  small {
+    color: var(--vscode-descriptionForeground);
+  }
+
+  .empty,
+  .muted-row {
+    color: var(--vscode-descriptionForeground);
+  }
+
+  .aro-section {
+    margin-top: 20px;
+  }
+
+  .aro-section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .aro-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-bottom: 14px;
+    border-bottom: 1px solid var(--vscode-widget-border);
+  }
+
+  .aro-tab {
+    border: 0 !important;
+    border-bottom: 2px solid transparent !important;
+    border-radius: 0 !important;
+    color: var(--vscode-descriptionForeground) !important;
+    background: transparent !important;
+  }
+
+  .aro-tab[aria-selected="true"] {
+    border-bottom-color: var(--vscode-focusBorder) !important;
+    color: var(--vscode-foreground) !important;
+    font-weight: 600;
+  }
+
+  .aro-panel-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.5fr) minmax(260px, 1fr);
+    gap: 10px;
+  }
+
+  .aro-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .aro-list li {
+    padding: 9px 0;
+    border-bottom: 1px solid var(--vscode-panel-border);
+  }
+
+  .aro-list li:last-child { border-bottom: 0; }
+
+  .status-ready { border-left-color: var(--vscode-testing-iconPassed) !important; }
+  .status-attention { border-left-color: var(--vscode-editorWarning-foreground) !important; }
+  .status-error { border-left-color: var(--vscode-errorForeground) !important; }
+  .status-info { border-left-color: var(--vscode-focusBorder) !important; }
+
+  @media (max-width: 760px) {
+    .aro-topbar { padding-inline: 14px; }
+    .page-header { flex-wrap: wrap; }
+    .aro-panel-grid { grid-template-columns: 1fr; }
+    .aro-summary-grid,
+    .aro-metric-grid,
+    .aro-health-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+
+  @media (max-width: 440px) {
+    .aro-topbar { padding: 7px 10px; }
+    .aro-actions { align-items: stretch; flex-direction: column; }
+    .aro-actions > * { width: 100%; }
+    .aro-summary-grid,
+    .aro-metric-grid,
+    .aro-health-grid { grid-template-columns: 1fr; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      scroll-behavior: auto !important;
+      transition-duration: .01ms !important;
+      animation-duration: .01ms !important;
+      animation-iteration-count: 1 !important;
+    }
+  }
+
+  @media (forced-colors: active) {
+    table,
+    th,
+    td,
+    button,
+    input,
+    select,
+    textarea,
+    aro-card,
+    aro-status-notice,
+    aro-empty-state {
+      border-color: CanvasText;
+    }
+  }
+`;
 var AroLitPage = class extends i4 {
-  state = { title: "Aro", payload: null, loading: false, error: null };
-  localPayload = null;
-  vscode = acquireVsCodeApi();
+  constructor() {
+    super(...arguments);
+    this.state = { title: "Aro", payload: null, loading: false, error: null };
+    this.localPayload = null;
+    this.vscode = acquireVsCodeApi();
+    this.receiveHostMessage = (event) => {
+      if (!isHostToWebviewMessage(event.data) || event.data.page !== this.pageId) return;
+      if (event.data.type === "loading") {
+        this.state = { ...this.state, loading: true, error: null };
+      } else if (event.data.type === "error") {
+        this.state = { ...this.state, loading: false, error: event.data.message };
+      } else {
+        this.localPayload = event.data.payload;
+        this.state = { ...this.state, payload: event.data.payload, loading: false, error: null };
+      }
+    };
+  }
   post(message) {
     this.vscode.postMessage(message);
   }
   connectedCallback() {
     super.connectedCallback();
     window.addEventListener("message", this.receiveHostMessage);
-    queueMicrotask(() => this.post({ type: "refresh", page: this.pageId }));
+    const requestState = () => this.post({ type: "refresh", page: this.pageId });
+    queueMicrotask(requestState);
+    window.setTimeout(requestState, 0);
   }
   disconnectedCallback() {
     window.removeEventListener("message", this.receiveHostMessage);
     super.disconnectedCallback();
   }
-  receiveHostMessage = (event) => {
-    if (!isHostToWebviewMessage(event.data) || event.data.page !== this.pageId) return;
-    if (event.data.type === "loading") {
-      this.state = { ...this.state, loading: true, error: null };
-    } else if (event.data.type === "error") {
-      this.state = { ...this.state, loading: false, error: event.data.message };
-    } else {
-      this.localPayload = event.data.payload;
-      this.state = { ...this.state, payload: event.data.payload, loading: false, error: null };
-    }
-  };
-  renderPage(title, content) {
+  renderPage(title, content, subtitle = pageDescriptions[title] ?? "") {
     return b2`
+      <div class="aro-topbar">
+        <span>Aro Management</span><span aria-hidden="true">/</span><strong>${title}</strong>
+      </div>
       <aro-page>
-        <aro-page-header heading="${title}"></aro-page-header>
+        <header class="page-header">
+          <div>
+            <h1>${title}</h1>
+            ${subtitle ? b2`<p>${subtitle}</p>` : null}
+          </div>
+        </header>
         ${this.state.loading ? b2`<aro-empty-state heading="Loading" state="loading"></aro-empty-state>` : this.state.error ? b2`<aro-status-notice tone="error" detail="${this.state.error}">${this.state.error}</aro-status-notice>` : content}
       </aro-page>
     `;
@@ -933,14 +1344,29 @@ var AroLitPage = class extends i4 {
   refresh() {
     this.post({ type: "refresh", page: this.pageId });
   }
-  static styles = i`:host { display: block; }`;
+  static {
+    this.styles = pageStyles;
+  }
 };
 __decorateClass([
-  n3({ attribute: false })
+  n4({ attribute: false })
 ], AroLitPage.prototype, "state", 2);
 __decorateClass([
-  r4()
+  r5()
 ], AroLitPage.prototype, "localPayload", 2);
+var pageDescriptions = Object.freeze({
+  "Agents": "Assign domains and manage model enablement.",
+  "Aro Control Center": "Review routing health and open the controls used to manage Aro.",
+  "Aro Evolution": "Turn workspace needs and missing-agent requests into reusable agents and skills.",
+  "Capability Import": "Review and transfer provider capability assignments safely.",
+  "Development Regression Runner": "Run development-only regression scenarios in the isolated profile.",
+  "Diagnostics": "Review collected incidents, copy evidence, and prepare a redacted issue draft.",
+  "Judge Metrics": "Review Judge outcomes and compare recorded model performance.",
+  "Regression": "Prepare the isolated development host for regression validation.",
+  "Routing Health": "See which models are available and whether Aro can route requests.",
+  "Routing Insights": "Compare verified routing outcomes and model assignments across task domains.",
+  "Routing Matrix": "Configure model priorities, enablement, and capability coverage by scope."
+});
 function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -953,72 +1379,136 @@ function isHostToWebviewMessage(value) {
 
 // src/webviews/pages/regressionRunner.ts
 var AroRegressionRunnerPage = class extends AroLitPage {
-  pageId = "regression-runner";
+  constructor() {
+    super(...arguments);
+    this.pageId = "regression-runner";
+  }
   render() {
     const payload = isRecord(this.state.payload) ? this.state.payload : {};
-    const status = isRecord(payload.status) ? payload.status : null;
-    const catalog = isRecord(payload.catalog) ? payload.catalog : null;
+    const status = isRecord(payload.status) ? payload.status : {};
+    const catalog = isRecord(payload.catalog) ? payload.catalog : {};
+    const entries = Array.isArray(catalog.entries) ? catalog.entries.filter(isRecord) : [];
+    const batches = Array.isArray(status.batches) ? status.batches.filter(isRecord) : [];
+    const runs = Array.isArray(status.runs) ? status.runs.filter(isRecord) : [];
     return this.renderPage("Development Regression Runner", b2`
       <aro-status-notice tone="attention" detail="Development-only surface">
-        Live runner callbacks are available only in a prepared development extension host.
+        Runs use the prepared development extension host and may require Aro Chat completion.
       </aro-status-notice>
       <aro-card>
-        <p>Review a regression batch, confirm the requested work in Copilot Chat, and wait for Aro's validated completion callback.</p>
-        <div class="aro-actions">
-          <aro-action-button @click=${this.refresh}>Refresh runner</aro-action-button>
+        <h2>Regression scenarios</h2>
+        <div class="scenarios">
+          ${entries.length ? entries.map((entry) => b2`
+                <label class="scenario">
+                  <input type="checkbox" class="scenario-check" value=${String(entry.id ?? "")} checked>
+                  <strong>${entry.title ?? entry.id}</strong>
+                  ${entry.prompt ? b2`<div class="muted">${entry.prompt}</div>` : null}
+                </label>`) : b2`<p>No executable scenarios are loaded.</p>`}
         </div>
-        ${status ? b2`<aro-data-table>
-              <table aria-label="Regression runner status">
-                <thead><tr><th scope="col">Status field</th><th scope="col">Value</th></tr></thead>
-                <tbody>${Object.entries(status).map(([key, value]) => b2`<tr>
-                  <td><strong>${key}</strong></td>
-                  <td>${typeof value === "object" ? JSON.stringify(value, null, 2) : String(value)}</td>
-                </tr>`)}</tbody>
-              </table>
-            </aro-data-table>` : b2`<aro-empty-state heading="No executable batch selected" state="unavailable">
-              Prepare the development host, then select or start a regression batch to populate runner status.
-            </aro-empty-state>`}
+        <fieldset class="preflight">
+          <legend>Execution preflight confirmations</legend>
+          <label>
+            <input id="preflight-confirmed" type="checkbox">
+            I confirm that this run may execute.
+          </label>
+          <label>
+            <input id="preflight-worktree" type="checkbox">
+            The repository worktree and any session worktree will be preserved.
+          </label>
+          <label>
+            <input id="preflight-profile" type="checkbox">
+            This run uses the isolated development profile.
+          </label>
+        </fieldset>
+        <div class="aro-actions">
+          <label>
+            On failure
+            <select id="on-fail-policy">
+              <option value="stopAfterThree">Stop after three failures</option>
+              <option value="stop">Stop on first failure</option>
+              <option value="continue">Continue</option>
+            </select>
+          </label>
+          <aro-action-button @click=${this.startBatch} ?disabled=${entries.length === 0}>
+            Start run
+          </aro-action-button>
+          <aro-action-button variant="secondary" @click=${this.refresh}>Refresh</aro-action-button>
+          <aro-action-button variant="secondary" @click=${() => this.post({ type: "resetState" })}>
+            Reset local state
+          </aro-action-button>
+        </div>
       </aro-card>
       <aro-card>
-        <h2>Regression catalog</h2>
-        ${catalog ? b2`<aro-data-table>
-              <table aria-label="Regression catalog">
-                <thead><tr><th scope="col">Catalog field</th><th scope="col">Value</th></tr></thead>
-                <tbody>${Object.entries(catalog).map(([key, value]) => b2`<tr>
-                  <td><strong>${key}</strong></td>
-                  <td>${typeof value === "object" ? JSON.stringify(value, null, 2) : String(value)}</td>
-                </tr>`)}</tbody>
-              </table>
-            </aro-data-table>` : b2`<p>The runner catalog is not loaded until the development host is prepared.</p>`}
+        <h2>Run history</h2>
+        ${batches.length ? b2`<div class="batches">${batches.map((batch) => this.renderBatch(batch, runs))}</div>` : b2`<p class="muted">No regression runs yet.</p>`}
       </aro-card>
     `);
   }
+  renderBatch(batch, runs) {
+    const id = typeof batch.id === "string" ? batch.id : "";
+    const state = typeof batch.state === "string" ? batch.state : "UNKNOWN";
+    const batchRuns = runs.filter((run) => run.batchId === id);
+    return b2`
+      <div class="batch">
+        <strong>${id}</strong>
+        <span class="muted"> · ${state} · ${batchRuns.length} scenario run(s)</span>
+        <div class="batch-actions">
+          <aro-action-button @click=${() => this.post({
+      type: "continueBatch",
+      batchId: id,
+      onFailPolicy: this.onFailPolicy(),
+      preflight: this.preflight()
+    })}>Continue</aro-action-button>
+          <aro-action-button variant="secondary" @click=${() => this.post({
+      type: "rerunBatch",
+      batchId: id,
+      onFailPolicy: this.onFailPolicy(),
+      preflight: this.preflight()
+    })}>Rerun</aro-action-button>
+          <aro-action-button variant="secondary" @click=${() => this.post({ type: "deleteBatch", batchId: id })}>Delete</aro-action-button>
+        </div>
+      </div>
+    `;
+  }
+  startBatch() {
+    const catalogIds = [...this.shadowRoot?.querySelectorAll(".scenario-check:checked") ?? []].map((input) => input.value);
+    if (!catalogIds.length) return;
+    this.post({
+      type: "startBatch",
+      catalogIds,
+      onFailPolicy: this.onFailPolicy(),
+      preflight: this.preflight()
+    });
+  }
+  preflight() {
+    return {
+      confirmed: this.shadowRoot?.querySelector("#preflight-confirmed")?.checked === true,
+      worktreePreserved: this.shadowRoot?.querySelector("#preflight-worktree")?.checked === true,
+      profileIsolated: this.shadowRoot?.querySelector("#preflight-profile")?.checked === true
+    };
+  }
+  onFailPolicy() {
+    return this.shadowRoot?.querySelector("#on-fail-policy")?.value ?? "stopAfterThree";
+  }
 };
+AroRegressionRunnerPage.styles = [pageStyles, i`
+    .scenarios, .batches { display: grid; gap: 8px; }
+    .scenario, .batch {
+      border: 1px solid var(--vscode-widget-border);
+      border-radius: 4px;
+      padding: 9px;
+    }
+    .batch-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .muted { color: var(--vscode-descriptionForeground); }
+    .preflight { display: grid; gap: 7px; margin: 10px 0; }
+    .preflight label { display: flex; align-items: flex-start; gap: 8px; }
+  `];
 AroRegressionRunnerPage = __decorateClass([
-  t("aro-regression-runner-page")
+  t3("aro-regression-runner-page")
 ], AroRegressionRunnerPage);
 export {
   AroRegressionRunnerPage
 };
 /*! Bundled license information:
-
-@lit/reactive-element/decorators/custom-element.js:
-@lit/reactive-element/reactive-element.js:
-@lit/reactive-element/decorators/property.js:
-@lit/reactive-element/decorators/state.js:
-@lit/reactive-element/decorators/event-options.js:
-@lit/reactive-element/decorators/base.js:
-@lit/reactive-element/decorators/query.js:
-@lit/reactive-element/decorators/query-all.js:
-@lit/reactive-element/decorators/query-async.js:
-@lit/reactive-element/decorators/query-assigned-nodes.js:
-lit-html/lit-html.js:
-lit-element/lit-element.js:
-  (**
-   * @license
-   * Copyright 2017 Google LLC
-   * SPDX-License-Identifier: BSD-3-Clause
-   *)
 
 @lit/reactive-element/css-tag.js:
   (**
@@ -1027,10 +1517,21 @@ lit-element/lit-element.js:
    * SPDX-License-Identifier: BSD-3-Clause
    *)
 
-@lit/reactive-element/decorators/query-assigned-elements.js:
+@lit/reactive-element/reactive-element.js:
+lit-html/lit-html.js:
+lit-element/lit-element.js:
+@lit/reactive-element/decorators/custom-element.js:
+@lit/reactive-element/decorators/property.js:
+@lit/reactive-element/decorators/state.js:
+@lit/reactive-element/decorators/event-options.js:
+@lit/reactive-element/decorators/base.js:
+@lit/reactive-element/decorators/query.js:
+@lit/reactive-element/decorators/query-all.js:
+@lit/reactive-element/decorators/query-async.js:
+@lit/reactive-element/decorators/query-assigned-nodes.js:
   (**
    * @license
-   * Copyright 2021 Google LLC
+   * Copyright 2017 Google LLC
    * SPDX-License-Identifier: BSD-3-Clause
    *)
 
@@ -1038,6 +1539,13 @@ lit-html/is-server.js:
   (**
    * @license
    * Copyright 2022 Google LLC
+   * SPDX-License-Identifier: BSD-3-Clause
+   *)
+
+@lit/reactive-element/decorators/query-assigned-elements.js:
+  (**
+   * @license
+   * Copyright 2021 Google LLC
    * SPDX-License-Identifier: BSD-3-Clause
    *)
 */

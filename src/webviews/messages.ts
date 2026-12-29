@@ -11,6 +11,12 @@ export type PageId =
   | "routing-insights"
   | "routing-matrix";
 
+export interface WebviewRegressionPreflight {
+  readonly confirmed: boolean;
+  readonly worktreePreserved: boolean;
+  readonly profileIsolated: boolean;
+}
+
 export type HostToWebviewMessage =
   | { type: "state"; page: PageId; payload: unknown }
   | { type: "loading"; page: PageId }
@@ -37,6 +43,18 @@ export type WebviewToHostMessage =
   | { type: "applyCapabilityImport"; provider: string }
   | { type: "cancelCapabilityImport"; provider: string }
   | { type: "refreshInventory" }
+  | { type: "select"; targetType: "global" | "workspace" }
+  | { type: "selectSection"; section: "matrix" | "capabilities" }
+  | { type: "setRoutingEnabled"; value: boolean }
+  | { type: "setModelEnabled"; id: string; vendor: string; enabled: boolean }
+  | { type: "setDomainModel"; domain: string; id: string; vendor: string }
+  | { type: "save" }
+  | { type: "reset" }
+  | { type: "startBatch"; catalogIds: string[]; onFailPolicy: string; preflight: WebviewRegressionPreflight }
+  | { type: "continueBatch"; batchId: string; onFailPolicy: string; preflight: WebviewRegressionPreflight }
+  | { type: "rerunBatch"; batchId: string; onFailPolicy: string; preflight: WebviewRegressionPreflight }
+  | { type: "deleteBatch"; batchId: string }
+  | { type: "resetState" }
   | { type: "setTab"; tab: "Agents" | "Skills" }
   | { type: "selectItem"; id: string }
   | { type: "closeDetail" }

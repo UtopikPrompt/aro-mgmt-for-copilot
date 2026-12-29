@@ -18,12 +18,39 @@ const {
 } = require("../dist/host/domainScore.cjs");
 const {
   createModelInventorySnapshot,
+  getModelHostInvocationArgument,
   readFreshModelInventorySnapshot,
   isLiveModelInventory,
   reconcileLiveModelInventory,
   createRoutingMatrixCache,
   readRoutingMatrixCache,
 } = require("../dist/host/modelInventorySnapshot.cjs");
+
+test("model host invocation arguments use live qualified names", () => {
+  assert.equal(
+    getModelHostInvocationArgument({
+      vendor: "Copilot",
+      id: "copilot-dictation-cleanup-luna",
+      name: "GPT-5.6 Luna",
+    }),
+    "GPT-5.6 Luna (copilot)",
+  );
+  assert.equal(
+    getModelHostInvocationArgument({
+      vendor: "ollama-models",
+      id: "qwen:latest",
+      name: "Qwen",
+    }),
+    "Qwen (ollama-models)",
+  );
+  assert.equal(
+    getModelHostInvocationArgument({
+      vendor: "copilot",
+      id: "claude-haiku-5.5",
+    }),
+    "claude-haiku-5.5",
+  );
+});
 
 const capabilities = [
   { vendor: "provider", id: "alpha", domain: "Code" },

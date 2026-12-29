@@ -3,6 +3,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import extensionManifest from "../package.json";
 import { createDiagnosticsOrchestration } from "./host/diagnostics";
 import { createAgentSkillsSuggestionState } from "./agentSkillsSuggestions";
 import { PROPOSAL_STORE_KEY, PROPOSAL_CATEGORIES, normalizeProposalStore, serializeProposalStore, createProposal, updateProposal, deleteProposal, blankProposalFormValues, buildProposalFormValues, buildProposalSeedFromRequest, buildUpstreamIssuePreview } from "./agentSkillsProposals";
@@ -14,9 +15,9 @@ import { runPhase2Stage3Cleanup } from "./phase2Cleanup";
 import { createCapabilityTransferHandlers, handleCapabilityTransferMessage } from "./capabilityTransfer";
 import { registerPayloadHashTool } from "./payloadHash";
 import { aggregateAroHealth } from "./healthStatus";
-import { MODEL_INVENTORY_SNAPSHOT_KEY, isLiveModelInventory } from "./modelInventorySnapshot";
+import { MODEL_INVENTORY_SNAPSHOT_KEY, getModelHostInvocationArgument, isLiveModelInventory } from "./modelInventorySnapshot";
 import { PROVIDER_DISPLAY_NAMES_KEY, getProviderDisplayName } from "./providerDisplayNames";
-import { getAgentId, getExtensionChatAgentContributions, evaluateAgentRouteTools, DISPATCH_COORDINATOR_KEY, DISPATCH_COMPLETION_TYPES, normalizeDispatchPrepareInput, normalizePlanFingerprint, normalizeWorkerResultHash, normalizeCauseClasses, normalizeModelCapabilityEvidence, JUDGE_CAUSE_CLASSES, INVOCATION_RETURN_ATTESTATIONS, stableJsonFingerprint, createDispatchRequestId, resolveExactAgentIdentity, isApprovedDispatchAliasMatch, evaluateCompetitiveCandidateGate, getAgents, getLiveRuntimeAgentInventory, MODEL_POLICY_KEY, MODEL_POLICY_MODE_KEY, AGENT_CATALOG_KEY, AGENT_CATALOG_CLASSIFIER_MODEL_KEY, AGENT_CATALOG_CLASSIFIER_PROMPT_KEY, AGENT_CLASSIFICATION_SCHEMA_VERSION, normalizeAgentClassificationRecord, isVerifiedAgentClassification, resolveAgentClassification, MODEL_CAPABILITIES_KEY, LEGACY_MODEL_CAPABILITIES_KEY, LEGACY_MODEL_POLICY_KEY, PREVIOUS_MODEL_POLICY_KEY, MODEL_POLICY_DOMAINS, getCopilotPluginInstallationDetails, getCopilotPluginInstallationStates, resolveModelPolicyDomain, ROUTING_HISTORY_KEY, USER_FEEDBACK_KEY, MISSING_AGENT_REQUESTS_KEY, MISSING_AGENT_REQUESTS_QUARANTINE_KEY, MISSING_AGENT_REQUESTS_SCHEMA_VERSION, NO_RIGHT_FIT_TARGET_REPOSITORY, JUDGE_VERDICTS_KEY, JUDGE_VERDICTS_GLOBAL_KEY, JUDGE_CONTEXT_KEY, normalizeUserFeedbackHistory, normalizeUserFeedbackRecord, normalizeMissingAgentRequest, normalizeMissingAgentRequestStore, serializeMissingAgentRequestStore, deduplicateMissingAgentRequests, normalizeJudgeVerdictHistory, normalizeJudgeVerdictRecord, normalizeJudgeContextRecord, getJudgeContextByRequestId, summarizeJudgeMetrics, normalizeModelPolicy, isModelPolicyEnabled, normalizeWorkspaceModelPolicy, normalizeCandidateOrders, normalizeModelCandidate, normalizeModelPolicyMode, normalizeModelPolicyModes, isModelEnabled, effectiveDisabledModels, resolveEffectiveEligibleModels, normalizeModelCapabilities, resolveEffectiveModelAssignment, createChatFacingModelPolicyResult, resolveConfiguredMatrixAssignment, resolveDispatchModelAttribution, resolveModelCostProfile, summarizeRoutingHistory, normalizeRoutingHistory, verifiedRoutingHistory, normalizeRoutingRecord } from "./agentManager";
+import { getAgentId, getExtensionChatAgentContributions, groupAgentsByProvider, evaluateAgentRouteTools, DISPATCH_COORDINATOR_KEY, DISPATCH_COMPLETION_TYPES, normalizeDispatchPrepareInput, normalizePlanFingerprint, normalizeWorkerResultHash, normalizeCauseClasses, normalizeModelCapabilityEvidence, JUDGE_CAUSE_CLASSES, INVOCATION_RETURN_ATTESTATIONS, stableJsonFingerprint, createDispatchRequestId, resolveExactAgentIdentity, isApprovedDispatchAliasMatch, evaluateCompetitiveCandidateGate, getAgents, getLiveRuntimeAgentInventory, MODEL_POLICY_KEY, MODEL_POLICY_MODE_KEY, AGENT_CATALOG_KEY, AGENT_CATALOG_CLASSIFIER_MODEL_KEY, AGENT_CATALOG_CLASSIFIER_PROMPT_KEY, AGENT_CLASSIFICATION_SCHEMA_VERSION, normalizeAgentClassificationRecord, isVerifiedAgentClassification, resolveAgentClassification, MODEL_CAPABILITIES_KEY, LEGACY_MODEL_CAPABILITIES_KEY, LEGACY_MODEL_POLICY_KEY, PREVIOUS_MODEL_POLICY_KEY, MODEL_POLICY_DOMAINS, getCopilotPluginInstallationDetails, getCopilotPluginInstallationStates, resolveModelPolicyDomain, ROUTING_HISTORY_KEY, USER_FEEDBACK_KEY, MISSING_AGENT_REQUESTS_KEY, MISSING_AGENT_REQUESTS_QUARANTINE_KEY, MISSING_AGENT_REQUESTS_SCHEMA_VERSION, NO_RIGHT_FIT_TARGET_REPOSITORY, JUDGE_VERDICTS_KEY, JUDGE_VERDICTS_GLOBAL_KEY, JUDGE_CONTEXT_KEY, normalizeUserFeedbackHistory, normalizeUserFeedbackRecord, normalizeMissingAgentRequest, normalizeMissingAgentRequestStore, serializeMissingAgentRequestStore, deduplicateMissingAgentRequests, normalizeJudgeVerdictHistory, normalizeJudgeVerdictRecord, normalizeJudgeContextRecord, getJudgeContextByRequestId, summarizeJudgeMetrics, normalizeModelPolicy, isModelPolicyEnabled, normalizeWorkspaceModelPolicy, normalizeCandidateOrders, normalizeModelCandidate, normalizeModelPolicyMode, normalizeModelPolicyModes, isModelEnabled, effectiveDisabledModels, resolveEffectiveEligibleModels, normalizeModelCapabilities, resolveEffectiveModelAssignment, createChatFacingModelPolicyResult, resolveConfiguredMatrixAssignment, resolveDispatchModelAttribution, resolveModelCostProfile, summarizeRoutingHistory, normalizeRoutingHistory, verifiedRoutingHistory, normalizeRoutingRecord } from "./agentManager";
 import { EVALUATION_STATE_KEY, readDomainScoreState } from "./domainScore";
 import { POLICY_SCHEMA_VERSION, migrateLegacyCapabilities, migrateLegacyPolicy, migrateLegacyWorkspacePolicy, migratePreviousPolicy, PREVIOUS_POLICY_SCHEMA_VERSION } from "./policyMigration";
 import { QUALITY_EVIDENCE_KEY, complexityTotal, normalizeComplexity, normalizeEvidenceStore, normalizeSignal, recordExecution, recordJudge, recordLatestLowQualitySignal, serializeEvidenceStore } from "./qualityEvidence";
@@ -269,31 +270,6 @@ interface PluginSupportStatus {
   supportCommands: string[];
 }
 
-interface VscodeHostAdapter extends JsonRecord {
-  lm: {
-    tools: Array<{ name: string; [key: string]: unknown }>;
-  };
-  extensions: {
-    all: Array<{
-      id: string;
-      packageJSON?: JsonRecord;
-      extensionPath?: string;
-      isActive?: boolean;
-      [key: string]: unknown;
-    }>;
-    getExtension: (extensionId: string) => {
-      id: string;
-      packageJSON?: JsonRecord;
-      extensionPath?: string;
-      isActive?: boolean;
-      [key: string]: unknown;
-    } | undefined;
-  };
-  workspace: {
-    workspaceFolders?: Array<{ uri: { fsPath: string } }>;
-  };
-}
-
 interface EvolutionReadData {
   proposalStore: JsonRecord;
   proposals: readonly ProposalRecord[];
@@ -426,49 +402,20 @@ async function activate(context: vscode.ExtensionContext) {
     vscode,
     output,
   });
-  const hostApi: VscodeHostAdapter = {
-    lm: {
-      tools: vscode.lm.tools.map((tool) => ({
-        name: tool.name,
-      })),
-    },
-    extensions: {
-      all: vscode.extensions.all.map((extension) => ({
-        id: extension.id,
-        ...(isRecord(extension.packageJSON)
-          ? { packageJSON: extension.packageJSON }
-          : {}),
-        ...(extension.extensionPath ? { extensionPath: extension.extensionPath } : {}),
-        ...(typeof extension.isActive === "boolean" ? { isActive: extension.isActive } : {}),
-      })),
-      getExtension: (extensionId: string) => {
-        const extension = vscode.extensions.getExtension(extensionId);
-        if (!extension) return undefined;
-        return {
-          id: extension.id,
-          ...(isRecord(extension.packageJSON)
-            ? { packageJSON: extension.packageJSON }
-            : {}),
-          ...(extension.extensionPath ? { extensionPath: extension.extensionPath } : {}),
-          ...(typeof extension.isActive === "boolean" ? { isActive: extension.isActive } : {}),
-        };
-      },
-    },
-    workspace: {
-      ...(vscode.workspace.workspaceFolders
-        ? {
-          workspaceFolders: vscode.workspace.workspaceFolders.map((folder) => ({
-            uri: { fsPath: folder.uri.fsPath },
-          })),
-        }
-        : {}),
-    },
-  };
   function discoverHostAgents(): DiscoveredAgent[] {
+    const extensionSource = {
+      id: context.extension.id,
+      packageJSON: context.extension.packageJSON ?? extensionManifest,
+      extensionPath: context.extensionPath,
+      isActive: context.extension.isActive,
+    };
     const discovered: unknown = getAgents(
-      hostApi,
+      vscode,
       undefined,
-      { extensionGlobalStoragePath: context.globalStorageUri?.fsPath },
+      {
+        extensionGlobalStoragePath: context.globalStorageUri?.fsPath,
+        extensionSources: [extensionSource],
+      },
     );
     if (!Array.isArray(discovered)) return [];
     return discovered.flatMap((candidate: unknown): DiscoveredAgent[] => {
@@ -2164,18 +2111,7 @@ async function activate(context: vscode.ExtensionContext) {
   }
 
   function getAgentModelArgument(model: unknown): string {
-    if (!isRecord(model) || typeof model.id !== "string") return "";
-    if (typeof model.vendor === "string"
-      && model.vendor.trim().toLowerCase() === "copilot") return model.id;
-    if (typeof model?.vendor === "string"
-      && model.vendor.trim().toLowerCase() === "customendpoint") {
-      const providerName = getProviderDisplayName(
-        model.vendor,
-        context.globalState.get(PROVIDER_DISPLAY_NAMES_KEY, {}),
-      );
-      return `${model.vendor}/${providerName}/${model.id}`;
-    }
-    return `${model.vendor}/${model.id}`;
+    return getModelHostInvocationArgument(model);
   }
 
   function normalizeHostModelIdentityModel(value: unknown): { vendor: string; id: string } | null {
@@ -2442,7 +2378,7 @@ async function activate(context: vscode.ExtensionContext) {
     } catch {
       // Catalog augmentation is best-effort; it is never live exposure evidence.
     }
-    const runtimeInventory = getLiveRuntimeAgentInventory(hostApi);
+    const runtimeInventory = getLiveRuntimeAgentInventory(vscode);
     for (const live of runtimeInventory?.agents ?? []) {
       const canonicalId = ["Aro", "Generalist", "SpecificationAndCodeReviewer", "PreflightJudge", "QualityJudge"]
         .find((candidateId) =>
@@ -4356,72 +4292,42 @@ async function activate(context: vscode.ExtensionContext) {
       } catch {
         classifiedAgents = [];
       }
-      if (classifiedAgents.length === 0) {
-        const manifest = context.extension?.packageJSON;
-        const fallbackAgents = getExtensionChatAgentContributions(manifest).flatMap((entry) => {
-          if (typeof entry.path !== "string") return [];
-          const agentPath = path.join(context.extensionPath, entry.path);
-          let source: string | null = null;
-          try {
-            source = fs.readFileSync(agentPath, "utf8");
-          } catch {
-            source = null;
-          }
-          if (!source) return [];
-          const id = getAgentId(entry.path);
-          if (!id) return [];
-          const nameMatch = source.match(/^\s*name:\s*"([^"]+)"/m);
-          const name = nameMatch?.[1] || id;
-          const fallback: DiscoveredAgent = {
-            id,
-            canonicalId: id,
-            canonicalName: name,
-            name,
-            source,
-            filePath: agentPath,
-            provider: "Aro Management",
-            sourceType: "Extension",
-            manageable: true,
-            enabled: true,
-            runtimeExposed: false,
-            runtimeStatus: "Configured",
-          };
-          return [fallback];
-        });
-        if (fallbackAgents.length > 0) {
-          classifiedAgents = applyAgentCatalog(fallbackAgents);
-        }
-      }
       const visibleAgents = classifiedAgents.filter((agent) => !filter
         || `${agent.id} ${agent.name}`.toLowerCase().includes(filter.toLowerCase()));
-        const manifestAgents = getExtensionChatAgentContributions(
-          context.extension?.packageJSON,
-        ).flatMap((entry) => {
-          if (typeof entry.path !== "string") return [];
-          const id = getAgentId(entry.path);
-          if (!id) return [];
-          const agentPath = path.join(context.extensionPath, entry.path);
-          let name = id;
-          try {
-            const source = fs.readFileSync(agentPath, "utf8");
-            name = source.match(/^\s*name:\s*"([^"]+)"/m)?.[1] || id;
-          } catch {}
-          return [{ id, name, classification: null, modelPolicyDomain: null }];
-        });
-        const stateAgents = visibleAgents.length > 0
-          ? visibleAgents.map((agent) => ({
+      const groups = groupAgentsByProvider(visibleAgents).map((group) => ({
+        name: group.name,
+        sourceType: group.sourceType,
+        agents: group.members.flatMap((agent) => {
+          if (typeof agent.id !== "string" || typeof agent.name !== "string") return [];
+          return [{
             id: agent.id,
             name: agent.name,
+            definitionAvailable: typeof agent.filePath === "string" && agent.filePath.length > 0,
             classification: normalizeAgentClassificationRecord(agent.classification),
-            modelPolicyDomain: agent.modelPolicyDomain ?? null,
-          }))
-          : manifestAgents;
+            modelPolicyDomain: typeof agent.modelPolicyDomain === "string"
+              ? agent.modelPolicyDomain
+              : null,
+            readOnly: hasAgentSourceModelPolicyDomain(agent.source),
+            provenanceKind: agent.classification?.setLastBy === "user"
+              ? "user-set-last"
+              : agent.classification?.setLastBy === "aro"
+                ? "aro-set-last"
+                : null,
+          }];
+        }),
+      }));
+      const stateGroups = groups;
+      const stateAgents = stateGroups.flatMap((group) =>
+        group.agents.map((agent) => ({ ...agent })));
       setTimeout(() => {
         void panel.webview.postMessage({
           type: "state",
           page: "agent-catalog",
           payload: {
+            groups: stateGroups,
             agents: stateAgents,
+            focusAgentId: agentCatalogState?.focusAgentId
+              ?? (typeof options?.focus === "string" ? options.focus : null),
           },
         });
       }, 0);
@@ -4484,6 +4390,12 @@ async function activate(context: vscode.ExtensionContext) {
       }
     });
 
+    agentCatalogState = {
+      panel,
+      filter: typeof options.filter === "string" ? options.filter : "",
+      focusAgentId: typeof options.focus === "string" ? options.focus : null,
+      refresh: render,
+    };
     render();
     void (async () => {
       try {
@@ -4518,7 +4430,6 @@ async function activate(context: vscode.ExtensionContext) {
       }
       render();
     })();
-    agentCatalogState = { panel, filter: "", focusAgentId: null, refresh: render };
     panel.onDidDispose(() => {
       if (agentCatalogState?.panel === panel) agentCatalogState = null;
     });
@@ -4996,6 +4907,13 @@ async function activate(context: vscode.ExtensionContext) {
           routingHistory: summarizeRoutingHistory(normalizeRoutingHistory(
             context.workspaceState.get(ROUTING_HISTORY_KEY, []),
           )),
+          feedback: normalizeUserFeedbackHistory(
+            context.workspaceState.get(USER_FEEDBACK_KEY, []),
+          ).map((record) => ({
+            id: record.id,
+            description: record.message ?? record.requestedTask ?? "User feedback",
+            ignored: typeof record.ignoredAt === "string",
+          })),
         },
       });
     }
@@ -5713,8 +5631,17 @@ async function activate(context: vscode.ExtensionContext) {
   async function openModelSettings(
     selection: OpenPanelOptions = {},
   ): Promise<void> {
-    const requestedSection: "matrix" | "capabilities" =
+    let activeSection: "matrix" | "capabilities" =
       selection.section === "capabilities" ? "capabilities" : "matrix";
+    let activeTargetType = selection.targetType === "workspace" ? "workspace" : "global";
+    const readScopePolicy = () => {
+      if (activeTargetType === "workspace") {
+        return normalizeWorkspaceModelPolicy(readWorkspaceModelPolicyFile().document);
+      }
+      return normalizeModelPolicy(getStoredGlobalPolicy());
+    };
+    let draftPolicy = readScopePolicy();
+    let isDraftDirty = false;
     function buildRoutingMatrixPayload(
       section: "matrix" | "capabilities",
       targetType: unknown,
@@ -5724,8 +5651,8 @@ async function activate(context: vscode.ExtensionContext) {
       let modelCount = 0;
       let inventoryStatus = "Unavailable";
       try {
-        const policy = getModelPolicy();
-        policyEnabled = isModelPolicyEnabled(policy);
+        const policy = draftPolicy;
+        policyEnabled = policy.enabled !== false;
         const inventory = readCurrentModelInventorySnapshot(
           context.workspaceState.get(MODEL_INVENTORY_SNAPSHOT_KEY),
         );
@@ -5773,9 +5700,32 @@ async function activate(context: vscode.ExtensionContext) {
         section,
         targetType: targetType === "workspace" ? "workspace" : "global",
         policyEnabled,
+        draftDirty: isDraftDirty,
         inventoryStatus,
         modelCount,
         domains,
+        models: (() => {
+          const inventory = readCurrentModelInventorySnapshot(
+            context.workspaceState.get(MODEL_INVENTORY_SNAPSHOT_KEY),
+          );
+          const disabled = Array.isArray(draftPolicy.disabledModels)
+            ? draftPolicy.disabledModels
+            : [];
+          return (Array.isArray(inventory.models) ? inventory.models : [])
+            .filter(isRecord)
+            .flatMap((model) => {
+              if (typeof model.id !== "string" || typeof model.vendor !== "string") return [];
+              return [{
+                id: model.id,
+                vendor: model.vendor,
+                name: typeof model.name === "string" ? model.name : model.id,
+                enabled: !disabled.some((candidate) =>
+                  isRecord(candidate)
+                  && candidate.id === model.id
+                  && candidate.vendor === model.vendor),
+              }];
+            });
+        })(),
         ...(section === "capabilities"
           ? {
             providers: getCapabilityProviders().map((provider) => ({
@@ -5805,19 +5755,12 @@ async function activate(context: vscode.ExtensionContext) {
 
     if (modelSettingsState?.panel) {
       modelSettingsState.panel.reveal(vscode.ViewColumn.Active);
-      await modelSettingsState.panel.webview.postMessage({
-        type: "state",
-        page: "routing-matrix",
-        payload: buildRoutingMatrixPayload(
-          requestedSection,
-          selection?.targetType ?? "global",
-        ),
-      });
+      await modelSettingsState.select?.(selection, activeSection);
       return;
     }
     const panel = vscode.window.createWebviewPanel(
       "aro-mgmt.modelSettings",
-      requestedSection === "capabilities" ? "Model Capabilities" : "Routing Matrix",
+      activeSection === "capabilities" ? "Model Capabilities" : "Routing Matrix",
       vscode.ViewColumn.Active,
       { enableScripts: true, retainContextWhenHidden: true },
     );
@@ -5827,28 +5770,126 @@ async function activate(context: vscode.ExtensionContext) {
         nextSelection: OpenPanelOptions,
         nextSection?: string,
       ) {
+        if (nextSelection.targetType === "workspace" || nextSelection.targetType === "global") {
+          activeTargetType = nextSelection.targetType;
+          draftPolicy = readScopePolicy();
+          isDraftDirty = false;
+        }
+        if (nextSection === "capabilities" || nextSection === "matrix") {
+          activeSection = nextSection;
+          panel.title = activeSection === "capabilities"
+            ? "Model Capabilities"
+            : "Routing Matrix";
+        }
         await panel.webview.postMessage({
           type: "state",
           page: "routing-matrix",
           payload: buildRoutingMatrixPayload(
-            nextSection === "capabilities" ? "capabilities" : "matrix",
-            nextSelection?.targetType ?? "global",
+            activeSection,
+            activeTargetType,
           ),
         });
       },
     };
     panel.onDidDispose(() => { modelSettingsState = null; });
+    const postRoutingState = () => panel.webview.postMessage({
+      type: "state",
+      page: "routing-matrix",
+      payload: buildRoutingMatrixPayload(activeSection, activeTargetType),
+    });
     panel.webview.onDidReceiveMessage(async (message) => {
       if (typeof message !== "object" || message === null) return;
       if ("type" in message && message.type === "refresh") {
-        await panel.webview.postMessage({
-          type: "state",
-          page: "routing-matrix",
-          payload: buildRoutingMatrixPayload(
-            requestedSection,
-            selection?.targetType ?? "global",
-          ),
-        });
+        await postRoutingState();
+      } else if ("type" in message && message.type === "select"
+        && (message.targetType === "global" || message.targetType === "workspace")) {
+        activeTargetType = message.targetType;
+        draftPolicy = readScopePolicy();
+        isDraftDirty = false;
+        await postRoutingState();
+      } else if ("type" in message && message.type === "selectSection"
+        && (message.section === "matrix" || message.section === "capabilities")) {
+        activeSection = message.section;
+        panel.title = activeSection === "capabilities"
+          ? "Model Capabilities"
+          : "Routing Matrix";
+        await postRoutingState();
+      } else if ("type" in message && message.type === "setRoutingEnabled"
+        && typeof message.value === "boolean") {
+        draftPolicy.enabled = message.value;
+        isDraftDirty = true;
+        await postRoutingState();
+      } else if ("type" in message && message.type === "setModelEnabled"
+        && typeof message.id === "string"
+        && typeof message.vendor === "string"
+        && typeof message.enabled === "boolean") {
+        const disabled = (Array.isArray(draftPolicy.disabledModels)
+          ? draftPolicy.disabledModels
+          : []).map((model) => ({ ...model }));
+        const index = disabled.findIndex((model) =>
+          model.id === message.id && model.vendor === message.vendor);
+        if (message.enabled && index >= 0) disabled.splice(index, 1);
+        if (!message.enabled && index < 0) {
+          disabled.push({ id: message.id, vendor: message.vendor });
+        }
+        draftPolicy.disabledModels = disabled;
+        isDraftDirty = true;
+        await postRoutingState();
+      } else if ("type" in message && message.type === "setDomainModel"
+        && typeof message.domain === "string"
+        && MODEL_POLICY_DOMAINS.includes(message.domain)) {
+        const candidateOrder = normalizeCandidateOrders(draftPolicy.candidateOrder);
+        const vendor = typeof message.vendor === "string" ? message.vendor : "";
+        const id = typeof message.id === "string" ? message.id : "";
+        draftPolicy.candidateOrder = {
+          ...candidateOrder,
+          [message.domain]: vendor && id ? [{ vendor, id }] : [],
+        };
+        isDraftDirty = true;
+        await postRoutingState();
+      } else if ("type" in message && message.type === "reset") {
+        draftPolicy = readScopePolicy();
+        isDraftDirty = false;
+        await postRoutingState();
+      } else if ("type" in message && message.type === "save") {
+        try {
+          if (activeTargetType === "workspace") {
+            const state = readWorkspaceModelPolicyFile();
+            if (!state.filePath || state.error) {
+              throw new Error(state.error ?? "No writable workspace policy file is available.");
+            }
+            const document = {
+              ...state.rawDocument,
+              ...normalizeWorkspaceModelPolicy({
+                ...draftPolicy,
+                candidateOrder: normalizeCandidateOrders(draftPolicy.candidateOrder),
+              }),
+            };
+            fs.mkdirSync(path.dirname(state.filePath), { recursive: true });
+            fs.writeFileSync(state.filePath, `${JSON.stringify(document, null, 2)}\n`, "utf8");
+          } else {
+            assertGlobalPolicyWritable();
+            const normalized = normalizeModelPolicy({
+              ...getStoredGlobalPolicy(),
+              ...draftPolicy,
+              candidateOrder: normalizeCandidateOrders(draftPolicy.candidateOrder),
+            });
+            await context.globalState.update(MODEL_POLICY_KEY, {
+              ...normalized,
+              schemaVersion: POLICY_SCHEMA_VERSION,
+            });
+          }
+          draftPolicy = readScopePolicy();
+          isDraftDirty = false;
+          modelSettingsState?.refresh?.();
+          treeChanges.fire();
+          void vscode.window.showInformationMessage("Routing settings saved.");
+          await postRoutingState();
+        } catch (error) {
+          void vscode.window.showErrorMessage(
+            `Could not save routing settings: ${normalizeError(error).message}`,
+          );
+        }
       } else if ("type" in message && message.type === "openCapabilityImport") {
         await openCapabilityImport();
       } else if ("type" in message && message.type === "refreshInventory") {
@@ -5862,8 +5903,8 @@ async function activate(context: vscode.ExtensionContext) {
             type: "state",
             page: "routing-matrix",
             payload: buildRoutingMatrixPayload(
-              requestedSection,
-              selection?.targetType ?? "global",
+              activeSection,
+              activeTargetType,
             ),
           });
         }
@@ -5874,8 +5915,8 @@ async function activate(context: vscode.ExtensionContext) {
       type: "state",
       page: "routing-matrix",
       payload: buildRoutingMatrixPayload(
-        requestedSection,
-        selection?.targetType ?? "global",
+        activeSection,
+        activeTargetType,
       ),
     });
   }

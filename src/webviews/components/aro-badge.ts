@@ -13,6 +13,7 @@ export class AroBadge extends LitElement {
       background: var(--vscode-badge-background);
       font-size: 11px;
       line-height: 1.25;
+      overflow-wrap: anywhere;
     }
   `;
 

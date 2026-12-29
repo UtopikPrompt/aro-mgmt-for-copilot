@@ -1,12 +1,26 @@
 import { customElement, state } from "lit/decorators.js";
-import { html, type TemplateResult } from "lit";
-import { AroLitPage, isRecord } from "./shared";
+import { css, html, type TemplateResult } from "lit";
+import { AroLitPage, isRecord, pageStyles } from "./shared";
 
 @customElement("aro-evolution-page")
 export class AroEvolutionPage extends AroLitPage {
   protected readonly pageId = "evolution" as const;
   @state() private activeTab: "Agents" | "Skills" | "Requests" = "Agents";
   @state() private dirty = false;
+  static override styles = [pageStyles, css`
+    .proposal-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    .proposal-card { min-width: 0; padding: 14px; border: 1px solid var(--vscode-widget-border); border-radius: 7px; background: var(--vscode-sideBar-background); cursor: pointer; }
+    .proposal-card:hover { border-color: var(--vscode-focusBorder); }
+    .proposal-card h3 { margin: 0 0 6px; font-size: 15px; }
+    .proposal-card p { margin: 0 0 10px; color: var(--vscode-descriptionForeground); }
+    .proposal-meta { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+    .detail-grid { display: grid; gap: 10px; }
+    .detail-grid section { padding-bottom: 10px; border-bottom: 1px solid var(--vscode-widget-border); }
+    .detail-grid h3 { margin: 0 0 4px; }
+    .detail-grid p { margin: 0; overflow-wrap: anywhere; }
+    form { display: grid; gap: 2px; }
+    @media (max-width: 760px) { .proposal-list { grid-template-columns: 1fr; } }
+  `];
 
   private setTab(tab: "Agents" | "Skills"): void {
     this.activeTab = tab;
@@ -69,17 +83,19 @@ export class AroEvolutionPage extends AroLitPage {
 
     return this.renderPage("Aro Evolution", html`
       <aro-card>
-        <p>Develop reusable agents and skills from recorded missing-agent requests and workspace evidence.</p>
-        <div class="aro-actions">
+        <div class="aro-tabs" role="tablist" aria-label="Evolution content">
           ${(["Agents", "Skills", "Requests"] as const).map((tab) =>
-            html`<aro-action-button
-              variant=${this.activeTab === tab ? "primary" : "secondary"}
+            html`<button
+              class="aro-tab"
+              role="tab"
+              aria-selected=${this.activeTab === tab}
               @click=${() => tab === "Requests"
                 ? this.activeTab = "Requests"
                 : this.setTab(tab)}>
               ${tab}
-            </aro-action-button>`)}
+            </button>`)}
         </div>
+        <p class="muted">Develop reusable agents and skills from recorded needs and workspace evidence.</p>
       </aro-card>
 
       ${proposalStore?.readOnly
@@ -150,24 +166,29 @@ export class AroEvolutionPage extends AroLitPage {
                     : null}
                 </div>
                 ${activeProposals.length
-                  ? html`<aro-data-table>
-                      <table aria-label=${this.activeTab === "Skills" ? "Skill proposals" : "Agent proposals"}>
-                        <thead><tr><th scope="col">Name</th><th scope="col">Type</th><th scope="col">Purpose</th><th scope="col">Updated</th></tr></thead>
-                        <tbody>${activeProposals.map((proposal) => {
+                  ? html`<div class="proposal-list">
+                      ${activeProposals.map((proposal) => {
                           const id = typeof proposal.id === "string" ? proposal.id : "";
                           const name = typeof proposal.name === "string" ? proposal.name : "Untitled proposal";
                           const type = typeof proposal.type === "string" ? proposal.type : "New";
                           const purpose = typeof proposal.purpose === "string" ? proposal.purpose : "No purpose recorded.";
                           const updated = typeof proposal.updatedAt === "string" ? proposal.updatedAt : "";
-                          return html`<tr @click=${() => id && this.post({ type: "selectItem", id })}>
-                            <td><strong>${name}</strong><br><small>${id}</small></td>
-                            <td>${type}</td>
-                            <td>${purpose}</td>
-                            <td><small>${updated}</small></td>
-                          </tr>`;
-                        })}</tbody>
-                      </table>
-                    </aro-data-table>`
+                          return html`<article
+                            class="proposal-card"
+                            tabindex="0"
+                            @click=${() => id && this.post({ type: "selectItem", id })}
+                            @keydown=${(event: KeyboardEvent) => {
+                              if ((event.key === "Enter" || event.key === " ") && id) {
+                                event.preventDefault();
+                                this.post({ type: "selectItem", id });
+                              }
+                            }}>
+                            <h3>${name}</h3>
+                            <p>${purpose}</p>
+                            <div class="proposal-meta"><aro-badge>${type}</aro-badge><small>${updated || id}</small></div>
+                          </article>`;
+                        })}
+                    </div>`
                   : html`<aro-empty-state heading=${this.activeTab === "Skills" ? "No skill proposals" : "No agent proposals"} state="empty">
                       Create a proposal from a workspace need or seed it from a missing-agent request.
                     </aro-empty-state>`}
@@ -250,13 +271,11 @@ export class AroEvolutionPage extends AroLitPage {
       ["Created", proposal.createdAt],
       ["Updated", proposal.updatedAt],
     ];
-    return html`<aro-data-table>
-      <table aria-label="Proposal details">
-        <tbody>${entries.map(([label, value]) => html`<tr>
-          <th scope="row">${label}</th>
-          <td>${value == null || value === "" ? "Not specified" : String(value)}</td>
-        </tr>`)}</tbody>
-      </table>
-    </aro-data-table>`;
+    return html`<div class="detail-grid">
+      ${entries.map(([label, value]) => html`<section>
+        <h3>${label}</h3>
+        <p>${value == null || value === "" ? "Not specified" : String(value)}</p>
+      </section>`)}
+    </div>`;
   }
 }

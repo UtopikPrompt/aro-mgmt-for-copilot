@@ -47,8 +47,42 @@ test("legacy HTML renderers and theme adapters are absent", () => {
 
 test("webview CSP permits external and Lit shadow styles", () => {
   const panelsSource = fs.readFileSync("src/host/panels.ts", "utf8");
-  assert.match(panelsSource, /style-src \$\{panel\.webview\.cspSource\} \$\{styleUri\} 'unsafe-inline'/);
+  assert.match(panelsSource, /style-src \$\{panel\.webview\.cspSource\} 'unsafe-inline'/);
+  assert.doesNotMatch(panelsSource, /style-src[^"]*\$\{styleUri\}/);
   assert.match(panelsSource, /script-src \$\{panel\.webview\.cspSource\} 'nonce-\$\{nonce\}'/);
+  assert.doesNotMatch(panelsSource, /script-src[^"]*unsafe-inline/);
+});
+
+test("all Lit pages restore the shared Aro layout inside shadow roots", () => {
+  const sharedSource = fs.readFileSync("src/webviews/pages/shared.ts", "utf8");
+  assert.match(sharedSource, /export const pageStyles = css`/);
+  assert.match(sharedSource, /class="aro-topbar"/);
+  assert.match(sharedSource, /class="page-header"/);
+  assert.match(sharedSource, /@media \(max-width: 760px\)/);
+
+  const overridePages = [
+    "agentCatalog", "diagnostics", "evolution", "judgeMetrics",
+    "regressionRunner", "routingMatrix",
+  ];
+  for (const page of overridePages) {
+    const source = fs.readFileSync(`src/webviews/pages/${page}.ts`, "utf8");
+    assert.match(source, /static override styles = \[pageStyles, css`/, `${page} loses shared layout styles`);
+  }
+});
+
+test("generated media contains one complete bundle for every Lit page", () => {
+  const bundles = [
+    "agent-catalog", "capability-import", "control-center", "diagnostics",
+    "evolution", "judge-metrics", "regression-runner", "regression-status",
+    "routing-health", "routing-insights", "routing-matrix",
+  ];
+  for (const bundle of bundles) {
+    const source = fs.readFileSync(`media/${bundle}.js`, "utf8");
+    assert.match(source, /data-aro-page|aro-topbar/, `${bundle} has no page shell contract`);
+  }
+  const theme = fs.readFileSync("media/aro-theme.css", "utf8");
+  assert.match(theme, /--aro-content-width/);
+  assert.match(theme, /aro-page/);
 });
 
 test("package uses strict typecheck and compiled extension entry", () => {

@@ -21,8 +21,10 @@ export class AroRegressionStatusPage extends AroLitPage {
           <li>Run <code>npm run dev:clean</code> after validation.</li>
         </ol>
       </aro-card>
-      <aro-action-button @click=${() => this.post({ type: "openDocumentation" })}>Open documentation</aro-action-button>
-      <aro-action-button variant="secondary" @click=${() => this.post({ type: "copySetupSteps" })}>Copy setup steps</aro-action-button>
+      <div class="aro-actions">
+        <aro-action-button @click=${() => this.post({ type: "openDocumentation" })}>Open documentation</aro-action-button>
+        <aro-action-button variant="secondary" @click=${() => this.post({ type: "copySetupSteps" })}>Copy setup steps</aro-action-button>
+      </div>
     `);
   }
 }

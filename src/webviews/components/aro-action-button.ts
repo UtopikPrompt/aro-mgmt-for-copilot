@@ -10,7 +10,7 @@ export class AroActionButton extends LitElement {
     button {
       min-height: 30px;
       border: 1px solid var(--vscode-button-border, var(--vscode-contrastBorder, var(--vscode-button-background)));
-      border-radius: var(--aro-control-radius, 4px);
+      border-radius: var(--aro-radius-control, 4px);
       padding: 6px 12px;
       cursor: pointer;
       color: var(--vscode-button-foreground);
@@ -23,11 +23,18 @@ export class AroActionButton extends LitElement {
       border-color: var(--vscode-button-border, var(--vscode-contrastBorder, var(--vscode-button-secondaryBackground)));
     }
     button:hover:not(:disabled) {
-      filter: brightness(1.08);
+      background: var(--vscode-button-hoverBackground);
+    }
+    button.secondary:hover:not(:disabled) {
+      background: var(--vscode-button-secondaryHoverBackground);
     }
     button:disabled {
       cursor: not-allowed;
       opacity: 0.55;
+    }
+    button:focus-visible {
+      outline: 2px solid var(--vscode-focusBorder);
+      outline-offset: 2px;
     }
   `;
 

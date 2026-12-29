@@ -2272,13 +2272,13 @@ function createRegressionRunner({
     const legacyStopAfterThreeFails = typeof options === "boolean"
       ? options
       : optionRecord?.stopAfterThreeFails;
+    const onFailPolicy = stringOnFailPolicy
+      ?? optionRecord?.onFailPolicy
+      ?? optionRecord?.onFail;
     return startBatchAutomationInternal(batchId, preflight, {
-      onFailPolicy: normalizeOnFailPolicy(
-        stringOnFailPolicy
-          ?? optionRecord?.onFailPolicy
-          ?? optionRecord?.onFail,
-        legacyStopAfterThreeFails,
-      ),
+      onFailPolicy: onFailPolicy === undefined
+        ? undefined
+        : normalizeOnFailPolicy(onFailPolicy, legacyStopAfterThreeFails),
       stopAfterThreeFails: legacyStopAfterThreeFails,
     });
   }
@@ -2293,14 +2293,14 @@ function createRegressionRunner({
     const stopAfterThreeFails = typeof options === "boolean"
       ? options
       : optionRecord?.stopAfterThreeFails;
+    const onFailPolicy = typeof options === "string"
+      ? options
+      : optionRecord?.onFailPolicy ?? optionRecord?.onFail;
     return startBatchAutomationInternal(batchId, preflight, {
       continueOnly: true,
-      onFailPolicy: normalizeOnFailPolicy(
-        typeof options === "string"
-          ? options
-          : optionRecord?.onFailPolicy ?? optionRecord?.onFail,
-        stopAfterThreeFails,
-      ),
+      onFailPolicy: onFailPolicy === undefined
+        ? undefined
+        : normalizeOnFailPolicy(onFailPolicy, stopAfterThreeFails),
       stopAfterThreeFails,
     });
   }

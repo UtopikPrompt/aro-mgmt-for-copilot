@@ -104,7 +104,10 @@ test("package scripts, tasks, and launch wiring preserve existing configuration"
   );
   assert.equal(manifest.scripts["dev:package"], "node scripts/dev-host/install.mjs --package-only");
   assert.equal(manifest.scripts["dev:install"], "node scripts/dev-host/install.mjs");
-  assert.equal(manifest.scripts["dev:prepare:live"], "node scripts/dev-host/prepare.mjs --live-regression");
+  assert.equal(
+    manifest.scripts["dev:prepare:live"],
+    "npm run build && node scripts/dev-host/prepare.mjs --live-regression",
+  );
   assert.equal(manifest.scripts.package, "vsce package --skip-license");
   assert.deepEqual(
     packageCommandArgs("/virtual/extension.vsix"),
