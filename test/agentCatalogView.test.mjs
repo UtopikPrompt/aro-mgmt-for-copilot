@@ -106,8 +106,8 @@ test("Agents bundle renders useful content before host state arrives", () => {
     /state:\s*AroPageState\s*=\s*\{\s*title:\s*"Aro",\s*payload:\s*null,\s*loading:\s*false,/s,
   );
   assert.match(bundle, /loading: false/);
-  assert.match(bundle, /Assign domains and manage model enablement\./);
-  assert.match(bundle, /No matching agents\./);
+  assert.match(bundle, /Assign task domains to discovered agents and inspect their definitions\./);
+  assert.match(bundle, /No agents discovered/);
   assert.doesNotMatch(
     bundle,
     /state = \{ title: "Aro", payload: null, loading: true,/,
@@ -118,6 +118,29 @@ test("Agents bundle renders useful content before host state arrives", () => {
     bundle,
     /var AroLitPage = class extends i4 \{\s+state =/,
   );
+});
+
+test("Agents page preserves provider grouping and assignment controls in the Lit card structure", () => {
+  const pageSource = fs.readFileSync("src/webviews/pages/agentCatalog.ts", "utf8");
+  const shellSource = fs.readFileSync("src/webviews/components/aro-page.ts", "utf8");
+
+  assert.match(pageSource, /class="catalog-overview"/);
+  assert.match(pageSource, /Agent inventory and domain assignments/);
+  assert.match(pageSource, /class="provider-group"/);
+  assert.match(pageSource, /class="agent-list"/);
+  assert.match(pageSource, /class="agent-row"/);
+  assert.match(pageSource, /class="domain-control"/);
+  assert.match(pageSource, /definitionAvailable/);
+  assert.match(pageSource, /class="provenance"/);
+  assert.match(pageSource, /Save domain assignment for/);
+  assert.match(pageSource, /Clear domain assignment for/);
+  assert.match(pageSource, /@media \(max-width: 760px\)/);
+  assert.match(
+    shellSource,
+    /main\s*\{[\s\S]*?box-sizing:\s*border-box;[\s\S]*?padding:/,
+  );
+  assert.doesNotMatch(pageSource, /Model enablement/);
+  assert.doesNotMatch(pageSource, /<table/);
 });
 
 test("webview CSP permits styles through the webview source without a file URI", () => {

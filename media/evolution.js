@@ -9,16 +9,9 @@ var __decorateClass = (decorators, target, key, kind) => {
   return result;
 };
 
-// node_modules/@lit/reactive-element/decorators/custom-element.js
-var t = (t4) => (e5, o6) => {
-  void 0 !== o6 ? o6.addInitializer(() => {
-    customElements.define(t4, e5);
-  }) : customElements.define(t4, e5);
-};
-
 // node_modules/@lit/reactive-element/css-tag.js
-var t2 = globalThis;
-var e = t2.ShadowRoot && (void 0 === t2.ShadyCSS || t2.ShadyCSS.nativeShadow) && "adoptedStyleSheets" in Document.prototype && "replace" in CSSStyleSheet.prototype;
+var t = globalThis;
+var e = t.ShadowRoot && (void 0 === t.ShadyCSS || t.ShadyCSS.nativeShadow) && "adoptedStyleSheets" in Document.prototype && "replace" in CSSStyleSheet.prototype;
 var s = /* @__PURE__ */ Symbol();
 var o = /* @__PURE__ */ new WeakMap();
 var n = class {
@@ -51,7 +44,7 @@ var i = (t4, ...e5) => {
 var S = (s4, o6) => {
   if (e) s4.adoptedStyleSheets = o6.map((t4) => t4 instanceof CSSStyleSheet ? t4 : t4.styleSheet);
   else for (const e5 of o6) {
-    const o7 = document.createElement("style"), n5 = t2.litNonce;
+    const o7 = document.createElement("style"), n5 = t.litNonce;
     void 0 !== n5 && o7.setAttribute("nonce", n5), o7.textContent = e5.cssText, s4.appendChild(o7);
   }
 };
@@ -283,50 +276,15 @@ var y = class extends HTMLElement {
 };
 y.elementStyles = [], y.shadowRootOptions = { mode: "open" }, y[d("elementProperties")] = /* @__PURE__ */ new Map(), y[d("finalized")] = /* @__PURE__ */ new Map(), p?.({ ReactiveElement: y }), (a.reactiveElementVersions ??= []).push("2.1.2");
 
-// node_modules/@lit/reactive-element/decorators/property.js
-var o3 = { attribute: true, type: String, converter: u, reflect: false, hasChanged: f };
-var r3 = (t4 = o3, e5, r6) => {
-  const { kind: n5, metadata: i5 } = r6;
-  let s4 = globalThis.litPropertyMetadata.get(i5);
-  if (void 0 === s4 && globalThis.litPropertyMetadata.set(i5, s4 = /* @__PURE__ */ new Map()), "setter" === n5 && ((t4 = Object.create(t4)).wrapped = true), s4.set(r6.name, t4), "accessor" === n5) {
-    const { name: o6 } = r6;
-    return { set(r7) {
-      const n6 = e5.get.call(this);
-      e5.set.call(this, r7), this.requestUpdate(o6, n6, t4, true, r7);
-    }, init(e6) {
-      return void 0 !== e6 && this.C(o6, void 0, t4, e6), e6;
-    } };
-  }
-  if ("setter" === n5) {
-    const { name: o6 } = r6;
-    return function(r7) {
-      const n6 = this[o6];
-      e5.call(this, r7), this.requestUpdate(o6, n6, t4, true, r7);
-    };
-  }
-  throw Error("Unsupported decorator location: " + n5);
-};
-function n3(t4) {
-  return (e5, o6) => "object" == typeof o6 ? r3(t4, e5, o6) : ((t5, e6, o7) => {
-    const r6 = e6.hasOwnProperty(o7);
-    return e6.constructor.createProperty(o7, t5), r6 ? Object.getOwnPropertyDescriptor(e6, o7) : void 0;
-  })(t4, e5, o6);
-}
-
-// node_modules/@lit/reactive-element/decorators/state.js
-function r4(r6) {
-  return n3({ ...r6, state: true, attribute: false });
-}
-
 // node_modules/lit-html/lit-html.js
-var t3 = globalThis;
+var t2 = globalThis;
 var i3 = (t4) => t4;
-var s2 = t3.trustedTypes;
-var e4 = s2 ? s2.createPolicy("lit-html", { createHTML: (t4) => t4 }) : void 0;
+var s2 = t2.trustedTypes;
+var e3 = s2 ? s2.createPolicy("lit-html", { createHTML: (t4) => t4 }) : void 0;
 var h2 = "$lit$";
-var o4 = `lit$${Math.random().toFixed(9).slice(2)}$`;
-var n4 = "?" + o4;
-var r5 = `<${n4}>`;
+var o3 = `lit$${Math.random().toFixed(9).slice(2)}$`;
+var n3 = "?" + o3;
+var r3 = `<${n3}>`;
 var l2 = document;
 var c3 = () => l2.createComment("");
 var a2 = (t4) => null === t4 || "object" != typeof t4 && "function" != typeof t4;
@@ -351,7 +309,7 @@ var C = /* @__PURE__ */ new WeakMap();
 var P = l2.createTreeWalker(l2, 129);
 function V(t4, i5) {
   if (!u2(t4) || !t4.hasOwnProperty("raw")) throw Error("invalid template strings array");
-  return void 0 !== e4 ? e4.createHTML(i5) : i5;
+  return void 0 !== e3 ? e3.createHTML(i5) : i5;
 }
 var N = (t4, i5) => {
   const s4 = t4.length - 1, e5 = [];
@@ -361,7 +319,7 @@ var N = (t4, i5) => {
     let a3, u3, d3 = -1, f3 = 0;
     for (; f3 < s5.length && (c4.lastIndex = f3, u3 = c4.exec(s5), null !== u3); ) f3 = c4.lastIndex, c4 === v ? "!--" === u3[1] ? c4 = _ : void 0 !== u3[1] ? c4 = m : void 0 !== u3[2] ? (y2.test(u3[2]) && (n5 = RegExp("</" + u3[2], "g")), c4 = p2) : void 0 !== u3[3] && (c4 = p2) : c4 === p2 ? ">" === u3[0] ? (c4 = n5 ?? v, d3 = -1) : void 0 === u3[1] ? d3 = -2 : (d3 = c4.lastIndex - u3[2].length, a3 = u3[1], c4 = void 0 === u3[3] ? p2 : '"' === u3[3] ? $ : g) : c4 === $ || c4 === g ? c4 = p2 : c4 === _ || c4 === m ? c4 = v : (c4 = p2, n5 = void 0);
     const x2 = c4 === p2 && t4[i6 + 1].startsWith("/>") ? " " : "";
-    l3 += c4 === v ? s5 + r5 : d3 >= 0 ? (e5.push(a3), s5.slice(0, d3) + h2 + s5.slice(d3) + o4 + x2) : s5 + o4 + (-2 === d3 ? i6 : x2);
+    l3 += c4 === v ? s5 + r3 : d3 >= 0 ? (e5.push(a3), s5.slice(0, d3) + h2 + s5.slice(d3) + o3 + x2) : s5 + o3 + (-2 === d3 ? i6 : x2);
   }
   return [V(t4, l3 + (t4[s4] || "<?>") + (2 === i5 ? "</svg>" : 3 === i5 ? "</math>" : "")), e5];
 };
@@ -378,21 +336,21 @@ var S2 = class _S {
     for (; null !== (r6 = P.nextNode()) && d3.length < u3; ) {
       if (1 === r6.nodeType) {
         if (r6.hasAttributes()) for (const t5 of r6.getAttributeNames()) if (t5.endsWith(h2)) {
-          const i6 = v2[a3++], s4 = r6.getAttribute(t5).split(o4), e6 = /([.?@])?(.*)/.exec(i6);
+          const i6 = v2[a3++], s4 = r6.getAttribute(t5).split(o3), e6 = /([.?@])?(.*)/.exec(i6);
           d3.push({ type: 1, index: l3, name: e6[2], strings: s4, ctor: "." === e6[1] ? I : "?" === e6[1] ? L : "@" === e6[1] ? z : H }), r6.removeAttribute(t5);
-        } else t5.startsWith(o4) && (d3.push({ type: 6, index: l3 }), r6.removeAttribute(t5));
+        } else t5.startsWith(o3) && (d3.push({ type: 6, index: l3 }), r6.removeAttribute(t5));
         if (y2.test(r6.tagName)) {
-          const t5 = r6.textContent.split(o4), i6 = t5.length - 1;
+          const t5 = r6.textContent.split(o3), i6 = t5.length - 1;
           if (i6 > 0) {
             r6.textContent = s2 ? s2.emptyScript : "";
             for (let s4 = 0; s4 < i6; s4++) r6.append(t5[s4], c3()), P.nextNode(), d3.push({ type: 2, index: ++l3 });
             r6.append(t5[i6], c3());
           }
         }
-      } else if (8 === r6.nodeType) if (r6.data === n4) d3.push({ type: 2, index: l3 });
+      } else if (8 === r6.nodeType) if (r6.data === n3) d3.push({ type: 2, index: l3 });
       else {
         let t5 = -1;
-        for (; -1 !== (t5 = r6.data.indexOf(o4, t5 + 1)); ) d3.push({ type: 7, index: l3 }), t5 += o4.length - 1;
+        for (; -1 !== (t5 = r6.data.indexOf(o3, t5 + 1)); ) d3.push({ type: 7, index: l3 }), t5 += o3.length - 1;
       }
       l3++;
     }
@@ -560,8 +518,8 @@ var Z = class {
     M(this, t4);
   }
 };
-var B = t3.litHtmlPolyfillSupport;
-B?.(S2, k), (t3.litHtmlVersions ??= []).push("3.3.3");
+var B = t2.litHtmlPolyfillSupport;
+B?.(S2, k), (t2.litHtmlVersions ??= []).push("3.3.3");
 var D = (t4, i5, s4) => {
   const e5 = s4?.renderBefore ?? i5;
   let h3 = e5._$litPart$;
@@ -597,9 +555,51 @@ var i4 = class extends y {
   }
 };
 i4._$litElement$ = true, i4["finalized"] = true, s3.litElementHydrateSupport?.({ LitElement: i4 });
-var o5 = s3.litElementPolyfillSupport;
-o5?.({ LitElement: i4 });
+var o4 = s3.litElementPolyfillSupport;
+o4?.({ LitElement: i4 });
 (s3.litElementVersions ??= []).push("4.2.2");
+
+// node_modules/@lit/reactive-element/decorators/custom-element.js
+var t3 = (t4) => (e5, o6) => {
+  void 0 !== o6 ? o6.addInitializer(() => {
+    customElements.define(t4, e5);
+  }) : customElements.define(t4, e5);
+};
+
+// node_modules/@lit/reactive-element/decorators/property.js
+var o5 = { attribute: true, type: String, converter: u, reflect: false, hasChanged: f };
+var r4 = (t4 = o5, e5, r6) => {
+  const { kind: n5, metadata: i5 } = r6;
+  let s4 = globalThis.litPropertyMetadata.get(i5);
+  if (void 0 === s4 && globalThis.litPropertyMetadata.set(i5, s4 = /* @__PURE__ */ new Map()), "setter" === n5 && ((t4 = Object.create(t4)).wrapped = true), s4.set(r6.name, t4), "accessor" === n5) {
+    const { name: o6 } = r6;
+    return { set(r7) {
+      const n6 = e5.get.call(this);
+      e5.set.call(this, r7), this.requestUpdate(o6, n6, t4, true, r7);
+    }, init(e6) {
+      return void 0 !== e6 && this.C(o6, void 0, t4, e6), e6;
+    } };
+  }
+  if ("setter" === n5) {
+    const { name: o6 } = r6;
+    return function(r7) {
+      const n6 = this[o6];
+      e5.call(this, r7), this.requestUpdate(o6, n6, t4, true, r7);
+    };
+  }
+  throw Error("Unsupported decorator location: " + n5);
+};
+function n4(t4) {
+  return (e5, o6) => "object" == typeof o6 ? r4(t4, e5, o6) : ((t5, e6, o7) => {
+    const r6 = e6.hasOwnProperty(o7);
+    return e6.constructor.createProperty(o7, t5), r6 ? Object.getOwnPropertyDescriptor(e6, o7) : void 0;
+  })(t4, e5, o6);
+}
+
+// node_modules/@lit/reactive-element/decorators/state.js
+function r5(r6) {
+  return n4({ ...r6, state: true, attribute: false });
+}
 
 // src/webviews/components/aro-action-button.ts
 var AroActionButton = class extends i4 {
@@ -648,13 +648,13 @@ AroActionButton.styles = i`
     }
   `;
 __decorateClass([
-  n3({ type: String })
+  n4({ type: String })
 ], AroActionButton.prototype, "variant", 2);
 __decorateClass([
-  n3({ type: Boolean })
+  n4({ type: Boolean })
 ], AroActionButton.prototype, "disabled", 2);
 AroActionButton = __decorateClass([
-  t("aro-action-button")
+  t3("aro-action-button")
 ], AroActionButton);
 
 // src/webviews/components/aro-badge.ts
@@ -677,7 +677,7 @@ AroBadge.styles = i`
     }
   `;
 AroBadge = __decorateClass([
-  t("aro-badge")
+  t3("aro-badge")
 ], AroBadge);
 
 // src/webviews/components/aro-card.ts
@@ -698,7 +698,7 @@ AroCard.styles = i`
     article { min-width: 0; padding: var(--aro-space-2, 12px) var(--aro-space-3, 18px); }
   `;
 AroCard = __decorateClass([
-  t("aro-card")
+  t3("aro-card")
 ], AroCard);
 
 // src/webviews/components/aro-data-table.ts
@@ -716,7 +716,7 @@ AroDataTable.styles = i`
     ::slotted(table) { width: 100%; border-collapse: collapse; }
   `;
 AroDataTable = __decorateClass([
-  t("aro-data-table")
+  t3("aro-data-table")
 ], AroDataTable);
 
 // src/webviews/components/aro-dialog.ts
@@ -749,10 +749,10 @@ AroDialog.styles = i`
     }
   `;
 __decorateClass([
-  n3({ type: String })
+  n4({ type: String })
 ], AroDialog.prototype, "label", 2);
 AroDialog = __decorateClass([
-  t("aro-dialog")
+  t3("aro-dialog")
 ], AroDialog);
 
 // src/webviews/components/aro-empty-state.ts
@@ -777,10 +777,10 @@ AroEmptyState.styles = i`
     strong { display: block; }
   `;
 __decorateClass([
-  n3({ type: String })
+  n4({ type: String })
 ], AroEmptyState.prototype, "heading", 2);
 AroEmptyState = __decorateClass([
-  t("aro-empty-state")
+  t3("aro-empty-state")
 ], AroEmptyState);
 
 // src/webviews/components/aro-page.ts
@@ -796,6 +796,7 @@ AroPage.styles = i`
     }
     main {
       width: min(var(--aro-content-width, 1120px), 100%);
+      box-sizing: border-box;
       margin: 0 auto;
       padding: var(--aro-space-4, 24px);
     }
@@ -807,7 +808,7 @@ AroPage.styles = i`
     }
   `;
 AroPage = __decorateClass([
-  t("aro-page")
+  t3("aro-page")
 ], AroPage);
 
 // src/webviews/components/aro-page-header.ts
@@ -843,10 +844,10 @@ AroPageHeader.styles = i`
     }
   `;
 __decorateClass([
-  n3({ type: String })
+  n4({ type: String })
 ], AroPageHeader.prototype, "heading", 2);
 AroPageHeader = __decorateClass([
-  t("aro-page-header")
+  t3("aro-page-header")
 ], AroPageHeader);
 
 // src/webviews/components/aro-section-header.ts
@@ -870,10 +871,10 @@ AroSectionHeader.styles = i`
     h2 { margin: 0; font-size: 15px; }
   `;
 __decorateClass([
-  n3({ type: String })
+  n4({ type: String })
 ], AroSectionHeader.prototype, "heading", 2);
 AroSectionHeader = __decorateClass([
-  t("aro-section-header")
+  t3("aro-section-header")
 ], AroSectionHeader);
 
 // src/webviews/components/aro-status-notice.ts
@@ -905,10 +906,10 @@ AroStatusNotice.styles = i`
     }
   `;
 __decorateClass([
-  n3({ type: String })
+  n4({ type: String })
 ], AroStatusNotice.prototype, "tone", 2);
 AroStatusNotice = __decorateClass([
-  t("aro-status-notice")
+  t3("aro-status-notice")
 ], AroStatusNotice);
 
 // src/webviews/components/aro-toolbar.ts
@@ -927,7 +928,7 @@ AroToolbar.styles = i`
     }
   `;
 AroToolbar = __decorateClass([
-  t("aro-toolbar")
+  t3("aro-toolbar")
 ], AroToolbar);
 
 // src/webviews/pages/shared.ts
@@ -1349,10 +1350,10 @@ var AroLitPage = class extends i4 {
   }
 };
 __decorateClass([
-  n3({ attribute: false })
+  n4({ attribute: false })
 ], AroLitPage.prototype, "state", 2);
 __decorateClass([
-  r4()
+  r5()
 ], AroLitPage.prototype, "localPayload", 2);
 var pageDescriptions = Object.freeze({
   "Agents": "Assign domains and manage model enablement.",
@@ -1387,7 +1388,24 @@ var AroEvolutionPage = class extends AroLitPage {
   }
   setTab(tab) {
     this.activeTab = tab;
-    this.post({ type: "setTab", tab });
+    if (tab !== "Requests") this.post({ type: "setTab", tab });
+  }
+  setTabFromKeyboard(event, index) {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const tabs = ["Agents", "Skills", "Requests"];
+    const nextIndex = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : (index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+    this.setTab(tabs[nextIndex] ?? "Agents");
+    void this.updateComplete.then(() => {
+      this.shadowRoot?.querySelectorAll(".aro-tab")[nextIndex]?.focus();
+    });
+  }
+  updated(changedProperties) {
+    if (!changedProperties.has("state")) return;
+    const payload = isRecord(this.state.payload) ? this.state.payload : {};
+    const hostTab = isRecord(payload.uiState) && payload.uiState.activeTab === "Skills" ? "Skills" : isRecord(payload.uiState) && payload.uiState.activeTab === "Agents" ? "Agents" : null;
+    if (hostTab && this.activeTab !== "Requests") this.activeTab = hostTab;
+    if (!isRecord(payload.editor)) this.dirty = false;
   }
   submitProposal(event) {
     event.preventDefault();
@@ -1414,227 +1432,445 @@ var AroEvolutionPage = class extends AroLitPage {
     const payload = isRecord(this.state.payload) ? this.state.payload : {};
     const proposals = Array.isArray(payload.proposals) ? payload.proposals.filter(isRecord) : [];
     const requests = Array.isArray(payload.requests) ? payload.requests.filter(isRecord) : [];
-    const proposalStore = isRecord(payload.proposalStore) ? payload.proposalStore : null;
-    const requestStore = isRecord(payload.requestStore) ? payload.requestStore : null;
+    const proposalStore = isRecord(payload.proposalStore) ? payload.proposalStore : {};
+    const requestStore = isRecord(payload.requestStore) ? payload.requestStore : {};
     const catalog = isRecord(payload.catalog) ? payload.catalog : null;
-    const uiState = isRecord(payload.uiState) ? payload.uiState : null;
-    const hostTab = uiState && typeof uiState.activeTab === "string" ? uiState.activeTab : null;
-    if (hostTab === "Skills" && this.activeTab === "Agents") this.activeTab = "Skills";
-    if (hostTab === "Agents" && this.activeTab === "Skills") this.activeTab = "Agents";
+    const uiState = isRecord(payload.uiState) ? payload.uiState : {};
     const editor = isRecord(payload.editor) ? payload.editor : null;
-    const activeProposals = proposals.filter((proposal) => {
-      const category = typeof proposal.category === "string" ? proposal.category : "";
-      return this.activeTab === "Skills" ? category === "Skill" : category === "Agent";
-    });
-    const selectedId = uiState && typeof uiState.selectedId === "string" ? uiState.selectedId : null;
-    const detailOpen = uiState?.detailOpen === true;
-    const selectedProposal = proposals.find((proposal) => typeof proposal.id === "string" && proposal.id === selectedId);
+    const selectedId = typeof uiState.selectedId === "string" ? uiState.selectedId : "";
+    const detailOpen = uiState.detailOpen === true;
+    const selectedProposal = proposals.find((proposal) => proposal.id === selectedId);
+    const selectedRequest = requests.find((request) => request.id === selectedId);
+    const agentCount = proposals.filter((proposal) => proposal.category === "Agent").length;
+    const skillCount = proposals.filter((proposal) => proposal.category === "Skill").length;
+    const activeProposals = proposals.filter((proposal) => proposal.category === (this.activeTab === "Skills" ? "Skill" : "Agent")).sort((a3, b3) => String(a3.name).localeCompare(String(b3.name)));
+    const readOnly = proposalStore.readOnly === true;
     return this.renderPage("Aro Evolution", b2`
-      <aro-card>
-        <div class="aro-tabs" role="tablist" aria-label="Evolution content">
-          ${["Agents", "Skills", "Requests"].map((tab) => b2`<button
-              class="aro-tab"
-              role="tab"
-              aria-selected=${this.activeTab === tab}
-              @click=${() => tab === "Requests" ? this.activeTab = "Requests" : this.setTab(tab)}>
-              ${tab}
-            </button>`)}
+      <section class="evolution-overview" aria-labelledby="evolution-overview-title">
+        <div>
+          <h2 id="evolution-overview-title">Workspace capability roadmap</h2>
+          <p>Develop agents and skills from recorded needs. Proposals stay local until you open a GitHub draft and submit it.</p>
         </div>
-        <p class="muted">Develop reusable agents and skills from recorded needs and workspace evidence.</p>
-      </aro-card>
+        <div class="evolution-stats" aria-label="Evolution summary">
+          <div class="evolution-stat"><strong>${agentCount}</strong><span>Agent proposals</span></div>
+          <div class="evolution-stat"><strong>${skillCount}</strong><span>Skill proposals</span></div>
+          <div class="evolution-stat"><strong>${requests.length}</strong><span>Aro requests</span></div>
+          <div class="evolution-stat"><strong>${catalog?.installed === true ? "Installed" : "Available"}</strong><span>Skills plugin</span></div>
+        </div>
+      </section>
 
-      ${proposalStore?.readOnly ? b2`<aro-status-notice tone="attention" detail="Proposal editing unavailable">
-            ${typeof proposalStore.reason === "string" ? proposalStore.reason : "The proposal store is read-only."}
-            ${typeof proposalStore.action === "string" ? ` ${proposalStore.action}` : ""}
+      ${proposalStore.readOnly ? b2`<aro-status-notice tone="attention" detail="Proposal editing unavailable">
+            <p class="notice-copy">${String(proposalStore.reason ?? "The proposal store is read-only.")} ${String(proposalStore.action ?? "")}</p>
           </aro-status-notice>` : null}
 
-      ${this.activeTab === "Requests" ? b2`<aro-card>
-            <h2>Missing-agent requests</h2>
-            ${requests.length ? b2`<aro-data-table>
-                  <table aria-label="Missing-agent requests">
-                    <thead><tr><th scope="col">Requested capability</th><th scope="col">Suggested role</th><th scope="col">Status</th><th scope="col">Action</th></tr></thead>
-                    <tbody>${requests.map((request) => {
-      const id = typeof request.id === "string" ? request.id : "";
-      const task = typeof request.requestedTask === "string" ? request.requestedTask : typeof request.requested_task === "string" ? request.requested_task : "No task summary";
-      const role = typeof request.suggestedRole === "string" ? request.suggestedRole : typeof request.suggested_role === "string" ? request.suggested_role : "Role not specified";
-      const status = typeof request.status === "string" ? request.status : "review";
-      return b2`<tr>
-                        <td><strong>${role}</strong><br><small>${task}</small></td>
-                        <td>${role}</td>
-                        <td><aro-badge>${status}</aro-badge></td>
-                        <td>${id ? b2`<aro-action-button variant="secondary" @click=${() => this.post({ type: "seedProposal", id })}>Create proposal</aro-action-button>` : b2`<span>Unavailable</span>`}</td>
-                      </tr>`;
-    })}</tbody>
-                  </table>
-                </aro-data-table>` : b2`<aro-empty-state heading="No missing-agent requests" state="empty">
-                  Requests recorded by Aro routing appear here so they can become agent or skill proposals.
-                </aro-empty-state>`}
-            ${requestStore?.readOnly ? b2`<p>${typeof requestStore.reason === "string" ? requestStore.reason : "The request store is read-only."}</p>` : null}
-          </aro-card>` : b2`
-          ${editor ? b2`<aro-card>
-                <h2>${editor.mode === "edit" ? "Edit" : "Create"} ${editor.category === "Skill" ? "skill" : "agent"} proposal</h2>
-                ${typeof editor.error === "string" ? b2`<aro-status-notice tone="error">${editor.error}</aro-status-notice>` : null}
-                ${this.renderProposalEditor(editor)}
-              </aro-card>` : b2`<aro-card>
-                <h2>${this.activeTab === "Skills" ? "Skill proposals" : "Agent proposals"}</h2>
-                <div class="aro-actions">
-                  <aro-action-button @click=${() => this.post({ type: "newProposal", category: this.activeTab === "Skills" ? "Skill" : "Agent" })}>
-                    New ${this.activeTab === "Skills" ? "skill" : "agent"} proposal
-                  </aro-action-button>
-                  ${catalog ? b2`<aro-action-button variant="secondary" @click=${() => this.post({ type: "installAroSkills" })}>Install Aro Skills plugin</aro-action-button>` : null}
-                </div>
-                ${activeProposals.length ? b2`<div class="proposal-list">
-                      ${activeProposals.map((proposal) => {
-      const id = typeof proposal.id === "string" ? proposal.id : "";
-      const name = typeof proposal.name === "string" ? proposal.name : "Untitled proposal";
-      const type = typeof proposal.type === "string" ? proposal.type : "New";
-      const purpose = typeof proposal.purpose === "string" ? proposal.purpose : "No purpose recorded.";
-      const updated = typeof proposal.updatedAt === "string" ? proposal.updatedAt : "";
-      return b2`<article
-                            class="proposal-card"
-                            tabindex="0"
-                            @click=${() => id && this.post({ type: "selectItem", id })}
-                            @keydown=${(event) => {
-        if ((event.key === "Enter" || event.key === " ") && id) {
-          event.preventDefault();
-          this.post({ type: "selectItem", id });
-        }
-      }}>
-                            <h3>${name}</h3>
-                            <p>${purpose}</p>
-                            <div class="proposal-meta"><aro-badge>${type}</aro-badge><small>${updated || id}</small></div>
-                          </article>`;
-    })}
-                    </div>` : b2`<aro-empty-state heading=${this.activeTab === "Skills" ? "No skill proposals" : "No agent proposals"} state="empty">
-                      Create a proposal from a workspace need or seed it from a missing-agent request.
-                    </aro-empty-state>`}
-              </aro-card>`}
+      <aro-card>
+        <div class="content-nav">
+          <div class="aro-tabs" role="tablist" aria-label="Evolution content">
+            ${["Agents", "Skills", "Requests"].map((tab, index) => b2`<button
+              class="aro-tab"
+              type="button"
+              role="tab"
+              aria-selected=${this.activeTab === tab}
+              tabindex=${this.activeTab === tab ? 0 : -1}
+              @click=${() => this.setTab(tab)}
+              @keydown=${(event) => this.setTabFromKeyboard(event, index)}>
+              ${tab} (${tab === "Agents" ? agentCount : tab === "Skills" ? skillCount : requests.length})
+            </button>`)}
+          </div>
+          <div class="aro-actions" aria-label="Create proposal">
+            <aro-action-button ?disabled=${readOnly}
+              @click=${() => this.post({ type: "newProposal", category: "Agent" })}>New agent</aro-action-button>
+            <aro-action-button variant="secondary" ?disabled=${readOnly}
+              @click=${() => this.post({ type: "newProposal", category: "Skill" })}>New skill</aro-action-button>
+          </div>
+        </div>
+      </aro-card>
 
-          ${detailOpen && selectedProposal ? b2`<aro-card>
-                <h2>${typeof selectedProposal.name === "string" ? selectedProposal.name : "Proposal details"}</h2>
-                ${this.renderProposalDetails(selectedProposal)}
-                <div class="aro-actions">
-                  ${typeof selectedProposal.id === "string" ? b2`
-                        <aro-action-button @click=${() => this.post({ type: "editProposal", id: selectedProposal.id })}>Edit</aro-action-button>
-                        <aro-action-button variant="secondary" @click=${() => this.post({ type: "previewUpstream", id: selectedProposal.id })}>Open GitHub draft</aro-action-button>
-                        <aro-action-button variant="secondary" @click=${() => this.post({ type: "deleteProposal", id: selectedProposal.id })}>Delete</aro-action-button>` : null}
-                  <aro-action-button variant="secondary" @click=${() => this.post({ type: "closeDetail" })}>Close</aro-action-button>
-                </div>
-              </aro-card>` : null}
-        `}
+      ${this.activeTab === "Requests" ? this.renderRequests(requests, proposals, requestStore, readOnly) : this.renderProposalSection(activeProposals, selectedId, readOnly, catalog)}
+
+      ${editor ? this.renderEditor(editor, readOnly) : detailOpen && selectedProposal ? this.renderProposalDetail(selectedProposal, readOnly) : detailOpen && selectedRequest ? this.renderRequestDetail(selectedRequest, proposals, readOnly) : null}
     `);
   }
-  renderProposalEditor(editor) {
-    const values = isRecord(editor.values) ? editor.values : {};
-    const tools = Array.isArray(values.tools) ? values.tools.filter((tool) => typeof tool === "string") : [];
-    const field = (name, label, required = false) => b2`
-      <label>${label}
-        <textarea
-          name=${name}
-          ?required=${required}
-          @input=${() => {
-      this.dirty = true;
-    }}
-        >${typeof values[name] === "string" ? values[name] : ""}</textarea>
-      </label>`;
+  renderProposalSection(proposals, selectedId, readOnly, catalog) {
+    const category = this.activeTab === "Skills" ? "skill" : "agent";
     return b2`
-      <form @submit=${this.submitProposal}>
-        <label>Proposal type
-          <select name="type" @change=${() => {
-      this.dirty = true;
-    }}>
-            <option value="New" ?selected=${values.type !== "Update"}>New</option>
-            <option value="Update" ?selected=${values.type === "Update"}>Update</option>
-          </select>
-        </label>
-        ${field("name", "Name", true)}
-        ${field("purpose", "Purpose", true)}
-        ${field("scope", "Scope")}
-        ${field("existingCoverage", "Existing coverage")}
-        ${field("evidence", "Evidence")}
-        ${field("impact", "Impact")}
-        ${field("currentBehavior", "Current behavior")}
-        ${field("proposedBehavior", "Proposed behavior")}
-        <label>Tools (comma-separated)
-          <textarea name="tools" @input=${() => {
-      this.dirty = true;
-    }}>${tools.join(", ")}</textarea>
-        </label>
-        ${this.dirty ? b2`<aro-status-notice tone="attention">Unsaved changes</aro-status-notice>` : null}
-        <div class="aro-actions">
-          <button type="submit">Save proposal</button>
-          <aro-action-button variant="secondary" @click=${() => this.post({ type: "cancelEditor", dirty: this.dirty })}>Cancel</aro-action-button>
+      <section aria-labelledby="proposal-section-title">
+        <div class="aro-section-head">
+          <div>
+            <h2 id="proposal-section-title">${category === "skill" ? "Skill" : "Agent"} proposals</h2>
+            <p class="muted">${category === "skill" ? "Reusable workflow capabilities packaged as skills." : "Specialized workers and domain roles proposed for this workspace."}</p>
+          </div>
         </div>
-      </form>`;
+        ${proposals.length ? b2`<div class="proposal-list">${proposals.map((proposal) => this.renderProposalCard(proposal, selectedId, readOnly))}</div>` : b2`<aro-empty-state heading=${`No ${category} proposals`} state="empty">
+              Create a proposal from a workspace need${category === "agent" ? " or an Aro request" : ""}.
+            </aro-empty-state>`}
+      </section>
+      ${this.activeTab === "Skills" && catalog ? b2`<section class="aro-section" aria-labelledby="marketplace-title">
+            <h2 id="marketplace-title">Marketplace</h2>
+            <article class="marketplace-card">
+              <div class="card-heading">
+                <div><h3>${String(catalog.name ?? "Aro Skills")}</h3>
+                  <p class="card-copy">${String(catalog.description ?? "Aro workflow skills.")}</p></div>
+                <aro-badge>${catalog.installed === true ? "Installed" : "Available"}</aro-badge>
+              </div>
+              <div class="card-footer">
+                <span class="card-status">${catalog.installed === true ? "Update the installed plugin" : "Install the optional skills plugin"}</span>
+                <aro-action-button @click=${() => this.post({ type: "installAroSkills" })}>
+                  ${catalog.installed === true ? "Update" : "Install"}
+                </aro-action-button>
+              </div>
+            </article>
+          </section>` : null}
+    `;
   }
-  renderProposalDetails(proposal) {
-    const tools = Array.isArray(proposal.tools) ? proposal.tools.filter((tool) => typeof tool === "string") : [];
+  renderProposalCard(proposal, selectedId, readOnly) {
+    const id = typeof proposal.id === "string" ? proposal.id : "";
+    const name = typeof proposal.name === "string" ? proposal.name : "Untitled proposal";
+    return b2`<article class="proposal-card ${proposal.id === selectedId ? "selected" : ""}">
+      <div class="card-heading">
+        <h3>${name}</h3>
+        <aro-badge>${String(proposal.type ?? "New")}</aro-badge>
+      </div>
+      <p class="card-copy">${String(proposal.purpose ?? "No purpose recorded.")}</p>
+      <div class="card-footer">
+        <span class="card-status">${proposal.sourceRequestId ? "From Aro request \xB7 " : ""}${this.displayDate(proposal.updatedAt)}</span>
+        <div class="card-actions">
+          <aro-action-button variant="secondary" ?disabled=${!id}
+            @click=${() => this.post({ type: "selectItem", id })}>Open</aro-action-button>
+          <aro-action-button variant="secondary" ?disabled=${readOnly || !id}
+            @click=${() => this.post({ type: "editProposal", id })}>Edit</aro-action-button>
+        </div>
+      </div>
+    </article>`;
+  }
+  renderRequests(requests, proposals, requestStore, readOnly) {
+    return b2`<section aria-labelledby="requests-section-title">
+      <div class="aro-section-head">
+        <div>
+          <h2 id="requests-section-title">Aro requests</h2>
+          <p class="muted">Missing-agent requests recorded by routing. Creating a proposal copies the request into an editable draft.</p>
+        </div>
+      </div>
+      ${requestStore.readOnly ? b2`<aro-status-notice tone="attention">${String(requestStore.reason ?? "Aro requests are read-only.")} ${String(requestStore.action ?? "")}</aro-status-notice>` : null}
+      ${requests.length ? b2`<div class="request-list">${requests.sort((a3, b3) => String(b3.createdAt).localeCompare(String(a3.createdAt))).map((request) => {
+      const id = typeof request.id === "string" ? request.id : "";
+      const linked = proposals.find((proposal) => proposal.sourceRequestId === request.id);
+      return b2`<article class="request-card">
+                <div class="request-copy">
+                  <h3>${String(request.suggestedRole ?? request.requestedTask ?? "Requested capability")}</h3>
+                  <p>${String(request.requestedTask ?? "No task summary recorded.")}</p>
+                  <aro-badge>${String(request.status ?? "review")}</aro-badge>
+                  <small> · ${this.displayDate(request.createdAt)}</small>
+                </div>
+                <div class="card-actions">
+                  <aro-action-button variant="secondary" ?disabled=${!id}
+                    @click=${() => this.post({ type: "selectItem", id })}>Details</aro-action-button>
+                  ${linked ? b2`<aro-action-button
+                        @click=${() => this.post({ type: "selectItem", id: String(linked.id) })}>Open proposal</aro-action-button>` : b2`<aro-action-button ?disabled=${readOnly || !id}
+                        @click=${() => this.post({ type: "seedProposal", id })}>Create proposal</aro-action-button>`}
+                </div>
+              </article>`;
+    })}</div>` : b2`<aro-empty-state heading="No Aro requests" state="empty">
+            When Aro needs a specialist that is unavailable, its request appears here.
+          </aro-empty-state>`}
+    </section>`;
+  }
+  renderProposalDetail(proposal, readOnly) {
+    const id = typeof proposal.id === "string" ? proposal.id : "";
+    const name = String(proposal.name ?? "Proposal details");
     const entries = [
-      ["Type", proposal.type],
-      ["Purpose", proposal.purpose],
+      ["Overview", proposal.purpose],
+      ["Why suggested", proposal.evidence],
       ["Scope", proposal.scope],
       ["Existing coverage", proposal.existingCoverage],
-      ["Evidence", proposal.evidence],
+      ["Tools and dependencies", Array.isArray(proposal.tools) ? proposal.tools.join(", ") : proposal.tools],
       ["Impact", proposal.impact],
       ["Current behavior", proposal.currentBehavior],
       ["Proposed behavior", proposal.proposedBehavior],
-      ["Tools", tools.join(", ") || "None specified"],
-      ["Created", proposal.createdAt],
-      ["Updated", proposal.updatedAt]
+      ["Created", this.displayDate(proposal.createdAt)],
+      ["Updated", this.displayDate(proposal.updatedAt)]
     ];
-    return b2`<div class="detail-grid">
-      ${entries.map(([label, value]) => b2`<section>
-        <h3>${label}</h3>
-        <p>${value == null || value === "" ? "Not specified" : String(value)}</p>
-      </section>`)}
-    </div>`;
+    return b2`<aro-dialog class="detail-dialog" label=${`${name} proposal details`}>
+      <header class="dialog-header">
+        <div><aro-badge>${String(proposal.type ?? "New")}</aro-badge> <aro-badge>${String(proposal.category ?? "Proposal")}</aro-badge>
+          <h2>${name}</h2></div>
+        <aro-action-button variant="secondary" @click=${() => this.post({ type: "closeDetail" })}>Close</aro-action-button>
+      </header>
+      <div class="dialog-body">
+        ${entries.map(([label, value]) => b2`<section class="detail-section">
+          <h3>${label}</h3><p>${value == null || value === "" ? "Not provided." : String(value)}</p>
+        </section>`)}
+        <section class="detail-section">
+          <h3>Upstream draft</h3>
+          <p class="muted">Nothing is sent to GitHub automatically. Review the prepared issue text in the draft before submitting.</p>
+        </section>
+      </div>
+      <footer class="dialog-footer">
+        <button class="danger-action" type="button" ?disabled=${readOnly || !id}
+          @click=${() => this.post({ type: "deleteProposal", id })}>Delete</button>
+        <aro-action-button variant="secondary" ?disabled=${!id}
+          @click=${() => this.post({ type: "previewUpstream", id })}>Open GitHub draft</aro-action-button>
+        <aro-action-button ?disabled=${readOnly || !id}
+          @click=${() => this.post({ type: "editProposal", id })}>Edit</aro-action-button>
+      </footer>
+    </aro-dialog>`;
+  }
+  renderRequestDetail(request, proposals, readOnly) {
+    const id = typeof request.id === "string" ? request.id : "";
+    const linked = proposals.find((proposal) => proposal.sourceRequestId === request.id);
+    const title = String(request.suggestedRole ?? request.requestedTask ?? "Aro request");
+    const entries = [
+      ["Requested task", request.requestedTask],
+      ["Reason", request.reason],
+      ["Evidence", request.evidence],
+      ["Acceptance criteria", request.acceptanceCriteria],
+      ["Scope exclusions", request.scopeExclusions],
+      ["Attempted specialists", Array.isArray(request.attemptedSpecialists) ? request.attemptedSpecialists.join(", ") : request.attemptedSpecialists],
+      ["Searched specialists", Array.isArray(request.searchedSpecialists) ? request.searchedSpecialists.join(", ") : request.searchedSpecialists],
+      ["Required tools", Array.isArray(request.requiredTools) ? request.requiredTools.join(", ") : request.requiredTools],
+      ["Created", this.displayDate(request.createdAt)]
+    ];
+    return b2`<aro-dialog class="detail-dialog" label=${`${title} request details`}>
+      <header class="dialog-header">
+        <div><aro-badge>Aro request</aro-badge> <aro-badge>${String(request.status ?? "review")}</aro-badge>
+          <h2>${title}</h2></div>
+        <aro-action-button variant="secondary" @click=${() => this.post({ type: "closeDetail" })}>Close</aro-action-button>
+      </header>
+      <div class="dialog-body">
+        <section class="detail-section"><p class="muted">Read-only routing record. Creating a proposal copies these details into a draft without changing the request.</p></section>
+        ${entries.map(([label, value]) => b2`<section class="detail-section">
+          <h3>${label}</h3><p>${value == null || value === "" ? "Not provided." : String(value)}</p>
+        </section>`)}
+      </div>
+      <footer class="dialog-footer">
+        ${linked ? b2`<aro-action-button @click=${() => this.post({ type: "selectItem", id: String(linked.id) })}>Open proposal</aro-action-button>` : b2`<aro-action-button ?disabled=${readOnly || !id}
+              @click=${() => this.post({ type: "seedProposal", id })}>Create proposal</aro-action-button>`}
+      </footer>
+    </aro-dialog>`;
+  }
+  renderEditor(editor, readOnly) {
+    const values = isRecord(editor.values) ? editor.values : {};
+    const tools = Array.isArray(values.tools) ? values.tools.filter((tool) => typeof tool === "string") : [];
+    const field = (name, label, required = false, wide = false) => b2`
+      <label class=${wide ? "wide" : ""}>${label}
+        <textarea name=${name} ?required=${required} @input=${() => {
+      this.dirty = true;
+    }}>
+${typeof values[name] === "string" ? values[name] : ""}</textarea>
+      </label>`;
+    return b2`<aro-dialog class="detail-dialog" label="${editor.mode === "edit" ? "Edit" : "New"} ${editor.category} proposal">
+      <header class="dialog-header">
+        <div><aro-badge>${String(editor.category ?? "Agent")}</aro-badge>
+          <h2>${editor.mode === "edit" ? "Edit" : "New"} ${editor.category === "Skill" ? "skill" : "agent"} proposal</h2></div>
+        <aro-action-button variant="secondary"
+          @click=${() => this.post({ type: "cancelEditor", dirty: this.dirty })}>Close</aro-action-button>
+      </header>
+      <form @submit=${this.submitProposal}>
+        <div class="dialog-body editor-body">
+          ${typeof editor.error === "string" ? b2`<aro-status-notice class="wide" tone="error">${editor.error}</aro-status-notice>` : null}
+          ${editor.sourceRequestId ? b2`<p class="muted wide">Seeded from an Aro request. The request is unchanged; review every field before saving.</p>` : null}
+          <label>Name
+            <input name="name" required
+              value=${typeof values.name === "string" ? values.name : ""}
+              @input=${() => {
+      this.dirty = true;
+    }}>
+          </label>
+          <label>Proposal type
+            <select name="type" @change=${() => {
+      this.dirty = true;
+    }}>
+              <option value="New" ?selected=${values.type !== "Update"}>New</option>
+              <option value="Update" ?selected=${values.type === "Update"}>Update</option>
+            </select>
+          </label>
+          ${field("purpose", "Purpose", true, true)}
+          ${field("scope", "Scope")}
+          ${field("existingCoverage", "Existing coverage")}
+          ${field("evidence", "Evidence", false, true)}
+          ${field("impact", "Impact")}
+          <label>Tools (comma-separated)
+            <input name="tools" value=${tools.join(", ")} @input=${() => {
+      this.dirty = true;
+    }}>
+          </label>
+          ${field("currentBehavior", "Current behavior")}
+          ${field("proposedBehavior", "Proposed behavior")}
+        </div>
+        ${this.dirty ? b2`<div class="dialog-body"><aro-status-notice tone="attention">Unsaved changes</aro-status-notice></div>` : null}
+        <footer class="dialog-footer">
+          <aro-action-button variant="secondary"
+            @click=${() => this.post({ type: "cancelEditor", dirty: this.dirty })}>Cancel</aro-action-button>
+          <button type="submit" ?disabled=${readOnly}>Save proposal</button>
+        </footer>
+      </form>
+    </aro-dialog>`;
+  }
+  displayDate(value) {
+    return typeof value === "string" && value ? value.slice(0, 10) : "No date";
   }
 };
 AroEvolutionPage.styles = [pageStyles, i`
-    .proposal-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-    .proposal-card { min-width: 0; padding: 14px; border: 1px solid var(--vscode-widget-border); border-radius: 7px; background: var(--vscode-sideBar-background); cursor: pointer; }
-    .proposal-card:hover { border-color: var(--vscode-focusBorder); }
-    .proposal-card h3 { margin: 0 0 6px; font-size: 15px; }
-    .proposal-card p { margin: 0 0 10px; color: var(--vscode-descriptionForeground); }
-    .proposal-meta { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
-    .detail-grid { display: grid; gap: 10px; }
-    .detail-grid section { padding-bottom: 10px; border-bottom: 1px solid var(--vscode-widget-border); }
-    .detail-grid h3 { margin: 0 0 4px; }
-    .detail-grid p { margin: 0; overflow-wrap: anywhere; }
-    form { display: grid; gap: 2px; }
-    @media (max-width: 760px) { .proposal-list { grid-template-columns: 1fr; } }
+    .evolution-overview {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+      gap: var(--aro-space-3, 18px);
+      margin-bottom: var(--aro-space-3, 18px);
+      padding: 16px 18px;
+      border: 1px solid var(--aro-border, var(--vscode-panel-border));
+      border-radius: var(--aro-radius-panel, 6px);
+      background: var(--aro-raised, var(--vscode-editorWidget-background));
+    }
+    .evolution-overview h2 { margin-bottom: 3px; font-size: 15px; }
+    .evolution-overview p { max-width: 680px; margin: 0; }
+    .evolution-stats {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(82px, 1fr));
+      gap: 8px;
+    }
+    .evolution-stat {
+      min-width: 86px;
+      padding: 8px 10px;
+      border-left: 2px solid var(--aro-info, var(--vscode-focusBorder));
+      background: var(--vscode-editor-background);
+    }
+    .evolution-stat strong { display: block; font-size: 19px; line-height: 1.1; }
+    .evolution-stat span { color: var(--vscode-descriptionForeground); font-size: 11px; }
+    .content-nav { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .content-nav .aro-tabs { flex: 1 1 auto; margin-bottom: 0; }
+    .content-nav .aro-actions { flex: 0 0 auto; margin-top: 0; }
+    .proposal-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
+    .proposal-card,
+    .request-card,
+    .marketplace-card {
+      min-width: 0;
+      padding: 14px;
+      border: 1px solid var(--aro-border, var(--vscode-panel-border));
+      border-radius: var(--aro-radius-panel, 6px);
+      background: var(--vscode-editor-background);
+    }
+    .proposal-card.selected { border-color: var(--vscode-focusBorder); }
+    .proposal-card:hover { background: var(--vscode-list-hoverBackground); }
+    .card-heading {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .card-heading h3 { margin: 0; font-size: 15px; }
+    .card-copy { min-height: 40px; margin: 8px 0 12px; color: var(--vscode-descriptionForeground); overflow-wrap: anywhere; }
+    .card-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding-top: 10px;
+      border-top: 1px solid var(--vscode-widget-border);
+    }
+    .card-status { min-width: 0; color: var(--vscode-descriptionForeground); font-size: 11px; overflow-wrap: anywhere; }
+    .card-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+    .request-list { display: grid; gap: 10px; margin-top: 12px; }
+    .request-card {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 14px;
+    }
+    .request-copy h3 { margin: 0; font-size: 14px; }
+    .request-copy p { margin: 4px 0 7px; overflow-wrap: anywhere; }
+    .marketplace-card { max-width: 760px; margin-top: 12px; }
+    .detail-dialog {
+      --aro-dialog-width: min(680px, calc(100vw - 40px));
+      max-width: 100vw;
+    }
+    .dialog-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 16px 18px;
+      border-bottom: 1px solid var(--vscode-widget-border);
+    }
+    .dialog-header h2 { margin: 5px 0 0; font-size: 18px; }
+    .dialog-body {
+      display: grid;
+      gap: 0;
+      max-height: calc(100vh - 180px);
+      overflow-y: auto;
+      padding: 4px 18px 12px;
+    }
+    .detail-section {
+      padding: 12px 0;
+      border-bottom: 1px solid var(--vscode-widget-border);
+    }
+    .detail-section:last-child { border-bottom: 0; }
+    .detail-section h3 { margin: 0 0 5px; font-size: 13px; }
+    .detail-section p { margin: 0; overflow-wrap: anywhere; }
+    .detail-section dl { display: grid; gap: 6px; margin: 0; }
+    .detail-section dl > div {
+      display: grid;
+      grid-template-columns: 120px minmax(0, 1fr);
+      gap: 10px;
+    }
+    .detail-section dt { color: var(--vscode-descriptionForeground); }
+    .detail-section dd { margin: 0; overflow-wrap: anywhere; }
+    .dialog-footer {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: 8px;
+      padding: 12px 18px;
+      border-top: 1px solid var(--vscode-widget-border);
+    }
+    .editor-body {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0 14px;
+    }
+    .editor-body .wide { grid-column: 1 / -1; }
+    .danger-action {
+      color: var(--vscode-button-secondaryForeground);
+      border-color: var(--vscode-inputValidation-errorBorder, var(--vscode-errorForeground));
+      background: transparent;
+    }
+    .notice-copy { margin: 0; }
+    @media (max-width: 860px) {
+      .proposal-list { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 760px) {
+      .evolution-overview { grid-template-columns: 1fr; }
+      .evolution-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .content-nav { align-items: stretch; flex-direction: column; }
+      .content-nav .aro-actions { justify-content: flex-start; }
+      .request-card { grid-template-columns: 1fr; }
+      .request-card .card-actions { justify-content: flex-start; }
+      .editor-body { grid-template-columns: 1fr; }
+      .editor-body .wide { grid-column: auto; }
+    }
+    @media (max-width: 440px) {
+      .evolution-overview { padding: 14px; }
+      .card-footer { align-items: stretch; flex-direction: column; }
+      .card-actions { justify-content: flex-start; }
+      .detail-section dl > div { grid-template-columns: 1fr; gap: 2px; }
+      .detail-dialog { --aro-dialog-width: 100vw; }
+      .dialog-header, .dialog-body, .dialog-footer { padding-inline: 14px; }
+      .dialog-footer > * { width: 100%; }
+    }
   `];
 __decorateClass([
-  r4()
+  r5()
 ], AroEvolutionPage.prototype, "activeTab", 2);
 __decorateClass([
-  r4()
+  r5()
 ], AroEvolutionPage.prototype, "dirty", 2);
 AroEvolutionPage = __decorateClass([
-  t("aro-evolution-page")
+  t3("aro-evolution-page")
 ], AroEvolutionPage);
 export {
   AroEvolutionPage
 };
 /*! Bundled license information:
-
-@lit/reactive-element/decorators/custom-element.js:
-@lit/reactive-element/reactive-element.js:
-@lit/reactive-element/decorators/property.js:
-@lit/reactive-element/decorators/state.js:
-@lit/reactive-element/decorators/event-options.js:
-@lit/reactive-element/decorators/base.js:
-@lit/reactive-element/decorators/query.js:
-@lit/reactive-element/decorators/query-all.js:
-@lit/reactive-element/decorators/query-async.js:
-@lit/reactive-element/decorators/query-assigned-nodes.js:
-lit-html/lit-html.js:
-lit-element/lit-element.js:
-  (**
-   * @license
-   * Copyright 2017 Google LLC
-   * SPDX-License-Identifier: BSD-3-Clause
-   *)
 
 @lit/reactive-element/css-tag.js:
   (**
@@ -1643,10 +1879,21 @@ lit-element/lit-element.js:
    * SPDX-License-Identifier: BSD-3-Clause
    *)
 
-@lit/reactive-element/decorators/query-assigned-elements.js:
+@lit/reactive-element/reactive-element.js:
+lit-html/lit-html.js:
+lit-element/lit-element.js:
+@lit/reactive-element/decorators/custom-element.js:
+@lit/reactive-element/decorators/property.js:
+@lit/reactive-element/decorators/state.js:
+@lit/reactive-element/decorators/event-options.js:
+@lit/reactive-element/decorators/base.js:
+@lit/reactive-element/decorators/query.js:
+@lit/reactive-element/decorators/query-all.js:
+@lit/reactive-element/decorators/query-async.js:
+@lit/reactive-element/decorators/query-assigned-nodes.js:
   (**
    * @license
-   * Copyright 2021 Google LLC
+   * Copyright 2017 Google LLC
    * SPDX-License-Identifier: BSD-3-Clause
    *)
 
@@ -1654,6 +1901,13 @@ lit-html/is-server.js:
   (**
    * @license
    * Copyright 2022 Google LLC
+   * SPDX-License-Identifier: BSD-3-Clause
+   *)
+
+@lit/reactive-element/decorators/query-assigned-elements.js:
+  (**
+   * @license
+   * Copyright 2021 Google LLC
    * SPDX-License-Identifier: BSD-3-Clause
    *)
 */

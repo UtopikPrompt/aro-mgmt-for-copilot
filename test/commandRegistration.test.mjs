@@ -88,22 +88,11 @@ test("Routing settings use standard configuration and policy fallback semantics"
   assert.match(extensionSource, /globalPolicy\.enabled = getRoutingEnabledSetting\(\)/);
 });
 
-test("Agents view contributes concise Control Center, Routing Matrix, Insights, and refresh title actions", () => {
-  const titleMenus = packageJson.contributes.menus["view/title"];
+test("Agents view has no unsolicited title actions", () => {
+  const titleMenus = packageJson.contributes.menus["view/title"] ?? [];
   const agentsMenus = titleMenus.filter((entry) =>
     entry.when === "view == aro-mgmt.agentManagement");
-  assert.deepEqual(
-    agentsMenus.map((entry) => entry.command),
-    [
-      "aro-mgmt.openControlCenter",
-      "aro-mgmt.openModelSettings",
-      "aro-mgmt.openRoutingInsights",
-      "aro-mgmt.refreshAgentDiscovery",
-    ],
-  );
-  for (const entry of agentsMenus) {
-    assert.equal(entry.group, "navigation");
-  }
+  assert.deepEqual(agentsMenus, []);
 });
 
 test("Agent refresh updates the tree and open Agents panel", () => {

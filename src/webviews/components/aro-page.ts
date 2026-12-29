@@ -10,6 +10,7 @@ export class AroPage extends LitElement {
     }
     main {
       width: min(var(--aro-content-width, 1120px), 100%);
+      box-sizing: border-box;
       margin: 0 auto;
       padding: var(--aro-space-4, 24px);
     }

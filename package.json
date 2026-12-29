@@ -1276,28 +1276,6 @@
       }
     ],
     "menus": {
-      "view/title": [
-        {
-          "command": "aro-mgmt.openControlCenter",
-          "when": "view == aro-mgmt.agentManagement",
-          "group": "navigation"
-        },
-        {
-          "command": "aro-mgmt.openModelSettings",
-          "when": "view == aro-mgmt.agentManagement",
-          "group": "navigation"
-        },
-        {
-          "command": "aro-mgmt.openRoutingInsights",
-          "when": "view == aro-mgmt.agentManagement",
-          "group": "navigation"
-        },
-        {
-          "command": "aro-mgmt.refreshAgentDiscovery",
-          "when": "view == aro-mgmt.agentManagement",
-          "group": "navigation"
-        }
-      ],
       "view/item/context": [
         {
           "command": "aro-mgmt.refreshMarketplaceStatus",
@@ -1330,7 +1308,7 @@
       "aro-mgmt": [
         {
           "id": "aro-mgmt.agentManagement",
-          "name": "Agents",
+          "name": "Aro Management",
           "type": "tree"
         }
       ]

@@ -12,60 +12,121 @@ export class AroAgentCatalogPage extends AroLitPage {
   protected readonly pageId = "agent-catalog" as const;
 
   static override styles = [pageStyles, css`
-    .subtitle { margin: -12px 0 16px; color: var(--vscode-descriptionForeground); }
-    details {
-      margin-top: 10px;
-      border: 1px solid var(--vscode-widget-border);
-      border-radius: 6px;
+    .catalog-overview {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+      gap: var(--aro-space-3, 18px);
+      margin-bottom: var(--aro-space-3, 18px);
+      padding: 16px 18px;
+      border: 1px solid var(--aro-border, var(--vscode-panel-border));
+      border-radius: var(--aro-radius-panel, 6px);
+      background: var(--aro-raised, var(--vscode-editorWidget-background));
     }
-    summary {
+    .catalog-overview h2 { margin-bottom: 3px; font-size: 15px; }
+    .catalog-overview p { max-width: 700px; margin: 0; }
+    .catalog-stats {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(78px, 1fr));
+      gap: 8px;
+    }
+    .catalog-stat {
+      min-width: 88px;
+      padding: 8px 10px;
+      border-left: 2px solid var(--aro-info, var(--vscode-focusBorder));
+      background: var(--vscode-editor-background);
+    }
+    .catalog-stat strong { display: block; font-size: 19px; line-height: 1.1; }
+    .catalog-stat span { color: var(--vscode-descriptionForeground); font-size: 11px; }
+    .provider-group {
+      margin-top: var(--aro-space-2, 12px);
+      overflow: hidden;
+      border: 1px solid var(--aro-border, var(--vscode-panel-border));
+      border-radius: var(--aro-radius-panel, 6px);
+      background: var(--vscode-editor-background);
+    }
+    .provider-group > summary {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      min-height: 38px;
-      padding: 8px 10px;
+      gap: 12px;
+      min-height: 48px;
+      padding: 10px 14px;
       cursor: pointer;
       font-weight: 600;
+      list-style-position: inside;
+      background: var(--aro-raised, var(--vscode-editorWidget-background));
     }
-    .table-wrap {
+    .provider-heading {
+      display: flex;
+      min-width: 0;
+      align-items: center;
+      gap: 9px;
+    }
+    .provider-copy { display: grid; min-width: 0; }
+    .provider-copy small { margin-top: 1px; }
+    .source-badge,
+    .group-count,
+    .provenance {
+      display: inline-flex;
+      align-items: center;
+      width: fit-content;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 600;
+      line-height: 1.3;
+    }
+    .source-badge {
+      flex: 0 0 auto;
+      padding: 3px 7px;
+      color: var(--vscode-badge-foreground);
+      background: var(--vscode-badge-background);
+    }
+    .group-count {
+      padding: 3px 8px;
+      color: var(--vscode-descriptionForeground);
+      background: var(--vscode-toolbar-hoverBackground, var(--vscode-editor-background));
+    }
+    .agent-list {
       max-width: 100%;
-      overflow-x: auto;
       border-top: 1px solid var(--vscode-widget-border);
     }
-    table {
-      width: 100%;
-      table-layout: fixed;
-      border-collapse: collapse;
-    }
-    th, td {
-      padding: 9px;
-      border-bottom: 1px solid var(--vscode-widget-border);
-      text-align: left;
-      vertical-align: top;
-      overflow-wrap: anywhere;
-    }
-    th { color: var(--vscode-descriptionForeground); }
-    th:first-child { width: 55%; }
-    th:nth-child(2) { width: 33%; }
-    th:nth-child(3), th:nth-child(4) {
-      width: 6%;
-      text-align: center;
-    }
-    td:nth-child(3), td:nth-child(4) {
-      padding-inline: 2px;
-      text-align: center;
-    }
-    .domain-control { display: flex; align-items: center; gap: 6px; }
-    .domain-provenance-slot {
-      display: inline-flex;
-      flex: 0 0 calc(1.25em + 4px);
-      width: calc(1.25em + 4px);
-      height: 1.25em;
+    .agent-columns,
+    .agent-row {
+      display: grid;
+      grid-template-columns: minmax(220px, 1.1fr) minmax(220px, .9fr) auto;
+      gap: 14px;
       align-items: center;
-      justify-content: flex-start;
     }
-    .provenance-icon { font-size: 1.1em; }
-    select { min-width: 180px; max-width: 100%; }
+    .agent-columns {
+      padding: 7px 14px;
+      color: var(--vscode-descriptionForeground);
+      background: color-mix(in srgb, var(--vscode-editorWidget-background) 55%, transparent);
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .agent-row {
+      min-width: 0;
+      padding: 13px 14px;
+      border-top: 1px solid var(--vscode-widget-border);
+    }
+    .agent-row:hover { background: var(--vscode-list-hoverBackground); }
+    .agent-identity,
+    .domain-field { min-width: 0; }
+    .agent-identity code {
+      display: block;
+      margin-top: 3px;
+      color: var(--vscode-descriptionForeground);
+      font-size: 11px;
+      word-break: break-word;
+    }
+    .domain-label { display: none; }
+    .domain-control {
+      display: grid;
+      grid-template-columns: minmax(150px, 1fr) auto;
+      align-items: center;
+      gap: 7px;
+    }
     .agent-name {
       padding: 0;
       border: 0;
@@ -74,38 +135,47 @@ export class AroAgentCatalogPage extends AroLitPage {
       font: inherit;
       font-weight: 600;
       cursor: pointer;
+      text-align: left;
     }
-    .agent-name:hover { text-decoration: underline; }
-    .muted { color: var(--vscode-descriptionForeground); font-size: 11px; }
-    .icon-action {
-      display: inline-grid;
-      place-items: center;
-      width: 30px;
-      min-height: 30px;
-      padding: 0;
-      border: 1px solid var(--vscode-widget-border);
-      border-radius: 4px;
-      background: var(--vscode-button-secondaryBackground);
+    .agent-name:hover:not(:disabled) { text-decoration: underline; }
+    .agent-name:disabled {
+      color: var(--vscode-foreground);
+      cursor: default;
+      opacity: 1;
+    }
+    .provenance {
+      gap: 4px;
+      padding: 3px 7px;
+      color: var(--vscode-descriptionForeground);
+      background: var(--vscode-textCodeBlock-background);
+    }
+    .provenance[data-provenance="user-set-last"] { color: var(--vscode-textLink-foreground); }
+    .provenance[data-provenance="aro-set-last"] { color: var(--vscode-charts-purple); }
+    .assignment-actions { display: flex; justify-content: flex-end; gap: 6px; }
+    .assignment-actions button { min-height: 30px; white-space: nowrap; }
+    .clear-action {
       color: var(--vscode-button-secondaryForeground);
-      cursor: pointer;
+      background: var(--vscode-button-secondaryBackground);
     }
-    .icon-action:disabled { opacity: .55; cursor: default; }
-    .icon-action svg { width: 14px; height: 14px; }
+    .readonly-note {
+      margin: 5px 0 0;
+      color: var(--vscode-descriptionForeground);
+      font-size: 11px;
+    }
     @media (max-width: 760px) {
-      table, tbody, tr, td { display: block; width: 100%; }
-      thead { display: none; }
-      tr {
-        box-sizing: border-box;
-        padding: 10px 0;
-        border-bottom: 1px solid var(--vscode-widget-border);
-      }
-      td { padding: 4px 9px; border: 0; }
-      td:nth-child(3), td:nth-child(4) {
-        display: inline-block;
-        width: auto;
-        padding: 4px 9px;
-      }
-      select { width: 100%; }
+      .catalog-overview { grid-template-columns: 1fr; }
+      .catalog-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .agent-columns { display: none; }
+      .agent-row { grid-template-columns: 1fr; gap: 11px; }
+      .domain-label { display: block; margin-bottom: 5px; font-size: 11px; font-weight: 600; }
+      .assignment-actions { justify-content: flex-start; }
+    }
+    @media (max-width: 440px) {
+      .catalog-overview { padding: 14px; }
+      .provider-group > summary { align-items: flex-start; padding: 10px 12px; }
+      .provider-heading { align-items: flex-start; }
+      .domain-control { grid-template-columns: 1fr; }
+      .assignment-actions > button { flex: 1; }
     }
   `];
 
@@ -134,12 +204,31 @@ export class AroAgentCatalogPage extends AroLitPage {
       : fallbackAgents.length
         ? [{ name: "Aro Management", sourceType: "Extension", agents: fallbackAgents }]
         : [];
+    const allAgents = renderedGroups.flatMap((group) =>
+      Array.isArray(group.agents) ? group.agents.filter(isRecord) : []);
+    const assignedCount = allAgents.filter((agent) => {
+      const classification = isRecord(agent.classification) ? agent.classification : {};
+      return (typeof classification.domain === "string" && classification.domain.length > 0)
+        || (typeof agent.modelPolicyDomain === "string" && agent.modelPolicyDomain.length > 0);
+    }).length;
 
     return this.renderPage("Agents", html`
+      <section class="catalog-overview" aria-labelledby="catalog-heading">
+        <div>
+          <h2 id="catalog-heading">Agent inventory and domain assignments</h2>
+          <p>Review agents discovered from extensions, local definitions, and host sources. Open a definition to inspect it, then assign the task domain Aro should use.</p>
+        </div>
+        <div class="catalog-stats" aria-label="Agent catalog summary">
+          <div class="catalog-stat"><strong>${allAgents.length}</strong><span>Agents</span></div>
+          <div class="catalog-stat"><strong>${assignedCount}/${allAgents.length}</strong><span>Domains assigned</span></div>
+        </div>
+      </section>
       ${renderedGroups.length
         ? renderedGroups.map((group, index) => this.renderGroup(group, index === 0))
-        : html`<p class="muted" role="status">No matching agents.</p>`}
-    `);
+        : html`<aro-empty-state heading="No agents discovered" role="status">
+            No matching agents are currently available from this host.
+          </aro-empty-state>`}
+    `, "Assign task domains to discovered agents and inspect their definitions.");
   }
 
   private renderGroup(group: Record<string, unknown>, open = false): TemplateResult {
@@ -147,18 +236,22 @@ export class AroAgentCatalogPage extends AroLitPage {
     const sourceType = typeof group.sourceType === "string" ? group.sourceType : "Extension";
     const agents = Array.isArray(group.agents) ? group.agents.filter(isRecord) : [];
     return html`
-      <details ?open=${open}>
+      <details class="provider-group" ?open=${open}>
         <summary>
-          <span>${sourceType}: ${name}</span>
-          <span class="muted">(${agents.length})</span>
+          <span class="provider-heading">
+            <span class="source-badge">${sourceType}</span>
+            <span class="provider-copy">
+              <span>${name}</span>
+              <small>Agent provider or source</small>
+            </span>
+          </span>
+          <span class="group-count">${agents.length} agent${agents.length === 1 ? "" : "s"}</span>
         </summary>
-        <div class="table-wrap">
-          <table aria-label=${`${sourceType}: ${name}`}>
-            <thead>
-              <tr><th scope="col">Agent</th><th scope="col">Domain</th><th scope="col">Save</th><th scope="col">Clear</th></tr>
-            </thead>
-            <tbody>${agents.map((agent) => this.renderAgent(agent))}</tbody>
-          </table>
+        <div class="agent-list" role="group" aria-label=${`${sourceType}: ${name}`}>
+          <div class="agent-columns" aria-hidden="true">
+            <span>Agent</span><span>Task domain</span><span>Actions</span>
+          </div>
+          ${agents.map((agent) => this.renderAgent(agent))}
         </div>
       </details>
     `;
@@ -174,89 +267,70 @@ export class AroAgentCatalogPage extends AroLitPage {
         ? agent.modelPolicyDomain
         : "";
     const readOnly = agent.readOnly === true;
+    const definitionAvailable = agent.definitionAvailable === true;
     const provenanceKind = typeof agent.provenanceKind === "string"
       ? agent.provenanceKind
       : "";
     const provenance = provenanceKind === "user-set-last"
-      ? { icon: "✎", label: "Set or confirmed by the user" }
+      ? { icon: "✎", label: "User assigned" }
       : provenanceKind === "aro-set-last"
-        ? { icon: "✦", label: "Set automatically by Aro" }
+        ? { icon: "✦", label: "Aro classified" }
         : null;
     return html`
-      <tr data-agent=${id}>
-        <td>
+      <article class="agent-row" data-agent=${id}>
+        <div class="agent-identity">
           <button
             class="agent-name"
             type="button"
-            title="Open definition"
-            aria-label=${`Open definition for ${name}`}
+            title=${definitionAvailable ? "Open definition" : "Definition is not available"}
+            aria-label=${definitionAvailable ? `Open definition for ${name}` : `${name} definition unavailable`}
+            ?disabled=${!definitionAvailable}
             @click=${() => this.post({ type: "openAgentDefinition", id })}>${name}</button>
-          <br><span class="muted">${id}</span>
-        </td>
-        <td>
+          <code>${id}</code>
+          ${readOnly ? html`<p class="readonly-note">Domain is managed by this agent's source.</p>` : null}
+        </div>
+        <div class="domain-field">
+          <span class="domain-label">Task domain</span>
           <div class="domain-control">
             <select aria-label=${`Domain for ${name}`} ?disabled=${readOnly}>
               <option value="" ?selected=${domain === ""}>No domain assigned</option>
               ${DOMAINS.map((candidate) =>
                 html`<option value=${candidate} ?selected=${domain === candidate}>${candidate}</option>`)}
             </select>
-            <span class="domain-provenance-slot" aria-hidden=${provenance ? "false" : "true"}>
-              ${provenance
-                ? html`<span
-                    class="provenance-icon"
-                    role="img"
-                    data-provenance=${provenanceKind}
-                    aria-label=${provenance.label}
-                    title=${provenance.label}>${provenance.icon}</span>`
-                : html``}
-            </span>
+            ${provenance
+              ? html`<span
+                  class="provenance"
+                  data-provenance=${provenanceKind}
+                  title=${provenance.label}>
+                  <span aria-hidden="true">${provenance.icon}</span>${provenance.label}
+                </span>`
+              : null}
           </div>
-        </td>
-        <td>
+        </div>
+        <div class="assignment-actions">
           <button
-            class="icon-action"
             type="button"
-            title="Save"
             aria-label=${`Save domain assignment for ${name}`}
             ?disabled=${readOnly}
-            @click=${(event: Event) => this.saveDomain(event, id)}>
-            ${this.saveIcon()}
-          </button>
-        </td>
-        <td>
+            @click=${(event: Event) => this.saveDomain(event, id)}>Save</button>
           <button
-            class="icon-action"
+            class="clear-action"
             type="button"
-            title="Clear"
             aria-label=${`Clear domain assignment for ${name}`}
             ?disabled=${readOnly || !domain}
-            @click=${() => this.post({ type: "changeClassification", id, domain: null })}>
-            ${this.clearIcon()}
-          </button>
-        </td>
-      </tr>
+            @click=${() => this.post({ type: "changeClassification", id, domain: null })}>Clear</button>
+        </div>
+      </article>
     `;
   }
 
   private saveDomain(event: Event, id: string): void {
     const button = event.currentTarget as HTMLButtonElement;
-    const select = button.closest("tr")?.querySelector("select");
+    const select = button.closest(".agent-row")?.querySelector("select");
     this.post({
       type: "changeClassification",
       id,
       domain: select?.value || null,
     });
-  }
-
-  private saveIcon(): TemplateResult {
-    return html`<svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
-      <path d="M2.5 2.5h9l2 2v9h-11z"/><path d="M5 2.5v4h6v-4M5 13.5v-5h6v5"/>
-    </svg>`;
-  }
-
-  private clearIcon(): TemplateResult {
-    return html`<svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
-      <path d="m14 2-7 7"/><path d="m9 7 3 3-5 5-4-4z"/><path d="m4 12 4 4M2.5 14.5h5"/>
-    </svg>`;
   }
 }
