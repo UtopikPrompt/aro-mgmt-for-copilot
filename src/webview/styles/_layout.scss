@@ -1,0 +1,22 @@
+:host,
+aro-page {
+  display: block;
+  min-height: 100vh;
+}
+
+.aro-page-header,
+.aro-section-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--aro-space-2);
+}
+
+.aro-toolbar,
+.aro-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--aro-space-1);
+  margin-top: var(--aro-space-2);
+}

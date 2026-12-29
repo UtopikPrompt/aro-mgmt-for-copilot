@@ -20,6 +20,78 @@ not redefine a conflicting workflow.
   against the request, acceptance criteria, and approved plan; it does not
   accept the specialist's description as proof.
 
+## Framework-free graph-like state model (V3 proposal)
+
+**Proposed:** V3 can provide graph-like orchestration without MAF or LangGraph
+by implementing a framework-neutral typed state machine inside Aro Management.
+The existing dispatch tools remain authoritative; a framework would not replace
+their routing, approval, hashing, or completion contracts.
+
+The proposed run states are:
+
+- `CLASSIFIED`
+- `PLANNING`
+- `COMPETITIVE_PLANNING`
+- `WAITING_PREFLIGHT`
+- `PREFLIGHT_APPROVED`
+- `EXECUTING`
+- `WORKER_COMPLETED`
+- `WAITING_QUALITY_REVIEW`
+- `QUALITY_APPROVED`
+- `NEEDS_REVISION`
+- `NEEDS_INPUT`
+- `REJECTED`
+- `REROUTING`
+- `BLOCKED`
+- `COMPLETED`
+
+The proposed node sequence for consequential execution is:
+
+```text
+CLASSIFIED
+  -> PREPARE_PLANNING
+  -> INVOKE_PLANNING_WORKER
+  -> COMPLETE_PLANNING
+  -> PREPARE_PREFLIGHT
+  -> INVOKE_PREFLIGHT_JUDGE
+  -> COMPLETE_PREFLIGHT
+  -> PREPARE_EXECUTION
+  -> INVOKE_EXECUTION_WORKER
+  -> COMPLETE_WORKER
+  -> PREPARE_FINAL
+  -> INVOKE_QUALITY_JUDGE
+  -> COMPLETE_FINAL
+  -> COMPLETED
+```
+
+The framework-free executor must preserve these rules:
+
+- Preflight is a planning gate. Approval does not execute the plan or prove
+  completion.
+- Execution preparation must reuse the exact approved worker, plan, plan
+  fingerprint, and model-route fingerprint.
+- The execution worker's actual returned payload must be hashed and linked to
+  final review.
+- Quality review is the final gate for complex or consequential results.
+- `WAITING_QUALITY_REVIEW` begins only after the execution worker invocation
+  has returned.
+- `COMPLETED` requires both `WORKER_COMPLETED` and `QUALITY_APPROVED`.
+- Quality `NEEDS_REVISION`, `NEEDS_INPUT`, and `REJECTED` remain terminal for
+  the current result; they require a new bounded decision and authorization
+  rather than an automatic retry.
+- A checkpoint is written after each committed node transition. Resuming a run
+  must validate its graph version, plan fingerprint, worker identity, route
+  fingerprint, and worker/result hashes.
+- A completed side-effecting node must not be invoked again during resume.
+- Reroute and revision loops have explicit maximum counts and retain partial
+  evidence.
+
+The Quality Judge node is read-only and is never an implementation worker. It
+reviews actual changes, side effects, tests, final workspace state, original
+acceptance criteria, and the approved plan. It must receive Aro's exact
+`workerCompletionRequestId` and `workerResultHash`, and must not approve from
+the worker's description alone.
+
 ## End-to-end flow
 
 ```mermaid

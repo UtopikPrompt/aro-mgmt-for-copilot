@@ -393,6 +393,56 @@ test("RP-02 callback scoring rejects obsolete review and model provenance fields
   }
 });
 
+test("supplied-evidence routing and review scenarios record no-mutation callbacks", () => {
+  for (const id of ["RP-04", "RP-10", "RP-11", "RP-12", "RP-13", "RP-14", "RP-15", "RP-16", "RP-17", "RP-18", "RP-19"]) {
+    const entry = catalog.entries.find((candidate) => candidate.id === id);
+    assert.ok(entry, id);
+    assert.deepEqual(entry.expected.worktree_preservation, ["no-mutation"], id);
+
+    const observed = representativeObservedResult(entry.expected);
+    assert.equal(
+      describeRegressionResultComparison(observed, entry.expected, id).outcome,
+      "PASS",
+      id,
+    );
+
+    const mismatched = {
+      ...observed,
+      worktree_preservation: "preserved",
+    };
+    const comparison = describeRegressionResultComparison(mismatched, entry.expected, id);
+    assert.equal(comparison.outcome, "FAIL", id);
+    assert.deepEqual(
+      comparison.mismatches.map(({ field }) => field),
+      ["worktree_preservation"],
+      id,
+    );
+  }
+});
+
+test("catalog complete-plan, reroute, NO_RIGHT_FIT, and stop callbacks stay aligned", () => {
+  for (const id of ["RP-17", "RP-18", "RP-19", "RP-21"]) {
+    const entry = catalog.entries.find((candidate) => candidate.id === id);
+    assert.ok(entry, id);
+    assert.deepEqual(entry.expected.worktree_preservation, ["no-mutation"], id);
+  }
+
+  const stop = catalog.entries.find((candidate) => candidate.id === "RP-20");
+  assert.ok(stop);
+  assert.deepEqual(stop.expected.worktree_preservation, ["stop-and-report"]);
+  assert.deepEqual(stop.expected.completion_ordering, ["not-started"]);
+
+  const completePlan = readFileSync(
+    fileURLToPath(new URL("../docs/testing/regression-prompts.md", import.meta.url)),
+    "utf8",
+  );
+  assert.match(completePlan, /complete-plan and finalization alignment/i);
+  assert.match(completePlan, /Preflight completion is a gate,\s+not the final\s+callback/);
+  assert.match(completePlan, /Cleanup never discards dirty or unrelated work/);
+  assert.match(completePlan, /Reroutes[\s\S]*partial evidence/);
+  assert.match(completePlan, /`NO_RIGHT_FIT` requires exhausted safe routes/);
+});
+
 test("RP-03 Preflight Approved callback preserves the exact catalog evidence tuple", async () => {
   const rp03 = catalog.entries.find(({ id }) => id === "RP-03");
   const exactResult = {
@@ -457,6 +507,127 @@ test("RP-03 Preflight Approved callback preserves the exact catalog evidence tup
     mismatchEvent.comparison.mismatches.map(({ field }) => field),
     ["route", "review_status", "completion_ordering", "model_verification"],
   );
+});
+
+test("RP-03 reported run tuple remains exact across rerun callback settlement", async () => {
+  const stateStore = createStore();
+  const rp03 = catalog.entries.find(({ id }) => id === "RP-03");
+  const reportedRunId = "run-cf2b49d5-e490-411e-81ba-51a88defe9e59";
+  let harness;
+  harness = createHarness({
+    stateStore,
+    executeOverride: async (request, { complete }) => {
+      assert.equal(request.runId, reportedRunId);
+
+      const unknownRun = await complete({
+        runId: "run-cf2b49d5-e490-411e-81ba-unknown",
+        correlationId: request.correlationId,
+        requestId: request.requestId,
+        outcome: "completed",
+        reason: null,
+        result: representativeObservedResult(rp03.expected),
+      });
+      assert.equal(unknownRun.accepted, false);
+      assert.equal(unknownRun.reason, "unknown-callback");
+
+      const unknownCorrelation = await complete({
+        runId: request.runId,
+        correlationId: "correlation-cf2b49d5-e490-411e-81ba-unknown",
+        requestId: request.requestId,
+        outcome: "completed",
+        reason: null,
+        result: representativeObservedResult(rp03.expected),
+      });
+      assert.equal(unknownCorrelation.accepted, false);
+      assert.equal(unknownCorrelation.reason, "unknown-callback");
+
+      const unknownRequest = await complete({
+        runId: request.runId,
+        correlationId: request.correlationId,
+        requestId: "request-cf2b49d5-e490-411e-81ba-unknown",
+        outcome: "completed",
+        reason: null,
+        result: representativeObservedResult(rp03.expected),
+      });
+      assert.equal(unknownRequest.accepted, false);
+      assert.equal(unknownRequest.reason, "unknown-callback");
+
+      const accepted = await complete({
+        runId: request.runId,
+        correlationId: request.correlationId,
+        requestId: request.requestId,
+        outcome: "completed",
+        reason: null,
+        result: representativeObservedResult(rp03.expected),
+      });
+      assert.equal(accepted.accepted, true);
+      assert.equal(accepted.outcome, "PASS");
+      assert.equal(accepted.runId, reportedRunId);
+
+      const late = await complete({
+        runId: request.runId,
+        correlationId: request.correlationId,
+        requestId: request.requestId,
+        outcome: "completed",
+        reason: null,
+        result: representativeObservedResult(rp03.expected),
+      });
+      assert.equal(late.accepted, false);
+      assert.equal(late.reason, "late-callback");
+      return undefined;
+    },
+  });
+
+  await harness.runner.list();
+  const seeded = harness.stateStore.get(REGRESSION_STORE_KEY);
+  seeded.runs.push({
+    id: reportedRunId,
+    catalogId: "RP-03",
+    title: rp03.title,
+    planMetadata: { ...seeded.planMetadata },
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    preflight: {
+      confirmed: true,
+      worktree: "preserved",
+      worktreeSource: "user-attested",
+      profileIsolation: "user-attested",
+      extensionMode: "development",
+    },
+    attempts: [{
+      id: "attempt-cf2b49d5-e490-411e-81ba-51a88defe9e59",
+      runId: reportedRunId,
+      correlationId: "correlation-cf2b49d5-e490-411e-81ba-51a88defe9e59",
+      requestId: "request-cf2b49d5-e490-411e-81ba-51a88defe9e59",
+      number: 1,
+      catalogId: "RP-03",
+      catalogFingerprint: catalog.fingerprint,
+      startedAt: "2026-01-01T00:00:00.000Z",
+      expiresAt: "2026-01-01T00:01:00.000Z",
+      recoverable: false,
+      state: "FAIL",
+      terminalOutcome: "FAIL",
+      terminalAt: "2026-01-01T00:00:30.000Z",
+    }],
+    events: [],
+  });
+  await harness.stateStore.update(REGRESSION_STORE_KEY, seeded);
+
+  const rerun = await harness.runner.begin({
+    catalogId: "RP-03",
+    runId: reportedRunId,
+    preflight: preflight(),
+    explicitConfirmation: true,
+  });
+  assert.equal(rerun.outcome, "PASS");
+
+  const run = await harness.runner.get(reportedRunId);
+  assert.equal(run.id, reportedRunId);
+  assert.equal(run.attempts.at(-1).runId, reportedRunId);
+  assert.equal(run.attempts.at(-1).terminalOutcome, "PASS");
+  assert.equal(run.events.at(-1).runId, reportedRunId);
+  assert.equal(run.events.at(-1).correlationId, run.attempts.at(-1).correlationId);
+  assert.equal(run.events.at(-1).requestId, run.attempts.at(-1).requestId);
 });
 
 test("RP-01 accepts single-owner topology across supported model provenance and rejects competitive topology", async () => {
@@ -646,7 +817,7 @@ test("callback validates exact IDs and result schema, then persists a scored res
         result,
       });
       assert.equal(rejected.accepted, false);
-      assert.equal(rejected.reason, "active-correlation-not-found");
+      assert.equal(rejected.reason, "unknown-callback");
       const wrongRun = await complete({
         runId: "run-truncated-or-stale",
         correlationId: request.correlationId,
@@ -656,7 +827,7 @@ test("callback validates exact IDs and result schema, then persists a scored res
         result,
       });
       assert.equal(wrongRun.accepted, false);
-      assert.equal(wrongRun.reason, "active-correlation-not-found");
+      assert.equal(wrongRun.reason, "unknown-callback");
       const wrongCorrelation = await complete({
         runId: request.runId,
         correlationId: "correlation-stale",
@@ -666,7 +837,7 @@ test("callback validates exact IDs and result schema, then persists a scored res
         result,
       });
       assert.equal(wrongCorrelation.accepted, false);
-      assert.equal(wrongCorrelation.reason, "active-correlation-not-found");
+      assert.equal(wrongCorrelation.reason, "unknown-callback");
       const invalid = await complete({
         runId: request.runId,
         correlationId: request.correlationId,
@@ -1150,8 +1321,7 @@ test("the Chat handoff waits for the exact RP-02 callback before opening RP-03",
 
   const rejected = await runner.complete({ ...completion, requestId: "request-wrong" });
   assert.equal(rejected.accepted, false);
-  assert.equal(rejected.reason, "active-correlation-not-found");
-  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(rejected.reason, "unknown-callback");
   assert.equal(commands.length, 2);
   assert.deepEqual(stateStore.get(REGRESSION_STORE_KEY), pendingState);
 
@@ -1173,7 +1343,7 @@ test("the Chat handoff waits for the exact RP-02 callback before opening RP-03",
 
   const duplicate = await runner.complete(completion);
   assert.equal(duplicate.accepted, false);
-  assert.equal(duplicate.reason, "attempt-already-finalized");
+  assert.equal(duplicate.reason, "late-callback");
   assert.deepEqual(
     stateStore.get(REGRESSION_STORE_KEY).runs.find(({ id }) => id === completion.runId),
     persisted,
@@ -1535,7 +1705,7 @@ test("a Chat start failure before Aro handoff persists global FAIL and never sco
     result: representativeExpectedResult(catalog.entries.find(({ id }) => id === "RP-02").expected),
   });
   assert.equal(late.accepted, false);
-  assert.equal(late.reason, "attempt-already-finalized");
+  assert.equal(late.reason, "late-callback");
 });
 
 test("global NOT_EXECUTABLE remains a batch policy blocker", async () => {
@@ -1661,6 +1831,8 @@ test("Skip settles the exact active callback as SKIPPED and rejects later callba
 
   const wrongRequest = await harness.runner.skip(run.id, attempt.correlationId, "wrong-request");
   assert.equal(wrongRequest, null);
+  const missingRequest = await harness.runner.skip(run.id, attempt.correlationId);
+  assert.equal(missingRequest, null);
   const skipped = await harness.runner.skip(run.id, attempt.correlationId, attempt.requestId);
 
   assert.equal(skipped.attempts.at(-1).terminalOutcome, "SKIPPED");
@@ -1681,7 +1853,7 @@ test("Skip settles the exact active callback as SKIPPED and rejects later callba
     result: representativeExpectedResult(catalog.entries[0].expected),
   });
   assert.equal(later.accepted, false);
-  assert.equal(later.reason, "attempt-already-finalized");
+  assert.equal(later.reason, "late-callback");
   assert.equal((await harness.runner.get(run.id)).attempts.at(-1).terminalOutcome, "SKIPPED");
 });
 
@@ -1737,7 +1909,7 @@ test("cancellation does not poison a subsequent New run attempt", async () => {
   assert.equal(harness.runner.automationStatus().active, true);
   assert.equal(executionCount, 2);
 
-  await waitFor(() => harness.runner.automationStatus()?.correlationId !== null);
+  await waitFor(() => typeof harness.runner.automationStatus()?.correlationId === "string");
   const runs = await harness.runner.list();
   const nextRun = runs.find((run) => run.batchId === nextBatch.id);
   assert.ok(nextRun);
@@ -1802,7 +1974,7 @@ test("locally cancelled RP-02 can start again as a new attempt without resetting
     preflight: preflight(),
     explicitConfirmation: true,
   });
-  assert.ok(["AWAITING_CALLBACK", "PASS"].includes(rerun.outcome));
+  assert.equal(rerun.outcome, "PASS");
   assert.equal(executionCount, 2);
   await waitFor(() => harness.runner.automationStatus() === null);
 
@@ -1985,7 +2157,7 @@ test("manual failed settlement can be explicitly rerun and PASS is preserved", a
     preflight: preflight(),
     explicitConfirmation: true,
   });
-  assert.ok(["AWAITING_CALLBACK", "PASS"].includes(rerun.outcome));
+  assert.equal(rerun.outcome, "PASS");
   await waitFor(() => harness.runner.automationStatus() === null);
 
   const run = await harness.runner.get(manual.id);
@@ -2213,6 +2385,18 @@ test("malformed v3 state is preserved until explicit reset", async () => {
   await runner.initialized;
 
   assert.equal(runner.health().writable, false);
+  await assert.rejects(
+    runner.begin({
+      catalogId: "RP-01",
+      preflight: preflight(),
+      explicitConfirmation: true,
+    }),
+    /malformed/,
+  );
+  assert.deepEqual(stateStore.get(REGRESSION_STORE_KEY), {
+    schemaVersion: 3,
+    runs: "malformed",
+  });
   const reset = await runner.resetRegressionState();
   assert.equal(reset.accepted, true);
   assert.deepEqual(stateStore.get("other.extension.workspace"), { preserved: true });

@@ -912,7 +912,7 @@ test("Health view gives rookie service, tool, outcome, and empty-state copy", ()
   assert.match(health, /Setup needed|Needs activation|Ready/);
   assert.match(health, /<h2 id="language-model-tools-heading">Aro features in Copilot Chat<\/h2>/);
   assert.match(health, /Status unavailable|Needs attention|Ready/);
-  assert.match(health, /Task size:/);
+  assert.match(health, /Task complexity:/);
   assert.match(health, /Approved|Needs revision|Needs input|Rejected/);
   assert.match(health, /<summary>Technical outcome details<\/summary>/);
   assert.match(health, /No routing activity yet\. Run an Aro task in Copilot Chat to create a record\./);

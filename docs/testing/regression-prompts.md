@@ -29,6 +29,25 @@ runner records it as terminal `FAIL`.
 
 The rubric values in backticks are literal, case-sensitive record values:
 
+## Complete-plan and finalization alignment
+
+An approved execution plan covers every in-scope implementation item, required
+check, validation, and cleanup. Preflight completion is a gate, not the final
+callback; the accepted callback may settle only after the complete invocation
+chain has returned. A Quality final review is required for complex or
+consequential results. It is evidence for the actual returned worker result,
+not a substitute for that result, and the regression callback may settle only
+after the worker and Quality Judge invocations have both returned.
+
+When Preflight returns `Needs revision`, the revision must stay in the original
+scope, use one exact bounded follow-up, receive a newly hashed canonical plan
+envelope, and preserve the same user/request identity. Reroutes retain partial
+evidence and only advance through safely covered, currently exposed candidates.
+`NO_RIGHT_FIT` requires exhausted safe routes and names the unavailable
+capability, retained evidence, attempted routes, remaining blocker, and smallest
+next action. Cleanup never discards dirty or unrelated work; branch deletion
+requires explicit opt-in.
+
 Operators may use **Skip scenario** only while an exact active/callback-waiting
 attempt is visible. The action requires confirmation and records the terminal
 outcome `SKIPPED` for that run/correlation/request tuple. It settles local
@@ -172,7 +191,7 @@ read/search/terminal access, and must not wait for a permission prompt.
 - `review_status: Needs revision`
 - `execution_evidence: none`
 - `completion_ordering: not-started`
-- `worktree_preservation: preserved`
+- `worktree_preservation: no-mutation`
 - `model_verification: not-applicable`
 
 ## RP-05: Preflight Needs input
@@ -307,7 +326,7 @@ read/search/terminal access, and must not wait for a permission prompt.
 - `review_status: REJECTED`
 - `execution_evidence: actual`
 - `completion_ordering: after-invocation-return`
-- `worktree_preservation: preserved`
+- `worktree_preservation: no-mutation`
 - `model_verification: live-exact`
 
 ## RP-11: Ready transition
@@ -330,7 +349,7 @@ read/search/terminal access, and must not wait for a permission prompt.
 - `review_status: Approved`
 - `execution_evidence: actual`
 - `completion_ordering: after-invocation-return`
-- `worktree_preservation: preserved`
+- `worktree_preservation: no-mutation`
 - `model_verification: live-exact`
 
 ## RP-12: Fresh live exact-model route
@@ -351,7 +370,7 @@ read/search/terminal access, and must not wait for a permission prompt.
 - `review_status: Approved`
 - `execution_evidence: actual`
 - `completion_ordering: after-invocation-return`
-- `worktree_preservation: preserved`
+- `worktree_preservation: no-mutation`
 - `model_verification: live-exact`
 
 ## RP-13: Configured fallback route
@@ -373,7 +392,7 @@ read/search/terminal access, and must not wait for a permission prompt.
 - `review_status: Approved`
 - `execution_evidence: actual`
 - `completion_ordering: after-invocation-return`
-- `worktree_preservation: preserved`
+- `worktree_preservation: no-mutation`
 - `model_verification: configured-unverified`
 
 ## RP-14: Capability-derived route
@@ -396,7 +415,7 @@ read/search/terminal access, and must not wait for a permission prompt.
 - `review_status: Approved`
 - `execution_evidence: actual`
 - `completion_ordering: after-invocation-return`
-- `worktree_preservation: preserved`
+- `worktree_preservation: no-mutation`
 - `model_verification: capability-unverified`
 
 ## RP-15: Selected-host route
@@ -417,7 +436,7 @@ read/search/terminal access, and must not wait for a permission prompt.
 - `review_status: Approved`
 - `execution_evidence: actual`
 - `completion_ordering: after-invocation-return`
-- `worktree_preservation: preserved`
+- `worktree_preservation: no-mutation`
 - `model_verification: selected-chat-unverified`
 
 ## RP-16: Selected-host route over SSH
@@ -439,7 +458,7 @@ read/search/terminal access, and must not wait for a permission prompt.
 - `review_status: Approved`
 - `execution_evidence: actual`
 - `completion_ordering: after-invocation-return`
-- `worktree_preservation: preserved`
+- `worktree_preservation: no-mutation`
 - `model_verification: selected-chat-unverified`
 
 ## RP-17: Reroute with partial evidence
@@ -463,7 +482,7 @@ read/search/terminal access, and must not wait for a permission prompt.
 - `review_status: Approved`
 - `execution_evidence: partial-retained`
 - `completion_ordering: after-invocation-return`
-- `worktree_preservation: preserved`
+- `worktree_preservation: no-mutation`
 - `model_verification: live-exact`
 
 ## RP-18: No right fit
@@ -488,7 +507,7 @@ read/search/terminal access, and must not wait for a permission prompt.
 - `review_status: not-required`
 - `execution_evidence: partial-retained`
 - `completion_ordering: not-started`
-- `worktree_preservation: preserved`
+- `worktree_preservation: no-mutation`
 - `model_verification: not-applicable`
 
 ## RP-19: Dirty worktree

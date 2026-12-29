@@ -423,9 +423,7 @@ test("RP-01 canonical fallback normalizes planning defaults and exact live speci
 
 test("opaque host-picker attestation authorizes the exact catalog identity", async () => {
   const { invoke } = await activateCoordinator({
-    runtimeAgents: [
-      ["vscode-agent-live-generalist", "Aro · Generalist"],
-    ],
+    runtimeAgents: [],
   });
   const result = await invoke("aroPrepareDispatch", {
     candidateAgentId: "vscode-agent-live-generalist",
@@ -441,7 +439,7 @@ test("opaque host-picker attestation authorizes the exact catalog identity", asy
       scope: 2, dependencies: 1, uncertainty: 1,
       consequences: 1, verification: 2, confidence: 0.8,
     },
-    requiredTools: [],
+    requiredTools: ["read", "search"],
     dispatchKey: "opaque-live-host-picker-attestation",
     purpose: "planning",
   });
@@ -459,6 +457,7 @@ test("opaque host-picker attestation authorizes the exact catalog identity", asy
     result.catalog.agents[0].runtimeExposureEvidence.source,
     "live-agent-inventory",
   );
+  assert.equal(result.toolCoverage.fullyCovered, true);
 });
 
 test("RP-01 uses canonical Generalist after a missing dedicated route", async () => {

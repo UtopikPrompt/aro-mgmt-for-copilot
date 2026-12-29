@@ -36,7 +36,15 @@ request, recreate Aro's instructions, capture a Chat response, or infer a
 result from opening the Chat.
 
 Aro must invoke `aroCompleteRegressionAttempt` exactly once, only after all
-required worker invocations have actually returned. The callback carries the
+required worker invocations and applicable Judge invocations have actually
+returned. Consequential or correctness-sensitive work must include the
+Preflight and Quality Judge chain when the scenario requires it: planning
+completion, Preflight approval, execution completion, actual-result handoff,
+Quality final review, and only then the regression callback. Trivially bounded
+read-only scenarios may omit Preflight and Quality when the catalog explicitly
+marks final review as not required.
+
+The callback carries the
 exact run, correlation, and request IDs. For completed work it carries
 `reason: null`, the seven catalog fields, and optionally the paired complexity
 fields for complexity-aware scenarios; when the scenario cannot execute it

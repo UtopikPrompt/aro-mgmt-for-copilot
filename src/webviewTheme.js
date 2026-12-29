@@ -1,6 +1,13 @@
 const ARO_OPERATIONS_CSS = `
   :root {
     color-scheme: light dark;
+    --aro-space-1: 6px;
+    --aro-space-2: 12px;
+    --aro-space-3: 18px;
+    --aro-space-4: 24px;
+    --aro-radius-control: 4px;
+    --aro-radius-panel: 6px;
+    --aro-content-width: 1120px;
     --aro-border: var(--vscode-panel-border, var(--vscode-widget-border));
     --aro-muted: var(--vscode-descriptionForeground);
     --aro-raised: var(--vscode-editorWidget-background);
@@ -20,8 +27,8 @@ const ARO_OPERATIONS_CSS = `
   button {
     min-height: 30px;
     border: 1px solid var(--vscode-button-border, var(--vscode-contrastBorder, var(--vscode-button-background)));
-    border-radius: 4px;
-    padding: 6px 12px;
+    border-radius: var(--aro-radius-control);
+    padding: var(--aro-space-1) var(--aro-space-2);
     cursor: pointer;
     color: var(--vscode-button-foreground);
     background: var(--vscode-button-background);
@@ -55,11 +62,14 @@ const ARO_OPERATIONS_CSS = `
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
-    gap: 16px;
+    gap: var(--aro-space-2);
   }
+  .page-header h1 { margin: 0; font-size: 21px; line-height: 1.25; }
+  .section-head h2 { margin: 0; font-size: 15px; }
+  .toolbar, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--aro-space-1); }
   .card, .metric, .health-item, .detail-card, .request, .stat {
     border: 1px solid var(--aro-border);
-    border-radius: 6px;
+    border-radius: var(--aro-radius-panel);
     background: var(--aro-raised);
   }
   .notice {

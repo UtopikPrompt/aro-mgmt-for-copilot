@@ -1,0 +1,18 @@
+aro-dialog {
+  --aro-dialog-width: min(560px, calc(100vw - 40px));
+}
+
+@media (max-width: 760px) {
+  aro-dialog {
+    --aro-dialog-width: 100vw;
+  }
+}
+
+@media (forced-colors: active) {
+  aro-dialog,
+  aro-card,
+  aro-status-notice,
+  aro-empty-state {
+    border-color: CanvasText;
+  }
+}

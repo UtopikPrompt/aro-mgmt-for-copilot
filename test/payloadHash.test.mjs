@@ -30,6 +30,39 @@ test("SHA-256 hashes exact UTF-8 payload text", () => {
   assert.throws(() => hashUtf8Payload(null), TypeError);
 });
 
+test("plan revisions and worker returns get distinct exact-payload hashes", () => {
+  const canonicalApprovedEnvelope =
+    "{\"planId\":\"aro-coverage-all-20261229\",\"scope\":[\"docs/testing/regression-prompts.md\",\"src/regressionSchema.js\",\"src/regressionRunner.js\",\"test/regressionRunner.test.mjs\",\"test/regressionChatHandoff.test.mjs\",\"test/worktreeSession.test.mjs\",\"test/modelRouting.test.mjs\",\"test/dispatchEvidence.test.mjs\",\"test/qualityEvidence.test.mjs\",\"test/payloadHash.test.mjs\",\"test/missingAgentRequests.test.mjs\",\"test/phase2Cleanup.test.mjs\"],\"worktreeRules\":[\"inspect git status and diff before editing\",\"preserve unrelated and newly appearing changes\",\"inspect target hunks and proceed only without overlap or semantic conflict\",\"no reset restore clean stash force or worktree deletion\"],\"implementation\":[\"complete approved-plan lifecycle coverage\",\"fingerprint and callback timing coverage\",\"Preflight revision coverage\",\"Quality actual-result evidence\",\"reroute and NO_RIGHT_FIT coverage\",\"worktree cleanup lifecycle coverage\",\"model provenance coverage\",\"strengthen catalog only where unsupported runtime claims exist\"],\"constraints\":[\"no test-only production behavior\",\"no mocks\",\"no weakening schema or callback validation\",\"no invented routing or inventory provenance\",\"preserve legitimate enum alternatives\",\"add focused tests only\",\"run targeted suites lint and full suite\",\"clean only task-created temp artifacts\"],\"owner\":\"Aro · Generalist\",\"modelRoute\":\"exact route returned only by the host dispatch preparation; model identity unavailable to coordinator and must not be inferred\"}";
+  assert.equal(
+    hashUtf8Payload(canonicalApprovedEnvelope),
+    "616534599fd0b0b503dd5e131dc58808a82666a08e682177b96c3190834df39e",
+  );
+
+  const originalPlan = JSON.stringify({
+    planId: "aro-coverage-all-20261229",
+    purpose: "execution",
+    items: ["catalog alignment", "focused tests"],
+  });
+  const revisedPlan = JSON.stringify({
+    planId: "aro-coverage-all-20261229",
+    purpose: "execution",
+    items: ["catalog alignment", "focused tests", "finalization evidence"],
+  });
+  const originalHash = hashUtf8Payload(originalPlan);
+  const revisedHash = hashUtf8Payload(revisedPlan);
+
+  assert.match(originalHash, /^[0-9a-f]{64}$/);
+  assert.match(revisedHash, /^[0-9a-f]{64}$/);
+  assert.notEqual(originalHash, revisedHash);
+  assert.notEqual(originalHash, hashUtf8Payload(`${originalPlan}\n`));
+
+  const workerPayload = "complete worker result";
+  assert.equal(
+    hashUtf8Payload(workerPayload),
+    "589f3d31864b0be3c266f29e73c98f71fd28e1f82ab2f74a8de96078da04e0c5",
+  );
+});
+
 test("registered Language Model tool hashes only its supplied payload", async () => {
   let registeredName;
   let registeredProvider;
@@ -256,10 +289,9 @@ test("Aro alone dispatches and every worker is instruction-bound to direct execu
     new URL("../agents/Generalist.agent.md", import.meta.url),
     "utf8",
   );
-  assert.match(generalist, /^tools: \[ "\*" \]$/m);
+  assert.match(generalist, /^tools: \[ read, search, edit, execute \]$/m);
+  assert.doesNotMatch(generalist, /tools:\s*\[\s*"\*"/);
   assert.match(generalist, /perform all assigned work directly/i);
-  assert.match(generalist, /instruction-level enforcement/i);
-  assert.match(generalist, /wildcard does not mean\s+that an `agent` tool is excluded/i);
 
   for (const file of workerFiles) {
     const source = readFileSync(new URL(file, import.meta.url), "utf8");

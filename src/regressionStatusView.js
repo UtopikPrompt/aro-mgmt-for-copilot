@@ -1,4 +1,5 @@
 const { ARO_OPERATIONS_CSS } = require("./webviewTheme");
+const path = require("node:path");
 
 const DOCUMENTATION_URL =
   "https://github.com/UtopikPrompt/aro-mgmt-for-copilot/blob/main/docs/testing/regression-runner.md";
@@ -16,15 +17,22 @@ function createRegressionStatusView({ vscode }) {
 
   function render() {
     if (!panel) return;
+    const themeUri = panel.webview.asWebviewUri
+      ? panel.webview.asWebviewUri(vscode.Uri.file(path.join(__dirname, "..", "media", "aro-theme.css")))
+      : "";
+    const scriptUri = panel.webview.asWebviewUri
+      ? panel.webview.asWebviewUri(vscode.Uri.file(path.join(__dirname, "..", "media", "regressionStatus.js")))
+      : "";
     panel.webview.html = `<!doctype html>
       <html>
         <head>
           <meta charset="utf-8">
           <meta
             http-equiv="Content-Security-Policy"
-            content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';"
+            content="default-src 'none'; style-src ${panel.webview.cspSource || "'self'"} 'unsafe-inline'; script-src ${panel.webview.cspSource || "'self'"};"
           >
           <meta name="viewport" content="width=device-width, initial-scale=1.0">
+          ${themeUri ? `<link rel="stylesheet" href="${themeUri}">` : ""}
           <style>
             ${ARO_OPERATIONS_CSS}
             :root { color-scheme: light dark; }
@@ -64,16 +72,16 @@ function createRegressionStatusView({ vscode }) {
           </style>
         </head>
         <body>
-          <main>
-            <h1>Regression setup needed</h1>
-            <div class="notice" role="status" aria-live="polite">
+          <aro-page>
+            <h1 class="aro-page-title">Regression setup needed</h1>
+            <aro-status-notice>
               This installation can show setup guidance, but it is not ready to start paid or live regression runs.
               <details>
                 <summary>Technical details</summary>
                 <p>Production installations include status and setup instructions only. The executable development runner is not packaged or activated.</p>
               </details>
-            </div>
-            <h2>Next steps</h2>
+            </aro-status-notice>
+            <h2 class="aro-section-title">Next steps</h2>
             <p>Use an isolated development profile, preserve unrelated work, and follow these steps:</p>
             <ol>
               <li>Clone the Aro Management repository and preserve the current worktree state.</li>
@@ -82,20 +90,12 @@ function createRegressionStatusView({ vscode }) {
               <li>Follow the regression runner guide for approval, evidence, and cleanup rules.</li>
               <li>Run <code>npm run dev:clean</code> after validation.</li>
             </ol>
-            <div class="actions">
-              <button id="open-docs">Open regression documentation</button>
-              <button class="secondary" id="copy-steps">Copy setup steps</button>
+            <div class="aro-actions">
+              <aro-action-button id="open-docs">Open regression documentation</aro-action-button>
+              <aro-action-button id="copy-steps" variant="secondary">Copy setup steps</aro-action-button>
             </div>
-          </main>
-          <script>
-            const vscode = acquireVsCodeApi();
-            document.getElementById("open-docs").addEventListener("click", () => {
-              vscode.postMessage({ type: "openDocumentation" });
-            });
-            document.getElementById("copy-steps").addEventListener("click", () => {
-              vscode.postMessage({ type: "copySetupSteps" });
-            });
-          </script>
+          </aro-page>
+          ${scriptUri ? `<script type="module" src="${scriptUri}"></script>` : ""}
         </body>
       </html>`;
   }

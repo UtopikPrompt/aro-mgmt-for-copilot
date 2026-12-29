@@ -60,6 +60,10 @@
   "scripts": {
     "test": "node --test --test-concurrency=4 --test-timeout=30000 test/*.test.mjs",
     "lint": "node scripts/validate.mjs",
+    "typecheck:webviews": "tsc --noEmit",
+    "build:webviews": "sass src/webview/styles/theme.scss media/aro-theme.css --style=compressed --no-source-map && esbuild src/webview/pages/regressionStatus.ts --bundle --format=esm --target=es2022 --outfile=media/regressionStatus.js",
+    "build": "npm run build:webviews",
+    "prepackage": "npm run build",
     "worktree:create": "node scripts/worktree-session.mjs create",
     "worktree:cleanup": "node scripts/worktree-session.mjs cleanup",
     "worktree:list": "node scripts/worktree-session.mjs list",
@@ -1297,6 +1301,12 @@
     ]
   },
   "devDependencies": {
-    "@vscode/vsce": "^4.1.1"
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.28.2",
+    "sass": "^2.3.0",
+    "typescript": "^7.1.2"
+  },
+  "dependencies": {
+    "lit": "^3.3.3"
   }
 }

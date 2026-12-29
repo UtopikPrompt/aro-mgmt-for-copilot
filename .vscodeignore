@@ -9,5 +9,6 @@ src/regressionSchema.js
 src/regressionView.js
 !src/regressionStatusView.js
 scripts/dev-host/**
+src/webview/**
 docs/**
 .vscode/**

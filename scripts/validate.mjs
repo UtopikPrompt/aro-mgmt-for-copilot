@@ -73,6 +73,7 @@ const modelPolicyTool = tools.find((entry) => entry.name === "aroGetModelPolicy"
 const aroAgent = fs.readFileSync("./agents/Aro.agent.md", "utf8");
 const preflightJudgeAgent = fs.readFileSync("./agents/PreflightJudge.agent.md", "utf8");
 const qualityJudgeAgent = fs.readFileSync("./agents/QualityJudge.agent.md", "utf8");
+const generalistAgent = fs.readFileSync("./agents/Generalist.agent.md", "utf8");
 if (
   !/^name:\s*"Aro · Preflight Judge"/m.test(preflightJudgeAgent)
   || !/^name:\s*"Aro · Quality Judge"/m.test(qualityJudgeAgent)
@@ -82,6 +83,37 @@ if (
   || /tools:\s*\[[^\]]*(?:edit|execute|delegate)/i.test(qualityJudgeAgent)
 ) {
   console.error("Judge agents must split PREFLIGHT/FINAL phases.");
+  process.exit(1);
+}
+
+for (const [path, source] of [
+  ["./agents/Generalist.agent.md", generalistAgent],
+  ["./agents/PreflightJudge.agent.md", preflightJudgeAgent],
+  ["./agents/QualityJudge.agent.md", qualityJudgeAgent],
+]) {
+  const frontmatter = source.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] ?? "";
+  const toolsDeclaration = frontmatter.match(/^tools:\s*\[(.*)\]\s*$/m)?.[1] ?? "";
+  if (
+    !/^strict-tools-list:\s*true\s*$/m.test(frontmatter)
+    || !/^deferred-tool-loading:\s*false\s*$/m.test(frontmatter)
+    || /\bagent\b/i.test(toolsDeclaration)
+  ) {
+    console.error(`Worker and Judge tool policy is invalid: ${path}`);
+    process.exit(1);
+  }
+}
+if (!/^tools:\s*\[\s*read,\s*search,\s*edit,\s*execute\s*\]\s*$/m.test(generalistAgent)) {
+  console.error("Generalist must expose only read, search, edit, and justified execution tools.");
+  process.exit(1);
+}
+for (const judge of [preflightJudgeAgent, qualityJudgeAgent]) {
+  if (!/^tools:\s*\[\s*read,\s*search\s*\]\s*$/m.test(judge)) {
+    console.error("Judge agents must expose only read and search tools.");
+    process.exit(1);
+  }
+}
+if (!fs.existsSync("./docs/testing/vscode-harness-verification.md")) {
+  console.error("Missing VS Code harness verification evidence requirements.");
   process.exit(1);
 }
 
@@ -675,7 +707,7 @@ if (
 }
 const statusViewSource = fs.readFileSync("src/regressionStatusView.js", "utf8");
 if (
-  !statusViewSource.includes("<h1>Regression setup needed</h1>")
+  !statusViewSource.includes("Regression setup needed")
   || /(?:require|from)\s*\(?\s*["'][^"']*regression(?:Runner|Schema|View)/.test(statusViewSource)
   || /\bvscode\.lm\b|\bregisterTool\b|\brunRegression\b/.test(statusViewSource)
 ) {

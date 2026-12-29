@@ -94,3 +94,31 @@ test("dirty worktree cleanup is blocked and preserves work", () => {
     fs.rmSync(repo, { recursive: true, force: true });
   }
 });
+
+test("worktree cleanup preserves the session branch by default", () => {
+  const repo = createRepository();
+  const worktree = path.join(path.dirname(repo), `${path.basename(repo)}-session-c`);
+  try {
+    createSessionWorktree({
+      repoRoot: repo,
+      sessionId: "session-c",
+      branch: "aro/session/session-c",
+      worktreePath: worktree,
+      base: "HEAD",
+    });
+
+    const result = cleanupSessionWorktree({
+      repoRoot: repo,
+      sessionId: "session-c",
+    });
+    assert.equal(result.cleaned, true);
+    assert.equal(result.deletedBranch, false);
+    assert.match(git(repo, "branch", "--list", "aro/session/session-c"), /aro\/session\/session-c/);
+  } finally {
+    if (fs.existsSync(worktree)) {
+      git(repo, "worktree", "remove", "--force", worktree);
+    }
+    git(repo, "branch", "-D", "aro/session/session-c");
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});

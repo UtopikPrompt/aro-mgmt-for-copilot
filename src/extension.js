@@ -2633,7 +2633,6 @@ async function activate(context) {
       && input.runtimeAttestation.runtimeAgentName === input.candidateAgentName
       && input.runtimeAttestation.exposed === true
       && input.runtimeAttestation.source === "live-agent-inventory"
-      && liveHostCandidate
     );
     const candidateNameIdentity = opaqueCandidate
       ? resolveExactAgentIdentity(agents, input.candidateAgentName)
@@ -5699,13 +5698,6 @@ async function activate(context) {
           <div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value || "Not recorded")}</dd></div>`)
           .join("");
         const complexityValue = record.complexity ? complexityTotal(record.complexity) : null;
-        const taskSize = complexityValue === null
-          ? "not recorded"
-          : complexityValue < 34
-            ? "small"
-            : complexityValue < 67
-              ? "medium"
-              : "large";
         const outcomeTone = record.outcome === "approved"
           ? "ready"
           : record.outcome === "needs_revision"
@@ -5720,7 +5712,7 @@ async function activate(context) {
               <span class="outcome-status"><span class="status-dot" aria-hidden="true"></span>${escapeHtml(outcomeStatus)}</span>
             </div>
             <span class="outcome-time">${timestampDisplay}</span>
-            <p>Task size: ${taskSize}${record.domain ? ` · Task type: ${escapeHtml(record.domain)}` : ""}</p>
+            <p>Task complexity: ${complexityValue === null ? "not recorded" : `${complexityValue}/100`}${record.domain ? ` · Task type: ${escapeHtml(record.domain)}` : ""}</p>
             <details>
               <summary>Technical outcome details</summary>
               <dl>${details}</dl>

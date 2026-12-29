@@ -1,0 +1,20 @@
+import { css, html, LitElement, type TemplateResult } from "lit";
+import { customElement } from "lit/decorators.js";
+
+@customElement("aro-card")
+export class AroCard extends LitElement {
+  static styles = css`
+    :host {
+      display: block;
+      min-width: 0;
+      border: 1px solid var(--vscode-panel-border);
+      border-radius: var(--aro-radius-panel, 6px);
+      background: var(--vscode-editorWidget-background);
+    }
+    article { padding: var(--aro-space-2, 12px); }
+  `;
+
+  protected render(): TemplateResult {
+    return html`<article><slot></slot></article>`;
+  }
+}

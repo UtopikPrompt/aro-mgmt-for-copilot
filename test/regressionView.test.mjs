@@ -127,6 +127,7 @@ async function renderHarness({
     outcome: "AWAITING_CALLBACK",
   }),
   showWarningMessage = async () => "Start automated regression",
+  controlResult = { id: "run-active" },
 } = {}) {
   let messageHandler = null;
   let disposeHandler = null;
@@ -134,7 +135,11 @@ async function renderHarness({
   const postedMessages = [];
   const copiedTexts = [];
   const informationMessages = [];
+  const errorMessages = [];
+  const warningMessages = [];
+  const controlCalls = [];
   const webviewMessageHandlers = new Set();
+
   const webviewState = { ...savedWebviewState };
   const webview = {
     html: "",
@@ -214,14 +219,31 @@ async function renderHarness({
     listBatches: async () => batches,
     list: async () => runs,
     lastExecutionResult: () => executionResult,
+    cancel: async (...args) => {
+      controlCalls.push(["cancel", ...args]);
+      return controlResult;
+    },
+    finalizeUnknown: async (...args) => {
+      controlCalls.push(["finalizeUnknown", ...args]);
+      return controlResult;
+    },
+    skip: async (...args) => {
+      controlCalls.push(["skip", ...args]);
+      return controlResult;
+    },
   };
   const view = createRegressionView({
     vscode: {
       ViewColumn: { Active: 1 },
       window: {
         createWebviewPanel: () => panel,
-        showWarningMessage,
-        showErrorMessage() {},
+        showWarningMessage: async (...args) => {
+          warningMessages.push(args[0]);
+          return showWarningMessage(...args);
+        },
+        showErrorMessage(message) {
+          errorMessages.push(message);
+        },
         showInformationMessage(message) {
           informationMessages.push(message);
         },
@@ -252,6 +274,9 @@ async function renderHarness({
     postedMessages,
     copiedTexts,
     informationMessages,
+    errorMessages,
+    warningMessages,
+    controlCalls,
     send: (message) => messageHandler(message),
     setExecutionResult: (result) => { executionResult = result; },
     addWebviewMessageHandler: (handler) => webviewMessageHandlers.add(handler),
@@ -1652,6 +1677,100 @@ test("scenario rows expose Run, Rerun, and Stop controls without a catalog expec
     /data-control="skip"[\s\S]*?data-request="request-active"[\s\S]*?>Skip<\/button>/);
 });
 
+test("Skip forwards the exact row requestId and reports a missing requestId instead of guessing", async () => {
+  const current = batch({ completed: 1 });
+  const active = {
+    id: "run-active",
+    batchId: current.id,
+    catalogId: "RP-01",
+    attempts: [{ id: "attempt-active", correlationId: "correlation-active", state: "EXECUTING", requestId: "request-active" }],
+    events: [],
+  };
+  const harness = await renderHarness({
+    batches: [current],
+    runs: [active],
+    showWarningMessage: async () => "Skip scenario",
+  });
+  assert.match(harness.webview.html, /data-control="skip"[\s\S]*?data-request="request-active"/);
+
+  await harness.send({
+    type: "control",
+    action: "skip",
+    runId: "run-active",
+    correlationId: "correlation-active",
+    requestId: "request-active",
+  });
+  assert.deepEqual(harness.controlCalls, [["skip", "run-active", "correlation-active", "request-active"]]);
+
+  await harness.send({
+    type: "control",
+    action: "skip",
+    runId: "run-active",
+    correlationId: "correlation-active",
+  });
+  assert.equal(harness.controlCalls.length, 1);
+  assert.match(harness.errorMessages.at(-1), /request is not identified/);
+});
+
+test("stale control actions tell the operator nothing changed and Mark result failed copy records FAIL", async () => {
+  const current = batch({ completed: 1 });
+  const active = {
+    id: "run-active",
+    batchId: current.id,
+    catalogId: "RP-01",
+    attempts: [{ id: "attempt-active", correlationId: "correlation-active", state: "EXECUTING", requestId: "request-active" }],
+    events: [],
+  };
+  const harness = await renderHarness({
+    batches: [current],
+    runs: [active],
+    controlResult: null,
+    showWarningMessage: async () => "Mark result failed",
+  });
+
+  await harness.send({
+    type: "control",
+    action: "unknown",
+    runId: "run-active",
+    correlationId: "correlation-active",
+  });
+
+  assert.deepEqual(harness.controlCalls, [["finalizeUnknown", "run-active", "correlation-active"]]);
+  assert.match(harness.warningMessages.at(-1), /recorded as FAIL/);
+  assert.doesNotMatch(harness.warningMessages.at(-1), /unknown/i);
+  assert.match(harness.errorMessages.at(-1), /no longer active, so nothing was changed/);
+});
+
+test("rerunScenario reports a rejected command result as an execution error like runScenario", async () => {
+  const current = batch({ completed: 1 });
+  const failed = {
+    id: "run-fail",
+    batchId: current.id,
+    catalogId: "RP-01",
+    attempts: [{ id: "attempt-fail", correlationId: "correlation-fail", state: "FAIL", terminalOutcome: "FAIL" }],
+    events: [],
+  };
+  const harness = await renderHarness({
+    batches: [current],
+    runs: [failed],
+    showWarningMessage: async () => "Start scenario again",
+    executeCommand: async () => ({ accepted: false, outcome: "BLOCKED", reason: "Preflight is not ready." }),
+  });
+
+  await harness.send({
+    type: "rerunScenario",
+    runId: "run-fail",
+    catalogId: "RP-01",
+    batchId: current.id,
+  });
+
+  assert.deepEqual(harness.errorMessages, ["Regression scenario did not start: Preflight is not ready."]);
+  assert.ok(harness.postedMessages.some((message) =>
+    message.type === "executionError"
+    && message.message === "Preflight is not ready."
+    && message.outcome === "BLOCKED"));
+});
+
 test("run history exposes a confirmed Delete run control and deletion leaves the current run", async () => {
   const latest = batch({ completed: 2 });
   latest.id = "batch-current";
@@ -1765,5 +1884,6 @@ test("real Regression runner renders non-empty webview root content", async () =
 
   assert.notEqual(webview.html.trim(), "");
   assert.match(webview.html, /<main>[\s\S]*<h1 id="overview-title">Regression<\/h1>/);
-  assert.match(webview.html, /Scenarios/);
+  assert.match(webview.html, /<section[^>]*id="scenario-list-section"[^>]*>[\s\S]*<h2[^>]*>Scenarios<\/h2>/);
+  assert.match(webview.html, /<li[^>]*data-scenario-row="RP-01"|data-scenario="RP-01"/);
 });

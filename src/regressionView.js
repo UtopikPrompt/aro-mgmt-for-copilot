@@ -870,6 +870,7 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
                 action: button.dataset.control,
                 runId: button.dataset.run,
                 correlationId: button.dataset.correlation,
+                requestId: button.dataset.request,
                 catalogId: button.dataset.catalog,
                 batchId: button.dataset.batch,
               });
@@ -1533,30 +1534,48 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
         );
         if (confirmation !== "Start scenario again") return;
         resetCompletedState = false;
-        if (!runCommandId) {
-          throw new Error("Regression run command is unavailable in this extension host.");
-        }
-        const result = await vscode.commands.executeCommand(runCommandId, {
-          catalogId: message.catalogId,
-          runId: message.runId,
-          batchId: message.batchId,
-          preflight: preflight(),
-          explicitConfirmation: true,
-        });
-        if (result?.outcome === "AWAITING_CALLBACK") {
-          if (callbackRefreshTimer) clearInterval(callbackRefreshTimer);
-          let refreshing = false;
-          callbackRefreshTimer = setInterval(() => {
-            if (refreshing) return;
-            refreshing = true;
-            void render().finally(() => {
-              refreshing = false;
-              if (!runner.automationStatus?.()?.active) {
-                clearInterval(callbackRefreshTimer);
-                callbackRefreshTimer = null;
-              }
-            });
-          }, 750);
+        try {
+          if (!runCommandId) {
+            throw new Error("Regression run command is unavailable in this extension host.");
+          }
+          const result = await vscode.commands.executeCommand(runCommandId, {
+            catalogId: message.catalogId,
+            runId: message.runId,
+            batchId: message.batchId,
+            preflight: preflight(),
+            explicitConfirmation: true,
+          });
+          if (result?.accepted === false) {
+            throw Object.assign(
+              new Error(result.reason || "The regression scenario could not start."),
+              result,
+            );
+          }
+          if (result?.outcome === "AWAITING_CALLBACK") {
+            if (callbackRefreshTimer) clearInterval(callbackRefreshTimer);
+            let refreshing = false;
+            callbackRefreshTimer = setInterval(() => {
+              if (refreshing) return;
+              refreshing = true;
+              void render().finally(() => {
+                refreshing = false;
+                if (!runner.automationStatus?.()?.active) {
+                  clearInterval(callbackRefreshTimer);
+                  callbackRefreshTimer = null;
+                }
+              });
+            }, 750);
+          }
+        } catch (error) {
+          void vscode.window.showErrorMessage(
+            `Regression scenario did not start: ${error?.message || "unknown reason"}`,
+          );
+          await panel?.webview.postMessage({
+            type: "executionError",
+            message: error?.message || "Regression scenario did not start.",
+            outcome: error?.outcome || "EXECUTION_FAILED",
+            activeCorrelationIds: error?.activeCorrelationIds ?? [],
+          });
         }
         await render();
         return;
@@ -1705,51 +1724,37 @@ function createRegressionView({ vscode, context, runner, runCommandId }) {
           cancel: "Stop tracking",
           unknown: "Mark result failed",
           skip: "Skip scenario",
-          "mark-failed-before-start": "Mark as failed",
         };
+        if (!labels[message.action]) return;
+        if (message.action === "skip" && !message.requestId) {
+          void vscode.window.showErrorMessage(
+            "This scenario cannot be skipped because its active request is not identified. Refresh the Regression view and try again.",
+          );
+          await render();
+          return;
+        }
         const confirmation = await vscode.window.showWarningMessage(
           message.action === "cancel"
             ? "Stop tracking this regression locally? This does not stop Copilot Chat. Any later result will be ignored."
             : message.action === "unknown"
-              ? "Mark this result as unknown because no completion was received? Copilot Chat may continue, but later updates will be ignored."
-            : message.action === "skip"
-              ? "Skip this active callback-waiting regression scenario? It will be recorded as SKIPPED, settled locally, and automation will advance if eligible."
-            : `${labels[message.action]}?`,
+              ? "Mark this result as failed because no completion was received? It will be recorded as FAIL, and any later Copilot Chat update will be ignored."
+            : "Skip this active callback-waiting regression scenario? It will be recorded as SKIPPED, settled locally, and automation will advance if eligible.",
           { modal: true },
           labels[message.action],
         );
         if (confirmation !== labels[message.action]) return;
-        if (message.action === "cancel") {
-          await runner.cancel(message.runId, message.correlationId);
-        } else if (message.action === "unknown") {
-          await runner.finalizeUnknown(message.runId, message.correlationId);
-        } else if (message.action === "skip") {
-          await runner.skip(message.runId, message.correlationId, message.requestId);
-        } else if (message.action === "mark-failed-before-start") {
-          await (runner.markScenarioFailed ?? runner.markScenarioNotExecutable)(
-            message.batchId,
-            message.catalogId,
+        const result = message.action === "cancel"
+          ? await runner.cancel(message.runId, message.correlationId)
+          : message.action === "unknown"
+            ? await runner.finalizeUnknown(message.runId, message.correlationId)
+            : await runner.skip(message.runId, message.correlationId, message.requestId);
+        if (!result) {
+          void vscode.window.showErrorMessage(
+            "This regression attempt is no longer active, so nothing was changed. Refresh the Regression view to see its current state.",
           );
         }
         await render();
         return;
-      }
-      if (message.type === "export") {
-        const destination = await vscode.window.showSaveDialog({
-          defaultUri: context.globalStorageUri
-            ? vscode.Uri.joinPath(context.globalStorageUri, "regression-evidence.json")
-            : undefined,
-          filters: { JSON: ["json"] },
-          saveLabel: "Export privacy-safe evidence",
-        });
-        if (!destination) return;
-        await vscode.workspace.fs.writeFile(
-          destination,
-          Buffer.from(`${JSON.stringify(await runner.exportAll(), null, 2)}\n`, "utf8"),
-        );
-        void vscode.window.showInformationMessage(
-          "Regression evidence exported; no credentials or raw transcripts are included.",
-        );
       }
     });
     hydrate();

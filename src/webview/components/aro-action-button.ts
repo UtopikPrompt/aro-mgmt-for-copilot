@@ -1,0 +1,41 @@
+import { css, html, LitElement, type TemplateResult } from "lit";
+import { customElement, property } from "lit/decorators.js";
+
+@customElement("aro-action-button")
+export class AroActionButton extends LitElement {
+  @property({ type: String }) variant: "primary" | "secondary" = "primary";
+  @property({ type: Boolean }) disabled = false;
+
+  static styles = css`
+    button {
+      min-height: 30px;
+      border: 1px solid var(--vscode-button-border, var(--vscode-contrastBorder, var(--vscode-button-background)));
+      border-radius: var(--aro-control-radius, 4px);
+      padding: 6px 12px;
+      cursor: pointer;
+      color: var(--vscode-button-foreground);
+      background: var(--vscode-button-background);
+      font: inherit;
+    }
+    button.secondary {
+      color: var(--vscode-button-secondaryForeground);
+      background: var(--vscode-button-secondaryBackground);
+      border-color: var(--vscode-button-border, var(--vscode-contrastBorder, var(--vscode-button-secondaryBackground)));
+    }
+    button:hover:not(:disabled) {
+      filter: brightness(1.08);
+    }
+    button:disabled {
+      cursor: not-allowed;
+      opacity: 0.55;
+    }
+  `;
+
+  protected render(): TemplateResult {
+    return html`
+      <button class=${this.variant} type="button" ?disabled=${this.disabled}>
+        <slot></slot>
+      </button>
+    `;
+  }
+}

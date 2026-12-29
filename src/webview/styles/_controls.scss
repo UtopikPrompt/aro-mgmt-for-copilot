@@ -1,0 +1,16 @@
+aro-action-button,
+aro-badge,
+aro-status-notice,
+aro-empty-state,
+aro-card,
+aro-dialog {
+  font-family: var(--vscode-font-family);
+}
+
+.aro-card,
+.aro-status-notice,
+.aro-empty-state {
+  border: 1px solid var(--aro-border);
+  border-radius: var(--aro-radius-panel);
+  background: var(--aro-raised);
+}

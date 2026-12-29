@@ -17,9 +17,20 @@ const regressionSource = readFileSync(
   fileURLToPath(new URL("../src/regressionView.js", import.meta.url)),
   "utf8",
 );
+const componentIndexSource = readFileSync(
+  fileURLToPath(new URL("../src/webview/components/index.ts", import.meta.url)),
+  "utf8",
+);
 
 test("Aro Operations webviews share a VS Code theme and accessibility foundation", () => {
   assert.match(themeSource, /--vscode-foreground/);
+  assert.match(themeSource, /--aro-space-1: 6px/);
+  assert.match(themeSource, /--aro-space-2: 12px/);
+  assert.match(themeSource, /--aro-space-3: 18px/);
+  assert.match(themeSource, /--aro-space-4: 24px/);
+  assert.match(themeSource, /--aro-radius-control: 4px/);
+  assert.match(themeSource, /--aro-radius-panel: 6px/);
+  assert.match(themeSource, /--aro-content-width: 1120px/);
   assert.match(themeSource, /prefers-reduced-motion/);
   assert.match(themeSource, /:where\(button, input, select, textarea, summary, \[tabindex\]\):focus-visible/);
   assert.match(themeSource, /--vscode-button-secondaryHoverBackground/);
@@ -34,9 +45,29 @@ test("Aro Operations webviews share a VS Code theme and accessibility foundation
   assert.match(themeSource, /2px solid Highlight/);
 });
 
-test("Regression setup status has plain next steps and accessible live status", () => {
-  assert.match(regressionStatusSource, /<h1>Regression setup needed<\/h1>/);
-  assert.match(regressionStatusSource, /role="status" aria-live="polite"/);
+test("Lit component exports include the complete shared design-system surface", () => {
+  for (const component of [
+    "aro-action-button",
+    "aro-badge",
+    "aro-card",
+    "aro-data-table",
+    "aro-dialog",
+    "aro-empty-state",
+    "aro-page",
+    "aro-page-header",
+    "aro-section-header",
+    "aro-status-notice",
+    "aro-toolbar",
+  ]) {
+    assert.match(componentIndexSource, new RegExp(component));
+  }
+});
+
+test("Regression setup status uses Lit components with plain next steps", () => {
+  assert.match(regressionStatusSource, /<aro-page>/);
+  assert.match(regressionStatusSource, /<h1 class="aro-page-title">Regression setup needed<\/h1>/);
+  assert.match(regressionStatusSource, /<aro-status-notice>/);
+  assert.match(regressionStatusSource, /regressionStatus\.js/);
   assert.match(regressionStatusSource, /<summary>Technical details<\/summary>/);
   assert.match(regressionStatusSource, /Open regression documentation/);
   assert.match(regressionStatusSource, /Copy setup steps/);

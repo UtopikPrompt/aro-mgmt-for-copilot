@@ -112,7 +112,7 @@ function createDiagnosticsView({ vscode }) {
   function renderIncident(incident) {
     const statusColor = getStatusColor(incident.status);
     return `
-      <div class="incident-card">
+      <div class="incident-card" data-category="${escapeHtml(incident.category || "")}">
         <div class="incident-header">
           <div class="incident-title">
             <span class="status-dot" style="background: ${statusColor};"></span>
@@ -426,7 +426,10 @@ function createDiagnosticsView({ vscode }) {
               btn.addEventListener("click", () => {
                 document.querySelectorAll(".tab-button").forEach((b) => b.classList.remove("active"));
                 btn.classList.add("active");
-                vscode.postMessage({ type: "selectTab", category: btn.dataset.category });
+                const category = btn.dataset.category;
+                document.querySelectorAll(".incident-card").forEach((card) => {
+                  card.hidden = Boolean(category) && card.dataset.category !== category;
+                });
               });
             });
 
@@ -474,15 +477,6 @@ function createDiagnosticsView({ vscode }) {
     panel.onDidDispose(() => { panel = null; });
 
     panel.webview.onDidReceiveMessage(async (message) => {
-      if (message.type === "selectTab") {
-        const category = message.category;
-        const tabContent = document.getElementById("tab-content");
-        if (tabContent) {
-          tabContent.innerHTML = renderTabContent(category);
-        }
-        return;
-      }
-
       if (message.type === "copyDiagnostics") {
         const text = currentIncidents
           .map((inc) => [

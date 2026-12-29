@@ -1244,6 +1244,9 @@ function createRegressionRunner({
       controller,
       promise: null,
       handoffStarted: false,
+      runId: operationRunId,
+      correlationId,
+      requestId,
       batchId: batchId ?? null,
     });
     const prompt = [
@@ -1323,6 +1326,7 @@ function createRegressionRunner({
       }
       const attempt = {
         id: correlationId,
+        runId: operationRunId,
         correlationId,
         requestId,
         number: existing ? existing.attempts.length + 1 : 1,
@@ -2038,14 +2042,44 @@ function createRegressionRunner({
       const attempt = run?.attempts.find((candidate) =>
         candidate.correlationId === input.correlationId
         && candidate.requestId === input.requestId);
-      if (!attempt) return { accepted: false, reason: "active-correlation-not-found" };
+      if (!attempt) {
+        return {
+          accepted: false,
+          reason: "unknown-callback",
+          runId: input.runId,
+          correlationId: input.correlationId,
+          requestId: input.requestId,
+        };
+      }
       if (attempt.terminalOutcome) {
-        return { accepted: false, reason: "attempt-already-finalized" };
+        return {
+          accepted: false,
+          reason: "late-callback",
+          runId: run.id,
+          correlationId: attempt.correlationId,
+          requestId: attempt.requestId,
+        };
       }
       if (store.activeCorrelationId !== input.correlationId) {
-        return { accepted: false, reason: "active-correlation-not-found" };
+        return {
+          accepted: false,
+          reason: "late-callback",
+          runId: run.id,
+          correlationId: attempt.correlationId,
+          requestId: attempt.requestId,
+        };
       }
-      if (attempt.state !== "EXECUTING") {
+      if (!["PREFLIGHT", "EXECUTING"].includes(attempt.state)) {
+        if (["CANCELLING", "CANCELLED", "PASS", "FAIL", "SKIPPED"]
+          .includes(attempt.state)) {
+          return {
+            accepted: false,
+            reason: "late-callback",
+            runId: run.id,
+            correlationId: attempt.correlationId,
+            requestId: attempt.requestId,
+          };
+        }
         return { accepted: false, reason: "correlation-not-active" };
       }
       const completedAt = clock();
@@ -2116,7 +2150,9 @@ function createRegressionRunner({
       run.events.push({
         id: createId("event"),
         type: "completion",
+        runId: run.id,
         correlationId: input.correlationId,
+        requestId: input.requestId,
         completedAt: now,
         outcome,
         ...(input.outcome === "not-executable"
@@ -2176,12 +2212,12 @@ function createRegressionRunner({
     });
     if (!result.accepted && !result.errors) {
       const rejectionDetails = {
-        "active-correlation-not-found":
-          "No active attempt matches the exact runId, correlationId, and requestId tuple; refresh the Regression Runner.",
-        "attempt-already-finalized":
-          "This attempt is already terminal; no additional model result can be recorded.",
+        "unknown-callback":
+          "No run, correlation, and request tuple matches this callback; the callback is unknown.",
+        "late-callback":
+          "The exact callback tuple matches an attempt that is already terminal or no longer active.",
         "correlation-not-active":
-          "The correlation is not currently EXECUTING; refresh the Regression Runner and preserve its terminal state.",
+          "The exact callback tuple does not identify an active PREFLIGHT or EXECUTING attempt.",
         "execution-window-expired":
           "The execution deadline elapsed and the attempt was finalized FAIL; start a new regression attempt.",
         "catalog-not-executable":
@@ -2196,7 +2232,12 @@ function createRegressionRunner({
       if (automation?.correlationId === result.correlationId) {
         automation.correlationId = null;
       }
-      pendingExecutions.get(result.correlationId)?.resolveCallback?.(result);
+      const pending = pendingExecutions.get(result.correlationId);
+      if (pending?.runId === result.runId
+        && pending?.correlationId === result.correlationId
+        && pending?.requestId === result.requestId) {
+        pending.resolveCallback?.(result);
+      }
       if (result.stopAutomation && automation) {
         stopAutomation(result.outcome === "FAIL"
           ? "terminal-fail"
@@ -2244,6 +2285,7 @@ function createRegressionRunner({
 
   async function finalizeAttempt({ runId, correlationId, requestId, action }) {
     if (!["cancel", "unknown", "skip"].includes(action)) return null;
+    if (action === "skip" && !requestId) return null;
     await initialization;
     const finalized = await transact(async () => {
       const store = readStore();
@@ -2789,39 +2831,6 @@ function createRegressionRunner({
     });
   }
 
-  async function exportAll() {
-    if (readOnly) {
-      return {
-        schemaVersion: REGRESSION_SCHEMA_VERSION,
-        planMetadata: { ...PLAN_METADATA },
-        privacy: {
-          credentialsIncluded: false,
-          rawSecretsIncluded: false,
-          rawTranscriptsIncluded: false,
-          completionSource: EXECUTION_ATTESTATIONS.method,
-        },
-        readOnlyReason: readOnly,
-        readOnlyEvidence: clone(readOnlyEvidence),
-        batches: [],
-        runs: [],
-      };
-    }
-    return {
-      schemaVersion: REGRESSION_SCHEMA_VERSION,
-      planMetadata: { ...PLAN_METADATA },
-      privacy: {
-        credentialsIncluded: false,
-        rawSecretsIncluded: false,
-        rawTranscriptsIncluded: false,
-        completionSource: EXECUTION_ATTESTATIONS.method,
-      },
-      readOnlyReason: readOnly,
-      readOnlyEvidence,
-      batches: await listBatches(),
-      runs: await list(),
-    };
-  }
-
   return {
     initialized: initialization,
     health: () => ({
@@ -2860,7 +2869,6 @@ function createRegressionRunner({
     get,
     getBatch,
     listBatches,
-    exportAll,
     lastExecutionResult: () => lastExecutionReport ? clone(lastExecutionReport) : null,
   };
 }

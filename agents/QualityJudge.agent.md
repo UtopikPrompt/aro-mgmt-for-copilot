@@ -4,6 +4,8 @@ name: "Aro · Quality Judge"
 description: "Independently judges completed Aro implementations against authorization, scope, acceptance criteria, approved plans, actual side effects, tests, and observable evidence."
 user-invocable: false
 disable-model-invocation: false
+strict-tools-list: true
+deferred-tool-loading: false
 tools: [ read, search ]
 modelPolicyDomain: Coordination
 ---

@@ -127,6 +127,29 @@ test("same coarse category does not merge unrelated missing-agent tasks", () => 
   assert.equal(normalizeMissingAgentRequestHistory([one, other]).length, 2);
 });
 
+test("NO_RIGHT_FIT records reject aliases and preserve exact target routing", () => {
+  const aliased = {
+    ...makeRequest({
+      searchedSpecialists: ["Aro", "Generalist"],
+      privacy: {
+        redactions: ["[REDACTED:PERSON]", "[REDACTED:PATH]"],
+      },
+    }),
+    requested_task: "Inventor feature-tree inspection",
+  };
+  assert.equal(normalizeMissingAgentRequest(aliased), null);
+
+  const normalized = normalizeMissingAgentRequest(makeRequest({
+    searchedSpecialists: ["Aro", "Generalist"],
+    privacy: { redactions: ["[REDACTED:PERSON]", "[REDACTED:PATH]"] },
+  }));
+  assert.ok(normalized);
+  assert.equal(normalized.event, "NO_RIGHT_FIT");
+  assert.equal(normalized.targetRepository, NO_RIGHT_FIT_TARGET_REPOSITORY);
+  assert.deepEqual(normalized.searchedSpecialists, ["Aro", "Generalist"]);
+  assert.match(normalized.dedupKey, /^[a-z0-9]+(?:-[a-z0-9]+)*$/);
+});
+
 test("Evolution reads missing-agent records and seeds proposals from them", () => {
   const source = readFileSync(
     fileURLToPath(new URL("../src/extension.js", import.meta.url)),

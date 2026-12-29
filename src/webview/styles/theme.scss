@@ -1,0 +1,141 @@
+@use "layout";
+@use "controls";
+@use "tables";
+@use "dialogs";
+
+$space-1: 6px;
+$space-2: 12px;
+$space-3: 18px;
+$space-4: 24px;
+$control-radius: 4px;
+$panel-radius: 6px;
+$content-width: 1120px;
+
+:root {
+  color-scheme: light dark;
+  --aro-space-1: #{$space-1};
+  --aro-space-2: #{$space-2};
+  --aro-space-3: #{$space-3};
+  --aro-space-4: #{$space-4};
+  --aro-radius-control: #{$control-radius};
+  --aro-radius-panel: #{$panel-radius};
+  --aro-content-width: #{$content-width};
+  --aro-border: var(--vscode-panel-border, var(--vscode-widget-border));
+  --aro-muted: var(--vscode-descriptionForeground);
+  --aro-raised: var(--vscode-editorWidget-background);
+  --aro-ready: var(--vscode-testing-iconPassed, var(--vscode-charts-green));
+  --aro-attention: var(--vscode-testing-iconQueued, var(--vscode-editorWarning-foreground));
+  --aro-error: var(--vscode-testing-iconFailed, var(--vscode-errorForeground));
+  --aro-info: var(--vscode-progressBar-background, var(--vscode-focusBorder));
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  color: var(--vscode-foreground);
+  background: var(--vscode-editor-background);
+  font: 13px/1.5 var(--vscode-font-family);
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+:where(button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--vscode-focusBorder);
+  outline-offset: 2px;
+}
+
+.aro-page {
+  width: min(1120px, 100%);
+  margin: 0 auto;
+  padding: var(--aro-space-4);
+}
+
+.aro-page-header,
+.aro-section-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--aro-space-2);
+}
+
+.aro-card,
+.aro-notice {
+  border: 1px solid var(--aro-border);
+  border-radius: var(--aro-panel-radius);
+  background: var(--aro-raised);
+}
+
+.aro-notice {
+  padding: var(--aro-space-2) var(--aro-space-3);
+  border-left: 3px solid var(--aro-info);
+  color: var(--aro-muted);
+}
+
+.aro-notice.attention {
+  border-left-color: var(--aro-attention);
+}
+
+.aro-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--aro-space-1);
+  margin-top: var(--aro-space-3);
+}
+
+@media (max-width: 760px) {
+  .aro-page {
+    padding: var(--aro-space-3) var(--aro-space-2);
+  }
+
+  .aro-page-header,
+  .aro-section-header {
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 440px) {
+  .aro-page {
+    padding: var(--aro-space-3) 10px;
+  }
+
+  .aro-actions {
+    align-items: stretch;
+    flex-direction: column;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
+
+@media (forced-colors: active) {
+  button,
+  input,
+  select,
+  textarea,
+  summary,
+  [tabindex],
+  .aro-card,
+  .aro-notice {
+    border-color: CanvasText;
+  }
+
+  :where(button, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 2px solid Highlight;
+  }
+}

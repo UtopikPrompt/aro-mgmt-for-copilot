@@ -4,6 +4,8 @@ name: "Aro · Preflight Judge"
 description: "Independently reviews proposed plans for Aro dispatches before execution, checking authorization, scope, safety, repository constraints, acceptance criteria, and observable evidence."
 user-invocable: false
 disable-model-invocation: false
+strict-tools-list: true
+deferred-tool-loading: false
 tools: [ read, search ]
 modelPolicyDomain: Coordination
 ---
