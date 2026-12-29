@@ -3,7 +3,7 @@
 - **Audience:** Maintainers and extension contributors.
 - **Owner:** Aro Management maintainers.
 - **Status:** Current architecture summary.
-- **Source of truth:** `package.json`, `src/extension.js`, and `src/agentManager.js`.
+- **Source of truth:** `package.json`, `src/extension.ts`, and `src/agentManager.ts`.
 - **Related links:** [Technical overview](../technical-overview.md), [Runtime contracts and state](runtime-contracts-and-state.md), [Approved execution flow](../approved-execution-flow.md), [Roadmap](../self-improvement-roadmap.md).
 
 ## Current boundaries
@@ -18,8 +18,8 @@ surface. Aro Agents, Aro Skills, and Aro Agent Monitor are independently
 installed native Agent Plugins; this extension cannot reliably inventory their
 runtime exposure from disk.
 
-**Current:** `src/agentManager.js` contains normalization, policy, discovery,
-classification, request, and dispatch-domain contracts. `src/extension.js`
+**Current:** `src/agentManager.ts` contains normalization, policy, discovery,
+classification, request, and dispatch-domain contracts. `src/extension.ts`
 integrates VS Code activation, commands, views, Memento state, and host APIs.
 Focused modules own inventory snapshot validation, capability transfer,
 marketplace detection/notification, display aliases, and diagnostics.

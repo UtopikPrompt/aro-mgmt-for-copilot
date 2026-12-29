@@ -8,13 +8,13 @@ const {
   DISPATCH_PURPOSES,
   PLANNING_MODES,
   JUDGE_CAUSE_CLASSES,
-} = require("../src/agentManager.js");
+} = require("../dist/host/agentManager.cjs");
 const {
   PHASE2_CLEANUP_PROTOCOL,
   PHASE2_CLEANUP_RETAIN_MS,
   PHASE2_CLEANUP_MATRIX,
-} = require("../src/phase2Cleanup.js");
-const { RESULT_FIELDS, RESULT_VALUES } = require("../src/regressionSchema.js");
+} = require("../dist/host/phase2Cleanup.cjs");
+const { RESULT_FIELDS, RESULT_VALUES } = require("../dist/host/regressionSchema.cjs");
 
 const manifest = JSON.parse(fs.readFileSync("package.json", "utf8"));
 const regressionContributions = JSON.parse(
@@ -197,7 +197,7 @@ if (
   console.error("Aro dispatch gate must precede the Aro title and role introduction.");
   process.exit(1);
 }
-const dispatchExtensionSource = fs.readFileSync("./src/extension.js", "utf8");
+const dispatchExtensionSource = fs.readFileSync("./src/extension.ts", "utf8");
 const prepareRegistration = dispatchExtensionSource.indexOf(
   'const prepareTool = vscode.lm.registerTool("aroPrepareDispatch"',
 );
@@ -206,7 +206,7 @@ const canonicalSelfBlock = dispatchExtensionSource.indexOf(
   prepareRegistration,
 );
 const opaqueSelfBlock = dispatchExtensionSource.indexOf(
-  "const opaqueCandidate = /^vscode-agent-/i.test(input.candidateAgentId);",
+  "const opaqueCandidate =",
 );
 const prepareCatalogWork = dispatchExtensionSource.indexOf(
   "const candidateResult = normalizePrepareCatalogResult(normalized);",
@@ -397,7 +397,7 @@ if (
   process.exit(1);
 }
 
-const regressionChatHandoffSource = fs.readFileSync("./src/regressionChatHandoff.js", "utf8");
+const regressionChatHandoffSource = fs.readFileSync("./src/regressionChatHandoff.ts", "utf8");
 if (
   !regressionChatHandoffSource.includes('"workbench.action.chat.newChat"')
   || !regressionChatHandoffSource.includes('"workbench.action.chat.open"')
@@ -406,7 +406,7 @@ if (
   || regressionChatHandoffSource.includes("sendRequest")
   || !regressionChatHandoffSource.includes('const CHAT_MODE = "Aro"')
   || regressionChatHandoffSource.includes("@Aro")
-  || !fs.readFileSync("./src/extension.js", "utf8")
+  || !fs.readFileSync("./src/extension.ts", "utf8")
     .includes('registerTool("aroCompleteRegressionAttempt"')
 ) {
   console.error("Regression execution must hand the exact prompt to the contributed Aro Chat mode.");
@@ -564,12 +564,12 @@ if (
 
 for (const path of [
   "main",
-  "src/extension.js",
-  "src/phase2Cleanup.js",
-  "src/capabilityTransfer.js",
-  "src/providerDisplayNames.js",
-  "src/diagnostics.js",
-  "src/agentManager.js",
+  "src/extension.ts",
+  "src/phase2Cleanup.ts",
+  "src/capabilityTransfer.ts",
+  "src/providerDisplayNames.ts",
+  "src/diagnostics.ts",
+  "src/agentManager.ts",
   "agents/Aro.agent.md",
   "agents/Generalist.agent.md",
   "agents/PreflightJudge.agent.md",
@@ -601,8 +601,8 @@ for (const path of [
       process.exit(1);
     }
 
-    const phase2Extension = fs.readFileSync("src/extension.js", "utf8");
-    const phase2AgentManager = fs.readFileSync("src/agentManager.js", "utf8");
+    const phase2Extension = fs.readFileSync("src/extension.ts", "utf8");
+    const phase2AgentManager = fs.readFileSync("src/agentManager.ts", "utf8");
     if (
       !phase2Extension.includes("runPhase2Stage3Cleanup(vscode, context")
       || /migrateAgentIds|migrateAgentCatalog|cleanModelPolicyDomainState/
@@ -669,7 +669,7 @@ for (const configuration of extensionHostConfigurations) {
     || workspaceArguments.length !== 1
     || configuration.args.at(-1) !== workspaceArgument
     || /--file-uri/.test(serialized)
-    || JSON.stringify(configuration.outFiles) !== JSON.stringify(["${workspaceFolder}/src/**/*.js"])
+    || JSON.stringify(configuration.outFiles) !== JSON.stringify(["${workspaceFolder}/src/**/*.ts"])
   ) {
     console.error(
       "Extension Host launch configurations must open the prepared development workspace by folder URI.",
@@ -698,7 +698,7 @@ if (!tasks.tasks?.some(
   console.error("Missing development host install task.");
   process.exit(1);
 }
-const extensionSource = fs.readFileSync("src/extension.js", "utf8");
+const extensionSource = fs.readFileSync("src/extension.ts", "utf8");
 const modulePreamble = extensionSource.slice(0, extensionSource.indexOf("async function activate"));
 if (
   modulePreamble.includes("./regressionRunner")
@@ -706,8 +706,8 @@ if (
   || extensionSource.includes("getConfiguration().get(\"aroMgmt.regression.enabled\"")
   || !extensionSource.includes("loadedManifest = context.extension?.packageJSON")
   || !extensionSource.includes("createRegressionRunner")
-  || !extensionSource.includes("const { createRegressionStatusView } = require(\"./regressionStatusView\")")
-  || !extensionSource.includes('timingEnabled\n    && loadedCommands.some(({ command }) => command === regressionContributionIds.runCommand)')
+  || !extensionSource.includes('createRegressionStatusView } from "./regressionStatusView"')
+  || !extensionSource.includes("regressionContributionsLoaded")
   || !extensionSource.includes("regressionRunner\n              ? regressionContributionIds.openCommand")
   || !extensionSource.includes(': "aro-mgmt.openRegressionStatus"')
   || !extensionSource.includes('node.tooltip = title')
@@ -718,7 +718,7 @@ if (
   );
   process.exit(1);
 }
-const statusViewSource = fs.readFileSync("src/regressionStatusView.js", "utf8");
+const statusViewSource = fs.readFileSync("src/regressionStatusView.ts", "utf8");
 if (
   !statusViewSource.includes("Regression setup needed")
   || /(?:require|from)\s*\(?\s*["'][^"']*regression(?:Runner|Schema|View)/.test(statusViewSource)
@@ -729,10 +729,10 @@ if (
 }
 const vscodeIgnore = fs.readFileSync(".vscodeignore", "utf8").split(/\r?\n/);
 for (const path of [
-  "src/regressionRunner.js",
-  "src/regressionChatHandoff.js",
-  "src/regressionSchema.js",
-  "src/regressionView.js",
+  "src/regressionRunner.ts",
+  "src/regressionChatHandoff.ts",
+  "src/regressionSchema.ts",
+  "src/regressionView.ts",
 ]) {
   if (!vscodeIgnore.includes(path)) {
     console.error(`Production package must exclude ${path}.`);
@@ -740,8 +740,8 @@ for (const path of [
   }
 }
 if (
-  vscodeIgnore.includes("src/regressionStatusView.js")
-  && !vscodeIgnore.includes("!src/regressionStatusView.js")
+  vscodeIgnore.includes("src/regressionStatusView.ts")
+  && !vscodeIgnore.includes("!src/regressionStatusView.ts")
 ) {
   console.error("Production package must include the regression status module.");
   process.exit(1);

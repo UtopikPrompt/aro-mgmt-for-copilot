@@ -5,9 +5,9 @@ import { createRequire } from "node:module";
 import test from "node:test";
 
 const require = createRequire(import.meta.url);
-const { hashUtf8Payload, registerPayloadHashTool } = require("../src/payloadHash.js");
+const { hashUtf8Payload, registerPayloadHashTool } = require("../dist/host/payloadHash.cjs");
 const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-const extensionSource = readFileSync(new URL("../src/extension.js", import.meta.url), "utf8");
+const extensionSource = readFileSync(new URL("../src/extension.ts", import.meta.url), "utf8");
 const aroAgent = readFileSync(new URL("../agents/Aro.agent.md", import.meta.url), "utf8");
 const executionFlow = readFileSync(
   new URL("../docs/approved-execution-flow.md", import.meta.url),
@@ -105,7 +105,7 @@ test("hash tool is activated, contributed, allowlisted, and documented", () => {
   assert.equal(tool.inputSchema.properties.payload.type, "string");
   assert.equal(tool.inputSchema.additionalProperties, false);
   assert.ok(manifest.activationEvents.includes("onLanguageModelTool:aroHashPayload"));
-  assert.match(extensionSource, /require\("\.\/payloadHash"\)/);
+  assert.match(extensionSource, /from "\.\/payloadHash"/);
   assert.match(
     extensionSource,
     /registerPayloadHashTool\(vscode, createLanguageModelToolResult\)/,
@@ -228,7 +228,7 @@ test("Aro routes project assessment by evidence ownership and never dispatches i
     prepareStart,
   );
   const opaqueBlock = extensionSource.indexOf(
-    "const opaqueCandidate = /^vscode-agent-/i.test(input.candidateAgentId);",
+    "const opaqueCandidate =",
   );
   const catalogWork = extensionSource.indexOf(
     "const candidateResult = normalizePrepareCatalogResult(normalized);",

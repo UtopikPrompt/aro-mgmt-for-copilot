@@ -9,11 +9,11 @@ const {
   migrateLegacyPolicy,
   migrateLegacyWorkspacePolicy,
   migratePreviousPolicy,
-} = require("../src/policyMigration.js");
+} = require("../dist/host/policyMigration.cjs");
 const {
   normalizeCandidateOrders,
   normalizeWorkspaceModelPolicy,
-} = require("../src/agentManager.js");
+} = require("../dist/host/agentManager.cjs");
 
 const model = (id) => ({ id, vendor: "provider", name: id });
 const [a, b, c] = ["a", "b", "c"].map(model);

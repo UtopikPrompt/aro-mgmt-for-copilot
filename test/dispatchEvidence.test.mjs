@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 const require = createRequire(import.meta.url);
 const root = fileURLToPath(new URL("..", import.meta.url));
 const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-const { QUALITY_EVIDENCE_KEY } = require("../src/qualityEvidence.js");
+const { QUALITY_EVIDENCE_KEY } = require("../dist/host/qualityEvidence.cjs");
 const {
   CANONICAL_ARO_BUNDLE_AGENT_IDS,
   deduplicateAgentIdentities,
@@ -20,13 +20,32 @@ const {
   isApprovedDispatchAliasMatch,
   normalizeDispatchPrepareInput,
   resolveExactAgentIdentity,
-} = require("../src/agentManager.js");
-const { ROUTING_HISTORY_KEY } = require("../src/agentManager.js");
+} = require("../dist/host/agentManager.cjs");
+const { ROUTING_HISTORY_KEY } = require("../dist/host/agentManager.cjs");
 
 // Stands in for any VS Code API the coordinator does not depend on.
 function inert(overrides = {}) {
   const children = new Map(Object.entries(overrides));
+  const stableKeys = [
+    "window", "env", "commands", "Uri", "ViewColumn", "extensions", "workspace",
+    "lm", "LanguageModelTextPart", "LanguageModelToolResult", "ExtensionMode",
+    "EventEmitter", "TreeItem", "TreeItemCollapsibleState", "StatusBarAlignment",
+    "CancellationTokenSource", "CancellationToken",
+    "prototype", "name", "length", "arguments", "caller", "constructor",
+  ];
   return new Proxy(function stub() {}, {
+    ownKeys() {
+      return [...stableKeys, ...[...children.keys()].filter((key) => !stableKeys.includes(key))];
+    },
+    getOwnPropertyDescriptor(target, key) {
+      if (["prototype", "name", "length", "arguments", "caller", "constructor"].includes(key)) {
+        return Object.getOwnPropertyDescriptor(target, key);
+      }
+      if (stableKeys.includes(key) || children.has(key)) {
+        return { enumerable: true, configurable: true };
+      }
+      return undefined;
+    },
     get(target, key) {
       if (key === "then") return undefined;
       if (key === Symbol.toPrimitive) return () => "";
@@ -186,7 +205,7 @@ async function activateCoordinator({
     subscriptions: [],
   };
   try {
-    const extensionModulePath = require.resolve("../src/extension.js");
+    const extensionModulePath = require.resolve("../dist/extension.js");
     delete require.cache[extensionModulePath];
     await require(extensionModulePath).activate(context);
   } finally {

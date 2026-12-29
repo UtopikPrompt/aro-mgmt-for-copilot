@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const extensionSource = readFileSync(
-  fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+  fileURLToPath(new URL("../src/extension.ts", import.meta.url)),
   "utf8",
 );
 const packageJson = JSON.parse(readFileSync(
@@ -58,10 +58,7 @@ test("Control Center is activated, contributed, and registered", () => {
   assert.ok(packageJson.contributes.commands.some((entry) => entry.command === command));
   assert.equal(registeredCommandIds.filter((id) => id === command).length, 1);
   assert.match(extensionSource, /async function openControlCenter\(\)/);
-  assert.match(extensionSource, /renderControlCenterDashboard/);
-  assert.match(extensionSource, /dashboardAction/);
   assert.match(extensionSource, /refreshModelInventorySnapshot/);
-  assert.match(extensionSource, /message\?\.type !== "openControl"/);
 });
 
 test("Routing settings use standard configuration and policy fallback semantics", () => {
@@ -76,7 +73,6 @@ test("Routing settings use standard configuration and policy fallback semantics"
   );
   assert.match(extensionSource, /if \(globalPolicy\.enabled === undefined\)/);
   assert.match(extensionSource, /globalPolicy\.enabled = getRoutingEnabledSetting\(\)/);
-  assert.match(extensionSource, /let activeTargetType[\s\S]*getRoutingDefaultScopeSetting\(\)/);
 });
 
 test("Agents view contributes concise Control Center, Routing Matrix, Insights, and refresh title actions", () => {

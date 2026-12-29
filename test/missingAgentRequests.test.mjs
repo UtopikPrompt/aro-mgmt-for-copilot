@@ -12,7 +12,7 @@ const {
   normalizeMissingAgentRequestStore,
   deduplicateMissingAgentRequests,
   createMissingAgentSelectedIssue,
-} = require("../src/agentManager.js");
+} = require("../dist/host/agentManager.cjs");
 
 const ID_ONE = "nmr-00000000-0000-4000-8000-000000000001";
 const ID_TWO = "nmr-00000000-0000-4000-8000-000000000002";
@@ -152,7 +152,7 @@ test("NO_RIGHT_FIT records reject aliases and preserve exact target routing", ()
 
 test("Evolution reads missing-agent records and seeds proposals from them", () => {
   const source = readFileSync(
-    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    fileURLToPath(new URL("../src/extension.ts", import.meta.url)),
     "utf8",
   );
 
@@ -165,7 +165,7 @@ test("Evolution reads missing-agent records and seeds proposals from them", () =
 
 test("Evolution does not expose a separate Requests panel", () => {
   const source = readFileSync(
-    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    fileURLToPath(new URL("../src/extension.ts", import.meta.url)),
     "utf8",
   );
 

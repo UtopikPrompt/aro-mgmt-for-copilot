@@ -11,11 +11,11 @@ const {
   runtimeStatusPresentation,
   createChatFacingModelPolicyResult,
   changeModelCapabilityDomain,
-} = require("../src/agentManager.js");
+} = require("../dist/host/agentManager.cjs");
 const {
   BENCHMARK_SUITES,
   QUALITY_RUBRIC,
-} = require("../src/domainScore.js");
+} = require("../dist/host/domainScore.cjs");
 const {
   createModelInventorySnapshot,
   readFreshModelInventorySnapshot,
@@ -23,7 +23,7 @@ const {
   reconcileLiveModelInventory,
   createRoutingMatrixCache,
   readRoutingMatrixCache,
-} = require("../src/modelInventorySnapshot.js");
+} = require("../dist/host/modelInventorySnapshot.cjs");
 
 const capabilities = [
   { vendor: "provider", id: "alpha", domain: "Code" },

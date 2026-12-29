@@ -2,9 +2,9 @@
 
 - **Audience:** Maintainers, contributors, reviewers, and release owners.
 - **Owner:** Aro Management maintainers.
-- **Status:** Proposed implementation gate.
-- **Source of truth:** `package.json`, `src/extension.js`, `src/**/*.js`,
-  `src/webview/**/*.ts`, `src/webview/**/*.scss`, and the webview tests.
+- **Status:** Implemented and verified.
+- **Source of truth:** `package.json`, `src/extension.ts`, `src/**/*.ts`,
+  `src/webviews/**/*.ts`, `src/webviews/**/*.scss`, and the webview tests.
 - **Related links:** [System architecture](system-architecture.md),
   [Aro UX contract](aro-ux-contract.md),
   [Testing and validation](../testing/testing-and-validation.md),

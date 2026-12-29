@@ -22,7 +22,7 @@
         "--folder-uri=file://${userHome}/.cache/aro-mgmt-for-copilot/dev-workspace"
       ],
       "outFiles": [
-        "${workspaceFolder}/src/**/*.js"
+        "${workspaceFolder}/src/**/*.ts"
       ]
     }
   ]

@@ -13,7 +13,7 @@ const {
   buildProposalFormValues,
   buildProposalSeedFromRequest,
   buildUpstreamIssuePreview,
-} = require("../src/agentSkillsProposals.js");
+} = require("../dist/host/agentSkillsProposals.cjs");
 
 const NOW = "2026-12-28T10:00:00.000Z";
 const LATER = "2026-12-28T11:00:00.000Z";

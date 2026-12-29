@@ -17,21 +17,21 @@ const {
   checkMarketplaceRegistered,
   ensureMarketplaceRegistered,
   MARKETPLACE_TARGET,
-} = require("../src/marketplaceDetection.js");
+} = require("../dist/host/marketplaceDetection.cjs");
 const {
   getCopilotPluginInstallationDetails,
   getCopilotPluginInstallationStates,
-} = require("../src/agentManager.js");
+} = require("../dist/host/agentManager.cjs");
 const {
   ARO_MARKETPLACE_CATALOG,
   getAroMarketplaceCatalogItem,
   getAroMarketplacePluginNames,
-} = require("../src/marketplaceCatalog.js");
+} = require("../dist/host/marketplaceCatalog.cjs");
 const {
   isAroAgentsPluginInstalled,
   isLocalDesktopEnvironment,
   openPluginInstallLink,
-} = require("../src/marketplaceNotification.js");
+} = require("../dist/host/marketplaceNotification.cjs");
 
 test("Aro Agent Monitor is a complete local Marketplace catalog item", () => {
   assert.deepEqual(
@@ -523,7 +523,7 @@ test("Desktop plugin install opens the Marketplace web fallback when selected", 
 
 test("Marketplace notification and install actions register before external action", () => {
   const notificationSource = readFileSync(
-    fileURLToPath(new URL("../src/marketplaceNotification.js", import.meta.url)),
+    fileURLToPath(new URL("../dist/host/marketplaceNotification.cjs", import.meta.url)),
     "utf8",
   );
   assert.match(notificationSource, /getCopilotPluginInstallationStates/);
@@ -557,7 +557,7 @@ test("Marketplace notification and install actions register before external acti
 
 test("Marketplace browse routes through the plugin view, never the Customizations browse command", () => {
   const extensionSource = readFileSync(
-    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    fileURLToPath(new URL("../src/extension.ts", import.meta.url)),
     "utf8",
   );
   const registration = extensionSource.match(
@@ -596,7 +596,7 @@ test("Marketplace browse routes through the plugin view, never the Customization
 
 test("Add Aro Marketplace command and tree expose the plus icon", () => {
   const extensionSource = readFileSync(
-    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    fileURLToPath(new URL("../src/extension.ts", import.meta.url)),
     "utf8",
   );
   assert.match(
@@ -621,10 +621,10 @@ test("Add Aro Marketplace command and tree expose the plus icon", () => {
 
 test("Marketplace tree keeps plugin cards and exactly one Marketplace refresh", () => {
   const extensionSource = readFileSync(
-    fileURLToPath(new URL("../src/extension.js", import.meta.url)),
+    fileURLToPath(new URL("../src/extension.ts", import.meta.url)),
     "utf8",
   );
-  assert.match(extensionSource, /let pluginInstallationStatesCache = null/);
+  assert.match(extensionSource, /let pluginInstallationStatesCache:/);
   assert.match(extensionSource, /registered \? "Aro agents" : "Install Aro agents"/);
   assert.match(extensionSource, /registered \? "Aro skills" : "Install Aro skills"/);
   assert.match(extensionSource, /statusNode\(monitorAction\.label,/);

@@ -191,6 +191,12 @@ export async function prepareOverlay({ live = false } = {}) {
         process.platform === "win32" ? "junction" : "dir",
       );
     }
+    await fs.cp(path.join(repositoryRoot, "dist"), path.join(staged, "dist"), {
+      recursive: true,
+    });
+    await fs.cp(path.join(repositoryRoot, "media"), path.join(staged, "media"), {
+      recursive: true,
+    });
     await fs.mkdir(path.join(staged, "agents"));
     for (const directory of [path.join(repositoryRoot, "agents")]) {
       let entries;

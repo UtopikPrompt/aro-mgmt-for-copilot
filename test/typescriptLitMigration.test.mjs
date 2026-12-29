@@ -1,0 +1,60 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import test from "node:test";
+
+test("all host sources are TypeScript and webviews are Lit TypeScript entries", () => {
+  const srcFiles = walk("src");
+  const jsHostFiles = srcFiles.filter((file) => file.endsWith(".js"));
+  assert.deepEqual(jsHostFiles, []);
+
+  for (const page of [
+    "agentCatalog", "capabilityImport", "controlCenter", "diagnostics", "evolution",
+    "judgeMetrics", "regressionRunner", "regressionStatus", "routingHealth",
+    "routingInsights", "routingMatrix",
+  ]) {
+    assert.ok(fs.existsSync(`src/webviews/pages/${page}.ts`), `missing Lit entry ${page}`);
+  }
+});
+
+test("legacy HTML renderers and theme adapters are absent", () => {
+  const srcFiles = walk("src");
+  for (const file of srcFiles.filter((entry) => entry.endsWith(".ts"))) {
+    if (file === "src/host/panels.ts") continue;
+    const source = fs.readFileSync(file, "utf8");
+    assert.doesNotMatch(source, /panel\.webview\.html\s*=/);
+  }
+  assert.equal(fs.existsSync("src/webviewTheme.ts"), false);
+  assert.equal(fs.existsSync("src/webviewTheme.js"), false);
+});
+
+test("webview CSP permits external and Lit shadow styles", () => {
+  const panelsSource = fs.readFileSync("src/host/panels.ts", "utf8");
+  assert.match(panelsSource, /style-src \$\{panel\.webview\.cspSource\} \$\{styleUri\} 'unsafe-inline'/);
+  assert.match(panelsSource, /script-src \$\{panel\.webview\.cspSource\} 'nonce-\$\{nonce\}'/);
+});
+
+test("package uses strict typecheck and compiled extension entry", () => {
+  const manifest = JSON.parse(fs.readFileSync("package.json", "utf8"));
+  assert.equal(manifest.main, "./dist/extension.js");
+  assert.ok(manifest.scripts.typecheck);
+  assert.ok(manifest.scripts.build);
+  assert.ok(manifest.scripts.test);
+  assert.ok(manifest.scripts.lint);
+  assert.ok(manifest.scripts.package);
+});
+
+test("development overlay includes compiled host and webview assets", () => {
+  const prepareSource = fs.readFileSync("scripts/dev-host/prepare.mjs", "utf8");
+  const manifest = JSON.parse(fs.readFileSync("package.json", "utf8"));
+  assert.match(prepareSource, /await fs\.cp\(path\.join\(repositoryRoot, "dist"/);
+  assert.match(prepareSource, /await fs\.cp\(path\.join\(repositoryRoot, "media"/);
+  assert.match(manifest.scripts["dev:prepare"], /npm run build/);
+  assert.match(manifest.scripts["dev:prepare:live"], /npm run build/);
+});
+
+function walk(directory) {
+  return fs.readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+    const file = `${directory}/${entry.name}`;
+    return entry.isDirectory() ? walk(file) : [file];
+  });
+}

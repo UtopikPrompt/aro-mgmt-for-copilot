@@ -10,7 +10,7 @@ const {
   applyDomainEvaluations,
   summarizeDomainSuitability,
   renderDomainSuitability,
-} = require("../src/domainSuitability.js");
+} = require("../dist/host/domainSuitability.cjs");
 
 const models = [
   { vendor: "provider", id: "alpha", name: "Alpha" },

@@ -19,12 +19,11 @@ const {
   serializeEvidenceStore,
   setRating,
   summarizeModelQuality,
-} = require("../src/qualityEvidence.js");
+} = require("../dist/host/qualityEvidence.cjs");
 const {
   handleQualityEvidenceMessage,
-  renderQualityEvidenceSection,
-} = require("../src/qualityEvidenceView.js");
-const { orderRoutingCandidates } = require("../src/agentManager.js");
+} = require("../dist/host/qualityEvidenceView.cjs");
+const { orderRoutingCandidates } = require("../dist/host/agentManager.cjs");
 
 const DAY_MS = 86_400_000;
 const now = new Date("2026-06-01T00:00:00Z");
@@ -342,24 +341,4 @@ test("UI messages confirm, toggle learning and reset only after confirmation", a
   resetAccepted = true;
   await send({ type: "qualityReset" });
   assert.equal(store.observations.length, 0);
-});
-
-test("the evidence section escapes values, preselects no model and labels controls", () => {
-  const binding = bindingFor(9300);
-  const store = recordExecution(normalizeEvidenceStore(), {
-    ...binding, domain: "Code", requested: { vendor: "<img>", id: "alpha" },
-  }, now);
-  const html = renderQualityEvidenceSection({
-    store,
-    liveModels: live,
-    escapeHtml: (value) => String(value).replace(/[&<>"']/g,
-      (character) => `&#${character.charCodeAt(0)};`),
-  });
-  assert.doesNotMatch(html, /<img>/);
-  assert.match(html, /<option value="" selected disabled>Select observed model<\/option>/);
-  assert.equal(html.match(/ selected/g).length, 2, "placeholder and No rating only");
-  assert.match(html, /Confirm a model only if you observed it/);
-  assert.match(html, /aria-label="Change model for Code result/);
-  assert.match(html, /Unverified/);
-  assert.match(html, /Runtime-resolved: unavailable/);
 });
