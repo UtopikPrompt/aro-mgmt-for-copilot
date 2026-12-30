@@ -1307,6 +1307,10 @@
       ],
       "commandPalette": [
         {
+          "command": "aro-mgmt.addMarketplace",
+          "when": "aro-mgmt.marketplaceRegistered == false"
+        },
+        {
           "command": "aro-mgmt.showAgentContent",
           "when": "false"
         }

@@ -617,6 +617,14 @@ test("Add Aro Marketplace command and tree expose the plus icon", () => {
     ),
     true,
   );
+  assert.equal(
+    packageJson.contributes.menus.commandPalette.some(
+      (entry) =>
+        entry.command === "aro-mgmt.addMarketplace"
+        && entry.when === "aro-mgmt.marketplaceRegistered == false",
+    ),
+    true,
+  );
 });
 
 test("Marketplace tree keeps plugin cards and exactly one Marketplace refresh", () => {
@@ -647,7 +655,11 @@ test("Marketplace tree keeps plugin cards and exactly one Marketplace refresh", 
   assert.ok(marketplaceActions);
   assert.match(
     marketplaceActions,
-    /Browse Aro's Marketplace[\s\S]*marketplaceRegisteredCache === true\s*\? null[\s\S]*Add Aro's Marketplace/,
+    /Browse Aro's Marketplace[\s\S]*marketplaceRegisteredCache === false\s*\?[\s\S]*Add Aro's Marketplace[\s\S]*: null/,
+  );
+  assert.match(
+    extensionSource,
+    /marketplaceRegisteredCache = await checkMarketplaceRegisteredImpl\(vscode\);[\s\S]*executeCommand\(\s*"setContext",\s*"aro-mgmt\.marketplaceRegistered",\s*marketplaceRegisteredCache/,
   );
   assert.doesNotMatch(extensionSource, /"Registered"|"Not registered"/);
   assert.doesNotMatch(extensionSource, /marketplace\.description = marketplaceRegisteredCache/);

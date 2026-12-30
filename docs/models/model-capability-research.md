@@ -12,10 +12,12 @@
 Capabilities UI. Declarations use stable detected provider and model identity;
 display names and provider aliases do not change the identity.
 
-**Current:** each model card has **Add task domain** and **Remove** controls.
+**Current:** each model card has an **Add domain** control and removable domain
+chips.
 Changes persist immediately to the saved capability state (no draft or Save).
 Models and the Routing Matrix list the same task domains in canonical
-`MODEL_POLICY_DOMAINS` registry order.
+`MODEL_POLICY_DOMAINS` registry order. Capabilities are grouped by provider;
+the separate Routing Matrix view groups ranked candidates by task domain.
 
 **Contract:**
 
@@ -25,7 +27,8 @@ Models and the Routing Matrix list the same task domains in canonical
   whose model is no longer in live inventory. Unknown domains and malformed
   model keys are rejected.
 - Saved entries for models absent from live inventory are kept until removed
-  explicitly. They are listed under "Saved assignments not in live inventory".
+  explicitly. Their cards are labeled "Saved assignment, currently
+  unavailable" and still allow removal.
 - Entries with noncanonical domains are normalized away on the next write,
   matching `normalizeModelCapabilities`.
 - A declaration affects capability metadata and capability-based

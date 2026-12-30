@@ -45,9 +45,10 @@ export type WebviewToHostMessage =
   | { type: "refreshInventory" }
   | { type: "select"; targetType: "global" | "workspace" }
   | { type: "selectSection"; section: "matrix" | "capabilities" }
-  | { type: "setRoutingEnabled"; value: boolean }
+  | { type: "setRoutingEnabled"; value: boolean | null }
   | { type: "setModelEnabled"; id: string; vendor: string; enabled: boolean }
-  | { type: "setDomainModel"; domain: string; id: string; vendor: string }
+  | { type: "addModelDomain"; domain: string; id: string; vendor: string }
+  | { type: "removeModelDomain"; domain: string; id: string; vendor: string }
   | { type: "save" }
   | { type: "reset" }
   | { type: "startBatch"; catalogIds: string[]; onFailPolicy: string; preflight: WebviewRegressionPreflight }

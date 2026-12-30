@@ -53,6 +53,16 @@ test("webview CSP permits external and Lit shadow styles", () => {
   assert.doesNotMatch(panelsSource, /script-src[^"]*unsafe-inline/);
 });
 
+test("shared workbench disposal uses the captured webview", () => {
+  const panelsSource = fs.readFileSync("src/host/panels.ts", "utf8");
+  assert.match(panelsSource, /const createdWebview = createdPanel\.webview/);
+  assert.match(panelsSource, /workbenchMessageListeners\.get\(createdWebview\)/);
+  assert.doesNotMatch(
+    panelsSource,
+    /onDidDispose\(\(\) => \{[\s\S]*workbenchPanel\.webview/,
+  );
+});
+
 test("all Lit pages restore the shared Aro layout inside shadow roots", () => {
   const sharedSource = fs.readFileSync("src/webviews/pages/shared.ts", "utf8");
   assert.match(sharedSource, /export const pageStyles = css`/);

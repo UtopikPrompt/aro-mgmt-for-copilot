@@ -60,8 +60,15 @@ schema read-only behavior remain unchanged.
 **Aro Management: Open Routing Matrix** opens the model policy editor.
 Use the scope selector to edit Global or Workspace state. Workspace policy
 inherits Global enablement and eligibility unless explicitly overridden.
-Routing Matrix controls staged changes until **Save** is used; **Reset**
+The Matrix presents one ranked candidate pool for every canonical task domain,
+including the winning rank basis and live model costs. Routing enablement and
+model enable/disable changes are staged until **Save** is used; **Reset**
 discards the current draft.
+
+The **Capabilities** section is deliberately separate from routing policy.
+It groups models by provider and edits exact model-to-domain assignments.
+Capability additions and removals save immediately, including removals for
+saved models that are no longer present in live inventory.
 
 **Aro Management: Toggle Routing Matrix** toggles the effective Global or
 Workspace `enabled` value and writes only the existing model-policy state

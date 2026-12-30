@@ -27,17 +27,21 @@ export function showAroWorkbench(options: {
   readonly page: PageId;
 }): vscode.WebviewPanel {
   if (!workbenchPanel) {
-    workbenchPanel = options.vscode.window.createWebviewPanel(
+    const createdPanel = options.vscode.window.createWebviewPanel(
       "aro-mgmt.workbench",
       options.title,
       options.vscode.ViewColumn.Active,
       { enableScripts: true, retainContextWhenHidden: true },
     );
-    workbenchPanel.onDidDispose(() => {
-      if (workbenchPanel === null) return;
-      workbenchMessageListeners.get(workbenchPanel.webview)?.forEach((item) => item.dispose());
-      workbenchPanel = null;
-      workbenchPage = null;
+    const createdWebview = createdPanel.webview;
+    workbenchPanel = createdPanel;
+    createdPanel.onDidDispose(() => {
+      workbenchMessageListeners.get(createdWebview)?.forEach((item) => item.dispose());
+      workbenchMessageListeners.delete(createdWebview);
+      if (workbenchPanel === createdPanel) {
+        workbenchPanel = null;
+        workbenchPage = null;
+      }
     });
   }
   switchAroWorkbenchPage(workbenchPanel, options.extensionUri, options.page, options.title);

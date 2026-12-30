@@ -24,7 +24,7 @@ import { registerPayloadHashTool } from "./payload-hash";
 import { aggregateAroHealth } from "./health-status";
 import { MODEL_INVENTORY_SNAPSHOT_KEY, getModelHostInvocationArgument, isLiveModelInventory } from "./model-inventory-snapshot";
 import { PROVIDER_DISPLAY_NAMES_KEY, getProviderDisplayName } from "./provider-display-names";
-import { getAgentId, getExtensionChatAgentContributions, groupAgentsByProvider, evaluateAgentRouteTools, DISPATCH_COORDINATOR_KEY, DISPATCH_COMPLETION_TYPES, normalizeDispatchPrepareInput, normalizePlanFingerprint, normalizeWorkerResultHash, normalizeCauseClasses, normalizeModelCapabilityEvidence, JUDGE_CAUSE_CLASSES, INVOCATION_RETURN_ATTESTATIONS, stableJsonFingerprint, createDispatchRequestId, resolveExactAgentIdentity, isApprovedDispatchAliasMatch, evaluateCompetitiveCandidateGate, getAgents, getLiveRuntimeAgentInventory, MODEL_POLICY_KEY, MODEL_POLICY_MODE_KEY, AGENT_CATALOG_KEY, AGENT_CATALOG_CLASSIFIER_MODEL_KEY, AGENT_CATALOG_CLASSIFIER_PROMPT_KEY, AGENT_CLASSIFICATION_SCHEMA_VERSION, normalizeAgentClassificationRecord, isVerifiedAgentClassification, resolveAgentClassification, MODEL_CAPABILITIES_KEY, LEGACY_MODEL_CAPABILITIES_KEY, LEGACY_MODEL_POLICY_KEY, PREVIOUS_MODEL_POLICY_KEY, MODEL_POLICY_DOMAINS, getCopilotPluginInstallationDetails, getCopilotPluginInstallationStates, resolveModelPolicyDomain, ROUTING_HISTORY_KEY, USER_FEEDBACK_KEY, MISSING_AGENT_REQUESTS_KEY, MISSING_AGENT_REQUESTS_QUARANTINE_KEY, MISSING_AGENT_REQUESTS_SCHEMA_VERSION, NO_RIGHT_FIT_TARGET_REPOSITORY, JUDGE_VERDICTS_KEY, JUDGE_VERDICTS_GLOBAL_KEY, JUDGE_CONTEXT_KEY, normalizeUserFeedbackHistory, normalizeUserFeedbackRecord, normalizeMissingAgentRequest, normalizeMissingAgentRequestStore, serializeMissingAgentRequestStore, deduplicateMissingAgentRequests, normalizeJudgeVerdictHistory, normalizeJudgeVerdictRecord, normalizeJudgeContextRecord, getJudgeContextByRequestId, summarizeJudgeMetrics, normalizeModelPolicy, isModelPolicyEnabled, normalizeWorkspaceModelPolicy, normalizeCandidateOrders, normalizeModelCandidate, normalizeModelPolicyMode, normalizeModelPolicyModes, isModelEnabled, effectiveDisabledModels, resolveEffectiveEligibleModels, normalizeModelCapabilities, resolveEffectiveModelAssignment, createChatFacingModelPolicyResult, resolveConfiguredMatrixAssignment, resolveDispatchModelAttribution, resolveModelCostProfile, summarizeRoutingHistory, normalizeRoutingHistory, verifiedRoutingHistory, normalizeRoutingRecord } from "./agent-manager";
+import { getAgentId, getExtensionChatAgentContributions, groupAgentsByProvider, evaluateAgentRouteTools, DISPATCH_COORDINATOR_KEY, DISPATCH_COMPLETION_TYPES, normalizeDispatchPrepareInput, normalizePlanFingerprint, normalizeWorkerResultHash, normalizeCauseClasses, normalizeModelCapabilityEvidence, JUDGE_CAUSE_CLASSES, INVOCATION_RETURN_ATTESTATIONS, stableJsonFingerprint, createDispatchRequestId, resolveExactAgentIdentity, isApprovedDispatchAliasMatch, evaluateCompetitiveCandidateGate, getAgents, getLiveRuntimeAgentInventory, MODEL_POLICY_KEY, MODEL_POLICY_MODE_KEY, AGENT_CATALOG_KEY, AGENT_CATALOG_CLASSIFIER_MODEL_KEY, AGENT_CATALOG_CLASSIFIER_PROMPT_KEY, AGENT_CLASSIFICATION_SCHEMA_VERSION, normalizeAgentClassificationRecord, isVerifiedAgentClassification, resolveAgentClassification, MODEL_CAPABILITIES_KEY, LEGACY_MODEL_CAPABILITIES_KEY, LEGACY_MODEL_POLICY_KEY, PREVIOUS_MODEL_POLICY_KEY, MODEL_POLICY_DOMAINS, getCopilotPluginInstallationDetails, getCopilotPluginInstallationStates, resolveModelPolicyDomain, ROUTING_HISTORY_KEY, USER_FEEDBACK_KEY, MISSING_AGENT_REQUESTS_KEY, MISSING_AGENT_REQUESTS_QUARANTINE_KEY, MISSING_AGENT_REQUESTS_SCHEMA_VERSION, NO_RIGHT_FIT_TARGET_REPOSITORY, JUDGE_VERDICTS_KEY, JUDGE_VERDICTS_GLOBAL_KEY, JUDGE_CONTEXT_KEY, normalizeUserFeedbackHistory, normalizeUserFeedbackRecord, normalizeMissingAgentRequest, normalizeMissingAgentRequestStore, serializeMissingAgentRequestStore, deduplicateMissingAgentRequests, normalizeJudgeVerdictHistory, normalizeJudgeVerdictRecord, normalizeJudgeContextRecord, getJudgeContextByRequestId, summarizeJudgeMetrics, normalizeModelPolicy, isModelPolicyEnabled, normalizeWorkspaceModelPolicy, normalizeCandidateOrders, normalizeModelCandidate, normalizeModelPolicyMode, normalizeModelPolicyModes, isModelEnabled, effectiveDisabledModels, resolveEffectiveEligibleModels, normalizeModelCapabilities, changeModelCapabilityDomain, resolveEffectiveModelAssignment, createChatFacingModelPolicyResult, resolveConfiguredMatrixAssignment, resolveDispatchModelAttribution, resolveModelCostProfile, summarizeRoutingHistory, normalizeRoutingHistory, verifiedRoutingHistory, normalizeRoutingRecord } from "./agent-manager";
 import { EVALUATION_STATE_KEY, readDomainScoreState } from "./domain-score";
 import { POLICY_SCHEMA_VERSION, migrateLegacyCapabilities, migrateLegacyPolicy, migrateLegacyWorkspacePolicy, migratePreviousPolicy, PREVIOUS_POLICY_SCHEMA_VERSION } from "./policy-migration";
 import { QUALITY_EVIDENCE_KEY, complexityTotal, normalizeComplexity, normalizeEvidenceStore, normalizeSignal, recordExecution, recordJudge, recordLatestLowQualitySignal, serializeEvidenceStore } from "./quality-evidence";
@@ -827,6 +827,9 @@ async function activate(context: vscode.ExtensionContext) {
 
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((event) => {
+      if (event.affectsConfiguration("chat.plugins.marketplaces")) {
+        void refreshPluginDetection();
+      }
       if (!event.affectsConfiguration("aro-mgmt.routing.enabled")
         && !event.affectsConfiguration("aro-mgmt.routing.defaultScope")) {
         return;
@@ -5635,108 +5638,155 @@ async function activate(context: vscode.ExtensionContext) {
       section: "matrix" | "capabilities",
       targetType: unknown,
     ): JsonRecord {
-      let policyEnabled = false;
-      let domains: Array<{ domain: string; model: string; source: string }> = [];
-      let modelCount = 0;
-      let inventoryStatus = "Unavailable";
-      try {
-        const policy = draftPolicy;
-        policyEnabled = policy.enabled !== false;
-        const inventory = readCurrentModelInventorySnapshot(
-          context.workspaceState.get(MODEL_INVENTORY_SNAPSHOT_KEY),
-        );
-        const models = Array.isArray(inventory.models) ? inventory.models : [];
-        modelCount = models.length;
-        inventoryStatus = isLiveModelInventory(inventory)
-          ? "Live"
-          : inventory.inventoryStatus === "pending"
-            || inventory.inventoryState === "PENDING_LATE_ALLOWED"
-            ? "Checking"
-            : "Unavailable";
-        const targetDomains = getRoutingMatrixDomainNames(discoverHostAgents());
-        domains = targetDomains.map((domain) => {
-          let model = "Use selected Chat model";
-          let source = "Default";
-          try {
-            const assignment = resolveEffectiveModelAssignment({
-              policy,
-              target: { domain },
-              qualityEvidence: readQualityEvidence(),
-              evaluationRecords: getDomainScoreRecords(),
-              eligibleModels: models,
-            });
-            const candidates = isRecord(assignment) && Array.isArray(assignment.candidates)
-              ? assignment.candidates.filter(isRecord)
-              : [];
-            const candidate = candidates[0];
-            if (candidate) {
-              const id = typeof candidate.id === "string" ? candidate.id : "";
-              const vendor = typeof candidate.vendor === "string" ? candidate.vendor : "";
-              model = id || "Use selected Chat model";
-              source = typeof assignment?.source === "string"
-                ? assignment.source
-                : vendor ? vendor : "Routing policy";
-            }
-          } catch {
-            source = "Routing state unavailable";
-          }
-          return { domain, model, source };
+      const inventory = readCurrentModelInventorySnapshot(
+        context.workspaceState.get(MODEL_INVENTORY_SNAPSHOT_KEY),
+      );
+      const inventoryModels = (Array.isArray(inventory.models) ? inventory.models : [])
+        .filter(isRecord)
+        .filter((model) =>
+          typeof model.id === "string"
+          && typeof model.vendor === "string");
+      const globalPolicy = normalizeModelPolicy(getStoredGlobalPolicy());
+      const routingPolicy = activeTargetType === "workspace"
+        ? {
+          ...globalPolicy,
+          workspacePolicy: normalizeWorkspaceModelPolicy(draftPolicy),
+        }
+        : normalizeModelPolicy(draftPolicy);
+      const effectiveDisabled = activeTargetType === "workspace"
+        ? effectiveDisabledModels(globalPolicy, draftPolicy)
+        : effectiveDisabledModels(routingPolicy, null);
+      const inventoryStatus = isLiveModelInventory(inventory)
+        ? "Live"
+        : inventory.inventoryStatus === "pending"
+          || inventory.inventoryState === "PENDING_LATE_ALLOWED"
+          ? "Checking"
+          : "Unavailable";
+      const byIdentity = new Map(inventoryModels.map((model) => [
+        `${model.vendor}\u0000${model.id}`,
+        model,
+      ]));
+      const domains = MODEL_POLICY_DOMAINS.map((domain) => {
+        try {
+          const assignment = resolveEffectiveModelAssignment({
+            policy: routingPolicy,
+            target: { domain },
+            qualityEvidence: readQualityEvidence(),
+            evaluationRecords: getDomainScoreRecords(),
+            eligibleModels: inventoryModels,
+          });
+          const candidates = Array.isArray(assignment.candidates)
+            ? assignment.candidates.filter(isRecord).flatMap((candidate) => {
+              const live = byIdentity.get(`${candidate.vendor}\u0000${candidate.id}`);
+              if (!live) return [];
+              const cost = resolveModelCostProfile(live);
+              return [{
+                vendor: String(candidate.vendor ?? ""),
+                id: String(candidate.id ?? ""),
+                name: typeof live.name === "string" ? live.name : String(candidate.id ?? ""),
+                rank: candidate.rank ?? null,
+                rankOf: candidate.rankOf ?? null,
+                rankReason: candidate.rankReason ?? assignment.rankBasis ?? null,
+                qualityScore: candidate.qualityScore ?? null,
+                confidence: candidate.confidence ?? "none",
+                evidenceState: candidate.evidenceState ?? "unavailable",
+                inputCost: cost.input,
+                outputCost: cost.output,
+              }];
+            })
+            : [];
+          return {
+            domain,
+            candidates,
+            excluded: Array.isArray(assignment.excluded)
+              ? assignment.excluded.filter(isRecord).map((candidate) => ({
+                vendor: candidate.vendor,
+                id: candidate.id,
+                reason: candidate.reason ?? "Automatically excluded",
+              }))
+              : [],
+            reason: typeof assignment.reason === "string" ? assignment.reason : "",
+            rankBasis: assignment.rankBasis ?? "none",
+          };
+        } catch (error) {
+          return {
+            domain,
+            candidates: [],
+            excluded: [],
+            reason: normalizeError(error).message,
+            rankBasis: "unavailable",
+          };
+        }
+      });
+      const capabilityEntries = getModelCapabilities();
+      const capabilityModels = new Map<string, JsonRecord>();
+      for (const model of inventoryModels) {
+        const vendor = String(model.vendor);
+        const id = String(model.id);
+        capabilityModels.set(`${vendor}\u0000${id}`, {
+          vendor,
+          id,
+          name: typeof model.name === "string" ? model.name : id,
+          providerName: getProviderDisplayName(
+            vendor,
+            context.globalState.get(PROVIDER_DISPLAY_NAMES_KEY, {}),
+          ),
+          available: true,
+          domains: capabilityEntries
+            .filter((entry) => entry.vendor === vendor && entry.id === id)
+            .map((entry) => entry.domain),
+          inputCost: resolveModelCostProfile(model).input,
+          outputCost: resolveModelCostProfile(model).output,
         });
-      } catch {
-        inventoryStatus = "Unavailable";
+      }
+      for (const entry of capabilityEntries) {
+        const key = `${entry.vendor}\u0000${entry.id}`;
+        const current = capabilityModels.get(key);
+        if (current) continue;
+        capabilityModels.set(key, {
+          vendor: entry.vendor,
+          id: entry.id,
+          name: entry.id,
+          providerName: getProviderDisplayName(
+            entry.vendor,
+            context.globalState.get(PROVIDER_DISPLAY_NAMES_KEY, {}),
+          ),
+          available: false,
+          domains: capabilityEntries
+            .filter((candidate) =>
+              candidate.vendor === entry.vendor && candidate.id === entry.id)
+            .map((candidate) => candidate.domain),
+          inputCost: null,
+          outputCost: null,
+        });
       }
       return {
         section,
         targetType: targetType === "workspace" ? "workspace" : "global",
-        policyEnabled,
+        policyEnabled: isModelPolicyEnabled(routingPolicy),
+        routingEnabledOverride: typeof draftPolicy.enabled === "boolean"
+          ? draftPolicy.enabled
+          : activeTargetType === "global"
+            ? getRoutingEnabledSetting()
+            : null,
         draftDirty: isDraftDirty,
         inventoryStatus,
-        modelCount,
+        modelCount: inventoryModels.length,
         domains,
-        models: (() => {
-          const inventory = readCurrentModelInventorySnapshot(
-            context.workspaceState.get(MODEL_INVENTORY_SNAPSHOT_KEY),
-          );
-          const disabled = Array.isArray(draftPolicy.disabledModels)
-            ? draftPolicy.disabledModels
-            : [];
-          return (Array.isArray(inventory.models) ? inventory.models : [])
-            .filter(isRecord)
-            .flatMap((model) => {
-              if (typeof model.id !== "string" || typeof model.vendor !== "string") return [];
-              return [{
-                id: model.id,
-                vendor: model.vendor,
-                name: typeof model.name === "string" ? model.name : model.id,
-                enabled: !disabled.some((candidate) =>
-                  isRecord(candidate)
-                  && candidate.id === model.id
-                  && candidate.vendor === model.vendor),
-              }];
-            });
-        })(),
+        domainTasks: [...MODEL_POLICY_DOMAINS],
+        models: section === "capabilities"
+          ? [...capabilityModels.values()]
+          : inventoryModels.map((model) => ({
+            id: String(model.id),
+            vendor: String(model.vendor),
+            name: typeof model.name === "string" ? model.name : String(model.id),
+            enabled: isModelEnabled(model, effectiveDisabled),
+            editable: activeTargetType === "global"
+              || isModelEnabled(model, globalPolicy.disabledModels),
+          })),
         ...(section === "capabilities"
           ? {
-            providers: getCapabilityProviders().map((provider) => ({
-              ...provider,
-              modelCount: getCapabilityModels().filter(
-                (model) => model.vendor === provider.id,
-              ).length,
-            })),
-            models: getCapabilityModels().map((model) => ({
-              ...model,
-              providerName: getProviderDisplayName(
-                model.vendor,
-                context.globalState.get(PROVIDER_DISPLAY_NAMES_KEY, {}),
-              ),
-              domains: getModelCapabilities()
-                .filter((capability) =>
-                  capability.vendor === model.vendor
-                  && capability.id === model.id,
-                )
-                .map((capability) => capability.domain),
-            })),
-            capabilities: getModelCapabilities().map((capability) => ({ ...capability })),
+            capabilities: capabilityEntries.map((capability) => ({ ...capability })),
           }
           : {}),
       };
@@ -5759,8 +5809,20 @@ async function activate(context: vscode.ExtensionContext) {
       page: "routingMatrix",
       title: activeSection === "capabilities" ? "Model Capabilities" : "Routing Matrix",
     });
+    let modelSettingsPanelDisposed = false;
+    const postRoutingState = async (): Promise<boolean> => {
+      if (modelSettingsPanelDisposed) return false;
+      return panel.webview.postMessage({
+        type: "state",
+        page: "routingMatrix",
+        payload: buildRoutingMatrixPayload(activeSection, activeTargetType),
+      });
+    };
     modelSettingsState = {
       panel,
+      refresh: async () => { await postRoutingState(); },
+      refreshConfiguration: async () => { await postRoutingState(); },
+      settleInventory: () => { void postRoutingState(); },
       async select(
         nextSelection: OpenPanelOptions,
         nextSection?: string,
@@ -5786,11 +5848,9 @@ async function activate(context: vscode.ExtensionContext) {
         });
       },
     };
-    panel.onDidDispose(() => { modelSettingsState = null; });
-    const postRoutingState = () => panel.webview.postMessage({
-      type: "state",
-      page: "routingMatrix",
-      payload: buildRoutingMatrixPayload(activeSection, activeTargetType),
+    panel.onDidDispose(() => {
+      modelSettingsPanelDisposed = true;
+      if (modelSettingsState?.panel === panel) modelSettingsState = null;
     });
     replaceAroWorkbenchMessageListener(panel, async (message) => {
       if (typeof message !== "object" || message === null) return;
@@ -5810,8 +5870,14 @@ async function activate(context: vscode.ExtensionContext) {
           : "Routing Matrix";
         await postRoutingState();
       } else if ("type" in message && message.type === "setRoutingEnabled"
-        && typeof message.value === "boolean") {
-        draftPolicy.enabled = message.value;
+        && (typeof message.value === "boolean" || message.value === null)) {
+        if (message.value === null && activeTargetType === "workspace") {
+          delete draftPolicy.enabled;
+        } else if (typeof message.value === "boolean") {
+          draftPolicy.enabled = message.value;
+        } else {
+          draftPolicy.enabled = getRoutingEnabledSetting();
+        }
         isDraftDirty = true;
         await postRoutingState();
       } else if ("type" in message && message.type === "setModelEnabled"
@@ -5830,17 +5896,41 @@ async function activate(context: vscode.ExtensionContext) {
         draftPolicy.disabledModels = disabled;
         isDraftDirty = true;
         await postRoutingState();
-      } else if ("type" in message && message.type === "setDomainModel"
+      } else if ("type" in message
+        && (message.type === "addModelDomain" || message.type === "removeModelDomain")
         && typeof message.domain === "string"
-        && MODEL_POLICY_DOMAINS.includes(message.domain)) {
-        const candidateOrder = normalizeCandidateOrders(draftPolicy.candidateOrder);
-        const vendor = typeof message.vendor === "string" ? message.vendor : "";
-        const id = typeof message.id === "string" ? message.id : "";
-        draftPolicy.candidateOrder = {
-          ...candidateOrder,
-          [message.domain]: vendor && id ? [{ vendor, id }] : [],
-        };
-        isDraftDirty = true;
+        && typeof message.vendor === "string"
+        && typeof message.id === "string") {
+        const liveInventory = readCurrentModelInventorySnapshot(
+          context.workspaceState.get(MODEL_INVENTORY_SNAPSHOT_KEY),
+        );
+        const liveInventoryReady: boolean = isLiveModelInventory(liveInventory);
+        const liveInventoryModels = isRecord(liveInventory)
+          && Array.isArray(liveInventory.models)
+          ? liveInventory.models
+          : [];
+        const result = changeModelCapabilityDomain({
+          action: message.type === "addModelDomain" ? "add" : "remove",
+          model: { vendor: message.vendor, id: message.id },
+          domain: message.domain,
+          existing: getModelCapabilities(),
+          models: liveInventoryReady ? liveInventoryModels : [],
+          domains: MODEL_POLICY_DOMAINS,
+        });
+        if (!result.valid) {
+          void vscode.window.showErrorMessage(
+            typeof result.reason === "string"
+              ? result.reason
+              : "Could not update model capability.",
+          );
+          return;
+        }
+        if (result.changed) {
+          await context.globalState.update(
+            MODEL_CAPABILITIES_KEY,
+            normalizeModelCapabilities(result.capabilities),
+          );
+        }
         await postRoutingState();
       } else if ("type" in message && message.type === "reset") {
         draftPolicy = readScopePolicy();
@@ -5969,6 +6059,11 @@ async function activate(context: vscode.ExtensionContext) {
     try {
       pluginSupportCache = await detectPluginSupport(vscode);
       marketplaceRegisteredCache = await checkMarketplaceRegisteredImpl(vscode);
+      await vscode.commands.executeCommand(
+        "setContext",
+        "aro-mgmt.marketplaceRegistered",
+        marketplaceRegisteredCache,
+      );
       const syncedPluginRoots = [];
       const extensionStoragePath = typeof context.globalStorageUri?.fsPath === "string"
         ? context.globalStorageUri.fsPath
@@ -6097,9 +6192,8 @@ async function activate(context: vscode.ExtensionContext) {
             };
             return node;
           })(),
-        marketplaceRegisteredCache === true
-          ? null
-          : (() => {
+        marketplaceRegisteredCache === false
+          ? (() => {
             const node = statusNode(
               "Add Aro's Marketplace",
               "",
@@ -6114,7 +6208,8 @@ async function activate(context: vscode.ExtensionContext) {
               title: "Add Aro's Marketplace",
             };
             return node;
-          })(),
+          })()
+          : null,
         (() => {
           const states = pluginInstallationStatesCache ?? getCopilotPluginInstallationStates();
           const state = states["aro-agents"];
