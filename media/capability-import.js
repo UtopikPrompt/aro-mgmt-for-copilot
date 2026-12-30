@@ -617,7 +617,14 @@ var AroActionButton = class extends i4 {
   }
 };
 AroActionButton.styles = i`
+    :host {
+      display: inline-block;
+      min-width: 0;
+      max-width: 100%;
+      vertical-align: middle;
+    }
     button {
+      max-width: 100%;
       min-height: 30px;
       border: 1px solid var(--vscode-button-border, var(--vscode-contrastBorder, var(--vscode-button-background)));
       border-radius: var(--aro-radius-control, 4px);
@@ -626,6 +633,8 @@ AroActionButton.styles = i`
       color: var(--vscode-button-foreground);
       background: var(--vscode-button-background);
       font: inherit;
+      overflow-wrap: anywhere;
+      white-space: normal;
     }
     button.secondary {
       color: var(--vscode-button-secondaryForeground);
@@ -666,6 +675,7 @@ var AroBadge = class extends i4 {
 AroBadge.styles = i`
     :host {
       display: inline-block;
+      max-width: 100%;
       padding: 2px 7px;
       border: 1px solid transparent;
       border-radius: 10px;
@@ -736,16 +746,25 @@ AroDialog.styles = i`
       inset: 0;
       display: grid;
       place-items: center;
+      box-sizing: border-box;
+      padding: 20px;
       background: color-mix(in srgb, var(--vscode-editor-background) 55%, transparent);
     }
     section {
-      width: var(--aro-dialog-width, min(560px, calc(100vw - 40px)));
+      box-sizing: border-box;
+      width: min(var(--aro-dialog-width, 560px), 100%);
+      max-width: 100%;
       max-height: calc(100vh - 40px);
+      max-height: calc(100dvh - 40px);
       overflow: auto;
       border: 1px solid var(--vscode-widget-border);
       border-radius: var(--aro-radius-panel, 6px);
       background: var(--vscode-editor-background);
       box-shadow: 0 12px 32px color-mix(in srgb, var(--vscode-widget-shadow) 25%, transparent);
+    }
+    @media (max-width: 440px) {
+      :host { padding: 10px; }
+      section { max-height: calc(100dvh - 20px); }
     }
   `;
 __decorateClass([
@@ -792,10 +811,14 @@ var AroPage = class extends i4 {
 AroPage.styles = i`
     :host {
       display: block;
+      min-width: 0;
+      max-width: 100%;
       min-height: 100vh;
     }
     main {
       width: min(var(--aro-content-width, 1120px), 100%);
+      min-width: 0;
+      max-width: 100%;
       box-sizing: border-box;
       margin: 0 auto;
       padding: var(--aro-space-4, 24px);
@@ -890,12 +913,16 @@ var AroStatusNotice = class extends i4 {
 AroStatusNotice.styles = i`
     .notice {
       display: block;
+      min-width: 0;
+      max-width: 100%;
       padding: var(--aro-space-2, 12px) var(--aro-space-3, 18px);
       border: 1px solid var(--vscode-panel-border);
       border-left: 3px solid var(--vscode-focusBorder);
       border-radius: var(--aro-radius-control, 4px);
       color: var(--vscode-descriptionForeground);
       background: var(--vscode-editorWidget-background);
+      overflow-wrap: anywhere;
+      word-break: normal;
     }
     .attention { border-left-color: var(--vscode-editorWarning-foreground); }
     .error { border-left-color: var(--vscode-errorForeground); }
@@ -936,18 +963,23 @@ document.documentElement.dataset.aroBundleLoaded = "true";
 var pageStyles = i`
   :host {
     display: block;
+    min-width: 0;
+    max-width: 100%;
     min-height: 100vh;
     color: var(--vscode-foreground);
     background: var(--vscode-editor-background);
     font: 13px/1.5 var(--vscode-font-family);
+    overflow-wrap: anywhere;
   }
 
   * { box-sizing: border-box; }
 
   .aro-topbar {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 7px;
+    min-width: 0;
     min-height: 48px;
     padding: 8px 20px;
     border-bottom: 1px solid var(--vscode-panel-border);
@@ -959,12 +991,21 @@ var pageStyles = i`
     font-weight: 500;
   }
 
+  .aro-topbar > * {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
   .page-header {
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
     gap: 18px;
     margin-bottom: 18px;
+  }
+
+  .page-header > * {
+    min-width: 0;
   }
 
   .page-header h1 {
@@ -1207,17 +1248,21 @@ var pageStyles = i`
   .aro-tabs {
     display: flex;
     flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
     gap: 4px;
     margin-bottom: 14px;
     border-bottom: 1px solid var(--vscode-widget-border);
   }
 
   .aro-tab {
+    max-width: 100%;
     border: 0 !important;
     border-bottom: 2px solid transparent !important;
     border-radius: 0 !important;
     color: var(--vscode-descriptionForeground) !important;
     background: transparent !important;
+    overflow-wrap: anywhere;
   }
 
   .aro-tab[aria-selected="true"] {

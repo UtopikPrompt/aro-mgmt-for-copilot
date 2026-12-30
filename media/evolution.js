@@ -601,6 +601,27 @@ function r5(r6) {
   return n4({ ...r6, state: true, attribute: false });
 }
 
+// src/evolution-filtering.ts
+function proposalText(value) {
+  return String(value ?? "").toLowerCase();
+}
+function filterEvolutionProposals(proposals, filter) {
+  const query = filter.search.trim().toLowerCase();
+  return proposals.filter((proposal) => {
+    if (filter.tab === "Agents" && (proposal.category !== "Agent" || proposal.type === "Publication")) return false;
+    if (filter.tab === "Skills" && (proposal.category !== "Skill" || proposal.type === "Publication")) return false;
+    if (filter.tab === "Publishing" && proposal.type !== "Publication") return false;
+    if (filter.status !== "all" && proposal.status !== filter.status) return false;
+    if (filter.kind !== "all" && proposal.type !== filter.kind) return false;
+    return !query || [
+      proposal.name,
+      proposal.reason,
+      proposal.source,
+      proposal.evidence
+    ].some((value) => proposalText(value).includes(query));
+  });
+}
+
 // src/webviews/components/aro-action-button.ts
 var AroActionButton = class extends i4 {
   constructor() {
@@ -617,7 +638,14 @@ var AroActionButton = class extends i4 {
   }
 };
 AroActionButton.styles = i`
+    :host {
+      display: inline-block;
+      min-width: 0;
+      max-width: 100%;
+      vertical-align: middle;
+    }
     button {
+      max-width: 100%;
       min-height: 30px;
       border: 1px solid var(--vscode-button-border, var(--vscode-contrastBorder, var(--vscode-button-background)));
       border-radius: var(--aro-radius-control, 4px);
@@ -626,6 +654,8 @@ AroActionButton.styles = i`
       color: var(--vscode-button-foreground);
       background: var(--vscode-button-background);
       font: inherit;
+      overflow-wrap: anywhere;
+      white-space: normal;
     }
     button.secondary {
       color: var(--vscode-button-secondaryForeground);
@@ -666,6 +696,7 @@ var AroBadge = class extends i4 {
 AroBadge.styles = i`
     :host {
       display: inline-block;
+      max-width: 100%;
       padding: 2px 7px;
       border: 1px solid transparent;
       border-radius: 10px;
@@ -736,16 +767,25 @@ AroDialog.styles = i`
       inset: 0;
       display: grid;
       place-items: center;
+      box-sizing: border-box;
+      padding: 20px;
       background: color-mix(in srgb, var(--vscode-editor-background) 55%, transparent);
     }
     section {
-      width: var(--aro-dialog-width, min(560px, calc(100vw - 40px)));
+      box-sizing: border-box;
+      width: min(var(--aro-dialog-width, 560px), 100%);
+      max-width: 100%;
       max-height: calc(100vh - 40px);
+      max-height: calc(100dvh - 40px);
       overflow: auto;
       border: 1px solid var(--vscode-widget-border);
       border-radius: var(--aro-radius-panel, 6px);
       background: var(--vscode-editor-background);
       box-shadow: 0 12px 32px color-mix(in srgb, var(--vscode-widget-shadow) 25%, transparent);
+    }
+    @media (max-width: 440px) {
+      :host { padding: 10px; }
+      section { max-height: calc(100dvh - 20px); }
     }
   `;
 __decorateClass([
@@ -792,10 +832,14 @@ var AroPage = class extends i4 {
 AroPage.styles = i`
     :host {
       display: block;
+      min-width: 0;
+      max-width: 100%;
       min-height: 100vh;
     }
     main {
       width: min(var(--aro-content-width, 1120px), 100%);
+      min-width: 0;
+      max-width: 100%;
       box-sizing: border-box;
       margin: 0 auto;
       padding: var(--aro-space-4, 24px);
@@ -890,12 +934,16 @@ var AroStatusNotice = class extends i4 {
 AroStatusNotice.styles = i`
     .notice {
       display: block;
+      min-width: 0;
+      max-width: 100%;
       padding: var(--aro-space-2, 12px) var(--aro-space-3, 18px);
       border: 1px solid var(--vscode-panel-border);
       border-left: 3px solid var(--vscode-focusBorder);
       border-radius: var(--aro-radius-control, 4px);
       color: var(--vscode-descriptionForeground);
       background: var(--vscode-editorWidget-background);
+      overflow-wrap: anywhere;
+      word-break: normal;
     }
     .attention { border-left-color: var(--vscode-editorWarning-foreground); }
     .error { border-left-color: var(--vscode-errorForeground); }
@@ -936,18 +984,23 @@ document.documentElement.dataset.aroBundleLoaded = "true";
 var pageStyles = i`
   :host {
     display: block;
+    min-width: 0;
+    max-width: 100%;
     min-height: 100vh;
     color: var(--vscode-foreground);
     background: var(--vscode-editor-background);
     font: 13px/1.5 var(--vscode-font-family);
+    overflow-wrap: anywhere;
   }
 
   * { box-sizing: border-box; }
 
   .aro-topbar {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 7px;
+    min-width: 0;
     min-height: 48px;
     padding: 8px 20px;
     border-bottom: 1px solid var(--vscode-panel-border);
@@ -959,12 +1012,21 @@ var pageStyles = i`
     font-weight: 500;
   }
 
+  .aro-topbar > * {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
   .page-header {
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
     gap: 18px;
     margin-bottom: 18px;
+  }
+
+  .page-header > * {
+    min-width: 0;
   }
 
   .page-header h1 {
@@ -1207,17 +1269,21 @@ var pageStyles = i`
   .aro-tabs {
     display: flex;
     flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
     gap: 4px;
     margin-bottom: 14px;
     border-bottom: 1px solid var(--vscode-widget-border);
   }
 
   .aro-tab {
+    max-width: 100%;
     border: 0 !important;
     border-bottom: 2px solid transparent !important;
     border-radius: 0 !important;
     color: var(--vscode-descriptionForeground) !important;
     background: transparent !important;
+    overflow-wrap: anywhere;
   }
 
   .aro-tab[aria-selected="true"] {
@@ -1385,7 +1451,7 @@ var AroEvolutionPage = class extends AroLitPage {
     this.pageId = "evolution";
     this.activeTab = "Agents";
     this.search = "";
-    this.status = "review";
+    this.status = "all";
     this.kind = "all";
   }
   updated(changed) {
@@ -1417,20 +1483,17 @@ var AroEvolutionPage = class extends AroLitPage {
     const review = proposals.filter((proposal) => proposal.status === "review").length;
     const updates = proposals.filter((proposal) => proposal.type === "Update").length;
     const publication = proposals.filter((proposal) => proposal.type === "Publication").length;
-    const visible = proposals.filter((proposal) => {
-      if (this.activeTab === "Agents" && (proposal.category !== "Agent" || proposal.type === "Publication")) return false;
-      if (this.activeTab === "Skills" && (proposal.category !== "Skill" || proposal.type === "Publication")) return false;
-      if (this.activeTab === "Publishing" && proposal.type !== "Publication") return false;
-      if (this.status !== "all" && proposal.status !== this.status) return false;
-      if (this.kind !== "all" && proposal.type !== this.kind) return false;
-      const query = this.search.trim().toLowerCase();
-      return !query || [proposal.name, proposal.reason, proposal.source, proposal.evidence].some((value) => String(value ?? "").toLowerCase().includes(query));
+    const visible = filterEvolutionProposals(proposals, {
+      tab: this.activeTab,
+      status: this.status,
+      kind: this.kind,
+      search: this.search
     });
     return this.renderPage("Aro Evolution", b2`
       <section class="evolution-overview" aria-labelledby="evolution-summary-title">
         <div>
           <h2 id="evolution-summary-title">Aro proposal review queue</h2>
-          <p>Review capabilities Aro proposes from workspace requests and recorded usage. VS Code remains responsible for creating or updating agents and skills.</p>
+          <p>Review capabilities Aro proposes from workspace requests and recorded usage. Approving a real agent or skill proposal asks where to install its proposed definition.</p>
         </div>
         <div class="evolution-stats" aria-label="Evolution dashboard summary">
           <div class="evolution-stat"><strong>${review}</strong><span>Needs review</span></div>
@@ -1441,7 +1504,7 @@ var AroEvolutionPage = class extends AroLitPage {
       </section>
       ${isRecord(payload.developmentSamples) && payload.developmentSamples.enabled === true ? b2`<aro-status-notice class="sample-heading" tone="attention"
             detail="Development-only sample fixture">
-            ${Number(payload.developmentSamples.count ?? 0) > 0 ? `${String(payload.developmentSamples.count)} explicit Evolution samples are in view. Their review changes are ephemeral, are not persisted, and cannot create real GitHub drafts. Remove them with npm run dev:clean or run Evolution outside the Development Extension Host.` : String(payload.developmentSamples.reason ?? "Development Evolution samples are unavailable.")}
+            ${Number(payload.developmentSamples.count ?? 0) > 0 ? `${String(payload.developmentSamples.count)} explicit Evolution samples are in view. Approving an Agent or Skill sample asks for a scope and writes its real proposed definition; its review status is ephemeral and not persisted. Publication samples are review-only, and samples cannot create GitHub drafts. Disable aro-mgmt.evolution.developmentSamples or remove them with npm run dev:clean.` : String(payload.developmentSamples.reason ?? "Development Evolution samples are unavailable.")}
           </aro-status-notice>` : null}
       ${isRecord(payload.proposalStore) && payload.proposalStore.readOnly === true ? b2`<aro-status-notice tone="attention">
             ${String(payload.proposalStore.reason ?? "Persisted proposals are unavailable.")}
@@ -1497,6 +1560,11 @@ var AroEvolutionPage = class extends AroLitPage {
     const status = String(proposal.status ?? "review");
     const type = String(proposal.type ?? "New");
     const developmentSample = proposal.developmentSample === true;
+    const purpose = this.proposalText(
+      proposal,
+      "purpose",
+      "Purpose unavailable. Review the details before deciding."
+    );
     return b2`<article class="proposal-card proposal-type-${type.toLowerCase()} ${developmentSample ? "development-sample" : ""} ${id === selectedId ? "selected" : ""}">
       <div class="card-heading">
         <h3>${String(proposal.name ?? "Untitled proposal")}</h3>
@@ -1507,17 +1575,18 @@ var AroEvolutionPage = class extends AroLitPage {
           <aro-badge>${status}</aro-badge>
         </div>
       </div>
-      <p class="card-reason">${String(proposal.reason ?? proposal.purpose ?? "No reason recorded.")}</p>
-      <p class="source-line">Source: ${String(proposal.source ?? "Aro")}</p>
-      <p class="evidence-line">Evidence: ${String(proposal.evidence ?? "No evidence recorded.")}</p>
-      ${developmentSample && typeof proposal.capabilityFingerprint === "string" ? b2`<p class="evidence-line">Capability fingerprint: ${proposal.capabilityFingerprint}</p>` : null}
+      <p class="proposal-purpose">${purpose}</p>
+      <dl class="proposal-facts">
+        ${this.renderFact("Capability / workflow", proposal.capabilitySummary, "Capability summary unavailable.")}
+        ${this.renderFact("Use it when", proposal.intendedUse, "Trigger or intended use unavailable.")}
+        ${this.renderFact("Expected outcome", proposal.expectedOutcome, "Expected outcome unavailable.")}
+        ${type === "Update" ? this.renderFact("What changes", proposal.changeSummary, "Change summary unavailable.") : null}
+      </dl>
       <div class="card-footer">
-        <small class="source-line">${this.displayDate(proposal.updatedAt)}</small>
+        <small class="source-line">${developmentSample ? type === "Publication" ? "Development sample: review is ephemeral and publication remains review-only." : "Development sample: approval installs the proposed definition; review status is ephemeral." : type === "Publication" ? "Reviewing records a publication decision only; nothing is published automatically." : "Approve installs the proposed definition after choosing Workspace or User scope."}</small>
         <div class="card-actions">
           <aro-action-button variant="secondary" @click=${() => this.post({ type: "selectItem", id })}>Review</aro-action-button>
-          ${status === "review" ? b2`<aro-action-button @click=${() => this.post({ type: "approveProposal", id })}>Approve</aro-action-button>` : status === "dismissed" ? b2`<aro-action-button @click=${() => this.post({ type: "restoreProposal", id })}>Restore</aro-action-button>` : b2`<aro-action-button variant="secondary"
-                  ?disabled=${developmentSample}
-                  @click=${() => this.post({ type: "previewUpstream", id })}>${type === "Publication" ? "Open publication draft" : "Open draft"}</aro-action-button>`}
+          ${status === "review" ? b2`<aro-action-button @click=${() => this.post({ type: "approveProposal", id })}>Approve</aro-action-button>` : status === "dismissed" ? b2`<aro-action-button @click=${() => this.post({ type: "restoreProposal", id })}>Restore</aro-action-button>` : null}
           ${status !== "dismissed" ? b2`<aro-action-button variant="secondary" @click=${() => this.post({ type: "dismissProposal", id })}>Dismiss</aro-action-button>` : null}
         </div>
       </div>
@@ -1528,7 +1597,7 @@ var AroEvolutionPage = class extends AroLitPage {
     const type = String(proposal.type ?? "New");
     const status = String(proposal.status ?? "review");
     const developmentSample = proposal.developmentSample === true;
-    const entries = [
+    const detailEntries = [
       ["Sample status", developmentSample ? "Development-only fixture; never persisted as a proposal." : null],
       ["Reason", proposal.reason],
       ["Source", proposal.source],
@@ -1556,27 +1625,72 @@ var AroEvolutionPage = class extends AroLitPage {
             <aro-badge>${status}</aro-badge>
           </div>
           <h2>${String(proposal.name)}</h2>
+          <p class="dialog-purpose">${this.proposalText(
+      proposal,
+      "purpose",
+      "Purpose unavailable. No additional purpose was supplied."
+    )}</p>
         </div>
         <aro-action-button variant="secondary" @click=${() => this.post({ type: "closeDetail" })}>Close</aro-action-button>
       </header>
       <div class="dialog-body">
-        ${entries.filter(([, value]) => value != null).map(([label, value]) => b2`<section class="detail-section">
-          <h3>${label}</h3><p>${value == null || value === "" ? "Not provided." : String(value)}</p>
-        </section>`)}
-        <section class="detail-section">
-          <h3>Review safety</h3>
-          <p>${developmentSample ? "Sample review changes exist only in this open Development Extension Host panel. No proposal, request, review state, or GitHub draft is persisted." : "Approval records your review decision only. A separate draft action opens GitHub; no capability or marketplace listing is created automatically."}</p>
+        <section class="review-summary" aria-label="Proposal summary">
+          ${this.renderSummaryItem("Capability / workflow", proposal.capabilitySummary, "Capability summary unavailable.")}
+          ${this.renderSummaryItem("Intended trigger or use", proposal.intendedUse, "Trigger or intended use unavailable.")}
+          ${this.renderSummaryItem("Expected outcome", proposal.expectedOutcome, "Expected outcome unavailable.")}
+          ${type === "Update" ? this.renderSummaryItem("Change summary", proposal.changeSummary, "Change summary unavailable.") : null}
         </section>
+        <p class="safety-note">${developmentSample ? type === "Publication" ? "Approve or dismiss records an ephemeral publication review decision. No definition is installed, and nothing is published." : "Approve asks for Workspace or User scope, then writes the proposed definition. The sample review status is ephemeral; nothing is published automatically." : type === "Publication" ? "Approve or dismiss records a publication review decision only. Nothing is installed or published automatically." : "Approve asks for Workspace or User scope, then creates or updates the proposed definition and records the review. Nothing is published automatically."}</p>
+        <details class="advanced-details">
+          <summary>Details</summary>
+          <div class="advanced-content">
+            ${detailEntries.filter(([, value]) => value != null).map(([label, value]) => b2`<section><h3>${label}</h3><p>${value === "" ? "Not provided." : String(value)}</p></section>`)}
+          </div>
+        </details>
+        <details class="raw-definition">
+          <summary>Raw definition</summary>
+          <div class="definition-grid">
+            ${this.renderDefinition(
+      "Current",
+      proposal.currentDefinition,
+      type === "New" ? `Unavailable: this is a New ${String(proposal.category ?? "capability")} proposal, so no current definition is expected.` : "Current definition unavailable."
+    )}
+            ${this.renderDefinition(
+      "Proposed",
+      proposal.proposedDefinition,
+      "Proposed definition unavailable; no definition was included with this proposal."
+    )}
+          </div>
+        </details>
       </div>
       <footer class="dialog-footer">
         ${status === "review" ? b2`<aro-action-button @click=${() => this.post({ type: "approveProposal", id })}>Approve</aro-action-button>` : status === "dismissed" ? b2`<aro-action-button @click=${() => this.post({ type: "restoreProposal", id })}>Restore</aro-action-button>` : null}
         ${status !== "dismissed" ? b2`<aro-action-button variant="secondary" @click=${() => this.post({ type: "dismissProposal", id })}>Dismiss</aro-action-button>` : null}
-        <aro-action-button ?disabled=${developmentSample}
-          @click=${() => this.post({ type: "previewUpstream", id })}>
-          ${type === "Publication" ? "Open publication draft" : "Open review draft"}
-        </aro-action-button>
       </footer>
     </aro-dialog>`;
+  }
+  renderFact(label, value, unavailable) {
+    return b2`<div><dt>${label}</dt><dd class=${typeof value === "string" && value.trim() ? "" : "unavailable"}>
+      ${typeof value === "string" && value.trim() ? value : unavailable}
+    </dd></div>`;
+  }
+  renderSummaryItem(label, value, unavailable) {
+    return b2`<section class="review-summary-item">
+      <h3>${label}</h3>
+      <p class=${typeof value === "string" && value.trim() ? "" : "unavailable"}>
+        ${typeof value === "string" && value.trim() ? value : unavailable}
+      </p>
+    </section>`;
+  }
+  renderDefinition(label, value, unavailable) {
+    return b2`<section class="definition-pane">
+      <h3>${label} definition</h3>
+      ${typeof value === "string" && value.trim() ? b2`<pre>${value}</pre>` : b2`<p class="unavailable">${unavailable}</p>`}
+    </section>`;
+  }
+  proposalText(proposal, key, unavailable) {
+    const value = proposal[key];
+    return typeof value === "string" && value.trim() ? value : unavailable;
   }
   displayDate(value) {
     return typeof value === "string" && value ? value.slice(0, 10) : "No date";
@@ -1585,6 +1699,8 @@ var AroEvolutionPage = class extends AroLitPage {
 AroEvolutionPage.styles = [pageStyles, i`
     .evolution-overview,
     .evolution-workspace {
+      width: 100%;
+      max-width: 100%;
       min-width: 0;
       border: 1px solid var(--aro-border, var(--vscode-panel-border));
       border-radius: var(--aro-radius-panel, 6px);
@@ -1603,6 +1719,7 @@ AroEvolutionPage.styles = [pageStyles, i`
     .evolution-stats {
       display: grid;
       grid-template-columns: repeat(4, minmax(82px, 1fr));
+      min-width: 0;
       gap: 8px;
     }
     .evolution-stat {
@@ -1613,7 +1730,7 @@ AroEvolutionPage.styles = [pageStyles, i`
     }
     .evolution-stat strong { display: block; font-size: 19px; line-height: 1.1; }
     .evolution-stat span { color: var(--vscode-descriptionForeground); font-size: 11px; }
-    .evolution-workspace { overflow: hidden; }
+    .evolution-workspace { overflow: visible; }
     .content-nav {
       display: flex;
       gap: 12px;
@@ -1635,18 +1752,23 @@ AroEvolutionPage.styles = [pageStyles, i`
     .queue-tools select { min-width: 0; }
     .proposal-list {
       display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-template-columns: minmax(0, 1fr);
+      width: 100%;
       gap: 12px;
       padding: 14px 16px 16px;
+      box-sizing: border-box;
     }
     .proposal-card {
+      width: 100%;
       min-width: 0;
+      max-width: 100%;
       display: flex;
       flex-direction: column;
       padding: 14px;
       border: 1px solid var(--aro-border, var(--vscode-panel-border));
       border-radius: var(--aro-radius-panel, 6px);
       background: var(--vscode-editor-background);
+      box-sizing: border-box;
     }
     .proposal-card.selected { border-color: var(--vscode-focusBorder); }
     .proposal-card.development-sample {
@@ -1661,25 +1783,71 @@ AroEvolutionPage.styles = [pageStyles, i`
       justify-content: space-between;
       gap: 10px;
     }
-    .card-heading h3 { margin: 0; font-size: 15px; overflow-wrap: anywhere; }
-    .badges { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
-    .proposal-type-publication { border-left: 3px solid var(--vscode-charts-blue); padding-left: 11px; }
-    .proposal-type-update { border-left: 3px solid var(--vscode-charts-orange); padding-left: 11px; }
-    .card-reason { flex: 1; margin: 9px 0 10px; overflow-wrap: anywhere; }
-    .evidence-line,
-    .source-line {
-      margin: 3px 0;
-      color: var(--vscode-descriptionForeground);
-      font-size: 11px;
+    .card-heading { min-width: 0; }
+    .card-heading h3 {
+      flex: 1 1 180px;
+      min-width: 0;
+      margin: 0;
+      font-size: 15px;
       overflow-wrap: anywhere;
     }
+    .badges {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      min-width: 0;
+      max-width: 100%;
+      gap: 4px;
+    }
+    .proposal-type-publication { border-left: 3px solid var(--vscode-charts-blue); padding-left: 11px; }
+    .proposal-type-update { border-left: 3px solid var(--vscode-charts-orange); padding-left: 11px; }
+    .proposal-purpose {
+      margin: 10px 0;
+      color: var(--vscode-foreground);
+      font-size: 13px;
+      font-weight: 600;
+      line-height: 1.45;
+      overflow-wrap: anywhere;
+    }
+    .proposal-facts {
+      display: grid;
+      gap: 7px;
+      margin: 0;
+    }
+    .proposal-facts > div {
+      display: grid;
+      grid-template-columns: 92px minmax(0, 1fr);
+      gap: 10px;
+      min-width: 0;
+    }
+    .proposal-facts dt {
+      color: var(--vscode-descriptionForeground);
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .proposal-facts dd {
+      min-width: 0;
+      margin: 0;
+      line-height: 1.4;
+      overflow-wrap: anywhere;
+    }
+    .source-line { margin: 0; color: var(--vscode-descriptionForeground); }
+    .unavailable { color: var(--vscode-descriptionForeground); font-style: italic; }
     .card-footer {
       align-items: center;
       margin-top: 12px;
       padding-top: 10px;
       border-top: 1px solid var(--vscode-widget-border);
     }
-    .card-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+    .card-actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      min-width: 0;
+      max-width: 100%;
+      gap: 6px;
+    }
+    .card-actions > aro-action-button { max-width: 100%; }
     .detail-dialog { --aro-dialog-width: min(720px, calc(100vw - 40px)); max-width: 100vw; }
     .dialog-header {
       display: flex;
@@ -1689,17 +1857,72 @@ AroEvolutionPage.styles = [pageStyles, i`
       padding: 16px 18px;
       border-bottom: 1px solid var(--vscode-widget-border);
     }
-    .dialog-header h2 { margin: 5px 0 0; }
+    .dialog-header > div { min-width: 0; }
+    .dialog-header h2 { margin: 5px 0 0; overflow-wrap: anywhere; }
+    .dialog-purpose {
+      margin: 7px 0 0;
+      color: var(--vscode-foreground);
+      line-height: 1.45;
+    }
     .dialog-body {
       display: grid;
       max-height: calc(100vh - 190px);
+      max-height: calc(100dvh - 190px);
       overflow-y: auto;
       padding: 4px 18px 12px;
     }
-    .detail-section { padding: 11px 0; border-bottom: 1px solid var(--vscode-widget-border); }
-    .detail-section:last-child { border-bottom: 0; }
-    .detail-section h3 { margin: 0 0 4px; font-size: 13px; }
-    .detail-section p { margin: 0; overflow-wrap: anywhere; }
+    .review-summary {
+      display: grid;
+      gap: 0;
+      padding: 6px 0;
+    }
+    .review-summary-item { padding: 11px 0; border-bottom: 1px solid var(--vscode-widget-border); }
+    .review-summary-item h3 { margin: 0 0 4px; font-size: 12px; color: var(--vscode-descriptionForeground); }
+    .review-summary-item p { margin: 0; line-height: 1.45; overflow-wrap: anywhere; }
+    .safety-note {
+      margin: 10px 0 2px;
+      color: var(--vscode-descriptionForeground);
+      font-size: 12px;
+      line-height: 1.45;
+    }
+    .advanced-details,
+    .raw-definition {
+      margin-top: 10px;
+      border: 1px solid var(--vscode-widget-border);
+      border-radius: 4px;
+      background: var(--vscode-editorWidget-background);
+    }
+    .advanced-details > summary,
+    .raw-definition > summary { padding: 9px 11px; font-weight: 600; }
+    .advanced-content { display: grid; padding: 2px 11px 10px; }
+    .advanced-content section {
+      padding: 9px 0;
+      border-bottom: 1px solid var(--vscode-widget-border);
+    }
+    .advanced-content section:last-child { border-bottom: 0; }
+    .advanced-content h3 { margin: 0 0 4px; font-size: 12px; }
+    .advanced-content p { margin: 0; overflow-wrap: anywhere; }
+    .definition-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      padding: 0 11px 11px;
+    }
+    .definition-pane {
+      min-width: 0;
+      padding: 10px;
+      border: 1px solid var(--vscode-widget-border);
+      border-radius: 4px;
+    }
+    .definition-pane h3 { margin: 0 0 7px; font-size: 12px; }
+    .definition-pane pre {
+      max-height: 280px;
+      margin: 0;
+      overflow: auto;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      font: 11px/1.45 var(--vscode-editor-font-family);
+    }
     .dialog-footer {
       display: flex;
       flex-wrap: wrap;
@@ -1710,7 +1933,6 @@ AroEvolutionPage.styles = [pageStyles, i`
     }
     @media (max-width: 900px) {
       .evolution-overview { grid-template-columns: 1fr; }
-      .proposal-list { grid-template-columns: 1fr; }
     }
     @media (max-width: 700px) {
       .evolution-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -1719,12 +1941,30 @@ AroEvolutionPage.styles = [pageStyles, i`
       .queue-tools { grid-template-columns: 1fr; }
       .card-footer { align-items: stretch; flex-direction: column; }
       .card-actions { justify-content: flex-start; }
+      .definition-grid { grid-template-columns: 1fr; }
     }
     @media (max-width: 440px) {
       .evolution-overview, .proposal-list, .queue-tools { padding-left: 12px; padding-right: 12px; }
-      .detail-dialog { --aro-dialog-width: 100vw; }
+      .card-heading { flex-direction: column; }
+      .badges { justify-content: flex-start; }
+      .card-actions { justify-content: stretch; width: 100%; }
+      .card-actions > aro-action-button { flex: 1 1 100px; }
+      .detail-dialog { --aro-dialog-width: 100vw; max-width: 100%; }
       .dialog-header, .dialog-body, .dialog-footer { padding-inline: 14px; }
+      .dialog-header { flex-direction: column; }
+      .dialog-header > aro-action-button,
       .dialog-footer > * { width: 100%; }
+      .proposal-facts > div { grid-template-columns: 1fr; gap: 2px; }
+    }
+    @media (max-width: 300px) {
+      .evolution-overview { padding: 10px; }
+      .evolution-stats { grid-template-columns: 1fr; }
+      .evolution-stat { padding: 7px 8px; }
+      .queue-tools, .proposal-list { padding-inline: 8px; }
+      .proposal-card { padding: 10px; }
+      .card-actions { display: grid; grid-template-columns: 1fr; }
+      .card-actions > aro-action-button { width: 100%; }
+      .dialog-header, .dialog-body, .dialog-footer { padding-inline: 10px; }
     }
   `];
 __decorateClass([

@@ -26,6 +26,7 @@ test("Evolution has search and category, type, and status review filters", () =>
   assert.match(pageSource, /Needs review/);
   assert.match(pageSource, /Marketplace/);
   assert.match(pageSource, /\["Agents", "Skills", "Publishing"\]/);
+  assert.match(pageSource, /@state\(\) private status: EvolutionStatus = "all"/);
   assert.doesNotMatch(pageSource, /Requests/);
 });
 
@@ -51,7 +52,7 @@ test("New, Update, and Publication proposals have review semantics", () => {
     assert.match(pageSource, new RegExp(kind));
   }
   assert.doesNotMatch(pageSource, /\bImprove\b|Optimization/);
-  for (const field of ["Source:", "Evidence:", "Reason", "review", "Destination"]) {
+  for (const field of ["Source", "Evidence", "Reason", "review", "Destination"]) {
     assert.match(pageSource, new RegExp(field));
   }
   assert.match(pageSource, /approveProposal/);
@@ -60,19 +61,58 @@ test("New, Update, and Publication proposals have review semantics", () => {
   assert.match(pageSource, /nothing is published automatically/i);
 });
 
+test("real and development-sample approval chooses a scope and installs, except publication", () => {
+  assert.match(hostSource, /showQuickPick\(/);
+  assert.match(hostSource, /picked: true,\s*value: "workspace"/);
+  assert.match(hostSource, /value: "user"/);
+  assert.match(hostSource, /installEvolutionDefinition\(proposal, roots, scope\.value\)/);
+  assert.match(hostSource, /developmentSample === true/);
+  assert.match(hostSource, /proposal\.type === "Publication"/);
+  assert.match(hostSource, /developmentSampleReviews\[id\] = "approved"/);
+  assert.match(hostSource, /installEvolutionDefinition\(proposal, roots, scope\.value\)/);
+  assert.doesNotMatch(
+    fs.readFileSync("src/evolution-installation.ts", "utf8"),
+    /developmentSample.*cannot write/i,
+  );
+});
+
+test("Evolution leads with a concise user-facing summary before collapsed advanced details", () => {
+  for (const label of [
+    "Capability / workflow",
+    "Use it when",
+    "Expected outcome",
+    "What changes",
+    "Intended trigger or use",
+    "Change summary",
+  ]) {
+    assert.match(pageSource, new RegExp(label));
+  }
+  assert.ok(
+    pageSource.indexOf('class="review-summary"')
+      < pageSource.indexOf('class="advanced-details"'),
+  );
+  assert.match(pageSource, /<details class="advanced-details">/);
+  assert.match(pageSource, /<details class="raw-definition">/);
+  assert.doesNotMatch(pageSource, /<details[^>]*\sopen(?:=|>|\s)/);
+  assert.match(pageSource, /Current definition unavailable/);
+  assert.match(pageSource, /Proposed definition unavailable/);
+});
+
 test("host-message contracts cover only supported review and draft actions", () => {
   for (const message of [
     "selectItem",
     "approveProposal",
     "dismissProposal",
     "restoreProposal",
-    "previewUpstream",
     "closeDetail",
   ]) {
     assert.match(pageSource, new RegExp(`type: "${message}"`));
     assert.match(messageSource, new RegExp(`type: "${message}"`));
     assert.match(hostSource, new RegExp(`case "${message}"`));
   }
+  assert.match(messageSource, /type: "previewUpstream"/);
+  assert.match(hostSource, /case "previewUpstream"/);
+  assert.doesNotMatch(pageSource, /previewUpstream/);
 });
 
 test("Evolution reuses its existing host panel and persists the active category tab", () => {
@@ -109,15 +149,65 @@ test("Evolution exposes loading and empty/error-safe responsive states", () => {
   assert.match(pageSource, /minmax\(0, 1fr\)/);
 });
 
-test("Evolution labels development samples and keeps their review actions ephemeral", () => {
+test("Evolution and shared controls keep narrow layouts within the viewport", () => {
+  const sharedSource = fs.readFileSync("src/webviews/pages/shared.ts", "utf8");
+  const pageComponentSource = fs.readFileSync(
+    "src/webviews/components/aro-page.ts",
+    "utf8",
+  );
+  const noticeSource = fs.readFileSync(
+    "src/webviews/components/aro-status-notice.ts",
+    "utf8",
+  );
+  const actionSource = fs.readFileSync(
+    "src/webviews/components/aro-action-button.ts",
+    "utf8",
+  );
+  const dialogSource = fs.readFileSync(
+    "src/webviews/components/aro-dialog.ts",
+    "utf8",
+  );
+
+  assert.match(pageSource, /@media \(max-width: 300px\)/);
+  assert.match(pageSource, /\.proposal-list \{[\s\S]*?grid-template-columns: minmax\(0, 1fr\)/);
+  assert.doesNotMatch(
+    pageSource,
+    /\.proposal-list \s*\{[^}]*repeat\(\s*2,\s*minmax/,
+  );
+  assert.match(pageSource, /\.card-heading \{ flex-direction: column; \}/);
+  assert.match(pageSource, /\.card-actions \{ display: grid; grid-template-columns: 1fr; \}/);
+  assert.match(pageSource, /\.dialog-header \{ flex-direction: column; \}/);
+  assert.match(pageSource, /\.evolution-stats \{ grid-template-columns: 1fr; \}/);
+  assert.match(sharedSource, /overflow-wrap: anywhere/);
+  assert.match(sharedSource, /\.aro-topbar \{[\s\S]*flex-wrap: wrap/);
+  assert.match(pageComponentSource, /min-width: 0/);
+  assert.match(noticeSource, /overflow-wrap: anywhere/);
+  assert.match(actionSource, /max-width: 100%/);
+  assert.match(dialogSource, /width: min\(var\(--aro-dialog-width, 560px\), 100%\)/);
+});
+
+test("Evolution labels development samples, installs their approvals, and keeps review state ephemeral", () => {
   assert.match(pageSource, /Development-only sample fixture/);
   assert.match(pageSource, /not persisted/i);
   assert.match(pageSource, /npm run dev:clean/);
   assert.match(pageSource, /Sample · Dev only/);
-  assert.match(pageSource, /Capability fingerprint:/);
+  assert.doesNotMatch(pageSource, /Simulate approve|Simulate dismiss|Simulate restore/);
+  assert.match(pageSource, />Approve</);
+  assert.match(pageSource, />Dismiss</);
+  assert.match(pageSource, />Restore</);
+  assert.match(
+    pageSource,
+    /approval installs the proposed definition; review status is ephemeral/,
+  );
+  assert.match(
+    pageSource,
+    /Publication samples are review-only/,
+  );
+  assert.match(pageSource, /Capability fingerprint/);
   assert.match(pageSource, /Evidence privacy/);
-  assert.match(pageSource, /\?disabled=\$\{developmentSample\}/);
+  assert.doesNotMatch(pageSource, /previewUpstream/);
   assert.match(hostSource, /loadDevelopmentEvolutionSamples/);
+  assert.match(hostSource, /development-only Evolution sample\. Real GitHub drafts are disabled/);
   assert.match(hostSource, /vscode\.ExtensionMode\.Development/);
   assert.match(hostSource, /developmentSampleReviews/);
   assert.match(hostSource, /uiState\.selectedId\?\.startsWith\("sample:"\)/);

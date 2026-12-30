@@ -6,10 +6,14 @@ export class AroPage extends LitElement {
   static override styles = css`
     :host {
       display: block;
+      min-width: 0;
+      max-width: 100%;
       min-height: 100vh;
     }
     main {
       width: min(var(--aro-content-width, 1120px), 100%);
+      min-width: 0;
+      max-width: 100%;
       box-sizing: border-box;
       margin: 0 auto;
       padding: var(--aro-space-4, 24px);

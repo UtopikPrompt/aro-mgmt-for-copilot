@@ -84,15 +84,19 @@ control.
 ## Evolution
 
 **Aro Management: Open Evolution** opens the Evolution dashboard and request
-repair workflows. The agreed model is a review-only dashboard with **Agents**,
-**Skills**, and **Publishing** tabs. It must not edit definitions or publish from
-the dashboard. Approved draft actions open or focus one shared Aro editor tab in
-VS Code.
+repair workflows. The review-first dashboard has **Agents**, **Skills**, and
+**Publishing** tabs. Approving a New or Update Agent or Skill asks for
+**Workspace** or **User** on every attempt, with Workspace selected by default,
+and writes the proposed definition to the corresponding VS Code customization
+directory. Update replaces the matching definition. Review status is persisted
+only after a successful write.
 
 Proposal types are **New**, **Update**, and **Publication**. Legacy `Improve`
 and `Optimization` values normalize to Update. Evidence is local and
-aggregate; raw request content is transient and discarded. External
-publication is always a separate, explicit action.
+aggregate; raw request content is transient and discarded. Agent proposals must
+carry a reliable canonical task domain, which is installed as
+`modelPolicyDomain`; Skills have no task domain. Publication remains review-only
+and requires a manual preview followed by an explicit upstream submission.
 
 See the authoritative [Aro Evolution lifecycle, privacy, and UX specification](aro-evolution-scopes-and-ux.md)
 for the evidence fingerprint, storage, review, draft, and publication gates.

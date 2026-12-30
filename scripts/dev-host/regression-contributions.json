@@ -5,6 +5,17 @@
     "onLanguageModelTool:aroCompleteRegressionAttempt"
   ],
   "contributes": {
+    "configuration": {
+      "title": "Aro Management Development",
+      "properties": {
+        "aro-mgmt.evolution.developmentSamples": {
+          "type": "boolean",
+          "default": true,
+          "scope": "window",
+          "description": "Show explicit Aro Evolution sample fixtures in the prepared development overlay only."
+        }
+      }
+    },
     "commands": [
       {
         "command": "aro-mgmt.openRegressionRunner",

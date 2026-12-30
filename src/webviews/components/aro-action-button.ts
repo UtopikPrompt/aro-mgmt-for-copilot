@@ -7,7 +7,14 @@ export class AroActionButton extends LitElement {
   @property({ type: Boolean }) disabled = false;
 
   static override styles = css`
+    :host {
+      display: inline-block;
+      min-width: 0;
+      max-width: 100%;
+      vertical-align: middle;
+    }
     button {
+      max-width: 100%;
       min-height: 30px;
       border: 1px solid var(--vscode-button-border, var(--vscode-contrastBorder, var(--vscode-button-background)));
       border-radius: var(--aro-radius-control, 4px);
@@ -16,6 +23,8 @@ export class AroActionButton extends LitElement {
       color: var(--vscode-button-foreground);
       background: var(--vscode-button-background);
       font: inherit;
+      overflow-wrap: anywhere;
+      white-space: normal;
     }
     button.secondary {
       color: var(--vscode-button-secondaryForeground);

@@ -19,18 +19,23 @@ export interface AroPageState {
 export const pageStyles = css`
   :host {
     display: block;
+    min-width: 0;
+    max-width: 100%;
     min-height: 100vh;
     color: var(--vscode-foreground);
     background: var(--vscode-editor-background);
     font: 13px/1.5 var(--vscode-font-family);
+    overflow-wrap: anywhere;
   }
 
   * { box-sizing: border-box; }
 
   .aro-topbar {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 7px;
+    min-width: 0;
     min-height: 48px;
     padding: 8px 20px;
     border-bottom: 1px solid var(--vscode-panel-border);
@@ -42,12 +47,21 @@ export const pageStyles = css`
     font-weight: 500;
   }
 
+  .aro-topbar > * {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
   .page-header {
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
     gap: 18px;
     margin-bottom: 18px;
+  }
+
+  .page-header > * {
+    min-width: 0;
   }
 
   .page-header h1 {
@@ -290,17 +304,21 @@ export const pageStyles = css`
   .aro-tabs {
     display: flex;
     flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
     gap: 4px;
     margin-bottom: 14px;
     border-bottom: 1px solid var(--vscode-widget-border);
   }
 
   .aro-tab {
+    max-width: 100%;
     border: 0 !important;
     border-bottom: 2px solid transparent !important;
     border-radius: 0 !important;
     color: var(--vscode-descriptionForeground) !important;
     background: transparent !important;
+    overflow-wrap: anywhere;
   }
 
   .aro-tab[aria-selected="true"] {

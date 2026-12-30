@@ -86,6 +86,14 @@ For example, an installed copy of `ProductModernizationExpert` with no
 `modelPolicyDomain` frontmatter has no assignment until Aro guesses or the
 user selects one and persists the classification with its provenance.
 
+Evolution-installed Agent definitions are different: every Agent proposal must
+carry a reliable canonical task `domain`, which installation writes as
+`modelPolicyDomain` frontmatter. The newly installed Agent therefore appears on
+the Agents page with its authoritative, read-only domain immediately; the user
+does not need to assign it manually. A missing or unreliable proposal domain
+blocks Evolution Agent installation. Evolution Skill definitions have no task
+domain.
+
 **Current:** classification records use schema 2 and statuses `unknown`,
 `ambiguous`, `declared-verified`, `human-verified`, and `auto-verified`.
 Declared frontmatter is read-only evidence; user and Aro assignments are normal

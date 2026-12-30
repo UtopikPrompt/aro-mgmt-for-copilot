@@ -9,10 +9,10 @@
 
 > The [Aro Evolution lifecycle, privacy, and UX specification](aro-evolution-scopes-and-ux.md)
 > is authoritative for proposal types, transient request analysis, capability
-> fingerprints, aggregate evidence, the review-only dashboard, the one shared
-> editor tab, consent/deletion controls, and the explicit no-auto-publish
-> boundary. This roadmap remains authoritative for future service ownership,
-> extension split, releases, and activation/rollback.
+> fingerprints, aggregate evidence, the review-first dashboard, explicit local
+> Agent/Skill installation, consent/deletion controls, and the explicit
+> no-auto-publish boundary. This roadmap remains authoritative for future service
+> ownership, extension split, releases, and activation/rollback.
 
 ## Implementation handoff
 
@@ -153,7 +153,9 @@ This table is an implementation boundary, not a feature suggestion:
 
 - Management must not create, approve, or apply proposals.
 - Evolution must not dispatch specialists or change live routing.
-- Evolution must not write agent definitions or source files directly.
+- The future Evolution service must not bypass Management's explicit approval
+  and supported customization-install boundary to write agent definitions or
+  source files directly.
 - Management must not store MCP credentials, fine-tuning datasets, or workspace memory.
 - Only a signed release approved through Evolution may be presented to Management for activation.
 - Only Management may activate or deactivate the live routing behavior in a workspace.

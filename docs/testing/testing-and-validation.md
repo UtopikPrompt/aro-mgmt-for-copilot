@@ -37,6 +37,13 @@ safe status command is present in both
 production and development manifests; it is not used to detect or activate the
 runner.
 
+The prepared debugger also loads development-only Evolution samples. Approving
+an Agent or Skill sample uses the production installation path: it asks for
+Workspace or User scope and writes an actual VS Code customization file. Sample
+review status remains ephemeral for the current session, while the file is
+durable until the developer removes it. Publication samples remain review-only
+and cannot create GitHub drafts.
+
 ## Current validation
 
 **Current:** `npm test` runs

@@ -26,7 +26,7 @@ invocation, completion, and Judge gates, use the
 | Missing-agent requests | **Current** | [Missing-agent requests](requests/missing-agent-requests.md) |
 | Privacy and trust boundaries | **Current / Proposed** | [Privacy and security](security/privacy-and-security.md) |
 | Testing | **Current / Proposed** | [Testing and validation](testing/testing-and-validation.md) |
-| Evolution lifecycle, privacy, and UX | **Agreed contract / implementation gap** | [Aro Evolution specification](aro-evolution-scopes-and-ux.md) |
+| Evolution lifecycle, privacy, and UX | **Current / Contract** | [Aro Evolution specification](aro-evolution-scopes-and-ux.md) |
 | Agent evolution, memory, MCP, and future ownership | **Proposed** | [Aro Evolution roadmap](self-improvement-roadmap.md) |
 
 ## Current implementation summary
@@ -56,10 +56,11 @@ architecture are future work. Their status and authority are documented in the
 [Aro Evolution roadmap](self-improvement-roadmap.md).
 
 The [Aro Evolution specification](aro-evolution-scopes-and-ux.md) defines the
-agreed review-only dashboard, privacy-safe aggregate evidence, one shared Aro
-editor tab, New/Update/Publication lifecycle, and explicit no-auto-publish
-boundary. Features not yet evidenced by the implementation remain implementation
-gaps rather than current claims.
+current review-first dashboard, privacy-safe aggregate evidence, explicit
+Workspace/User definition installation, New/Update/Publication lifecycle, and
+no-auto-publish boundary. Real Agent and Skill approvals write definitions;
+Publication approvals remain review-only. Features not yet evidenced by the
+implementation remain contracts or gaps rather than current claims.
 
 ## Runtime and worktree boundaries
 

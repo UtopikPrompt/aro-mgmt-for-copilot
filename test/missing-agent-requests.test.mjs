@@ -21,6 +21,7 @@ function makeRequest(overrides = {}) {
   return {
     id: ID_ONE,
     event: "NO_RIGHT_FIT",
+    domain: "Code",
     requestedTask: "Add a React webview reviewer",
     attemptedSpecialists: ["Aro"],
     searchedSpecialists: ["Aro"],
@@ -145,6 +146,7 @@ test("NO_RIGHT_FIT records reject aliases and preserve exact target routing", ()
   }));
   assert.ok(normalized);
   assert.equal(normalized.event, "NO_RIGHT_FIT");
+  assert.equal(normalized.domain, "Code");
   assert.equal(normalized.targetRepository, NO_RIGHT_FIT_TARGET_REPOSITORY);
   assert.deepEqual(normalized.searchedSpecialists, ["Aro", "Generalist"]);
   assert.match(normalized.dedupKey, /^[a-z0-9]+(?:-[a-z0-9]+)*$/);

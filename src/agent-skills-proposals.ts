@@ -1,3 +1,5 @@
+import { resolveModelPolicyDomain } from "./agent-manager";
+
 const PROPOSAL_STORE_KEY = "aro-mgmt.agentSkillsProposals.v1";
 const PROPOSAL_SCHEMA_VERSION = 1;
 const PROPOSAL_CATEGORIES = Object.freeze(["Agent", "Skill"]);
@@ -19,6 +21,13 @@ export interface ProposalRecord {
   readonly type: ProposalType;
   readonly name: string;
   readonly purpose: string;
+  readonly domain?: string;
+  readonly capabilitySummary?: string;
+  readonly intendedUse?: string;
+  readonly expectedOutcome?: string;
+  readonly changeSummary?: string;
+  readonly currentDefinition?: string;
+  readonly proposedDefinition?: string;
   readonly scope: string;
   readonly existingCoverage: string;
   readonly evidence: string;
@@ -87,6 +96,9 @@ function normalizeProposalRecord(value: unknown): ProposalRecord | null {
     || !PROPOSAL_CATEGORIES.includes(value.category as ProposalCategory)) return null;
   const type = normalizeProposalType(value.type);
   if (!type) return null;
+  const domain = resolveModelPolicyDomain(value.domain);
+  if (value.category === "Agent" && value.domain !== undefined
+    && value.domain !== null && !domain) return null;
   const tools = normalizeTools(value.tools);
   const createdAt = normalizeTimestamp(value.createdAt);
   const updatedAt = normalizeTimestamp(value.updatedAt);
@@ -101,6 +113,22 @@ function normalizeProposalRecord(value: unknown): ProposalRecord | null {
     if (normalized === null || (field === "name" && !normalized)) return null;
     text[field] = normalized;
   }
+  const optionalFields = [
+    "capabilitySummary",
+    "intendedUse",
+    "expectedOutcome",
+    "changeSummary",
+    "currentDefinition",
+    "proposedDefinition",
+  ] as const;
+  const optionalText: Partial<Record<typeof optionalFields[number], string>> = {};
+  for (const field of optionalFields) {
+    if (value[field] === undefined || value[field] === null || value[field] === "") continue;
+    const max = field === "currentDefinition" || field === "proposedDefinition" ? 50000 : 2000;
+    const normalized = cleanText(value[field], max);
+    if (normalized === null) return null;
+    optionalText[field] = normalized;
+  }
   const sourceRequestId = value.sourceRequestId ?? null;
   if (sourceRequestId !== null && (typeof sourceRequestId !== "string"
     || !sourceRequestId || sourceRequestId.length > 200)) return null;
@@ -110,12 +138,14 @@ function normalizeProposalRecord(value: unknown): ProposalRecord | null {
     type,
     name: text.name ?? "",
     purpose: text.purpose ?? "",
+    ...(value.category === "Agent" && domain ? { domain } : {}),
     scope: text.scope ?? "",
     existingCoverage: text.existingCoverage ?? "",
     evidence: text.evidence ?? "",
     impact: text.impact ?? "",
     currentBehavior: text.currentBehavior ?? "",
     proposedBehavior: text.proposedBehavior ?? "",
+    ...optionalText,
     tools,
     sourceRequestId: typeof sourceRequestId === "string" ? sourceRequestId : null,
     createdAt,
@@ -168,9 +198,15 @@ function destinationFor(category: ProposalCategory): string {
 function dashboardProposal(
   record: ProposalRecord,
   source = "Aro proposal store",
+  evidence?: UsageEvidence,
 ): DashboardProposal {
+  const domain = record.domain
+    ?? (record.category === "Agent" && evidence
+      ? inferProposalDomain(record, evidence.routing)
+      : null);
   return {
     ...record,
+    ...(domain ? { domain } : {}),
     source,
     reason: record.purpose,
     status: "review",
@@ -196,6 +232,12 @@ function buildRequestProposal(request: Record<string, unknown>): DashboardPropos
     type: "New",
     name,
     purpose: requestedTask,
+    ...(resolveModelPolicyDomain(request.domain)
+      ? { domain: resolveModelPolicyDomain(request.domain) as string }
+      : {}),
+    capabilitySummary: requestedTask,
+    intendedUse: reason ? `When ${reason.charAt(0).toLowerCase()}${reason.slice(1)}` : requestedTask,
+    expectedOutcome: String(request.acceptanceCriteria ?? ""),
     scope: String(request.acceptanceCriteria ?? ""),
     existingCoverage: [
       Array.isArray(request.attemptedSpecialists) ? `Attempted: ${request.attemptedSpecialists.join(", ")}` : "",
@@ -228,6 +270,27 @@ interface UsageEvidence {
     readonly requestId: string;
     readonly rating: number | null;
   }[];
+}
+
+function inferProposalDomain(
+  proposal: Pick<ProposalRecord, "name">,
+  routing: readonly Record<string, unknown>[],
+): string | null {
+  const identity = (value: unknown): string =>
+    typeof value === "string" ? value.toLowerCase().replace(/[^a-z0-9]/g, "") : "";
+  const expected = identity(proposal.name);
+  const counts = new Map<string, number>();
+  for (const route of routing) {
+    const agentId = typeof route.agentId === "string" ? route.agentId : "";
+    const workerName = typeof route.workerName === "string" ? route.workerName : "";
+    if (identity(agentId) !== expected && identity(workerName) !== expected) continue;
+    const domain = resolveModelPolicyDomain(route.domain);
+    if (domain) counts.set(domain, (counts.get(domain) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .sort(([leftDomain, leftCount], [rightDomain, rightCount]) =>
+      rightCount - leftCount || leftDomain.localeCompare(rightDomain))[0]?.[0]
+    ?? null;
 }
 
 function buildUsageProposals(
@@ -271,6 +334,12 @@ function buildUsageProposals(
         type: "Publication",
         name: agentName,
         purpose: `Publish the proven ${agentName} agent to the Aro Marketplace.`,
+        ...(inferProposalDomain({ name: agentName }, routes)
+          ? { domain: inferProposalDomain({ name: agentName }, routes) as string }
+          : {}),
+        capabilitySummary: `${agentName} has completed ${routes.length} reviewed workspace uses with strong aggregate results.`,
+        intendedUse: "When a reviewed agent is a candidate for separate Marketplace publication.",
+        expectedOutcome: "A human decision on whether to prepare an external publication draft.",
         scope: "Marketplace publication review; no publication occurs automatically.",
         existingCoverage: `Used in this workspace ${routes.length} times.`,
         evidence,
@@ -296,6 +365,13 @@ function buildUsageProposals(
         type: "Update",
         name: agentName,
         purpose: `Update ${agentName} based on repeated workspace usage.`,
+        ...(inferProposalDomain({ name: agentName }, routes)
+          ? { domain: inferProposalDomain({ name: agentName }, routes) as string }
+          : {}),
+        capabilitySummary: `${agentName} completes its existing workspace task through the current agent workflow.`,
+        intendedUse: "When repeated workspace routing needs this existing agent.",
+        expectedOutcome: "Improve successful routed outcomes and reduce repeated revisions.",
+        changeSummary: "Refine the existing agent using recorded outcomes and feedback.",
         scope: "Review routing prompts, instructions, and tool selection.",
         existingCoverage: `Current success rate: ${Math.round(successRate * 100)}%.`,
         evidence,
@@ -329,7 +405,7 @@ function buildDashboardProposals(
       proposal.sourceRequestId ? [proposal.sourceRequestId] : []),
   );
   return [
-    ...stored.map((proposal) => dashboardProposal(proposal)),
+    ...stored.map((proposal) => dashboardProposal(proposal, undefined, evidence)),
     ...requests.filter((request) =>
       typeof request.id !== "string" || !linkedRequests.has(request.id))
       .flatMap((request) => {
@@ -358,6 +434,9 @@ function buildUpstreamIssuePreview(proposal: unknown) {
     `- Type: ${type}`,
     `- Category: ${proposal.category}`,
     `- Status: ${typeof proposal.status === "string" ? proposal.status : "review"}`,
+    ...(proposal.category === "Agent" && typeof proposal.domain === "string"
+      ? [`- Task domain: ${proposal.domain}`]
+      : []),
     `### Reason\n\n${value("reason")}`,
     `### Source\n\n${value("source")}`,
     `### Evidence\n\n${value("evidence")}`,

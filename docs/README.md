@@ -73,10 +73,10 @@ Labels used by the documentation:
 ## Evolution, trust, and validation
 
 - [Aro Evolution lifecycle, privacy, and UX specification](aro-evolution-scopes-and-ux.md)
-  — authoritative review-only dashboard, fingerprint privacy, proposal
-  lifecycle, shared editor, and no-auto-publish contract.
-- [Aro Evolution proposal detail view](aro-proposal-detail-view.md) — review
-  panel companion to the authoritative specification.
+  — authoritative review-first dashboard, fingerprint privacy, proposal
+  installation lifecycle, development samples, and no-auto-publish contract.
+- [Aro Evolution proposal review view](aro-proposal-detail-view.md) — review
+  panel and explicit-install companion to the authoritative specification.
 - [Missing-agent requests](requests/missing-agent-requests.md)
 - [Privacy and security](security/privacy-and-security.md)
 - [Testing and validation](testing/testing-and-validation.md)

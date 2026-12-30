@@ -31,7 +31,7 @@ implemented or authorized capability.
 | --- | --- | --- | --- |
 | **Aro Management** | **Implemented** | Coordinates Aro dispatch, worker and model policy, Judges, local evidence, requests, diagnostics, and marketplace entry points. | Extension activation does not prove an agent or model is live. Only a currently runtime-exposed worker and exact route may be prepared or dispatched. |
 | **Aro Learning** | **Partial** | Supplies the local, bounded quality-evidence loop used for model ranking. No separate Aro Learning package or service is evidenced in this repository. Broader memory, knowledge exchange, and training responsibilities are not implemented here. | Learning starts and stops through the local evidence setting. It does not activate a worker, model, memory service, or cross-workspace exchange. |
-| **Aro Evolution** | **Proposed** | Owns proposal state, human approval records, signed releases, workspace memory, MCP activation, sanitized knowledge exchange, fine-tuning, snapshots, rollback, and evolution audit. | Evolution may request, but not directly apply, live activation. Only Management may activate a verified signed release in the workspace, and a human approver is required for consequential promotion. |
+| **Aro Evolution** | **Partial** | The current Management UI reviews proposals and explicitly installs Agent/Skill definitions. The separately proposed service owns human approval records, signed releases, workspace memory, MCP activation, sanitized knowledge exchange, fine-tuning, snapshots, rollback, and evolution audit. | Local definition installation does not activate a worker or publish a release. The future Evolution service may request, but not directly apply, live activation; only Management may activate a verified signed release. |
 | **Aro Agents** | **Implemented** | Provides independently installable specialist worker definitions for the Copilot runtime. It is distinct from the Aro, Generalist, Preflight Judge, and Quality Judge agents contributed directly by Aro Management. | Installation, disk discovery, and catalog metadata do not establish runtime exposure or routing authorization. Aro dispatches only an exact candidate supplied by the active runtime. |
 | **Aro Skills** | **Implemented** | Provides independently installable reusable workflow skills. Skills do not own runtime dispatch or model policy. | Marketplace installation is not skill authorization or activation. The active Copilot host and applicable policy determine runtime use. |
 | **Aro Agent Monitor** | **Implemented** | Provides the live Copilot session-monitoring canvas. | Monitoring is observational and does not route, approve, install, or activate workers. Aro Management exposes install and update entry points but cannot attest native plugin runtime exposure from VS Code extension metadata. |
@@ -80,8 +80,8 @@ cross-workspace, or shared-knowledge service.
 **Evidence location:**
 
 - [Aro Evolution lifecycle, privacy, and UX specification](aro-evolution-scopes-and-ux.md)
-  — authoritative target for the review-only dashboard, capability
-  fingerprints, aggregate evidence, shared editor, proposal types, consent,
+  — authoritative current local dashboard, capability fingerprints, aggregate
+  evidence, explicit definition installation, proposal types, consent,
   deletion, and no-auto-publish boundary.
 - [Aro Evolution roadmap](self-improvement-roadmap.md) — the authoritative
   proposed ownership split, workstreams, release process, acceptance gate, and
@@ -94,9 +94,11 @@ activation and runtime rollback; Evolution owns proposal, approval, release,
 snapshot, and restoration state.
 
 The lifecycle specification adds a stricter UI and privacy boundary: the
-dashboard is review-only, editing uses one shared Aro editor tab, request text
-is transient and discarded, evidence is aggregate, and publication never runs
-automatically.
+dashboard is review-first, Agent or Skill definitions change only after explicit
+approval and a per-attempt scope choice, request text is transient and
+discarded, evidence is aggregate, and publication never runs automatically.
+This bounded local installation flow does not authorize the future Evolution
+service to mutate source or activate runtime behavior.
 
 ### Aro Agents, Aro Skills, and Aro Agent Monitor
 

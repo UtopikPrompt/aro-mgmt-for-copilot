@@ -1,12 +1,19 @@
 import * as vscode from "vscode";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import extensionManifest from "../package.json";
 import { createDiagnosticsOrchestration } from "./host/diagnostics";
 import { createAgentSkillsSuggestionState } from "./agent-skills-suggestions";
 import { PROPOSAL_STORE_KEY, normalizeProposalStore, serializeProposalStore, buildDashboardProposals, buildUpstreamIssuePreview } from "./agent-skills-proposals";
+import type { DashboardProposal, ProposalStatus } from "./agent-skills-proposals";
+import {
+  evolutionDefinitionRelativePath,
+  installEvolutionDefinition,
+  rollbackEvolutionDefinition,
+} from "./evolution-installation";
 import { CONTROL_COMMANDS, normalizeDefaultRoutingScope } from "./routing-control-view";
 import { getAroMarketplaceCatalogItem, getAroMarketplacePluginNames } from "./marketplace-catalog";
 import { ensureMarketplaceRegistered, checkMarketplaceRegistered as checkMarketplaceRegisteredImpl } from "./marketplace-detection";
@@ -124,6 +131,7 @@ interface LowQualitySignalToolInput {
 
 interface MissingAgentToolInput {
   event?: string;
+  domain?: string;
   requested_task?: string;
   attempted_specialists?: string[];
   searched_specialists?: string[];
@@ -269,7 +277,7 @@ interface PluginSupportStatus {
 
 interface EvolutionReadData {
   proposalStore: JsonRecord;
-  proposals: readonly JsonRecord[];
+  proposals: readonly (DashboardProposal & { readonly developmentSample?: true })[];
   developmentSamples: JsonRecord;
 }
 
@@ -1352,6 +1360,7 @@ async function activate(context: vscode.ExtensionContext) {
         const now = new Date().toISOString();
         const record = normalizeMissingAgentRequest({
           event: inputFields?.event,
+          domain: inputFields?.domain,
           requestedTask: inputFields?.requested_task,
           attemptedSpecialists: inputFields?.attempted_specialists,
           searchedSpecialists: inputFields?.searched_specialists,
@@ -1369,9 +1378,9 @@ async function activate(context: vscode.ExtensionContext) {
           createdAt: now,
           updatedAt: now,
         });
-        if (!record) {
+        if (!record?.domain) {
           throw new Error(
-            "Invalid NO_RIGHT_FIT request. Use the canonical snake_case schema: supply event=NO_RIGHT_FIT, non-empty sanitized requested_task and suggested_role, and target_repository=UtopikPrompt/aro-agents-for-copilot. attempted_specialists, searched_specialists, required_tools, and privacy.redactions must use the declared array shape; remove unsupported/legacy fields.",
+            "Invalid NO_RIGHT_FIT request. Use the canonical schema: supply event=NO_RIGHT_FIT, a canonical domain, non-empty sanitized requested_task and suggested_role, and target_repository=UtopikPrompt/aro-agents-for-copilot. attempted_specialists, searched_specialists, required_tools, and privacy.redactions must use the declared array shape; remove unsupported/legacy fields.",
           );
         }
         const mutationRecord = {
@@ -4497,18 +4506,25 @@ async function activate(context: vscode.ExtensionContext) {
           })),
         },
       );
+      const developmentSamplesConfiguration = vscode.workspace
+        .getConfiguration("aro-mgmt.evolution");
+      const developmentSamplesSetting = developmentSamplesConfiguration
+        .inspect<boolean>("developmentSamples");
+      const developmentSamplesEnabled = developmentSamplesSetting?.defaultValue === true
+        ? developmentSamplesConfiguration.get<boolean>("developmentSamples", false)
+        : context.extensionMode === vscode.ExtensionMode.Development;
       const developmentSamples = loadDevelopmentEvolutionSamples({
         extensionPath: context.extensionUri.fsPath,
-        development: context.extensionMode === vscode.ExtensionMode.Development,
+        development: developmentSamplesEnabled,
       });
       const allProposals = [...proposals, ...developmentSamples.proposals];
       const reviews = readReviews();
       return {
         proposals: allProposals.map((proposal) => ({
           ...proposal,
-          status: "developmentSample" in proposal && proposal.developmentSample === true
+          status: ("developmentSample" in proposal && proposal.developmentSample === true
             ? developmentSampleReviews[proposal.id] ?? proposal.status
-            : reviews[proposal.id] ?? proposal.status,
+            : reviews[proposal.id] ?? proposal.status) as ProposalStatus,
         })),
         proposalStore: {
           readOnly: proposalStore.readOnly,
@@ -4588,6 +4604,95 @@ async function activate(context: vscode.ExtensionContext) {
       refresh();
     }
 
+    async function approveProposal(id: string): Promise<void> {
+      const proposal = readEvolutionData().proposals.find((entry) => entry.id === id);
+      if (!proposal) {
+        refresh();
+        return;
+      }
+      if (proposal.type === "Publication") {
+        if (proposal.developmentSample === true) {
+          developmentSampleReviews[id] = "approved";
+          refresh();
+        } else {
+          await setReviewStatus(id, "approved");
+        }
+        void vscode.window.showInformationMessage(
+          `Approved "${proposal.name}" for publication review only. No agent or skill was installed.`,
+        );
+        return;
+      }
+      const workspaceRoots = (Array.isArray(vscode.workspace.workspaceFolders)
+        ? vscode.workspace.workspaceFolders
+        : []).flatMap((folder) => {
+          const scheme = folder?.uri?.scheme;
+          const fsPath = folder?.uri?.fsPath;
+          return typeof fsPath === "string" && (!scheme || scheme === "file" || scheme === "vscode-remote")
+            ? [fsPath]
+            : [];
+        });
+      const scope = await vscode.window.showQuickPick([
+        {
+          label: "Workspace",
+          description: proposal.category === "Agent"
+            ? ".github/agents/"
+            : ".github/skills/",
+          detail: "Install for the current VS Code workspace only.",
+          picked: true,
+          value: "workspace" as const,
+        },
+        {
+          label: "User",
+          description: proposal.category === "Agent"
+            ? "~/.copilot/agents/"
+            : "~/.copilot/skills/",
+          detail: "Install for this user on this machine.",
+          value: "user" as const,
+        },
+      ], {
+        title: `Install approved ${proposal.category.toLowerCase()} proposal`,
+        placeHolder: "Choose where VS Code should create or update the definition.",
+        ignoreFocusOut: true,
+      });
+      if (!scope) return;
+      const roots = scope.value === "workspace"
+        ? workspaceRoots
+        : [path.join(os.homedir(), ".copilot")];
+      const install = installEvolutionDefinition(proposal, roots, scope.value);
+      if (proposal.developmentSample === true) {
+        developmentSampleReviews[id] = "approved";
+      } else {
+        try {
+          await context.workspaceState.update(reviewKey, {
+            ...readReviews(),
+            [id]: "approved",
+          });
+        } catch (error) {
+          try {
+            rollbackEvolutionDefinition(install);
+          } catch (rollbackError) {
+            throw new Error(
+              `The ${proposal.category.toLowerCase()} definition was written to ${install.filePath}, ` +
+              `but the approval state could not be saved and rollback also failed: ` +
+              `${normalizeError(rollbackError).message}`,
+            );
+          }
+          throw new Error(
+            `The ${proposal.category.toLowerCase()} definition could not be approved because the review state failed to save: ` +
+            `${normalizeError(error).message}. The definition change was rolled back.`,
+          );
+        }
+      }
+      treeChanges.fire();
+      agentCatalogState?.refresh?.();
+      refresh();
+      void vscode.window.showInformationMessage(
+        `${install.operation === "created" ? "Created" : "Updated"} ${proposal.category.toLowerCase()} ` +
+        `definition at ${evolutionDefinitionRelativePath(install, roots)} and approved ` +
+        `${proposal.developmentSample === true ? "the development sample for this session" : "the proposal"}.`,
+      );
+    }
+
     async function handleEvolutionMessage(message: JsonRecord): Promise<void> {
       const data = readEvolutionData();
       const proposals = data.proposals;
@@ -4629,7 +4734,18 @@ async function activate(context: vscode.ExtensionContext) {
         }
         case "approveProposal": {
           if (typeof message.id === "string") {
-            await setReviewStatus(message.id, "approved");
+            try {
+              await approveProposal(message.id);
+            } catch (error) {
+              const caught = normalizeError(error);
+              const text = `Could not approve the Evolution proposal: ${caught.message}`;
+              void panel.webview.postMessage({
+                type: "error",
+                page: "evolution",
+                message: text,
+              });
+              void vscode.window.showErrorMessage(text);
+            }
           }
           return;
         }

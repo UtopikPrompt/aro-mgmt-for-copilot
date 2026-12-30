@@ -280,6 +280,7 @@ const regressionIds = [
   "aroMgmt.regression.enabled",
   "aro-mgmt.openRegressionRunner",
   "aro-mgmt.runRegression",
+  "aro-mgmt.evolution.developmentSamples",
 ];
 if (regressionIds.some((id) => JSON.stringify(manifest).includes(id))) {
   console.error("Production manifest must not contain development regression contribution IDs.");
@@ -312,8 +313,10 @@ if (
     (entry) => entry.command === "aro-mgmt.openRegressionRunner",
   )
   || Object.keys(regressionContributions.contributes ?? {}).some(
-    (name) => !["commands", "languageModelTools"].includes(name),
+    (name) => !["commands", "configuration", "languageModelTools"].includes(name),
   )
+  || regressionContributions.contributes?.configuration
+    ?.properties?.["aro-mgmt.evolution.developmentSamples"]?.default !== true
   || !regressionCallbackTool
   || regressionCallbackTool.inputSchema?.additionalProperties !== false
   || JSON.stringify(regressionCallbackTool.inputSchema?.required)

@@ -189,6 +189,7 @@ interface MissingAgentIssue {
 interface MissingAgentRequest {
   id: string;
   event: "NO_RIGHT_FIT";
+  domain?: string;
   requestedTask: string;
   attemptedSpecialists: string[];
   searchedSpecialists: string[];
@@ -3049,6 +3050,8 @@ function normalizeMissingAgentRequest(record: unknown): MissingAgentRequest | nu
 
   const requestedTask = sanitizeMissingAgentText(record.requestedTask ?? "", 500);
   if (!requestedTask) return null;
+  const domain = resolveModelPolicyDomain(record.domain);
+  if (record.domain !== undefined && record.domain !== null && !domain) return null;
   const reason = sanitizeMissingAgentText(record.reason ?? "", 1000);
   const suggestedRole = sanitizeMissingAgentText(record.suggestedRole ?? "", 300);
   if (!suggestedRole) return null;
@@ -3099,7 +3102,7 @@ function normalizeMissingAgentRequest(record: unknown): MissingAgentRequest | nu
     "evidence", "scopeExclusions", "acceptanceCriteria", "dedupKey",
     "targetRepository", "privacy", "status",
     "createdAt", "updatedAt", "reviewedAt", "suppressedAt", "deferredAt",
-    "routedAt", "existingIssue", "issueDraft",
+    "routedAt", "existingIssue", "issueDraft", "domain",
   ]);
   const unknownFields: JsonRecord = {};
   for (const [key, value] of Object.entries(record)) {
@@ -3111,6 +3114,7 @@ function normalizeMissingAgentRequest(record: unknown): MissingAgentRequest | nu
     ...unknownFields,
     id: requestId,
     event,
+    ...(domain ? { domain } : {}),
     requestedTask,
     attemptedSpecialists,
     searchedSpecialists,
@@ -3245,7 +3249,7 @@ function mergeMissingAgentRequest(
     "evidence", "scopeExclusions", "acceptanceCriteria", "dedupKey",
     "targetRepository", "privacy", "status", "createdAt", "updatedAt",
     "reviewedAt", "suppressedAt", "deferredAt", "routedAt",
-    "existingIssue", "issueDraft",
+    "existingIssue", "issueDraft", "domain",
   ]) {
     delete unknownFields[key];
   }
@@ -3254,6 +3258,8 @@ function mergeMissingAgentRequest(
     ...unknownFields,
     id: canonicalId,
     event: "NO_RIGHT_FIT",
+    domain: resolveModelPolicyDomain(incoming.domain)
+      ?? resolveModelPolicyDomain(existing.domain),
     requestedTask: sanitizeMissingAgentText(incoming.requestedTask, 500)
       || existing.requestedTask,
     attemptedSpecialists: mergeMissingAgentNameLists(

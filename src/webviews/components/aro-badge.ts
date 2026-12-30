@@ -6,6 +6,7 @@ export class AroBadge extends LitElement {
   static override styles = css`
     :host {
       display: inline-block;
+      max-width: 100%;
       padding: 2px 7px;
       border: 1px solid transparent;
       border-radius: 10px;

@@ -3,14 +3,15 @@
 - **Audience:** Aro users, maintainers, reviewers, extension implementers, and
   privacy/security reviewers.
 - **Owner:** Aro Evolution maintainers.
-- **Status:** Authoritative agreed model for Evolution lifecycle, privacy, and
-  UX. The model is not, by itself, implementation authorization.
+- **Status:** Authoritative current lifecycle, privacy, and UX contract for the
+  implemented local proposal-install flow; future services remain proposed.
 - **Related links:** [Documentation hub](README.md), [Aro Evolution roadmap](self-improvement-roadmap.md),
-  [Proposal detail view](aro-proposal-detail-view.md), [Missing-agent requests](requests/missing-agent-requests.md),
+  [Proposal review view](aro-proposal-detail-view.md), [Missing-agent requests](requests/missing-agent-requests.md),
   [Privacy and security](security/privacy-and-security.md), [Aro user controls](controls.md).
 
 This specification reconciles earlier documents that described Evolution as an
-auto-mutating editor or used `Improve` and `Optimization` as proposal types.
+auto-mutating editor, a status-only approval flow, or one shared draft editor,
+and documents `Improve` and `Optimization` only as legacy proposal types.
 Where an older document or current implementation differs, this document owns
 the lifecycle and privacy behavior described here.
 
@@ -18,15 +19,15 @@ the lifecycle and privacy behavior described here.
 
 Aro Evolution is a governed, local-evidence-to-proposal system. It discovers
 capability needs and quality patterns, presents aggregate evidence, and lets a
-reviewer decide whether a VS Code draft should be prepared. It is not a
-background source editor, an automatic publisher, or a substitute for human
-approval.
+reviewer explicitly install an Agent or Skill definition. It is not a background
+source editor, an automatic publisher, or a substitute for human approval.
 
 ### Evolution dashboard
 
-The Evolution dashboard is **review-only**. It displays proposals, aggregate
-evidence, confidence, status, scope, and the available review decisions. It
-does not directly edit agent or skill definitions.
+The Evolution dashboard is review-first. It displays proposals, aggregate
+evidence, confidence, status, scope, and available review decisions. It does
+not mutate definitions until the reviewer explicitly approves a New or Update
+proposal and completes the scope choice. Dismissal only changes review state.
 
 The dashboard has three tabs:
 
@@ -36,10 +37,9 @@ The dashboard has three tabs:
 | **Skills** | Review skill New and Update proposals, including operational fingerprints. |
 | **Publishing** | Review approved local candidates and publication proposals without publishing them. |
 
-Selecting a review action opens or focuses the **one shared Aro editor tab** in
-VS Code. Agents and skills do not get separate Evolution editors. The shared tab
-is a draft/update workspace for the selected item; it must preserve unsaved
-work and make the target scope and proposal type explicit.
+Approving an Agent or Skill asks the reviewer to choose **Workspace** or
+**User** every time, with Workspace selected by default. Canceling leaves both
+the definition and review state unchanged.
 
 ## Proposal types
 
@@ -58,19 +58,26 @@ evidence, review history, or target.
 
 ## Local scopes and ownership
 
-Local drafts and evidence use the narrowest applicable scope:
+Local definitions and evidence use the narrowest applicable scope:
 
 | Scope | Ownership and use |
 | --- | --- |
-| **Workspace** | Repository/workspace-local draft or evidence. Sharing follows repository controls; it is not automatically global. |
+| **Workspace** | Repository/workspace-local definition or evidence. Sharing follows repository controls; it is not automatically global. |
 | **User** | Local to the signed-in OS/VS Code user on that machine. It is not team-shared. |
 | **Tenant/organization** | Forbidden unless separately implemented with explicit organizational consent, isolation, and an authorized identity. |
 | **Upstream/catalog** | Owned by the agent or skill repository and its maintainers. A local Evolution proposal has no authority over it. |
 
-A proposal must record its target scope and may not cross scope implicitly.
-Workspace-to-user, user-to-upstream, or local-to-organizational promotion
-requires a separate explicit action. Proposal or evidence access never grants
-authority to edit, activate, dispatch, publish, or install a capability.
+The scope picker determines the installation root on each approval:
+
+- Workspace Agents: `.github/agents/`
+- Workspace Skills: `.github/skills/`
+- User Agents: `~/.copilot/agents/`
+- User Skills: `~/.copilot/skills/`
+
+A proposal may not cross scope implicitly. Workspace-to-user, user-to-upstream,
+or local-to-organizational promotion requires a separate explicit action.
+Proposal or evidence access never grants authority to activate or dispatch a
+capability.
 
 Ownership remains split:
 
@@ -78,8 +85,9 @@ Ownership remains split:
   may emit privacy-safe signals but does not own upstream publication.
 - **Aro Evolution** owns proposal classification, review state, aggregate
   evidence, and candidate lineage.
-- The **shared VS Code editor** owns only an explicit draft/update operation;
-  saving a draft does not publish or activate it.
+- **Aro Management's explicit approval flow** writes the proposed Agent or
+  Skill definition at a supported customization location. Writing does not
+  publish or prove runtime activation.
 - **Agent and skill repositories** own accepted definitions and repository
   review.
 - **VS Code, Copilot, Marketplace, GitHub, and external providers** own their
@@ -218,7 +226,7 @@ flowchart TD
     Threshold{"Proposal candidate threshold?"}
     Proposal["Create New, Update, or Publication proposal"]
     Review["Human review decision"]
-    Draft["Open or update one shared VS Code Aro draft"]
+    Install["Choose scope and write proposed definition"]
     Evidence["Collect usage and quality evidence"]
     Candidate["Create Update or Publishing candidate"]
     Publish["Explicit external publication action"]
@@ -231,8 +239,8 @@ flowchart TD
     Threshold -->|Yes| Proposal
     Proposal --> Review
     Review -->|Defer or reject| Aggregate
-    Review -->|Approve draft only| Draft
-    Draft --> Evidence --> Candidate --> Review
+    Review -->|Approve Agent or Skill| Install
+    Install --> Evidence --> Candidate --> Review
     Candidate -->|No candidate or decline| Aggregate
     Publish -. "Never automatic" .-> Candidate
 ```
@@ -248,46 +256,56 @@ The lifecycle is:
    under the active scope and consent.
 4. **Proposal.** When a policy threshold is met, create a **New**, **Update**,
    or **Publication** proposal. Proposal creation is not approval.
-5. **Review decision.** A human approves a draft, requests changes, defers,
-   suppresses, or rejects the proposal. Review occurs in the review-only
-   dashboard.
-6. **VS Code draft/update.** Only an explicit approve-for-draft decision opens
-   or focuses the shared Aro editor tab and creates or updates a local draft.
-   It does not save, activate, install, or publish by itself.
-7. **Usage and quality evidence.** A tested or used draft may produce new
+5. **Review decision.** A human approves, dismisses, defers, or restores the
+   proposal in the review-first dashboard. Publication approval records a
+   publication-review decision only.
+6. **Explicit definition install.** Agent or Skill approval asks for Workspace
+   or User scope every time. New creates a definition; Update replaces the
+   matching definition. The approved review state is persisted only after the
+   definition is successfully written. If review persistence fails, the
+   definition change is rolled back. A successful write does not activate or
+   publish the capability.
+7. **Usage and quality evidence.** A tested or used definition may produce new
    privacy-safe aggregate evidence under the same boundaries.
 8. **Update or Publishing candidate.** Evidence can create an Update candidate
    for an existing item or a Publishing candidate for a reviewed local item.
-9. **No automatic publication.** Evolution stops at a candidate or preview.
-   Every external publication requires a separate, explicit, identity-aware
-   user action through the authoritative repository/host flow. There is no
-   automatic publish, commit, issue, pull request, marketplace, or release
-   action.
+9. **No automatic publication.** Publication remains review-only and requires a
+   manual preview followed, if desired, by the upstream repository's submission
+   flow. Preview does not submit, commit, create an issue or pull request, or
+   publish a marketplace release.
 
 Dashboard review does not itself grant approval to activate a runtime artifact.
 Publication and activation remain separate lifecycle decisions.
 
 ## Review actions and decisions
 
-The review-only dashboard may offer:
+The review-first dashboard may offer:
 
-- approve a **local draft only**;
+- approve a New or Update and choose its Workspace or User install scope;
 - request changes;
 - defer;
 - reject/dismiss;
 - suppress the same aggregate bucket according to a bounded policy;
 - open a safe evidence summary;
-- open a publication preview when a Publishing candidate is eligible.
+- approve a Publication for review and manually open its preview.
 
-It must not offer direct source editing or one-click publication. A review
-decision must bind to the exact proposal version, aggregate-evidence summary,
-and target scope. A later evidence or definition change invalidates the prior
-decision rather than silently reusing it.
+Approval must not activate a runtime capability or submit a publication. A real
+New or Update review decision must bind to the exact proposal version,
+aggregate-evidence summary, destination scope, and installed definition. A
+later evidence or definition change invalidates the prior decision rather than
+silently reusing it.
 
-In the shared editor tab, save, discard, and target-scope actions remain
-explicit. Unsaved changes require confirmation before navigation or disposal.
-Opening an external draft is also explicit and creates no external object until
-the user completes the host's own submission flow.
+For Agent proposals, the proposal's canonical task `domain` is authoritative:
+approval writes it as `modelPolicyDomain` in the installed definition's
+frontmatter, replacing any previous domain line. A missing or unreliable
+canonical domain blocks Agent installation; there is no automatic fallback and
+no requirement for a post-install manual assignment. Skill proposals have no
+task domain and receive no `modelPolicyDomain`.
+
+In the disposable prepared debugger, development samples use this same Agent
+or Skill installation path and write actual files. Their review status is
+ephemeral for the current session. Publication samples remain review-only and
+cannot create GitHub drafts.
 
 ## Storage, consent, and deletion
 
@@ -330,7 +348,7 @@ The user must be able to:
 
 - stop further collection;
 - delete all Evolution evidence for one scope;
-- delete a selected proposal or draft;
+- delete a selected proposal;
 - delete or reset an aggregate bucket;
 - clear proposal/review history;
 - revoke publication consent separately from collection consent;
@@ -345,8 +363,8 @@ again pass the same sanitizer and consent boundaries.
 
 An implementation conforms only if all of the following hold:
 
-- the dashboard is review-only and uses Agents, Skills, and Publishing tabs;
-- there is one shared Aro editor tab for both agents and skills;
+- the dashboard uses Agents, Skills, and Publishing tabs and only writes on an
+  explicit Agent or Skill approval;
 - proposal types are New, Update, and Publication, with legacy Improve and
   Optimization normalized to Update;
 - raw request context is transient and discarded after analysis;
@@ -354,8 +372,8 @@ An implementation conforms only if all of the following hold:
   previews, logs, or backups;
 - aggregate evidence and confidence are visible but are not authority;
 - agent and skill fingerprints are limited to the fields in this specification;
-- review, VS Code drafting, usage/quality evidence, candidate creation, and
-  publication are separate gates;
+- review, definition installation, usage/quality evidence, candidate creation,
+  and publication are separate gates;
 - no external publication happens automatically;
 - scope, identity, consent, retention, ownership, and delete controls are
   explicit and testable.

@@ -89,10 +89,13 @@ action. A future filing route requires separate authorization.
 upstream issue preview is built locally, and a GitHub draft opens only after a
 confirmed user action.
 
-**Contract:** the Evolution dashboard is review-only. It cannot directly edit
-or publish definitions. A review approval may open one shared Aro editor tab,
-while repository submission, publication, and activation remain separate
-explicit actions. No automatic publication exists.
+**Current:** the Evolution dashboard does not mutate definitions merely by
+reviewing them. Explicit Agent or Skill approval asks for Workspace or User
+scope and writes the proposed definition; Update replaces the matching
+definition. Review status persists only after a successful write. Repository
+submission, publication, and runtime activation remain separate; no automatic
+publication exists. Development sample definitions use the same write path,
+while sample review status remains session-local.
 
 **Current:** VS Code retains trust/confirmation for marketplace/plugin deep
 links. The extension does not persist GitHub tokens or request OAuth scopes.
@@ -124,9 +127,10 @@ opt-in. Consent states the signal classes, local scope, retention, synchronizati
 status, deletion/export controls, and outbound boundaries. Default behavior is
 not to sync or transmit aggregate evidence.
 
-**Contract:** raw request context is never stored. Sanitized aggregate evidence,
-proposals, review state, and drafts remain in the explicitly chosen workspace
-or user scope. They are excluded from Settings Sync, source control, cloud
+**Contract:** raw request context is never stored. Sanitized aggregate evidence
+and proposal/review state remain in their bounded stores. Installed definitions
+live only in the explicitly chosen Workspace or User VS Code customization
+directory. State is excluded from Settings Sync, cloud
 telemetry, chat attachments, and remote caches unless a separately authorized
 export feature is used. Credentials are never stored.
 

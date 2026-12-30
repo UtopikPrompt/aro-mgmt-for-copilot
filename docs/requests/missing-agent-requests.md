@@ -88,11 +88,12 @@ privacy-safe capability fingerprint, after which raw request content and
 intermediate text are discarded. A proposal contains the accepted categorical
 fingerprint and aggregate evidence only.
 
-**Contract:** the Evolution dashboard is review-only and has Agents, Skills,
-and Publishing tabs. Approving a local draft opens one shared Aro editor tab for
-either an agent or a skill. It does not edit the catalog or publish directly.
-Current request-store fields may not be used to bypass fingerprint
-sanitization.
+**Current:** the Evolution dashboard has Agents, Skills, and Publishing tabs.
+Approving a New or Update Agent or Skill asks for Workspace or User scope and
+writes the proposed definition. Agent install requires a reliable canonical
+task domain and persists it in frontmatter; Skills have no task domain.
+Publication does not install or publish. Current request-store fields may not
+be used to bypass fingerprint sanitization.
 
 **Current:** proposals live in workspace state under
 `aro-mgmt.agent-skills-proposals.v1` (schema 1), separate from request records.

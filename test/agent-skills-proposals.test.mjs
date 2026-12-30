@@ -27,6 +27,7 @@ function route(index, outcome = "approved") {
 test("routing requests become real New agent proposals in the review dashboard", () => {
   const request = {
     id: "missing-1",
+    domain: "Data",
     requestedTask: "Review database migrations.",
     suggestedRole: "Migration Reviewer",
     reason: "No specialist was available.",
@@ -54,6 +55,7 @@ test("routing requests become real New agent proposals in the review dashboard",
       reason: proposals[0].reason,
       status: proposals[0].status,
       destination: proposals[0].destination,
+      domain: proposals[0].domain,
     },
     {
       type: "New",
@@ -62,6 +64,7 @@ test("routing requests become real New agent proposals in the review dashboard",
       reason: "No specialist was available.",
       status: "review",
       destination: "UtopikPrompt/aro-agents-for-copilot",
+      domain: "Data",
     },
   );
   assert.match(proposals[0].evidence, /migration requests/i);
@@ -121,6 +124,60 @@ test("proposal stores serialize legacy Improve records as Update on write", () =
   assert.doesNotMatch(JSON.stringify(serialized), /"Improve"/);
 });
 
+test("proposal review summaries and definitions round-trip without fabrication", () => {
+  const record = {
+    id: "proposal-update-summary",
+    category: "Agent",
+    type: "Update",
+    name: "Existing Agent",
+    purpose: "Review a defined workflow safely.",
+    domain: "Security",
+    capabilitySummary: "Checks workflow risks in a focused pass.",
+    intendedUse: "When a workflow changes.",
+    expectedOutcome: "A concise risk report.",
+    changeSummary: "Adds rollback checks.",
+    currentDefinition: "---\nname: Existing Agent\n---\nReview changes.",
+    proposedDefinition: "---\nname: Existing Agent\n---\nReview changes and rollback.",
+    scope: "",
+    existingCoverage: "",
+    evidence: "Repeated failures.",
+    impact: "Better outcomes.",
+    currentBehavior: "",
+    proposedBehavior: "",
+    tools: [],
+    sourceRequestId: null,
+    createdAt: NOW,
+    updatedAt: NOW,
+  };
+  const store = normalizeProposalStore({ schemaVersion: 1, records: [record] });
+  const serialized = serializeProposalStore(store.records);
+
+  assert.equal(store.readOnly, false);
+  for (const field of [
+    "capabilitySummary",
+    "intendedUse",
+    "expectedOutcome",
+    "changeSummary",
+    "currentDefinition",
+    "proposedDefinition",
+    "domain",
+  ]) {
+    assert.equal(serialized.records[0][field], record[field]);
+  }
+  assert.equal(
+    normalizeProposalStore({ schemaVersion: 1, records: [{
+      ...record,
+      capabilitySummary: undefined,
+      intendedUse: undefined,
+      expectedOutcome: undefined,
+      changeSummary: undefined,
+      currentDefinition: undefined,
+      proposedDefinition: undefined,
+    }] }).records[0].proposedDefinition,
+    undefined,
+  );
+});
+
 test("low repeated success generates an Update proposal without fabricated evidence", () => {
   const routing = [
     ...Array.from({ length: 3 }, (_, index) => route(index, "approved")),
@@ -134,6 +191,42 @@ test("low repeated success generates an Update proposal without fabricated evide
   assert.equal(proposal.positiveFeedback, 0);
   assert.match(proposal.evidence, /3 successful outcomes \(50%\)/);
   assert.match(proposal.id, /^update:/);
+  assert.equal(proposal.domain, "Code");
+});
+
+test("stored Agent proposals derive their domain from matching routing evidence", () => {
+  const record = normalizeProposalStore({
+    schemaVersion: 1,
+    records: [{
+      id: "proposal-update-inferred",
+      category: "Agent",
+      type: "Update",
+      name: "Workspace Reviewer",
+      purpose: "Improve the workspace reviewer.",
+      scope: "",
+      existingCoverage: "",
+      evidence: "Repeated routing outcomes.",
+      impact: "",
+      currentBehavior: "",
+      proposedBehavior: "",
+      tools: [],
+      sourceRequestId: null,
+      createdAt: NOW,
+      updatedAt: NOW,
+    }],
+  }).records[0];
+
+  const [proposal] = buildDashboardProposals([record], [], {
+    routing: [
+      route(0),
+      route(1),
+      { ...route(2), domain: "Security" },
+    ],
+    judges: [],
+    observations: [],
+  });
+
+  assert.equal(proposal.domain, "Code");
 });
 
 test("review drafts normalize legacy proposal types to Update", () => {
@@ -166,6 +259,7 @@ test("marketplace publication requires frequent strong results and real positive
   assert.equal(proposal.usage, 6);
   assert.equal(proposal.successRate, 1);
   assert.equal(proposal.positiveFeedback, 2);
+  assert.equal(proposal.domain, "Code");
   assert.match(proposal.reason, /positive user or judge feedback/);
   assert.match(proposal.evidence, /1 approved judge reviews; 1 positive user ratings/);
 

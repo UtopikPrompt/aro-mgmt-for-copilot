@@ -90,6 +90,27 @@ test("Agents host and Lit page share both grouped and flat payloads", () => {
   assert.match(hostSource, /extensionSources:\s*\[extensionSource\]/);
   assert.doesNotMatch(hostSource, /const manifestAgents =/);
   assert.match(pageSource, /aro-set-last/);
+  assert.match(hostSource, /classification: normalizeAgentClassificationRecord\(agent\.classification\)/);
+  assert.match(pageSource, /classification\.domain/);
+  assert.match(pageSource, /agent\.modelPolicyDomain/);
+});
+
+test("Agents page selects the declared domain persisted by Evolution definitions", () => {
+  const managerSource = fs.readFileSync("src/agent-manager.ts", "utf8");
+  const installationSource = fs.readFileSync(
+    "src/evolution-installation.ts",
+    "utf8",
+  );
+
+  assert.match(
+    installationSource,
+    /modelPolicyDomain: \$\{domain\}/,
+  );
+  assert.match(managerSource, /declaredDomain\?: unknown/);
+  assert.match(
+    fs.readFileSync("src/extension.ts", "utf8"),
+    /readAgentSourceModelPolicyDomain\(agent\.source\)/,
+  );
 });
 
 test("Agents bundle renders useful content before host state arrives", () => {

@@ -8,12 +8,16 @@ export class AroStatusNotice extends LitElement {
   static override styles = css`
     .notice {
       display: block;
+      min-width: 0;
+      max-width: 100%;
       padding: var(--aro-space-2, 12px) var(--aro-space-3, 18px);
       border: 1px solid var(--vscode-panel-border);
       border-left: 3px solid var(--vscode-focusBorder);
       border-radius: var(--aro-radius-control, 4px);
       color: var(--vscode-descriptionForeground);
       background: var(--vscode-editorWidget-background);
+      overflow-wrap: anywhere;
+      word-break: normal;
     }
     .attention { border-left-color: var(--vscode-editorWarning-foreground); }
     .error { border-left-color: var(--vscode-errorForeground); }

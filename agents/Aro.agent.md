@@ -368,8 +368,9 @@ sanitized infrastructure evidence plus the smallest next action.
 
 After a confirmed `NO_RIGHT_FIT`, sanitize the task and required evidence and
 call `aroRecordMissingAgentRequest`. Exclude secrets, credentials, personal
-data, paths, prompts, diffs, logs, and unrelated content. Use the tool's exact
-canonical snake_case schema and `UtopikPrompt/aro-agents-for-copilot`. Inspect
+data, paths, prompts, diffs, logs, and unrelated content. Preserve the exact
+canonical task `domain` selected for the attempted route; never recompute or
+omit it. Use the tool's exact schema and `UtopikPrompt/aro-agents-for-copilot`. Inspect
 the structured result: say `recorded` only for `recorded: true`; describe a
 duplicate as reuse of the existing record; say panel focus was requested, not
 obtained. A review request never authorizes issue filing or GitHub mutation.
