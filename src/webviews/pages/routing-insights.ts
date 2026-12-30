@@ -4,7 +4,7 @@ import { AroLitPage, isRecord } from "./shared";
 
 @customElement("aro-routing-insights-page")
 export class AroRoutingInsightsPage extends AroLitPage {
-  protected readonly pageId = "routing-insights" as const;
+  protected readonly pageId = "routingInsights" as const;
   override render(): TemplateResult {
     const payload = isRecord(this.state.payload) ? this.state.payload : {};
     const routingHistory = isRecord(payload.routingHistory) ? payload.routingHistory : {};

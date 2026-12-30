@@ -4,7 +4,7 @@ import test from "node:test";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const { CONTROL_COMMANDS, normalizeDefaultRoutingScope } = require("../dist/host/routingControlView.cjs");
+const { CONTROL_COMMANDS, normalizeDefaultRoutingScope } = require("../dist/host/routing-control-view.cjs");
 
 test("routing commands remain canonical", () => {
   assert.equal(CONTROL_COMMANDS.openControlCenter, "aro-mgmt.openControlCenter");
@@ -17,7 +17,7 @@ test("routing scope defaults safely", () => {
 });
 
 test("routing matrix preserves editable policy behavior", () => {
-  const pageSource = fs.readFileSync("src/webviews/pages/routingMatrix.ts", "utf8");
+  const pageSource = fs.readFileSync("src/webviews/pages/routing-matrix.ts", "utf8");
   const hostSource = fs.readFileSync("src/extension.ts", "utf8");
 
   assert.match(pageSource, /setRoutingEnabled/);

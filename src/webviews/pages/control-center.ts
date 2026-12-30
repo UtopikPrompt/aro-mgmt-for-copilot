@@ -4,7 +4,7 @@ import { AroLitPage, isRecord } from "./shared";
 
 @customElement("aro-control-center-page")
 export class AroControlCenterPage extends AroLitPage {
-  protected readonly pageId = "control-center" as const;
+  protected readonly pageId = "controlCenter" as const;
   override render(): TemplateResult {
     const payload = isRecord(this.state.payload) ? this.state.payload : {};
     const enabled = payload.enabled === true;

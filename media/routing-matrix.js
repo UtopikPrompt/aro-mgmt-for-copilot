@@ -1378,11 +1378,11 @@ function isHostToWebviewMessage(value) {
   return value.type === "loading";
 }
 
-// src/webviews/pages/routingMatrix.ts
+// src/webviews/pages/routing-matrix.ts
 var AroRoutingMatrixPage = class extends AroLitPage {
   constructor() {
     super(...arguments);
-    this.pageId = "routing-matrix";
+    this.pageId = "routingMatrix";
   }
   render() {
     const payload = isRecord(this.state.payload) ? this.state.payload : {};

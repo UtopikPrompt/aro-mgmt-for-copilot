@@ -26,6 +26,7 @@ invocation, completion, and Judge gates, use the
 | Missing-agent requests | **Current** | [Missing-agent requests](requests/missing-agent-requests.md) |
 | Privacy and trust boundaries | **Current / Proposed** | [Privacy and security](security/privacy-and-security.md) |
 | Testing | **Current / Proposed** | [Testing and validation](testing/testing-and-validation.md) |
+| Evolution lifecycle, privacy, and UX | **Agreed contract / implementation gap** | [Aro Evolution specification](aro-evolution-scopes-and-ux.md) |
 | Agent evolution, memory, MCP, and future ownership | **Proposed** | [Aro Evolution roadmap](self-improvement-roadmap.md) |
 
 ## Current implementation summary
@@ -53,6 +54,12 @@ invocation returns; that attestation is not host-observed proof.
 architecture are future work. Their status and authority are documented in the
 [testing plan](testing/testing-and-validation.md) and
 [Aro Evolution roadmap](self-improvement-roadmap.md).
+
+The [Aro Evolution specification](aro-evolution-scopes-and-ux.md) defines the
+agreed review-only dashboard, privacy-safe aggregate evidence, one shared Aro
+editor tab, New/Update/Publication lifecycle, and explicit no-auto-publish
+boundary. Features not yet evidenced by the implementation remain implementation
+gaps rather than current claims.
 
 ## Runtime and worktree boundaries
 
@@ -94,5 +101,7 @@ Privacy constraints are in [Privacy and security](security/privacy-and-security.
 
 - [Approved execution flow](approved-execution-flow.md) — authoritative lifecycle, routing, and verdict contracts.
 - [Canonical source](canonical-source.md) — canonical marketplace references.
+- [Aro Evolution specification](aro-evolution-scopes-and-ux.md) — authoritative
+  Evolution lifecycle, privacy, and UX contract.
 - [Aro Evolution roadmap](self-improvement-roadmap.md) — authoritative proposed future architecture and implementation handoff.
 - [Documentation hub](README.md) — audience-oriented documentation index.

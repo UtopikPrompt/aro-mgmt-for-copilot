@@ -1,9 +1,13 @@
 # Routing Insights UX Improvements Implementation Plan
 
+> **Archived plan — 2026-12-28.** The scoped UX improvements were implemented.
+> **Superseded by:** [Aro user controls](../controls.md) and the
+> [Aro UX and provenance contract](../architecture/aro-ux-contract.md).
+
 **Plan ID:** `routing-insights-ux-improvements-2026-12-28`  
 **Date:** 2026-12-28  
 **Status:** Read-only specification — no implementation  
-**Scope:** Enhance Routing Insights panel with improved UX per ARO_PROPOSAL_DETAIL_VIEW.md patterns
+**Scope:** Enhance Routing Insights panel with improved UX per aro-proposal-detail-view.md patterns
 
 ---
 
@@ -31,7 +35,7 @@ Improve the Routing Insights panel UX by implementing:
   - Lines 9789, 9976: Command registration for `aro-mgmt.openRoutingInsights`
   - Pattern: Creates webview panel, renders HTML, manages inventory polling
 
-- **`src/qualityEvidenceView.js`** (157 lines)
+- **`src/quality-evidenceView.js`** (157 lines)
   - Full module: Quality evidence rendering, model confirmation UX
   - Pattern: Table-based evidence display with confirmation controls
   - Reusable patterns: rating select, model dropdown, action buttons
@@ -41,7 +45,7 @@ Improve the Routing Insights panel UX by implementing:
   - Classes: `.notice`, `.card`, `.metric`, `.detail-card`, `.table-wrap`
   - Color variables: `--aro-ready`, `--aro-attention`, `--aro-error`, `--aro-info`
 
-- **`src/modelInventorySnapshot.js`** (278 lines)
+- **`src/model-inventorySnapshot.js`** (278 lines)
   - Inventory state machine: `ACTIVE`, `PENDING_LATE_ALLOWED`, `SUCCEEDED`, `REJECTED`
   - Exports: `readCurrentModelInventorySnapshot()`, `readFreshModelInventorySnapshot()`
   - TTL: 60s snapshot refresh cycle
@@ -60,7 +64,7 @@ Improve the Routing Insights panel UX by implementing:
   - **Recent routing results table** (8 columns: Model used, Task domain, Total, Approved, Needs revision, Needs input, Rejected, Input cost)
   - Feedback and missing-agent request tables (collapsed sections below)
 
-### 2. Quality Evidence UX (Lines 1–157 in qualityEvidenceView.js)
+### 2. Quality Evidence UX (Lines 1–157 in quality-evidenceView.js)
 - Table-based evidence display with per-row controls
 - Model confirmation dropdown + button
 - Rating select (1–5 stars)
@@ -96,7 +100,7 @@ Improve the Routing Insights panel UX by implementing:
 - **Model ranking table:** Add "Rank reason" column (replace "Domain quality rank")
   - Values: "Learning quality X/100", "Benchmark evidence", "Fallback routable", "Policy disabled", "Inventory unavailable"
   - Sort by domain, then by rank reason priority
-  - Align with `modelRoutingPresentationState()` logic (lines ~5570)
+  - Align with `model-routingPresentationState()` logic (lines ~5570)
 
 - **Recent results table:** Group rows by task domain with collapsible headers
   - Collapse/expand per domain to reduce visual clutter
@@ -108,7 +112,7 @@ Improve the Routing Insights panel UX by implementing:
 **Proposed:**
 - Integrate quality confirmation inline in routing results
 - Add "Confirm model" action link on each recent-result row (if unconfirmed)
-- Reuse `qualityEvidenceView.js` modal/inline pattern
+- Reuse `quality-evidenceView.js` modal/inline pattern
 - Include small quality indicator badge (Judge 0–100, Specialist 0–100)
 - Merge with existing quality evidence for unified confirmation flow
 
@@ -207,7 +211,7 @@ Improve the Routing Insights panel UX by implementing:
 
 ### AC3: Quality Confirmation UX
 - [ ] Recent results table shows unconfirmed results with "Confirm model" link
-- [ ] Click "Confirm model" opens inline/modal quality confirmation (using qualityEvidenceView patterns)
+- [ ] Click "Confirm model" opens inline/modal quality confirmation (using quality-evidenceView patterns)
 - [ ] Model dropdown and rating select functional in confirmation UI
 - [ ] Confirmed model marked with ✓ icon (user-confirmed provenance)
 - [ ] Quality signals displayed as "Judge 75 · Specialist 82" badge
@@ -277,23 +281,23 @@ Improve the Routing Insights panel UX by implementing:
 1. **`src/extension.js`**
    - Lines 5385–5650: Enhance `openRoutingInsights()` to add metrics rendering
    - Lines 6450–6530: Add filter controls, responsive logic, keyboard handlers
-   - Imports: Reuse `qualityEvidenceView` and `webviewTheme`
+   - Imports: Reuse `quality-evidenceView` and `webviewTheme`
 
-2. **`src/qualityEvidenceView.js`**
+2. **`src/quality-evidenceView.js`**
    - No changes (export existing patterns for reuse)
 
 3. **`src/webviewTheme.js`**
    - No changes (CSS already supports `.card`, `.metric`, responsive breakpoints)
 
 ### Test Files to Add/Modify
-1. **`test/routingInsightsUx.test.mjs`** (new)
+1. **`test/routing-insightsUx.test.mjs`** (new)
    - Test metrics calculation (Approved %, total results)
    - Test filter logic (domain select, status filter)
    - Test responsive layout detection
    - Test keyboard event handlers (Tab, Enter, arrow keys)
    - Test ARIA attributes on rendered HTML
 
-2. **`test/modelRouting.test.mjs`** (extend)
+2. **`test/model-routing.test.mjs`** (extend)
    - Add test cases for ranking presentation (rank reason labels)
    - Verify inventory state labels ("Pending", "Failed", "Succeeded")
 
@@ -318,7 +322,7 @@ Improve the Routing Insights panel UX by implementing:
 
 ### Phase 3: Quality & Confirmation (Day 3)
 - [ ] Add "Confirm model" link to unconfirmed results
-- [ ] Integrate `qualityEvidenceView` confirmation modal
+- [ ] Integrate `quality-evidenceView` confirmation modal
 - [ ] Display quality signals as badge (Judge/Specialist scores)
 - [ ] Mark confirmed models with ✓ icon
 
@@ -340,10 +344,10 @@ Improve the Routing Insights panel UX by implementing:
 
 ## Related Documentation
 
-- **Source of truth:** `docs/models/model-routing.md` (routing decision logic)
-- **Observable state:** `docs/operations/routing-observability-and-feedback.md` (evidence dimensions)
-- **Proposal pattern:** `/home/user/sources/github.com/UtopikPrompt/aro-agents-for-copilot/ARO_PROPOSAL_DETAIL_VIEW.md`
-- **Current plan:** `PLAN-fix-stale-model-inventory-routing-2026-12-28.md` (inventory state machine)
+- **Current authority:** [Model routing](../models/model-routing.md) (routing decision logic)
+- **Observable state:** [Routing observability and feedback](../operations/routing-observability-and-feedback.md) (evidence dimensions)
+- **Proposal pattern:** [Aro Evolution proposal detail view](../aro-proposal-detail-view.md)
+- **Related archived plan:** `fix-stale-model-inventory-routing-2026-12-28.md` (inventory state machine)
 
 ---
 

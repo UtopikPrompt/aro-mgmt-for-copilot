@@ -2,7 +2,7 @@ import {
   normalizeDispatchCoordinatorStore,
   normalizeDispatchPrepareInput,
   stableJsonFingerprint,
-} from "../agentManager";
+} from "../agent-manager";
 import { isRecord, type JsonRecord } from "./shared";
 
 export type DispatchNormalizedInput = NonNullable<

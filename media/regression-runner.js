@@ -1378,11 +1378,11 @@ function isHostToWebviewMessage(value) {
   return value.type === "loading";
 }
 
-// src/webviews/pages/regressionRunner.ts
+// src/webviews/pages/regression-runner.ts
 var AroRegressionRunnerPage = class extends AroLitPage {
   constructor() {
     super(...arguments);
-    this.pageId = "regression-runner";
+    this.pageId = "regressionRunner";
   }
   render() {
     const payload = isRecord(this.state.payload) ? this.state.payload : {};

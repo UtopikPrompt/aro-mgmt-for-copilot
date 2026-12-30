@@ -1378,11 +1378,11 @@ function isHostToWebviewMessage(value) {
   return value.type === "loading";
 }
 
-// src/webviews/pages/judgeMetrics.ts
+// src/webviews/pages/judge-metrics.ts
 var AroJudgeMetricsPage = class extends AroLitPage {
   constructor() {
     super(...arguments);
-    this.pageId = "judge-metrics";
+    this.pageId = "judgeMetrics";
   }
   render() {
     const payload = isRecord(this.state.payload) ? this.state.payload : {};

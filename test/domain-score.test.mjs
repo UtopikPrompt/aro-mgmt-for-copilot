@@ -15,13 +15,13 @@ const {
   rankDomainCandidates,
   readDomainScoreState,
   summarizeModelEvidence,
-} = require("../dist/host/domainScore.cjs");
+} = require("../dist/host/domain-score.cjs");
 const {
   MODEL_POLICY_DOMAINS,
   recommendDomainModel,
   resolveConfiguredMatrixAssignment,
   resolveEffectiveModelAssignment,
-} = require("../dist/host/agentManager.cjs");
+} = require("../dist/host/agent-manager.cjs");
 
 const now = new Date("2026-06-01T00:00:00Z");
 const daysAgo = (days) => new Date(now.getTime() - days * 86400000).toISOString();

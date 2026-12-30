@@ -1,5 +1,5 @@
 import { collectDiagnostics } from "../diagnostics";
-import { createDiagnosticsView } from "../diagnosticsView";
+import { createDiagnosticsView } from "../diagnostics-view";
 
 export function createDiagnosticsOrchestration({
   vscode,

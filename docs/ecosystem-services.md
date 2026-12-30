@@ -47,7 +47,7 @@ implemented or authorized capability.
 
 - `package.json` — extension identity, activation events, commands, tools, and
   contributed agents.
-- `src/extension.js` and `src/agentManager.js` — host integration, catalog,
+- `src/extension.js` and `src/agent-manager.js` — host integration, catalog,
   policy, preparation, and dispatch coordination.
 - [Approved Aro execution flow](approved-execution-flow.md) — authoritative
   coordination lifecycle and return-gated completion.
@@ -61,9 +61,9 @@ must remain usable without Aro Evolution.
 
 **Evidence locations:**
 
-- `src/qualityEvidence.js` — bounded, local quality observations used in model
+- `src/quality-evidence.js` — bounded, local quality observations used in model
   ranking.
-- `src/qualityEvidenceView.js` — learning toggle, model confirmation, ratings,
+- `src/quality-evidenceView.js` — learning toggle, model confirmation, ratings,
   and reset controls.
 - [Privacy and security](security/privacy-and-security.md) — current data
   minimization and the local-only learning boundary.
@@ -79,6 +79,10 @@ cross-workspace, or shared-knowledge service.
 
 **Evidence location:**
 
+- [Aro Evolution lifecycle, privacy, and UX specification](aro-evolution-scopes-and-ux.md)
+  — authoritative target for the review-only dashboard, capability
+  fingerprints, aggregate evidence, shared editor, proposal types, consent,
+  deletion, and no-auto-publish boundary.
 - [Aro Evolution roadmap](self-improvement-roadmap.md) — the authoritative
   proposed ownership split, workstreams, release process, acceptance gate, and
   rollback contract.
@@ -89,13 +93,18 @@ write agent definitions directly. Management validates and performs live
 activation and runtime rollback; Evolution owns proposal, approval, release,
 snapshot, and restoration state.
 
+The lifecycle specification adds a stricter UI and privacy boundary: the
+dashboard is review-only, editing uses one shared Aro editor tab, request text
+is transient and discarded, evidence is aggregate, and publication never runs
+automatically.
+
 ### Aro Agents, Aro Skills, and Aro Agent Monitor
 
 **Evidence locations:**
 
-- `src/marketplaceCatalog.js` — canonical package names, versions, repository
+- `src/marketplace-catalog.js` — canonical package names, versions, repository
   references, and install paths exposed by Aro Management.
-- `src/marketplaceNotification.js` and `src/extension.js` — explicit
+- `src/marketplace-notification.js` and `src/extension.js` — explicit
   marketplace, install, refresh, and update entry points.
 - [Agent inventory and classification](agents/agent-inventory-and-classification.md) —
   disk discovery and runtime-exposure boundaries.
@@ -112,9 +121,9 @@ local catalog integration, discovery evidence, and explicit host handoffs.
 
 **Evidence locations:**
 
-- `src/marketplaceDetection.js` — exact canonical marketplace reference and
+- `src/marketplace-detection.js` — exact canonical marketplace reference and
   registration behavior.
-- `src/marketplaceCatalog.js` and `src/marketplaceNotification.js` — discoverable
+- `src/marketplace-catalog.js` and `src/marketplace-notification.js` — discoverable
   items and host installation links.
 - [Canonical source](canonical-source.md) — canonical marketplace reference.
 - [Privacy and security](security/privacy-and-security.md) — outbound-action

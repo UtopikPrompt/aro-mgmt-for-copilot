@@ -4,7 +4,7 @@ import { AroLitPage, isRecord, pageStyles } from "./shared";
 
 @customElement("aro-regression-runner-page")
 export class AroRegressionRunnerPage extends AroLitPage {
-  protected readonly pageId = "regression-runner" as const;
+  protected readonly pageId = "regressionRunner" as const;
 
   static override styles = [pageStyles, css`
     .scenarios, .batches { display: grid; gap: 8px; }

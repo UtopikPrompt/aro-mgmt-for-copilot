@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 const require = createRequire(import.meta.url);
 const root = fileURLToPath(new URL("..", import.meta.url));
 const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-const { QUALITY_EVIDENCE_KEY } = require("../dist/host/qualityEvidence.cjs");
+const { QUALITY_EVIDENCE_KEY } = require("../dist/host/quality-evidence.cjs");
 const {
   CANONICAL_ARO_BUNDLE_AGENT_IDS,
   deduplicateAgentIdentities,
@@ -20,8 +20,8 @@ const {
   isApprovedDispatchAliasMatch,
   normalizeDispatchPrepareInput,
   resolveExactAgentIdentity,
-} = require("../dist/host/agentManager.cjs");
-const { ROUTING_HISTORY_KEY } = require("../dist/host/agentManager.cjs");
+} = require("../dist/host/agent-manager.cjs");
+const { ROUTING_HISTORY_KEY } = require("../dist/host/agent-manager.cjs");
 
 // Stands in for any VS Code API the coordinator does not depend on.
 function inert(overrides = {}) {

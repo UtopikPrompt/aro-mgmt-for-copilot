@@ -1,12 +1,18 @@
 # Full TypeScript and Lit Migration Plan
 
+> **Archived migration plan.** The repository transition is recorded as
+> implemented and verified. **Superseded by:** the
+> [System architecture](../architecture/system-architecture.md),
+> [Testing and validation](../testing/testing-and-validation.md), and the
+> checked-in implementation and package configuration.
+
 - **Audience:** Maintainers, contributors, reviewers, and release owners.
 - **Owner:** Aro Management maintainers.
 - **Status:** Implemented and verified.
 - **Source of truth:** `package.json`, `src/extension.ts`, `src/**/*.ts`,
   `src/webviews/**/*.ts`, `src/webviews/**/*.scss`, and the webview tests.
-- **Related links:** [System architecture](system-architecture.md),
-  [Aro UX contract](aro-ux-contract.md),
+- **Related links:** [System architecture](../architecture/system-architecture.md),
+  [Aro UX contract](../architecture/aro-ux-contract.md),
   [Testing and validation](../testing/testing-and-validation.md),
   [Documentation hub](../README.md).
 

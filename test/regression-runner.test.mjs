@@ -18,8 +18,8 @@ const {
   REGRESSION_EXECUTION_TTL_MS,
   REGRESSION_STORE_KEY,
   createRegressionRunner,
-} = require("../dist/host/regressionRunner.cjs");
-const { createRegressionChatHandoff } = require("../dist/host/regressionChatHandoff.cjs");
+} = require("../dist/host/regression-runner.cjs");
+const { createRegressionChatHandoff } = require("../dist/host/regression-chat-handoff.cjs");
 const {
   parseRegressionCatalog,
   REGRESSION_EVIDENCE_ONLY_POLICY,
@@ -27,7 +27,7 @@ const {
   normalizeObservedResult,
   representativeObservedResult,
   RESULT_FIELDS,
-} = require("../dist/host/regressionSchema.cjs");
+} = require("../dist/host/regression-schema.cjs");
 
 const temporaryDirectories = [];
 after(() => {

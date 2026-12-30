@@ -19,11 +19,11 @@ const {
   serializeEvidenceStore,
   setRating,
   summarizeModelQuality,
-} = require("../dist/host/qualityEvidence.cjs");
+} = require("../dist/host/quality-evidence.cjs");
 const {
   handleQualityEvidenceMessage,
-} = require("../dist/host/qualityEvidenceView.cjs");
-const { orderRoutingCandidates } = require("../dist/host/agentManager.cjs");
+} = require("../dist/host/quality-evidence-view.cjs");
+const { orderRoutingCandidates } = require("../dist/host/agent-manager.cjs");
 
 const DAY_MS = 86_400_000;
 const now = new Date("2026-06-01T00:00:00Z");

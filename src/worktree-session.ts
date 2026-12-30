@@ -32,7 +32,7 @@ function getCommonGitDir(repoRoot: string): string {
 }
 
 function getRegistryDirectory(repoRoot: string): string {
-  return path.join(getCommonGitDir(repoRoot), "aro-worktree-sessions");
+  return path.join(getCommonGitDir(repoRoot), "aro-worktreeSessions");
 }
 
 function getRegistryPath(repoRoot: string, sessionId: string): string {

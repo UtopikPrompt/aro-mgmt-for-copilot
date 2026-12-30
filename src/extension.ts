@@ -5,24 +5,30 @@ import * as path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import extensionManifest from "../package.json";
 import { createDiagnosticsOrchestration } from "./host/diagnostics";
-import { createAgentSkillsSuggestionState } from "./agentSkillsSuggestions";
-import { PROPOSAL_STORE_KEY, PROPOSAL_CATEGORIES, normalizeProposalStore, serializeProposalStore, createProposal, updateProposal, deleteProposal, blankProposalFormValues, buildProposalFormValues, buildProposalSeedFromRequest, buildUpstreamIssuePreview } from "./agentSkillsProposals";
-import { CONTROL_COMMANDS, normalizeDefaultRoutingScope } from "./routingControlView";
-import { getAroMarketplaceCatalogItem, getAroMarketplacePluginNames } from "./marketplaceCatalog";
-import { ensureMarketplaceRegistered, checkMarketplaceRegistered as checkMarketplaceRegisteredImpl } from "./marketplaceDetection";
-import { showMarketplaceNotification, installAroAgents, installAroSkills, installAroAgentMonitor } from "./marketplaceNotification";
-import { runPhase2Stage3Cleanup } from "./phase2Cleanup";
-import { createCapabilityTransferHandlers, handleCapabilityTransferMessage } from "./capabilityTransfer";
-import { registerPayloadHashTool } from "./payloadHash";
-import { aggregateAroHealth } from "./healthStatus";
-import { MODEL_INVENTORY_SNAPSHOT_KEY, getModelHostInvocationArgument, isLiveModelInventory } from "./modelInventorySnapshot";
-import { PROVIDER_DISPLAY_NAMES_KEY, getProviderDisplayName } from "./providerDisplayNames";
-import { getAgentId, getExtensionChatAgentContributions, groupAgentsByProvider, evaluateAgentRouteTools, DISPATCH_COORDINATOR_KEY, DISPATCH_COMPLETION_TYPES, normalizeDispatchPrepareInput, normalizePlanFingerprint, normalizeWorkerResultHash, normalizeCauseClasses, normalizeModelCapabilityEvidence, JUDGE_CAUSE_CLASSES, INVOCATION_RETURN_ATTESTATIONS, stableJsonFingerprint, createDispatchRequestId, resolveExactAgentIdentity, isApprovedDispatchAliasMatch, evaluateCompetitiveCandidateGate, getAgents, getLiveRuntimeAgentInventory, MODEL_POLICY_KEY, MODEL_POLICY_MODE_KEY, AGENT_CATALOG_KEY, AGENT_CATALOG_CLASSIFIER_MODEL_KEY, AGENT_CATALOG_CLASSIFIER_PROMPT_KEY, AGENT_CLASSIFICATION_SCHEMA_VERSION, normalizeAgentClassificationRecord, isVerifiedAgentClassification, resolveAgentClassification, MODEL_CAPABILITIES_KEY, LEGACY_MODEL_CAPABILITIES_KEY, LEGACY_MODEL_POLICY_KEY, PREVIOUS_MODEL_POLICY_KEY, MODEL_POLICY_DOMAINS, getCopilotPluginInstallationDetails, getCopilotPluginInstallationStates, resolveModelPolicyDomain, ROUTING_HISTORY_KEY, USER_FEEDBACK_KEY, MISSING_AGENT_REQUESTS_KEY, MISSING_AGENT_REQUESTS_QUARANTINE_KEY, MISSING_AGENT_REQUESTS_SCHEMA_VERSION, NO_RIGHT_FIT_TARGET_REPOSITORY, JUDGE_VERDICTS_KEY, JUDGE_VERDICTS_GLOBAL_KEY, JUDGE_CONTEXT_KEY, normalizeUserFeedbackHistory, normalizeUserFeedbackRecord, normalizeMissingAgentRequest, normalizeMissingAgentRequestStore, serializeMissingAgentRequestStore, deduplicateMissingAgentRequests, normalizeJudgeVerdictHistory, normalizeJudgeVerdictRecord, normalizeJudgeContextRecord, getJudgeContextByRequestId, summarizeJudgeMetrics, normalizeModelPolicy, isModelPolicyEnabled, normalizeWorkspaceModelPolicy, normalizeCandidateOrders, normalizeModelCandidate, normalizeModelPolicyMode, normalizeModelPolicyModes, isModelEnabled, effectiveDisabledModels, resolveEffectiveEligibleModels, normalizeModelCapabilities, resolveEffectiveModelAssignment, createChatFacingModelPolicyResult, resolveConfiguredMatrixAssignment, resolveDispatchModelAttribution, resolveModelCostProfile, summarizeRoutingHistory, normalizeRoutingHistory, verifiedRoutingHistory, normalizeRoutingRecord } from "./agentManager";
-import { EVALUATION_STATE_KEY, readDomainScoreState } from "./domainScore";
-import { POLICY_SCHEMA_VERSION, migrateLegacyCapabilities, migrateLegacyPolicy, migrateLegacyWorkspacePolicy, migratePreviousPolicy, PREVIOUS_POLICY_SCHEMA_VERSION } from "./policyMigration";
-import { QUALITY_EVIDENCE_KEY, complexityTotal, normalizeComplexity, normalizeEvidenceStore, normalizeSignal, recordExecution, recordJudge, recordLatestLowQualitySignal, serializeEvidenceStore } from "./qualityEvidence";
+import { createAgentSkillsSuggestionState } from "./agent-skills-suggestions";
+import { PROPOSAL_STORE_KEY, normalizeProposalStore, serializeProposalStore, buildDashboardProposals, buildUpstreamIssuePreview } from "./agent-skills-proposals";
+import { CONTROL_COMMANDS, normalizeDefaultRoutingScope } from "./routing-control-view";
+import { getAroMarketplaceCatalogItem, getAroMarketplacePluginNames } from "./marketplace-catalog";
+import { ensureMarketplaceRegistered, checkMarketplaceRegistered as checkMarketplaceRegisteredImpl } from "./marketplace-detection";
+import { showMarketplaceNotification, installAroAgents, installAroSkills, installAroAgentMonitor } from "./marketplace-notification";
+import { runPhase2Stage3Cleanup } from "./phase-2-cleanup";
+import { createCapabilityTransferHandlers, handleCapabilityTransferMessage } from "./capability-transfer";
+import { registerPayloadHashTool } from "./payload-hash";
+import { aggregateAroHealth } from "./health-status";
+import { MODEL_INVENTORY_SNAPSHOT_KEY, getModelHostInvocationArgument, isLiveModelInventory } from "./model-inventory-snapshot";
+import { PROVIDER_DISPLAY_NAMES_KEY, getProviderDisplayName } from "./provider-display-names";
+import { getAgentId, getExtensionChatAgentContributions, groupAgentsByProvider, evaluateAgentRouteTools, DISPATCH_COORDINATOR_KEY, DISPATCH_COMPLETION_TYPES, normalizeDispatchPrepareInput, normalizePlanFingerprint, normalizeWorkerResultHash, normalizeCauseClasses, normalizeModelCapabilityEvidence, JUDGE_CAUSE_CLASSES, INVOCATION_RETURN_ATTESTATIONS, stableJsonFingerprint, createDispatchRequestId, resolveExactAgentIdentity, isApprovedDispatchAliasMatch, evaluateCompetitiveCandidateGate, getAgents, getLiveRuntimeAgentInventory, MODEL_POLICY_KEY, MODEL_POLICY_MODE_KEY, AGENT_CATALOG_KEY, AGENT_CATALOG_CLASSIFIER_MODEL_KEY, AGENT_CATALOG_CLASSIFIER_PROMPT_KEY, AGENT_CLASSIFICATION_SCHEMA_VERSION, normalizeAgentClassificationRecord, isVerifiedAgentClassification, resolveAgentClassification, MODEL_CAPABILITIES_KEY, LEGACY_MODEL_CAPABILITIES_KEY, LEGACY_MODEL_POLICY_KEY, PREVIOUS_MODEL_POLICY_KEY, MODEL_POLICY_DOMAINS, getCopilotPluginInstallationDetails, getCopilotPluginInstallationStates, resolveModelPolicyDomain, ROUTING_HISTORY_KEY, USER_FEEDBACK_KEY, MISSING_AGENT_REQUESTS_KEY, MISSING_AGENT_REQUESTS_QUARANTINE_KEY, MISSING_AGENT_REQUESTS_SCHEMA_VERSION, NO_RIGHT_FIT_TARGET_REPOSITORY, JUDGE_VERDICTS_KEY, JUDGE_VERDICTS_GLOBAL_KEY, JUDGE_CONTEXT_KEY, normalizeUserFeedbackHistory, normalizeUserFeedbackRecord, normalizeMissingAgentRequest, normalizeMissingAgentRequestStore, serializeMissingAgentRequestStore, deduplicateMissingAgentRequests, normalizeJudgeVerdictHistory, normalizeJudgeVerdictRecord, normalizeJudgeContextRecord, getJudgeContextByRequestId, summarizeJudgeMetrics, normalizeModelPolicy, isModelPolicyEnabled, normalizeWorkspaceModelPolicy, normalizeCandidateOrders, normalizeModelCandidate, normalizeModelPolicyMode, normalizeModelPolicyModes, isModelEnabled, effectiveDisabledModels, resolveEffectiveEligibleModels, normalizeModelCapabilities, resolveEffectiveModelAssignment, createChatFacingModelPolicyResult, resolveConfiguredMatrixAssignment, resolveDispatchModelAttribution, resolveModelCostProfile, summarizeRoutingHistory, normalizeRoutingHistory, verifiedRoutingHistory, normalizeRoutingRecord } from "./agent-manager";
+import { EVALUATION_STATE_KEY, readDomainScoreState } from "./domain-score";
+import { POLICY_SCHEMA_VERSION, migrateLegacyCapabilities, migrateLegacyPolicy, migrateLegacyWorkspacePolicy, migratePreviousPolicy, PREVIOUS_POLICY_SCHEMA_VERSION } from "./policy-migration";
+import { QUALITY_EVIDENCE_KEY, complexityTotal, normalizeComplexity, normalizeEvidenceStore, normalizeSignal, recordExecution, recordJudge, recordLatestLowQualitySignal, serializeEvidenceStore } from "./quality-evidence";
 import { createRegressionOrchestration } from "./host/regression";
-import { setAroWebviewHtml } from "./host/panels";
+import { loadDevelopmentEvolutionSamples } from "./evolution-development-samples";
+import {
+  addAroWorkbenchMessageListener,
+  replaceAroWorkbenchMessageListener,
+  showAroWorkbench,
+  switchAroWorkbenchPage,
+} from "./host/panels";
 import {
   isRecord,
   normalizeError,
@@ -41,9 +47,8 @@ import {
 } from "./host/dispatch";
 import {
   ModelInventoryLifecycle,
-} from "./host/modelInventory";
-import type { ModelIdentity, ModelInventoryRecord } from "./modelInventorySnapshot";
-import type { ProposalRecord } from "./agentSkillsProposals";
+} from "./host/model-inventory";
+import type { ModelIdentity, ModelInventoryRecord } from "./model-inventory-snapshot";
 
 interface MissingAgentMutationRecord {
   [key: string]: unknown;
@@ -86,14 +91,6 @@ interface RoutingModelGroup {
   needsInput: number;
   total: number;
   inputCost: number | null;
-}
-
-interface ProposalMutationOutcome {
-  ok: boolean;
-  records?: readonly ProposalRecord[] | undefined;
-  error?: string | undefined;
-  proposal?: ProposalRecord | undefined;
-  [key: string]: unknown;
 }
 
 interface QualityEvidenceMutationResult {
@@ -272,19 +269,8 @@ interface PluginSupportStatus {
 
 interface EvolutionReadData {
   proposalStore: JsonRecord;
-  proposals: readonly ProposalRecord[];
-  requests: readonly JsonRecord[];
-  requestStore: JsonRecord;
-  catalog: JsonRecord | null;
-}
-
-interface EvolutionEditor {
-  proposalId: string | null;
-  values: unknown;
-  error: string | null;
-  mode?: "create" | "edit";
-  category?: string;
-  sourceRequestId?: string | null;
+  proposals: readonly JsonRecord[];
+  developmentSamples: JsonRecord;
 }
 
 interface EvolutionUiState {
@@ -709,30 +695,6 @@ async function activate(context: vscode.ExtensionContext) {
     });
   }
 
-  let proposalStoreQueue = Promise.resolve();
-  function mutateProposalRecords(update: (
-    records: readonly ProposalRecord[],
-  ) => ProposalMutationOutcome) {
-    const transaction = proposalStoreQueue.then(async () => {
-      const store = normalizeProposalStore(
-        context.workspaceState.get(PROPOSAL_STORE_KEY, undefined),
-      );
-      if (store.readOnly) {
-        return { ok: false, error: `${store.reason} ${store.action}` };
-      }
-      const outcome = update(store.records);
-      if (!outcome.ok) return outcome;
-      if (!outcome.records) return outcome;
-      await context.workspaceState.update(
-        PROPOSAL_STORE_KEY,
-        serializeProposalStore(outcome.records),
-      );
-      return outcome;
-    });
-    proposalStoreQueue = transaction.then(() => undefined, () => undefined);
-    return transaction;
-  }
-
   const agentDiscoveryStartedAt = startTiming("Agent discovery");
   try {
     applyAgentCatalog(discoverHostAgents());
@@ -811,6 +773,17 @@ async function activate(context: vscode.ExtensionContext) {
   }
 
   async function migrateStoredModelState() {
+    const storedProposalState = context.workspaceState.get(PROPOSAL_STORE_KEY);
+    if (storedProposalState !== undefined) {
+      const normalizedProposalState = normalizeProposalStore(storedProposalState);
+      if (!normalizedProposalState.readOnly) {
+        const serializedProposalState = serializeProposalStore(normalizedProposalState.records);
+        if (serializedProposalState
+          && JSON.stringify(storedProposalState) !== JSON.stringify(serializedProposalState)) {
+          await context.workspaceState.update(PROPOSAL_STORE_KEY, serializedProposalState);
+        }
+      }
+    }
     const storedPolicy = context.globalState.get(MODEL_POLICY_KEY);
     const migratedPolicy = getStoredGlobalPolicy();
     if (migratedPolicy !== undefined
@@ -3091,7 +3064,7 @@ async function activate(context: vscode.ExtensionContext) {
                     ? {
                       modelArgument: policy.modelArgument,
                       selectionMatrixApplied: policy.selectionMatrixApplied !== false,
-                      selectionMode: policy.selectionMode ?? "routing-matrix",
+                      selectionMode: policy.selectionMode ?? "routingMatrix",
                       selectionDegraded: policy.selectionDegraded === true,
                       ...(policy.selectionLabel
                         ? { selectionLabel: policy.selectionLabel }
@@ -3894,7 +3867,7 @@ async function activate(context: vscode.ExtensionContext) {
               requestedModelVerified: modelAttribution.requestedModelVerified,
               resolvedModelVerified: modelAttribution.resolvedModelVerified,
               selectionMode: preparedResult.selectionMode ?? (
-                preparedResult.modelArgument ? "routing-matrix" : "selected-chat"
+                preparedResult.modelArgument ? "routingMatrix" : "selected-chat"
               ),
               selectionDegraded: preparedResult.selectionDegraded === true,
               ...(preparedResult.modelOmissionReason
@@ -4256,6 +4229,12 @@ async function activate(context: vscode.ExtensionContext) {
 
   async function openAgentCatalog(options: OpenPanelOptions = {}): Promise<void> {
     if (agentCatalogState?.panel) {
+      switchAroWorkbenchPage(
+        agentCatalogState.panel,
+        context.extensionUri,
+        "agentCatalog",
+        "Agents",
+      );
       agentCatalogState.filter = typeof options?.filter === "string" ? options.filter : "";
       agentCatalogState.focusAgentId = typeof options?.focus === "string"
         ? options.focus
@@ -4264,13 +4243,12 @@ async function activate(context: vscode.ExtensionContext) {
       agentCatalogState.refresh?.();
       return;
     }
-    const panel = vscode.window.createWebviewPanel(
-      "aro-mgmt.agentCatalog",
-      "Agents",
-      vscode.ViewColumn.Active,
-      { enableScripts: true, retainContextWhenHidden: true },
-    );
-    setAroWebviewHtml(panel, context.extensionUri, "agent-catalog");
+    const panel = showAroWorkbench({
+      vscode,
+      extensionUri: context.extensionUri,
+      page: "agentCatalog",
+      title: "Agents",
+    });
     let availableModels: ModelDisplayRecord[] = [];
     const storedClassifierModelId = context.globalState.get(
       AGENT_CATALOG_CLASSIFIER_MODEL_KEY,
@@ -4322,7 +4300,7 @@ async function activate(context: vscode.ExtensionContext) {
       setTimeout(() => {
         void panel.webview.postMessage({
           type: "state",
-          page: "agent-catalog",
+          page: "agentCatalog",
           payload: {
             groups: stateGroups,
             agents: stateAgents,
@@ -4333,7 +4311,7 @@ async function activate(context: vscode.ExtensionContext) {
       }, 0);
     }
 
-    panel.webview.onDidReceiveMessage(async (message: unknown) => {
+    replaceAroWorkbenchMessageListener(panel, async (message: unknown) => {
       if (!isRecord(message)) return;
       if (message.type === "refresh") {
         render();
@@ -4439,10 +4417,16 @@ async function activate(context: vscode.ExtensionContext) {
     focusRecordId?: string,
   ): Promise<void> {
     if (evolutionState?.panel) {
+      switchAroWorkbenchPage(
+        evolutionState.panel,
+        context.extensionUri,
+        "evolution",
+        "Aro Evolution",
+      );
       evolutionState.panel.reveal(vscode.ViewColumn.Active);
       if (typeof focusRecordId === "string" && focusRecordId.trim()) {
         evolutionState.uiState.activeTab = "Agents";
-        evolutionState.uiState.selectedId = focusRecordId;
+        evolutionState.uiState.selectedId = `request:${focusRecordId}`;
         evolutionState.uiState.detailOpen = true;
         void context.workspaceState.update(
           "aro-mgmt.evolution",
@@ -4452,13 +4436,16 @@ async function activate(context: vscode.ExtensionContext) {
       evolutionState.refresh?.();
       return;
     }
-    const panel = vscode.window.createWebviewPanel(
-      "aro-mgmt.evolution",
-      "Aro Evolution",
-      vscode.ViewColumn.Active,
-      { enableScripts: true, retainContextWhenHidden: true },
-    );
-    setAroWebviewHtml(panel, context.extensionUri, "evolution");
+    const panel = showAroWorkbench({
+      vscode,
+      extensionUri: context.extensionUri,
+      page: "evolution",
+      title: "Aro Evolution",
+    });
+    void panel.webview.postMessage({ type: "loading", page: "evolution" });
+    const initialFocusId = typeof focusRecordId === "string" && focusRecordId.trim()
+      ? `request:${focusRecordId}`
+      : null;
     const persisted = context.workspaceState.get(
       "aro-mgmt.evolution",
       createAgentSkillsSuggestionState(),
@@ -4466,11 +4453,19 @@ async function activate(context: vscode.ExtensionContext) {
     let uiState = {
       ...createAgentSkillsSuggestionState(),
       ...(persisted && typeof persisted === "object" ? persisted : {}),
+      ...(initialFocusId
+        ? { activeTab: "Agents" as const, selectedId: initialFocusId, detailOpen: true }
+        : {}),
     };
-
-    const tabFor = (category: unknown) =>
-      category === "Skill" ? "Skills" : "Agents";
-    let editor: EvolutionEditor | null = null;
+    const reviewKey = "aro-mgmt.evolutionReviews.v1";
+    const developmentSampleReviews: Record<string, string> = {};
+    const readReviews = (): Record<string, string> => {
+      const stored = context.workspaceState.get(reviewKey, {});
+      if (!isRecord(stored)) return {};
+      return Object.fromEntries(Object.entries(stored).filter((entry): entry is [string, string] =>
+        typeof entry[1] === "string"
+        && ["review", "approved", "dismissed"].includes(entry[1])));
+    };
 
     function readEvolutionData(): EvolutionReadData {
       const proposalStore = normalizeProposalStore(
@@ -4479,36 +4474,62 @@ async function activate(context: vscode.ExtensionContext) {
       const requestStore = normalizeMissingAgentRequestStore(
         context.workspaceState.get(MISSING_AGENT_REQUESTS_KEY, undefined),
       );
-      const aroSkills = getAroMarketplaceCatalogItem("aro-skills");
+      const proposals = buildDashboardProposals(
+        proposalStore.records,
+        Array.isArray(requestStore.records)
+          ? requestStore.records.filter((entry): entry is JsonRecord => isRecord(entry))
+          : [],
+        {
+          routing: normalizeRoutingHistory(
+            context.workspaceState.get(ROUTING_HISTORY_KEY, []),
+          ),
+          judges: [
+            ...normalizeJudgeVerdictHistory(
+              context.workspaceState.get(JUDGE_VERDICTS_KEY, []),
+            ),
+            ...normalizeJudgeVerdictHistory(
+              context.globalState.get(JUDGE_VERDICTS_GLOBAL_KEY, []),
+            ),
+          ],
+          observations: readQualityEvidence().observations.map((observation) => ({
+            requestId: observation.requestId,
+            rating: observation.rating,
+          })),
+        },
+      );
+      const developmentSamples = loadDevelopmentEvolutionSamples({
+        extensionPath: context.extensionUri.fsPath,
+        development: context.extensionMode === vscode.ExtensionMode.Development,
+      });
+      const allProposals = [...proposals, ...developmentSamples.proposals];
+      const reviews = readReviews();
       return {
-        proposals: proposalStore.records,
+        proposals: allProposals.map((proposal) => ({
+          ...proposal,
+          status: "developmentSample" in proposal && proposal.developmentSample === true
+            ? developmentSampleReviews[proposal.id] ?? proposal.status
+            : reviews[proposal.id] ?? proposal.status,
+        })),
         proposalStore: {
           readOnly: proposalStore.readOnly,
           reason: proposalStore.reason,
           action: proposalStore.action,
         },
-        requests: Array.isArray(requestStore.records)
-          ? requestStore.records.filter((entry): entry is JsonRecord => isRecord(entry))
-          : [],
-        requestStore: {
-          readOnly: requestStore.readOnly,
-          reason: requestStore.reason,
-          action: requestStore.action,
+        developmentSamples: {
+          enabled: developmentSamples.enabled,
+          count: developmentSamples.proposals.length,
+          reason: developmentSamples.reason,
         },
-        catalog: aroSkills
-          ? {
-            name: aroSkills.displayName,
-            description: aroSkills.description,
-            installed: getCopilotPluginInstallationStates()["aro-skills"] === "Installed",
-          }
-          : null,
       };
     }
 
     async function persistState() {
+      const persistedUiState = uiState.selectedId?.startsWith("sample:")
+        ? { ...uiState, selectedId: null, detailOpen: false }
+        : uiState;
       await context.workspaceState.update(
         "aro-mgmt.evolution",
-        uiState,
+        persistedUiState,
       );
     }
 
@@ -4520,105 +4541,8 @@ async function activate(context: vscode.ExtensionContext) {
         payload: {
           ...data,
           uiState,
-          editor: editor
-            ? {
-              mode: editor.mode,
-              category: editor.category,
-              proposalId: editor.proposalId,
-              sourceRequestId: editor.sourceRequestId,
-              values: editor.values,
-              error: editor.error,
-            }
-            : null,
         },
       });
-    }
-
-    function showReadOnlyProposals(store: JsonRecord): void {
-      void vscode.window.showWarningMessage(`${store.reason} ${store.action}`);
-    }
-
-    async function saveEditor(values: unknown): Promise<void> {
-      const pending = editor;
-      if (!pending) return;
-      const submitted = values && typeof values === "object" && !Array.isArray(values)
-        ? values
-        : pending.values;
-      const now = new Date().toISOString();
-      let outcome: ProposalMutationOutcome;
-      if (pending.mode === "edit") {
-        outcome = await mutateProposalRecords((records) =>
-          typeof pending.proposalId === "string"
-            ? updateProposal(records, pending.proposalId, values, { now })
-            : { ok: false, error: "This proposal no longer has an editable id." });
-      } else if (pending.category === "Agent" || pending.category === "Skill") {
-        const proposalCategory: "Agent" | "Skill" = pending.category;
-        outcome = await mutateProposalRecords((records) =>
-          createProposal(records, values, {
-            id: crypto.randomUUID(),
-            category: proposalCategory,
-            sourceRequestId: pending.sourceRequestId ?? null,
-            now,
-          }));
-      } else {
-        outcome = { ok: false, error: "Choose Agent or Skill as the proposal category." };
-      }
-      if (!outcome.ok) {
-        if (editor === pending) {
-          editor = { ...pending, values: submitted, error: outcome.error ?? null };
-        }
-        refresh();
-        return;
-      }
-      if (editor === pending) {
-        uiState.activeTab = tabFor(pending.category);
-        if (isRecord(outcome.proposal) && typeof outcome.proposal.id === "string") {
-          uiState.selectedId = outcome.proposal.id;
-        }
-        uiState.detailOpen = true;
-        editor = null;
-        await persistState();
-      }
-      refresh();
-    }
-
-    async function deleteProposalAfterConfirmation(
-      data: EvolutionReadData,
-      id: string,
-    ): Promise<void> {
-      const proposals = data.proposals;
-      const proposalStore = isRecord(data.proposalStore)
-        ? data.proposalStore
-        : null;
-      const proposal = proposals.find((entry) => entry.id === id);
-      if (!proposal) {
-        refresh();
-        return;
-      }
-      if (proposalStore?.readOnly) {
-        showReadOnlyProposals(proposalStore);
-        return;
-      }
-      const choice = await vscode.window.showWarningMessage(
-        `Delete the ${proposal.category.toLowerCase()} proposal "${proposal.name}" from this workspace? A GitHub issue or draft you already created is not changed.`,
-        { modal: true },
-        "Delete",
-      );
-      if (choice !== "Delete") return;
-      const outcome = await mutateProposalRecords((records) =>
-        deleteProposal(records, proposal.id));
-      if (!outcome.ok) {
-        if (outcome.error) void vscode.window.showWarningMessage(outcome.error);
-        refresh();
-        return;
-      }
-      if (editor?.proposalId === proposal.id) editor = null;
-      if (uiState.selectedId === proposal.id) {
-        uiState.selectedId = null;
-        uiState.detailOpen = false;
-      }
-      await persistState();
-      refresh();
     }
 
     async function openGitHubIssueDraft(
@@ -4627,6 +4551,12 @@ async function activate(context: vscode.ExtensionContext) {
     ): Promise<void> {
       const proposals = data.proposals;
       const proposal = proposals.find((entry) => entry.id === id);
+      if (proposal?.developmentSample === true) {
+        void vscode.window.showInformationMessage(
+          "This is a development-only Evolution sample. Real GitHub drafts are disabled for samples.",
+        );
+        return;
+      }
       const preview = proposal ? buildUpstreamIssuePreview(proposal) : null;
       if (!preview) return;
       const choice = await vscode.window.showWarningMessage(
@@ -4639,23 +4569,37 @@ async function activate(context: vscode.ExtensionContext) {
       }
     }
 
+    async function setReviewStatus(id: string, status: string): Promise<void> {
+      if (!["review", "approved", "dismissed"].includes(status)) return;
+      if (!readEvolutionData().proposals.some((proposal) => proposal.id === id)) {
+        refresh();
+        return;
+      }
+      const proposal = readEvolutionData().proposals.find((entry) => entry.id === id);
+      if (proposal?.developmentSample === true) {
+        developmentSampleReviews[id] = status;
+        refresh();
+        return;
+      }
+      await context.workspaceState.update(reviewKey, {
+        ...readReviews(),
+        [id]: status,
+      });
+      refresh();
+    }
+
     async function handleEvolutionMessage(message: JsonRecord): Promise<void> {
       const data = readEvolutionData();
       const proposals = data.proposals;
-      const requests = Array.isArray(data.requests)
-        ? data.requests.filter((entry): entry is JsonRecord => isRecord(entry))
-        : [];
-      const proposalStore = isRecord(data.proposalStore)
-        ? data.proposalStore
-        : null;
       const findProposal = (id: string) =>
         proposals.find((entry) => entry.id === id) ?? null;
       switch (message.type) {
         case "setTab": {
-          uiState.activeTab = message.tab === "Skills" ? "Skills" : "Agents";
+          uiState.activeTab = message.tab === "Skills"
+            ? "Skills"
+            : message.tab === "Publishing" ? "Publishing" : "Agents";
           uiState.selectedId = null;
           uiState.detailOpen = false;
-          editor = null;
           await persistState();
           refresh();
           return;
@@ -4664,17 +4608,15 @@ async function activate(context: vscode.ExtensionContext) {
           const selectedId = typeof message.id === "string" ? message.id : null;
           if (!selectedId) return;
           const proposal = findProposal(selectedId);
-          const request = proposal
-            ? null
-            : requests.find((entry) => entry.id === selectedId) ?? null;
-          if (!proposal && !request) {
+          if (!proposal) {
             refresh();
             return;
           }
-          if (proposal) uiState.activeTab = tabFor(proposal.category);
+          uiState.activeTab = proposal.type === "Publication"
+            ? "Publishing"
+            : proposal.category === "Skill" ? "Skills" : "Agents";
           uiState.selectedId = selectedId;
           uiState.detailOpen = true;
-          editor = null;
           await persistState();
           refresh();
           return;
@@ -4685,116 +4627,21 @@ async function activate(context: vscode.ExtensionContext) {
           refresh();
           return;
         }
-        case "newProposal": {
-          if (typeof message.category !== "string"
-            || !PROPOSAL_CATEGORIES.includes(message.category)) return;
-          if (proposalStore?.readOnly) {
-            showReadOnlyProposals(proposalStore);
-            return;
-          }
-          editor = {
-            mode: "create",
-            category: message.category,
-            sourceRequestId: null,
-            proposalId: null,
-            values: blankProposalFormValues(),
-            error: null,
-          };
-          uiState.activeTab = tabFor(message.category);
-          uiState.selectedId = null;
-          uiState.detailOpen = false;
-          await persistState();
-          refresh();
-          return;
-        }
-        case "seedProposal": {
-          const request = typeof message.id === "string"
-            ? requests.find((entry) => entry.id === message.id)
-            : null;
-          if (!request) {
-            refresh();
-            return;
-          }
-          if (proposalStore?.readOnly) {
-            showReadOnlyProposals(proposalStore);
-            return;
-          }
-          const linked = proposals.find((entry) =>
-            typeof request.id === "string"
-            && entry.sourceRequestId === request.id) ?? null;
-          uiState.activeTab = "Agents";
-          if (linked) {
-            uiState.selectedId = linked.id;
-            uiState.detailOpen = true;
-            editor = null;
-          } else {
-            editor = {
-              mode: "create",
-              category: "Agent",
-              sourceRequestId: typeof request.id === "string"
-                ? request.id
-                : null,
-              proposalId: null,
-              values: buildProposalSeedFromRequest(request),
-              error: null,
-            };
-            uiState.selectedId = null;
-            uiState.detailOpen = false;
-          }
-          await persistState();
-          refresh();
-          return;
-        }
-        case "editProposal": {
-          const proposalId = typeof message.id === "string" ? message.id : null;
-          if (!proposalId) {
-            refresh();
-            return;
-          }
-          const proposal = findProposal(proposalId);
-          if (!proposal) {
-            refresh();
-            return;
-          }
-          if (proposalStore?.readOnly) {
-            showReadOnlyProposals(proposalStore);
-            return;
-          }
-          editor = {
-            mode: "edit",
-            category: proposal.category,
-            sourceRequestId: proposal.sourceRequestId,
-            proposalId: proposal.id,
-            values: buildProposalFormValues(proposal),
-            error: null,
-          };
-          uiState.activeTab = tabFor(proposal.category);
-          uiState.selectedId = proposal.id;
-          uiState.detailOpen = true;
-          await persistState();
-          refresh();
-          return;
-        }
-        case "saveProposal": {
-          await saveEditor(message.values);
-          return;
-        }
-        case "cancelEditor": {
-          if (editor && message.dirty === true) {
-            const choice = await vscode.window.showWarningMessage(
-              "Discard unsaved changes to this proposal? This cannot be undone.",
-              { modal: true },
-              "Discard",
-            );
-            if (choice !== "Discard") return;
-          }
-          editor = null;
-          refresh();
-          return;
-        }
-        case "deleteProposal": {
+        case "approveProposal": {
           if (typeof message.id === "string") {
-            await deleteProposalAfterConfirmation(data, message.id);
+            await setReviewStatus(message.id, "approved");
+          }
+          return;
+        }
+        case "dismissProposal": {
+          if (typeof message.id === "string") {
+            await setReviewStatus(message.id, "dismissed");
+          }
+          return;
+        }
+        case "restoreProposal": {
+          if (typeof message.id === "string") {
+            await setReviewStatus(message.id, "review");
           }
           return;
         }
@@ -4804,16 +4651,12 @@ async function activate(context: vscode.ExtensionContext) {
           }
           return;
         }
-        case "installAroSkills": {
-          await vscode.commands.executeCommand("aro-mgmt.installAroSkills");
-          return;
-        }
         default:
           return;
       }
     }
 
-    panel.webview.onDidReceiveMessage(async (message: unknown) => {
+    replaceAroWorkbenchMessageListener(panel, async (message: unknown) => {
       if (!isRecord(message)) return;
       if (message.type === "refresh") {
         refresh();
@@ -4822,6 +4665,11 @@ async function activate(context: vscode.ExtensionContext) {
       try {
         await handleEvolutionMessage(message);
       } catch {
+        void panel.webview.postMessage({
+          type: "error",
+          page: "evolution",
+          message: "Aro Evolution could not complete that action. Refresh the panel to try again.",
+        });
         void vscode.window.showErrorMessage(
           "Aro Evolution could not complete that action. Reopen Aro Evolution to check the current proposals.",
         );
@@ -4840,17 +4688,22 @@ async function activate(context: vscode.ExtensionContext) {
 
   async function openRoutingInsights() {
     if (routingInsightsState?.panel) {
+      switchAroWorkbenchPage(
+        routingInsightsState.panel,
+        context.extensionUri,
+        "routingInsights",
+        "Routing Insights",
+      );
       routingInsightsState.panel.reveal(vscode.ViewColumn.Active);
       routingInsightsState.settleInventory?.();
       return;
     }
-    const panel = vscode.window.createWebviewPanel(
-      "aro-mgmt.routingInsights",
-      "Routing Insights",
-      vscode.ViewColumn.Active,
-      { enableScripts: true, retainContextWhenHidden: true },
-    );
-    setAroWebviewHtml(panel, context.extensionUri, "routing-insights");
+    const panel = showAroWorkbench({
+      vscode,
+      extensionUri: context.extensionUri,
+      page: "routingInsights",
+      title: "Routing Insights",
+    });
     let modelInventory: (ModelIdentity | ModelInventoryRecord)[] = [];
 
     function render() {
@@ -4889,7 +4742,7 @@ async function activate(context: vscode.ExtensionContext) {
       }
       void panel.webview.postMessage({
         type: "state",
-        page: "routing-insights",
+        page: "routingInsights",
         payload: {
           ranking: [...modelGroups.values()]
             .sort((left, right) =>
@@ -4918,7 +4771,7 @@ async function activate(context: vscode.ExtensionContext) {
       });
     }
 
-    panel.webview.onDidReceiveMessage(async (message: unknown) => {
+    replaceAroWorkbenchMessageListener(panel, async (message: unknown) => {
       if (!isRecord(message)) return;
       if (message.type === "refresh") {
         await render();
@@ -4928,12 +4781,12 @@ async function activate(context: vscode.ExtensionContext) {
       await openEvolution();
     });
 
-    panel.webview.onDidReceiveMessage(async (message) => {
+    addAroWorkbenchMessageListener(panel, async (message) => {
       if (message.type !== "refreshInventory") return;
       await refreshInventory({ force: true, explicitRefresh: true });
     });
 
-    panel.webview.onDidReceiveMessage(async (message) => {
+    addAroWorkbenchMessageListener(panel, async (message) => {
       if (message.type !== "feedbackAction"
         || !["ignore", "restore", "delete"].includes(message.action)
         || typeof message.id !== "string") return;
@@ -5020,18 +4873,23 @@ async function activate(context: vscode.ExtensionContext) {
 
   async function openControlCenter() {
     if (controlCenterState?.panel) {
+      switchAroWorkbenchPage(
+        controlCenterState.panel,
+        context.extensionUri,
+        "controlCenter",
+        "Aro Control Center",
+      );
       controlCenterState.panel.reveal(vscode.ViewColumn.Active);
       controlCenterState.refresh?.();
       return;
     }
 
-    const panel = vscode.window.createWebviewPanel(
-      "aro-mgmt.controlCenter",
-      "Aro Control Center",
-      vscode.ViewColumn.Active,
-      { enableScripts: true, retainContextWhenHidden: true },
-    );
-    setAroWebviewHtml(panel, context.extensionUri, "control-center");
+    const panel = showAroWorkbench({
+      vscode,
+      extensionUri: context.extensionUri,
+      page: "controlCenter",
+      title: "Aro Control Center",
+    });
 
     function render() {
       let policy;
@@ -5078,7 +4936,7 @@ async function activate(context: vscode.ExtensionContext) {
       }
       void panel.webview.postMessage({
         type: "state",
-        page: "control-center",
+        page: "controlCenter",
         payload: {
           enabled,
           inventoryStatus,
@@ -5098,7 +4956,7 @@ async function activate(context: vscode.ExtensionContext) {
         controlCenterState = null;
       }
     });
-    panel.webview.onDidReceiveMessage(async (message) => {
+    replaceAroWorkbenchMessageListener(panel, async (message) => {
       if (message?.type === "refresh") {
         render();
         return;
@@ -5150,17 +5008,22 @@ async function activate(context: vscode.ExtensionContext) {
 
   async function openRoutingHealth() {
     if (routingHealthState?.panel) {
+      switchAroWorkbenchPage(
+        routingHealthState.panel,
+        context.extensionUri,
+        "routingHealth",
+        "Health",
+      );
       routingHealthState.panel.reveal(vscode.ViewColumn.Active);
       routingHealthState.refresh?.();
       return;
     }
-    const panel = vscode.window.createWebviewPanel(
-      "aro-mgmt.routingHealth",
-      "Health",
-      vscode.ViewColumn.Active,
-      { enableScripts: true, retainContextWhenHidden: true },
-    );
-    setAroWebviewHtml(panel, context.extensionUri, "routing-health");
+    const panel = showAroWorkbench({
+      vscode,
+      extensionUri: context.extensionUri,
+      page: "routingHealth",
+      title: "Health",
+    });
     let providerRefreshError: string | null = null;
     let providerRefreshing = false;
 
@@ -5230,7 +5093,7 @@ async function activate(context: vscode.ExtensionContext) {
 
       void panel.webview.postMessage({
         type: "state",
-        page: "routing-health",
+        page: "routingHealth",
         payload: {
           inventoryStatus: providerInventoryFresh
             ? "Live"
@@ -5276,7 +5139,7 @@ async function activate(context: vscode.ExtensionContext) {
       if (routingHealthState?.panel === panel) render();
     }
 
-    panel.webview.onDidReceiveMessage(async (message) => {
+    replaceAroWorkbenchMessageListener(panel, async (message) => {
       if (message.type === "refresh") {
         render();
       } else if (message.type === "openRoutingInsights") {
@@ -5305,17 +5168,22 @@ async function activate(context: vscode.ExtensionContext) {
 
   async function openJudgeMetrics() {
     if (judgeMetricsState?.panel) {
+      switchAroWorkbenchPage(
+        judgeMetricsState.panel,
+        context.extensionUri,
+        "judgeMetrics",
+        "Judge Metrics",
+      );
       judgeMetricsState.panel.reveal(vscode.ViewColumn.Active);
       judgeMetricsState.refresh?.();
       return;
     }
-    const panel = vscode.window.createWebviewPanel(
-      "aro-mgmt.judgeMetrics",
-      "Judge Metrics",
-      vscode.ViewColumn.Active,
-      { enableScripts: true, retainContextWhenHidden: true },
-    );
-    setAroWebviewHtml(panel, context.extensionUri, "judge-metrics");
+    const panel = showAroWorkbench({
+      vscode,
+      extensionUri: context.extensionUri,
+      page: "judgeMetrics",
+      title: "Judge Metrics",
+    });
     judgeMetricsState = { panel, refresh: render };
     panel.onDidDispose(() => {
       if (judgeMetricsState?.panel === panel) judgeMetricsState = null;
@@ -5346,7 +5214,7 @@ async function activate(context: vscode.ExtensionContext) {
 
       void panel.webview.postMessage({
         type: "state",
-        page: "judge-metrics",
+        page: "judgeMetrics",
         payload: {
           verdictCount: verdicts.length,
           topModels,
@@ -5368,7 +5236,7 @@ async function activate(context: vscode.ExtensionContext) {
       });
     }
 
-    panel.webview.onDidReceiveMessage((message) => {
+    replaceAroWorkbenchMessageListener(panel, (message) => {
       if (message.command === "refresh" || message.type === "refresh") {
         render();
       }
@@ -5455,7 +5323,7 @@ async function activate(context: vscode.ExtensionContext) {
     const postPayload = async (panel: vscode.WebviewPanel): Promise<void> => {
       await panel.webview.postMessage({
         type: "state",
-        page: "capability-import",
+        page: "capabilityImport",
         payload: buildCapabilityImportPayload(),
       });
     };
@@ -5492,6 +5360,12 @@ async function activate(context: vscode.ExtensionContext) {
           alreadyPresent: preview.alreadyPresent.map((capability) => ({ ...capability })),
         };
         if (capabilityImportState?.panel) {
+          switchAroWorkbenchPage(
+            capabilityImportState.panel,
+            context.extensionUri,
+            "capabilityImport",
+            "Capability Import",
+          );
           void postPayload(capabilityImportState.panel);
         }
       }),
@@ -5513,12 +5387,12 @@ async function activate(context: vscode.ExtensionContext) {
       return;
     }
 
-    const panel = vscode.window.createWebviewPanel(
-      "aro-mgmt.capabilityImport",
-      "Capability Import",
-      vscode.ViewColumn.Active,
-      { enableScripts: true, retainContextWhenHidden: true },
-    );
+    const panel = showAroWorkbench({
+      vscode,
+      extensionUri: context.extensionUri,
+      page: "capabilityImport",
+      title: "Capability Import",
+    });
     capabilityImportState = {
       panel,
       refresh: () => { void postPayload(panel); },
@@ -5528,7 +5402,7 @@ async function activate(context: vscode.ExtensionContext) {
       capabilityImportPreviewResolver?.(false);
       capabilityImportPreviewResolver = null;
     });
-    panel.webview.onDidReceiveMessage(async (message) => {
+    replaceAroWorkbenchMessageListener(panel, async (message) => {
       if (!isRecord(message) || typeof message.type !== "string") return;
 
       if (message.type === "refresh") {
@@ -5624,7 +5498,6 @@ async function activate(context: vscode.ExtensionContext) {
       await postPayload(panel);
     });
 
-    setAroWebviewHtml(panel, context.extensionUri, "capability-import");
     await postPayload(panel);
   }
 
@@ -5754,16 +5627,22 @@ async function activate(context: vscode.ExtensionContext) {
     }
 
     if (modelSettingsState?.panel) {
+      switchAroWorkbenchPage(
+        modelSettingsState.panel,
+        context.extensionUri,
+        "routingMatrix",
+        activeSection === "capabilities" ? "Model Capabilities" : "Routing Matrix",
+      );
       modelSettingsState.panel.reveal(vscode.ViewColumn.Active);
       await modelSettingsState.select?.(selection, activeSection);
       return;
     }
-    const panel = vscode.window.createWebviewPanel(
-      "aro-mgmt.modelSettings",
-      activeSection === "capabilities" ? "Model Capabilities" : "Routing Matrix",
-      vscode.ViewColumn.Active,
-      { enableScripts: true, retainContextWhenHidden: true },
-    );
+    const panel = showAroWorkbench({
+      vscode,
+      extensionUri: context.extensionUri,
+      page: "routingMatrix",
+      title: activeSection === "capabilities" ? "Model Capabilities" : "Routing Matrix",
+    });
     modelSettingsState = {
       panel,
       async select(
@@ -5783,7 +5662,7 @@ async function activate(context: vscode.ExtensionContext) {
         }
         await panel.webview.postMessage({
           type: "state",
-          page: "routing-matrix",
+          page: "routingMatrix",
           payload: buildRoutingMatrixPayload(
             activeSection,
             activeTargetType,
@@ -5794,10 +5673,10 @@ async function activate(context: vscode.ExtensionContext) {
     panel.onDidDispose(() => { modelSettingsState = null; });
     const postRoutingState = () => panel.webview.postMessage({
       type: "state",
-      page: "routing-matrix",
+      page: "routingMatrix",
       payload: buildRoutingMatrixPayload(activeSection, activeTargetType),
     });
-    panel.webview.onDidReceiveMessage(async (message) => {
+    replaceAroWorkbenchMessageListener(panel, async (message) => {
       if (typeof message !== "object" || message === null) return;
       if ("type" in message && message.type === "refresh") {
         await postRoutingState();
@@ -5901,7 +5780,7 @@ async function activate(context: vscode.ExtensionContext) {
         } finally {
           await panel.webview.postMessage({
             type: "state",
-            page: "routing-matrix",
+            page: "routingMatrix",
             payload: buildRoutingMatrixPayload(
               activeSection,
               activeTargetType,
@@ -5910,10 +5789,9 @@ async function activate(context: vscode.ExtensionContext) {
         }
       }
     });
-    setAroWebviewHtml(panel, context.extensionUri, "routing-matrix");
     await panel.webview.postMessage({
       type: "state",
-      page: "routing-matrix",
+      page: "routingMatrix",
       payload: buildRoutingMatrixPayload(
         activeSection,
         activeTargetType,

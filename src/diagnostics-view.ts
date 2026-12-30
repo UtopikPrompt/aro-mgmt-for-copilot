@@ -1,5 +1,9 @@
 import * as path from "node:path";
-import { setAroWebviewHtml } from "./host/panels";
+import {
+  replaceAroWorkbenchMessageListener,
+  showAroWorkbench,
+  switchAroWorkbenchPage,
+} from "./host/panels";
 
 type Incident = Record<string, unknown>;
 
@@ -77,20 +81,22 @@ export function createDiagnosticsView({ vscode }: { vscode: typeof import("vscod
     });
   }
   async function show(incidents: unknown[] = []): Promise<void> {
+    const extensionUri = vscode.Uri.file(path.join(__dirname, ".."));
     currentIncidents = incidents;
     if (panel) {
+      switchAroWorkbenchPage(panel, extensionUri, "diagnostics", "Diagnostics");
       panel.reveal(vscode.ViewColumn.Active);
       render();
       return;
     }
-    panel = vscode.window.createWebviewPanel(
-      "aro-mgmt.diagnostics",
-      "Diagnostics",
-      vscode.ViewColumn.Active,
-      { enableScripts: true },
-    );
+    panel = showAroWorkbench({
+      vscode,
+      extensionUri,
+      page: "diagnostics",
+      title: "Diagnostics",
+    });
     panel.onDidDispose(() => { panel = null; });
-    panel.webview.onDidReceiveMessage(async (message: unknown) => {
+    replaceAroWorkbenchMessageListener(panel, async (message: unknown) => {
       if (typeof message !== "object" || message === null || !("type" in message)) return;
       if (message.type === "copyDiagnostics") {
         const text = currentIncidents.map((value) => {
@@ -116,8 +122,6 @@ export function createDiagnosticsView({ vscode }: { vscode: typeof import("vscod
         ));
       }
     });
-    const extensionUri = vscode.Uri.file(path.join(__dirname, ".."));
-    setAroWebviewHtml(panel, extensionUri, "diagnostics");
     render();
   }
   return { show };

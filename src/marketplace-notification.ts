@@ -1,6 +1,6 @@
-import { checkMarketplaceRegistered, ensureMarketplaceRegistered } from "./marketplaceDetection";
-import { getCopilotPluginInstallationStates } from "./agentManager";
-import { getAroMarketplaceCatalogItem } from "./marketplaceCatalog";
+import { checkMarketplaceRegistered, ensureMarketplaceRegistered } from "./marketplace-detection";
+import { getCopilotPluginInstallationStates } from "./agent-manager";
+import { getAroMarketplaceCatalogItem } from "./marketplace-catalog";
 
 const MARKETPLACE_WEB_URL = "https://github.com/UtopikPrompt/aro-marketplace";
 const LOCAL_PLUGIN_LINK_MESSAGE =

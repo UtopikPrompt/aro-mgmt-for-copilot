@@ -1,5 +1,10 @@
 # Aro Preflight dispatch failure report
 
+> **Archived incident report.** This records a resolved failure and the fix
+> that followed. **Superseded by:** the
+> [Approved Aro execution flow](../approved-execution-flow.md) and
+> [Runtime contracts and state](../architecture/runtime-contracts-and-state.md).
+
 - **Audience:** Aro maintainers and VS Code host integrators
 - **Status:** Fixed; opaque host selection is normalized mechanically
 - **Symptom:** An approved Preflight dispatch for
@@ -41,10 +46,10 @@ The implementation has two relevant blocking paths:
 
 - opaque IDs require a matching `runtimeAttestation` containing the exact
   runtime ID, runtime name, `exposed: true`, and a source
-  ([`src/extension.js`](../../src/extension.js#L2302));
+  ([`src/extension.ts`](../../src/extension.ts#L2302));
 - canonical identity resolution requires an exact host/catalog match and exact
-    display-name match ([`src/agentManager.js`](../../src/agentManager.js#L260),
-    [`src/extension.js`](../../src/extension.js#L2121)).
+    display-name match ([`src/agent-manager.ts`](../../src/agent-manager.ts#L260),
+    [`src/extension.ts`](../../src/extension.ts#L2121)).
 
 The extension host cannot enumerate opaque `vscode-agent-*` IDs through a
 stable public extension API. Those IDs are exposed to Aro in the live host
@@ -64,7 +69,7 @@ confirm that the exact agent is currently invocable.
 The incident correctly did not mutate a repository. `aroPrepareDispatch`
 reported an exposure problem rather than fabricating a ready route. The
 coordinator also prevents reusing a dispatch key for different normalized
-input ([`src/extension.js`](../../src/extension.js#L2328)).
+input ([`src/extension.ts`](../../src/extension.ts#L2328)).
 This safety behavior is correct, but it should be accompanied by actionable
 runtime diagnostics rather than a generic "could not expose" outcome.
 
@@ -145,7 +150,7 @@ execution authorization is considered valid.
 
 ## Regression tests
 
-Focused tests in `test/dispatchEvidence.test.mjs` cover:
+Focused tests in `test/dispatch-evidence.test.mjs` cover:
 
 1. active canonical `Generalist` plus `Aro · Generalist` is `ready`;
 2. matching opaque runtime ID and exact display name is `ready`, with the

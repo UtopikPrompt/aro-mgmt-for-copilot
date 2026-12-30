@@ -1,6 +1,6 @@
 const FORMAT = "aro-model-capabilities";
 const VERSION = 2;
-import { MODEL_POLICY_DOMAINS } from "./agentManager";
+import { MODEL_POLICY_DOMAINS } from "./agent-manager";
 
 export interface CapabilityProvider {
   readonly id: string;

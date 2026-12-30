@@ -361,7 +361,7 @@ function renderDomainSuitability(
     ? `<ul class="suitability-list">${results.map((result) =>
       renderResult(result, `${getModelName(result)} · ${result.vendor}`, escapeHtml)).join("")}</ul>`
     : `<p class="muted small">Not scored: no domain benchmark evidence has been recorded.</p>`;
-  return `<section class="domain-suitability" aria-label="${escapeHtml(`${domain} benchmark suitability`)}"><h3>Domain benchmark evidence</h3><p class="muted small">External benchmark results are shown for reference only, normalized only from a published range. They do not change routing order or the domain quality score. Sources are attested, not independently verified.</p>${body}</section>`;
+  return `<section class="domainSuitability" aria-label="${escapeHtml(`${domain} benchmark suitability`)}"><h3>Domain benchmark evidence</h3><p class="muted small">External benchmark results are shown for reference only, normalized only from a published range. They do not change routing order or the domain quality score. Sources are attested, not independently verified.</p>${body}</section>`;
 }
 
 function renderModelSuitability(
@@ -380,7 +380,7 @@ function renderModelSuitability(
     return renderResult(result, domain, escapeHtml);
   }).join("");
   return results
-    ? `<div class="domain-suitability"><small>Domain benchmark evidence · source status: attested</small><ul class="suitability-list">${results}</ul></div>`
+    ? `<div class="domainSuitability"><small>Domain benchmark evidence · source status: attested</small><ul class="suitability-list">${results}</ul></div>`
     : "";
 }
 

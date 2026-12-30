@@ -27,7 +27,7 @@
         "description": "Routing Insights panel creation, rendering, and command registration"
       },
       {
-        "file": "src/qualityEvidenceView.js",
+        "file": "src/quality-evidenceView.js",
         "lines": "1-157",
         "description": "Quality evidence and model confirmation UX (patterns for reuse)"
       },
@@ -37,19 +37,19 @@
         "description": "Common CSS and color variables (no changes required)"
       },
       {
-        "file": "src/modelInventorySnapshot.js",
+        "file": "src/model-inventorySnapshot.js",
         "lines": "1-278",
         "description": "Inventory state machine (no changes required)"
       }
     ],
     "secondary": [
       {
-        "file": "test/routingInsightsUx.test.mjs",
+        "file": "test/routing-insightsUx.test.mjs",
         "lines": "new",
         "description": "New test suite for metrics, filters, sorting, responsive, keyboard/ARIA"
       },
       {
-        "file": "test/modelRouting.test.mjs",
+        "file": "test/model-routing.test.mjs",
         "lines": "extended",
         "description": "Extended tests for ranking presentation and inventory state labels"
       }
@@ -57,7 +57,7 @@
   },
   "keyDecisions": [
     "Preserve all existing behavior and styling; improvements are additive",
-    "Reuse quality evidence patterns from qualityEvidenceView.js",
+    "Reuse quality evidence patterns from quality-evidenceView.js",
     "Use webviewTheme.js color variables and responsive breakpoints",
     "Filters do not persist across panel close/reopen",
     "Responsive card layout only on tablet (1024px), desktop tables unchanged",
@@ -135,7 +135,7 @@
       "duration": "1 day",
       "tasks": [
         "Add 'Confirm model' link to unconfirmed results",
-        "Integrate qualityEvidenceView confirmation modal",
+        "Integrate quality-evidenceView confirmation modal",
         "Display quality signals as badge (Judge/Specialist scores)",
         "Mark confirmed models with ✓ icon"
       ]
@@ -172,8 +172,8 @@
   "relatedDocumentation": [
     "docs/models/model-routing.md",
     "docs/operations/routing-observability-and-feedback.md",
-    "../aro-agents-for-copilot/ARO_PROPOSAL_DETAIL_VIEW.md",
-    "PLAN-fix-stale-model-inventory-routing-2026-12-28.md"
+    "../aro-agents-for-copilot/aro-proposal-detail-view.md",
+    "docs/archive/fix-stale-model-inventory-routing-2026-12-28.md"
   ],
   "readOnlyInspectionOnly": true,
   "authorizedForImplementation": false,

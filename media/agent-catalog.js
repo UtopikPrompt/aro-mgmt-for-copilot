@@ -1378,7 +1378,7 @@ function isHostToWebviewMessage(value) {
   return value.type === "loading";
 }
 
-// src/webviews/pages/agentCatalog.ts
+// src/webviews/pages/agent-catalog.ts
 var DOMAINS = [
   "Product",
   "Experience",
@@ -1395,7 +1395,7 @@ var DOMAINS = [
 var AroAgentCatalogPage = class extends AroLitPage {
   constructor() {
     super(...arguments);
-    this.pageId = "agent-catalog";
+    this.pageId = "agentCatalog";
   }
   updated(changedProperties) {
     if (!changedProperties.has("state")) return;

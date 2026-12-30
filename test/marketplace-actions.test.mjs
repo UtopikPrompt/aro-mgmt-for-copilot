@@ -17,21 +17,21 @@ const {
   checkMarketplaceRegistered,
   ensureMarketplaceRegistered,
   MARKETPLACE_TARGET,
-} = require("../dist/host/marketplaceDetection.cjs");
+} = require("../dist/host/marketplace-detection.cjs");
 const {
   getCopilotPluginInstallationDetails,
   getCopilotPluginInstallationStates,
-} = require("../dist/host/agentManager.cjs");
+} = require("../dist/host/agent-manager.cjs");
 const {
   ARO_MARKETPLACE_CATALOG,
   getAroMarketplaceCatalogItem,
   getAroMarketplacePluginNames,
-} = require("../dist/host/marketplaceCatalog.cjs");
+} = require("../dist/host/marketplace-catalog.cjs");
 const {
   isAroAgentsPluginInstalled,
   isLocalDesktopEnvironment,
   openPluginInstallLink,
-} = require("../dist/host/marketplaceNotification.cjs");
+} = require("../dist/host/marketplace-notification.cjs");
 
 test("Aro Agent Monitor is a complete local Marketplace catalog item", () => {
   assert.deepEqual(
@@ -523,7 +523,7 @@ test("Desktop plugin install opens the Marketplace web fallback when selected", 
 
 test("Marketplace notification and install actions register before external action", () => {
   const notificationSource = readFileSync(
-    fileURLToPath(new URL("../dist/host/marketplaceNotification.cjs", import.meta.url)),
+    fileURLToPath(new URL("../dist/host/marketplace-notification.cjs", import.meta.url)),
     "utf8",
   );
   assert.match(notificationSource, /getCopilotPluginInstallationStates/);

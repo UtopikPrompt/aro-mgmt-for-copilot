@@ -83,8 +83,21 @@ control.
 
 ## Evolution
 
-**Aro Management: Open Evolution** opens governed Aro improvement proposals and
-repair workflows. Proposal state and execution controls remain in this panel.
+**Aro Management: Open Evolution** opens the Evolution dashboard and request
+repair workflows. The agreed model is a review-only dashboard with **Agents**,
+**Skills**, and **Publishing** tabs. It must not edit definitions or publish from
+the dashboard. Approved draft actions open or focus one shared Aro editor tab in
+VS Code.
+
+Proposal types are **New**, **Update**, and **Publication**. Legacy `Improve`
+and `Optimization` values normalize to Update. Evidence is local and
+aggregate; raw request content is transient and discarded. External
+publication is always a separate, explicit action.
+
+See the authoritative [Aro Evolution lifecycle, privacy, and UX specification](aro-evolution-scopes-and-ux.md)
+for the evidence fingerprint, storage, review, draft, and publication gates.
+Where an older implementation surface differs, the specification is the target
+contract rather than a claim that the surface is already implemented.
 
 ## Judge Metrics
 

@@ -8,13 +8,13 @@ const {
   DISPATCH_PURPOSES,
   PLANNING_MODES,
   JUDGE_CAUSE_CLASSES,
-} = require("../dist/host/agentManager.cjs");
+} = require("../dist/host/agent-manager.cjs");
 const {
   PHASE2_CLEANUP_PROTOCOL,
   PHASE2_CLEANUP_RETAIN_MS,
   PHASE2_CLEANUP_MATRIX,
-} = require("../dist/host/phase2Cleanup.cjs");
-const { RESULT_FIELDS, RESULT_VALUES } = require("../dist/host/regressionSchema.cjs");
+} = require("../dist/host/phase-2-cleanup.cjs");
+const { RESULT_FIELDS, RESULT_VALUES } = require("../dist/host/regression-schema.cjs");
 
 const manifest = JSON.parse(fs.readFileSync("package.json", "utf8"));
 const regressionContributions = JSON.parse(
@@ -397,7 +397,7 @@ if (
   process.exit(1);
 }
 
-const regressionChatHandoffSource = fs.readFileSync("./src/regressionChatHandoff.ts", "utf8");
+const regressionChatHandoffSource = fs.readFileSync("./src/regression-chat-handoff.ts", "utf8");
 if (
   !regressionChatHandoffSource.includes('"workbench.action.chat.newChat"')
   || !regressionChatHandoffSource.includes('"workbench.action.chat.open"')
@@ -406,7 +406,7 @@ if (
   || regressionChatHandoffSource.includes("sendRequest")
   || !regressionChatHandoffSource.includes('const CHAT_MODE = "Aro"')
   || regressionChatHandoffSource.includes("@Aro")
-  || !fs.readFileSync("./src/extension.ts", "utf8")
+  || !fs.readFileSync("./src/host/regression.ts", "utf8")
     .includes('registerTool("aroCompleteRegressionAttempt"')
 ) {
   console.error("Regression execution must hand the exact prompt to the contributed Aro Chat mode.");
@@ -565,11 +565,11 @@ if (
 for (const path of [
   "main",
   "src/extension.ts",
-  "src/phase2Cleanup.ts",
-  "src/capabilityTransfer.ts",
-  "src/providerDisplayNames.ts",
+  "src/phase-2-cleanup.ts",
+  "src/capability-transfer.ts",
+  "src/provider-display-names.ts",
   "src/diagnostics.ts",
-  "src/agentManager.ts",
+  "src/agent-manager.ts",
   "agents/Aro.agent.md",
   "agents/Generalist.agent.md",
   "agents/PreflightJudge.agent.md",
@@ -602,7 +602,7 @@ for (const path of [
     }
 
     const phase2Extension = fs.readFileSync("src/extension.ts", "utf8");
-    const phase2AgentManager = fs.readFileSync("src/agentManager.ts", "utf8");
+    const phase2AgentManager = fs.readFileSync("src/agent-manager.ts", "utf8");
     if (
       !phase2Extension.includes("runPhase2Stage3Cleanup(vscode, context")
       || /migrateAgentIds|migrateAgentCatalog|cleanModelPolicyDomainState/
@@ -699,15 +699,19 @@ if (!tasks.tasks?.some(
   process.exit(1);
 }
 const extensionSource = fs.readFileSync("src/extension.ts", "utf8");
+const regressionHostSource = fs.readFileSync("src/host/regression.ts", "utf8");
 const modulePreamble = extensionSource.slice(0, extensionSource.indexOf("async function activate"));
 if (
-  modulePreamble.includes("./regressionRunner")
-  || modulePreamble.includes("./regressionView")
+  modulePreamble.includes("./regression-runner")
+  || modulePreamble.includes("./regression-view")
   || extensionSource.includes("getConfiguration().get(\"aroMgmt.regression.enabled\"")
-  || !extensionSource.includes("loadedManifest = context.extension?.packageJSON")
-  || !extensionSource.includes("createRegressionRunner")
-  || !extensionSource.includes('createRegressionStatusView } from "./regressionStatusView"')
-  || !extensionSource.includes("regressionContributionsLoaded")
+  || !regressionHostSource.includes('createRegressionStatusView } from "../regression-status-view"')
+  || !regressionHostSource.includes('await import("../regression-runner")')
+  || !regressionHostSource.includes('await import("../regression-chat-handoff")')
+  || !regressionHostSource.includes('await import("../regression-view")')
+  || !regressionHostSource.includes("loadedManifest = context.extension?.packageJSON")
+  || !regressionHostSource.includes("contributionsLoaded")
+  || !regressionHostSource.includes("createRegressionRunner")
   || !extensionSource.includes("regressionRunner\n              ? regressionContributionIds.openCommand")
   || !extensionSource.includes(': "aro-mgmt.openRegressionStatus"')
   || !extensionSource.includes('node.tooltip = title')
@@ -718,10 +722,10 @@ if (
   );
   process.exit(1);
 }
-const statusViewSource = fs.readFileSync("src/regressionStatusView.ts", "utf8");
+const statusViewSource = fs.readFileSync("src/regression-status-view.ts", "utf8");
 if (
   !statusViewSource.includes("Regression setup needed")
-  || /(?:require|from)\s*\(?\s*["'][^"']*regression(?:Runner|Schema|View)/.test(statusViewSource)
+  || /(?:require|from|import)\s*\(?\s*["'][^"']*regression-(?:runner|schema|view)/.test(statusViewSource)
   || /\bvscode\.lm\b|\bregisterTool\b|\brunRegression\b/.test(statusViewSource)
 ) {
   console.error("Regression status view must be a safe, non-executable production surface.");
@@ -729,10 +733,10 @@ if (
 }
 const vscodeIgnore = fs.readFileSync(".vscodeignore", "utf8").split(/\r?\n/);
 for (const path of [
-  "src/regressionRunner.ts",
-  "src/regressionChatHandoff.ts",
-  "src/regressionSchema.ts",
-  "src/regressionView.ts",
+  "src/regression-runner.ts",
+  "src/regression-chat-handoff.ts",
+  "src/regression-schema.ts",
+  "src/regression-view.ts",
 ]) {
   if (!vscodeIgnore.includes(path)) {
     console.error(`Production package must exclude ${path}.`);
@@ -740,8 +744,8 @@ for (const path of [
   }
 }
 if (
-  vscodeIgnore.includes("src/regressionStatusView.ts")
-  && !vscodeIgnore.includes("!src/regressionStatusView.ts")
+  vscodeIgnore.includes("src/regression-status-view.ts")
+  && !vscodeIgnore.includes("!src/regression-status-view.ts")
 ) {
   console.error("Production package must include the regression status module.");
   process.exit(1);

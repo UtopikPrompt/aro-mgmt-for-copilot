@@ -23,9 +23,36 @@ Labels used by the documentation:
 - [Approved Aro execution flow](approved-execution-flow.md) — authoritative lifecycle and verdict workflow.
 - [Canonical source](canonical-source.md) — canonical marketplace source.
 
+## Repository conventions
+
+- Portable file and directory names use lowercase kebab-case. This applies to
+  TypeScript modules, tests, documentation, configuration-adjacent folders,
+  generated webview bundles, images, and archived records.
+- TypeScript symbols remain idiomatic: camelCase for values/functions,
+  PascalCase for types/classes, and UPPER_SNAKE_CASE for constants.
+- Conventional root index names (`README.md`) and VS Code contributed custom
+  agent documents (`Aro.agent.md`, `PreflightJudge.agent.md`, and peers) retain
+  their established casing because those names are part of their contracts.
+- Put extension host TypeScript under `src/host/`, shared contracts under
+  `src/shared/`, Lit components under `src/webviews/components/`, page entries
+  under `src/webviews/pages/`, and partial Sass files under
+  `src/webviews/styles/`.
+- Keep Node tests beside their subject area only conceptually: repository
+  tests live in `test/` and use the `*.test.mjs` suffix. Fixtures live in
+  `test/fixtures/`.
+- Keep current documentation under `docs/`; move completed plans and resolved
+  incident records to `docs/archive/`, not the repository root. Historical
+  records are evidence, not current authority.
+- `dist/` and local `.dev-package/`/VSIX output are ignored build artifacts.
+  `media/*.js` and `media/aro-theme.css` are generated from
+  `src/webviews/pages/` and `src/webviews/styles/`, but are tracked as extension
+  runtime assets and must be refreshed by `npm run build:webviews`.
+- `.github/workflows/` contains automation, `.vscode/` contains workspace
+  development configuration, `agents/` contains extension-contributed agent
+  documents, and `resources/` contains packaged static assets.
+
 ## Architecture and contracts
 
-- [Full TypeScript and Lit migration plan](architecture/typescript-lit-migration-plan.md) — proposed gate for complete extension and webview conversion
 - [Aro UX and provenance contract](architecture/aro-ux-contract.md) — cross-page
   automatic behavior, provenance states, accessibility, and validation rules.
 - [System architecture](architecture/system-architecture.md)
@@ -45,6 +72,11 @@ Labels used by the documentation:
 
 ## Evolution, trust, and validation
 
+- [Aro Evolution lifecycle, privacy, and UX specification](aro-evolution-scopes-and-ux.md)
+  — authoritative review-only dashboard, fingerprint privacy, proposal
+  lifecycle, shared editor, and no-auto-publish contract.
+- [Aro Evolution proposal detail view](aro-proposal-detail-view.md) — review
+  panel companion to the authoritative specification.
 - [Missing-agent requests](requests/missing-agent-requests.md)
 - [Privacy and security](security/privacy-and-security.md)
 - [Testing and validation](testing/testing-and-validation.md)
@@ -55,5 +87,11 @@ Labels used by the documentation:
 
 - [Aro Evolution roadmap](self-improvement-roadmap.md) is the authority for
   proposed extension splitting, governed evolution, memory, MCP, knowledge
-  sharing, fine-tuning, and rollback.
+  sharing, fine-tuning, and rollback. The [Evolution specification](aro-evolution-scopes-and-ux.md)
+  is authoritative for lifecycle, privacy, and UX.
+
+## Archive
+
+- [Documentation archive](archive/README.md) — completed plans and resolved
+  incident records, retained for history with links to their current sources.
 

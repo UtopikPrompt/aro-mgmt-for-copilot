@@ -11,11 +11,11 @@ const {
   runtimeStatusPresentation,
   createChatFacingModelPolicyResult,
   changeModelCapabilityDomain,
-} = require("../dist/host/agentManager.cjs");
+} = require("../dist/host/agent-manager.cjs");
 const {
   BENCHMARK_SUITES,
   QUALITY_RUBRIC,
-} = require("../dist/host/domainScore.cjs");
+} = require("../dist/host/domain-score.cjs");
 const {
   createModelInventorySnapshot,
   getModelHostInvocationArgument,
@@ -24,7 +24,7 @@ const {
   reconcileLiveModelInventory,
   createRoutingMatrixCache,
   readRoutingMatrixCache,
-} = require("../dist/host/modelInventorySnapshot.cjs");
+} = require("../dist/host/model-inventory-snapshot.cjs");
 
 test("model host invocation arguments use live qualified names", () => {
   assert.equal(

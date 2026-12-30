@@ -3,7 +3,7 @@
 - **Audience:** Maintainers, Aro callers, and routing reviewers.
 - **Owner:** Aro Management maintainers.
 - **Status:** Current behavior and active automatic ranking contract.
-- **Source of truth:** `src/agentManager.js`, `src/extension.js`, and the [Approved execution flow](../approved-execution-flow.md#4-model-and-worker-routing).
+- **Source of truth:** `src/agent-manager.js`, `src/extension.js`, and the [Approved execution flow](../approved-execution-flow.md#4-model-and-worker-routing).
 - **Related links:** [Technical overview](../technical-overview.md), [Agent inventory](../agents/agent-inventory-and-classification.md), [Runtime state](../architecture/runtime-contracts-and-state.md), [Approved execution flow](../approved-execution-flow.md), [Roadmap](../self-improvement-roadmap.md).
 
 ## Decision table
@@ -94,7 +94,7 @@ an eligible candidate, even if learned ranking has since moved.
 ## Learned quality
 
 **Current:** evidence is collected per completed execution result and is local
-to this machine (`src/qualityEvidence.js`).
+to this machine (`src/quality-evidence.js`).
 
 | Signal | Weight | Source |
 | --- | --- | --- |
@@ -133,7 +133,7 @@ kept separate:
 
 - **Score** is a fixed 0–100 domain quality score: the equal-weight mean of the
   actual task-quality scores of the domain's five-task benchmark suite
-  (`src/domainScore.js`, suite version `1.0.0`, protocol
+  (`src/domain-score.js`, suite version `1.0.0`, protocol
   `aro-domain-quality.v1`). Each task is scored as correctness (50),
   completeness (20), constraints (20), and clarity (10).
 - **Rank** is `#N of M` among the currently eligible models of a domain. It

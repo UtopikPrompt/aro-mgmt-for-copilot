@@ -9,7 +9,7 @@ const DOMAINS = [
 
 @customElement("aro-agent-catalog-page")
 export class AroAgentCatalogPage extends AroLitPage {
-  protected readonly pageId = "agent-catalog" as const;
+  protected readonly pageId = "agentCatalog" as const;
 
   static override styles = [pageStyles, css`
     .catalog-overview {

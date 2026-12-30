@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import { aggregateAroHealth } from "../healthStatus";
+import { aggregateAroHealth } from "../health-status";
 import {
   MODEL_INVENTORY_SNAPSHOT_KEY,
   MODEL_INVENTORY_SNAPSHOT_TTL_MS,
@@ -12,7 +12,7 @@ import {
   type ModelInventoryState,
   type ModelInventorySnapshot,
   type ModelInventoryRecord,
-} from "../modelInventorySnapshot";
+} from "../model-inventory-snapshot";
 import {
   createModelPolicyInventoryCancellationError,
   normalizeError,

@@ -21,50 +21,50 @@
   "codebase": {
     "sourceFiles": 23,
     "sourceFileNames": [
-      "agentManager.js",
-      "capabilityTransfer.js",
+      "agent-manager.js",
+      "capability-transfer.js",
       "diagnostics.js",
-      "diagnosticsView.js",
-      "domainScore.js",
-      "domainSuitability.js",
+      "diagnostics-view.js",
+      "domain-score.js",
+      "domain-suitability.js",
       "extension.js",
-      "marketplaceCatalog.js",
-      "marketplaceDetection.js",
-      "marketplaceNotification.js",
-      "modelInventorySnapshot.js",
-      "payloadHash.js",
-      "phase2Cleanup.js",
-      "policyMigration.js",
-      "providerDisplayNames.js",
-      "qualityEvidence.js",
-      "regressionChatHandoff.js",
-      "regressionRunner.js",
-      "regressionView.js",
-      "regressionStatusView.js",
+      "marketplace-catalog.js",
+      "marketplace-detection.js",
+      "marketplace-notification.js",
+      "model-inventorySnapshot.js",
+      "payload-hash.js",
+      "phase-2-cleanup.js",
+      "policy-migration.js",
+      "provider-display-names.js",
+      "quality-evidence.js",
+      "regression-chat-handoff.js",
+      "regression-runner.js",
+      "regression-view.js",
+      "regression-status-view.js",
       "webviewTheme.js",
       "missingAgentEvolution.js",
-      "modelRouting.js"
+      "model-routing.js"
     ],
     "extensionEntry": "src/extension.js",
     "extensionLines": 10204,
     "testFiles": 17,
     "testFilesNames": [
-      "devHostInstaller.test.mjs",
-      "devHostManifest.test.mjs",
-      "diagnosticsView.test.mjs",
-      "dispatchEvidence.test.mjs",
-      "domainScore.test.mjs",
-      "domainSuitability.test.mjs",
-      "marketplaceActions.test.mjs",
+      "dev-host-installer.test.mjs",
+      "dev-host-manifest.test.mjs",
+      "diagnostics-view.test.mjs",
+      "dispatch-evidence.test.mjs",
+      "domain-score.test.mjs",
+      "domain-suitability.test.mjs",
+      "marketplace-actions.test.mjs",
       "missingAgentEvolution.test.mjs",
       "modelPolicyUi.test.mjs",
-      "modelRouting.test.mjs",
-      "payloadHash.test.mjs",
-      "policyMigration.test.mjs",
-      "qualityEvidence.test.mjs",
-      "regressionChatHandoff.test.mjs",
-      "regressionRunner.test.mjs",
-      "regressionView.test.mjs",
+      "model-routing.test.mjs",
+      "payload-hash.test.mjs",
+      "policy-migration.test.mjs",
+      "quality-evidence.test.mjs",
+      "regression-chat-handoff.test.mjs",
+      "regression-runner.test.mjs",
+      "regression-view.test.mjs",
       "webviewTheme.test.mjs"
     ],
     "testLinesTotal": 8670
@@ -202,7 +202,7 @@
           "size": "800-1000 LOC",
           "pattern": "Identical to openAgentCatalog/openMissingAgentEvolution"
         },
-        "commandRegistration": {
+        "command-registration": {
           "location": "~line 9980 (after openEvolution registration)",
           "code": "vscode.commands.registerCommand('aro-mgmt.openAgentSkillsEvolution', openAgentSkillsEvolution)"
         }
@@ -408,12 +408,12 @@
     {
       "blocker": "Agent inventory data model",
       "description": "Exact structure and location of agent inventory data (AGENT_CATALOG_KEY schema)",
-      "dependency": "Review agentManager.js"
+      "dependency": "Review agent-manager.js"
     },
     {
       "blocker": "Skills inventory API",
       "description": "How to fetch and display available skills from marketplace or plugin system",
-      "dependency": "Review VS Code plugin API and existing marketplace integration in marketplaceCatalog.js"
+      "dependency": "Review VS Code plugin API and existing marketplace integration in marketplace-catalog.js"
     },
     {
       "blocker": "Installation status tracking",
@@ -436,7 +436,7 @@
       "runAllTests": "npm test",
       "runLinting": "npm run lint",
       "runNewTests": "npm test -- test/agentSkillsEvolution.test.mjs",
-      "runRegressionTests": "npm test -- test/modelPolicyUi.test.mjs test/missingAgentEvolution.test.mjs test/regressionView.test.mjs"
+      "runRegressionTests": "npm test -- test/modelPolicyUi.test.mjs test/missingAgentEvolution.test.mjs test/regression-view.test.mjs"
     },
     "coverage": {
       "target": "≥80% new code",

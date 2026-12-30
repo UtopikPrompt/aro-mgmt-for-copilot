@@ -2,8 +2,11 @@
 
 - **Audience:** Users, maintainers, security reviewers, and operators.
 - **Owner:** Aro Management maintainers.
-- **Status:** Current controls plus proposed future evolution boundaries.
-- **Source of truth:** `src/agentManager.js`, `src/extension.js`, `src/diagnostics.js`, and the [Aro Evolution roadmap](../self-improvement-roadmap.md#security-and-isolation).
+- **Status:** Current controls plus the agreed Evolution privacy contract.
+- **Source of truth:** `src/agent-manager.js`, `src/extension.js`,
+  `src/diagnostics.js`, the [Aro Evolution specification](../aro-evolution-scopes-and-ux.md)
+  for Evolution privacy, and the [Aro Evolution roadmap](../self-improvement-roadmap.md#security-and-isolation)
+  for future platform ownership.
 - **Related links:** [Technical overview](../technical-overview.md), [Missing-agent requests](../requests/missing-agent-requests.md), [Diagnostics and health](../operations/diagnostics-and-health.md), [Approved execution flow](../approved-execution-flow.md), [Roadmap](../self-improvement-roadmap.md).
 
 ## Trust boundaries
@@ -32,9 +35,34 @@ Feedback omits prompts, responses, and free-text reasons. Missing-agent
 records redact secret, person, path, and source/content patterns, retain a
 redaction summary, and assert that raw sensitive values are excluded.
 
+**Implementation gap:** the current missing-agent request store also preserves
+bounded task/reason-style review fields. That legacy store behavior does not
+satisfy the stricter Evolution transient-analysis contract. New Evolution
+signals must not derive aggregate fingerprints from persisted request fields;
+they must re-enter only through the approved transient analyzer or be absent.
+
 **Current:** preview prompts receive only their documented
 allowlisted context. GitHub preview/search/link operations use bounded saved
 fields and explicit user actions.
+
+**Contract:** Evolution request analysis is transient. It may inspect a request
+in memory only to emit an approved categorical capability fingerprint; it then
+discards the raw request and all request-specific intermediate content. The
+analyzer stores aggregate evidence, never an uncertain redacted copy of the
+request.
+
+**Contract:** fingerprints exclude prompts, responses, code, file content,
+paths, IPs, hostnames, exact values, names, credentials, identifiers, quotes,
+and paraphrased text. This prohibition applies to logs, diagnostics, backups,
+crash reports, proposals, previews, and exports. Hashing prohibited text is not
+sanitization.
+
+**Contract:** agent fingerprints are limited to categorical role, task/domain,
+planning, judgment, mutation, concurrency/handoff, interaction, capability-gap,
+and failure fields. Skill fingerprints are limited to trigger, step types,
+categorized inputs/outputs, tool categories, validation, failure classes, and
+aggregate repeated-workflow evidence. See the
+[authoritative Evolution specification](../aro-evolution-scopes-and-ux.md#privacy-safe-capability-fingerprint).
 
 **Current:** development regression opens real Copilot Chat in the contributed
 Aro mode. Aro's callback tool is available only in the disposable development
@@ -61,6 +89,11 @@ action. A future filing route requires separate authorization.
 upstream issue preview is built locally, and a GitHub draft opens only after a
 confirmed user action.
 
+**Contract:** the Evolution dashboard is review-only. It cannot directly edit
+or publish definitions. A review approval may open one shared Aro editor tab,
+while repository submission, publication, and activation remain separate
+explicit actions. No automatic publication exists.
+
 **Current:** VS Code retains trust/confirmation for marketplace/plugin deep
 links. The extension does not persist GitHub tokens or request OAuth scopes.
 Authentication, rate-limit, offline, and not-found results preserve prior
@@ -83,4 +116,28 @@ or an ambiguous failure.
 owns future identity, tenant isolation, sanitized knowledge exchange,
 fine-tuning controls, rollback, and kill switches. Proposed controls are not
 claims about the current extension.
+
+## Evolution consent, storage, and deletion
+
+**Contract:** Evolution collection beyond immediate local control state is
+opt-in. Consent states the signal classes, local scope, retention, synchronization
+status, deletion/export controls, and outbound boundaries. Default behavior is
+not to sync or transmit aggregate evidence.
+
+**Contract:** raw request context is never stored. Sanitized aggregate evidence,
+proposals, review state, and drafts remain in the explicitly chosen workspace
+or user scope. They are excluded from Settings Sync, source control, cloud
+telemetry, chat attachments, and remote caches unless a separately authorized
+export feature is used. Credentials are never stored.
+
+**Contract:** users can stop collection, delete one bucket/proposal/draft, clear
+scope evidence and review history, revoke consent, and clear local derived
+caches. Local deletion cannot retract an already submitted external issue,
+pull request, or publication; that limitation must be shown.
+
+**Contract:** aggregate evidence and confidence inform New, Update, and
+Publication candidates but never grant execution, source-editing, approval,
+activation, or publishing authority. Any cross-workspace or organizational use
+requires a separate consent, identity, isolation, provenance, and deletion
+contract.
 

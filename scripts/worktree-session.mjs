@@ -5,7 +5,7 @@ const {
   cleanupSessionWorktree,
   createSessionWorktree,
   listRegisteredSessions,
-} = require("../dist/host/worktreeSession.cjs");
+} = require("../dist/host/worktree-session.cjs");
 
 function readArgument(name) {
   const index = process.argv.indexOf(name);

@@ -4,7 +4,7 @@ import { AroLitPage, isRecord } from "./shared";
 
 @customElement("aro-capability-import-page")
 export class AroCapabilityImportPage extends AroLitPage {
-  protected readonly pageId = "capability-import" as const;
+  protected readonly pageId = "capabilityImport" as const;
 
   override render(): TemplateResult {
     const payload = isRecord(this.state.payload) ? this.state.payload : {};

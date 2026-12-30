@@ -3,7 +3,7 @@
 - **Audience:** Users and maintainers curating model capabilities.
 - **Owner:** Aro Management maintainers.
 - **Status:** Current.
-- **Source of truth:** `src/extension.js`, `src/capabilityTransfer.js`, `src/domainSuitability.js`, and `src/domainScore.js`.
+- **Source of truth:** `src/extension.js`, `src/capability-transfer.js`, `src/domain-suitability.js`, and `src/domain-score.js`.
 - **Related links:** [Technical overview](../technical-overview.md), [Model routing](model-routing.md), [Privacy and security](../security/privacy-and-security.md), [Approved execution flow](../approved-execution-flow.md), [Roadmap](../self-improvement-roadmap.md).
 
 ## Capability declarations

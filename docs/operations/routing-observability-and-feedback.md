@@ -3,7 +3,7 @@
 - **Audience:** Users, maintainers, and routing reviewers.
 - **Owner:** Aro Management maintainers.
 - **Status:** Current observation model; observations never affect ranking.
-- **Source of truth:** `src/agentManager.js`, `src/extension.js`, and `package.json` tool contracts.
+- **Source of truth:** `src/agent-manager.js`, `src/extension.js`, and `package.json` tool contracts.
 - **Related links:** [Technical overview](../technical-overview.md), [Model routing](../models/model-routing.md), [Privacy and security](../security/privacy-and-security.md), [Approved execution flow](../approved-execution-flow.md), [Roadmap](../self-improvement-roadmap.md).
 
 ## Evidence dimensions

@@ -1378,11 +1378,11 @@ function isHostToWebviewMessage(value) {
   return value.type === "loading";
 }
 
-// src/webviews/pages/routingHealth.ts
+// src/webviews/pages/routing-health.ts
 var AroRoutingHealthPage = class extends AroLitPage {
   constructor() {
     super(...arguments);
-    this.pageId = "routing-health";
+    this.pageId = "routingHealth";
   }
   render() {
     const payload = isRecord(this.state.payload) ? this.state.payload : {};

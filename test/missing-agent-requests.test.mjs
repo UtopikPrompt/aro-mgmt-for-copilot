@@ -12,7 +12,7 @@ const {
   normalizeMissingAgentRequestStore,
   deduplicateMissingAgentRequests,
   createMissingAgentSelectedIssue,
-} = require("../dist/host/agentManager.cjs");
+} = require("../dist/host/agent-manager.cjs");
 
 const ID_ONE = "nmr-00000000-0000-4000-8000-000000000001";
 const ID_TWO = "nmr-00000000-0000-4000-8000-000000000002";
@@ -150,7 +150,7 @@ test("NO_RIGHT_FIT records reject aliases and preserve exact target routing", ()
   assert.match(normalized.dedupKey, /^[a-z0-9]+(?:-[a-z0-9]+)*$/);
 });
 
-test("Evolution reads missing-agent records and seeds proposals from them", () => {
+test("Evolution reads missing-agent records as Aro-generated proposals", () => {
   const source = readFileSync(
     fileURLToPath(new URL("../src/extension.ts", import.meta.url)),
     "utf8",
@@ -158,8 +158,8 @@ test("Evolution reads missing-agent records and seeds proposals from them", () =
 
   assert.match(source, /async function openEvolution/);
   assert.match(source, /normalizeMissingAgentRequestStore\(/);
-  assert.match(source, /buildProposalSeedFromRequest\(request\)/);
-  assert.match(source, /category: "Agent"/);
+  assert.match(source, /buildDashboardProposals\(/);
+  assert.match(source, /requestStore\.records/);
   assert.doesNotMatch(source, /aro-mgmt\.openRequests|aro-mgmt\.openAgentSkillsSuggestions/);
 });
 

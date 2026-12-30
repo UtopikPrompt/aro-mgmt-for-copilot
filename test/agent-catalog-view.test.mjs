@@ -7,7 +7,7 @@ const require = createRequire(import.meta.url);
 const {
   getAgents,
   groupAgentsByProvider,
-} = require("../dist/host/agentManager.cjs");
+} = require("../dist/host/agent-manager.cjs");
 
 test("agent discovery accepts host-provided extension and manifest records", () => {
   const manifest = JSON.parse(fs.readFileSync("package.json", "utf8"));
@@ -30,7 +30,7 @@ test("agent discovery accepts host-provided extension and manifest records", () 
     lm: { tools: [] },
   };
 
-  const agents = getAgents(vscode, `${process.cwd()}/.agent-catalog-test-home`, {
+  const agents = getAgents(vscode, `${process.cwd()}/.agentCatalog-test-home`, {
     runtimeAgentInventory: {
       source: "test",
       available: false,
@@ -53,7 +53,7 @@ test("agent discovery uses the active context extension as an explicit source", 
     extensions: { all: [], getExtension: () => undefined },
     workspace: { workspaceFolders: [] },
     lm: { tools: [] },
-  }, `${process.cwd()}/.agent-catalog-test-home`, {
+  }, `${process.cwd()}/.agentCatalog-test-home`, {
     extensionSources: [{
       id: `${manifest.publisher}.${manifest.name}`,
       packageJSON: manifest,
@@ -77,7 +77,7 @@ test("agent discovery uses the active context extension as an explicit source", 
 
 test("Agents host and Lit page share both grouped and flat payloads", () => {
   const hostSource = fs.readFileSync("src/extension.ts", "utf8");
-  const pageSource = fs.readFileSync("src/webviews/pages/agentCatalog.ts", "utf8");
+  const pageSource = fs.readFileSync("src/webviews/pages/agent-catalog.ts", "utf8");
   const sharedSource = fs.readFileSync("src/webviews/pages/shared.ts", "utf8");
 
   assert.match(
@@ -121,7 +121,7 @@ test("Agents bundle renders useful content before host state arrives", () => {
 });
 
 test("Agents page preserves provider grouping and assignment controls in the Lit card structure", () => {
-  const pageSource = fs.readFileSync("src/webviews/pages/agentCatalog.ts", "utf8");
+  const pageSource = fs.readFileSync("src/webviews/pages/agent-catalog.ts", "utf8");
   const shellSource = fs.readFileSync("src/webviews/components/aro-page.ts", "utf8");
 
   assert.match(pageSource, /class="catalog-overview"/);

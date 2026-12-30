@@ -1,6 +1,6 @@
 import * as crypto from "node:crypto";
 
-import { MARKETPLACE_TARGET, isExactCanonicalMarketplaceRef, validateMarketplaceList } from "./marketplaceDetection";
+import { MARKETPLACE_TARGET, isExactCanonicalMarketplaceRef, validateMarketplaceList } from "./marketplace-detection";
 
 const PHASE2_CLEANUP_PROTOCOL = "aro-phase2-stage3-read-only-purge";
 const PHASE2_CLEANUP_SCHEMA_VERSION = 1;

@@ -1378,11 +1378,11 @@ function isHostToWebviewMessage(value) {
   return value.type === "loading";
 }
 
-// src/webviews/pages/controlCenter.ts
+// src/webviews/pages/control-center.ts
 var AroControlCenterPage = class extends AroLitPage {
   constructor() {
     super(...arguments);
-    this.pageId = "control-center";
+    this.pageId = "controlCenter";
   }
   render() {
     const payload = isRecord(this.state.payload) ? this.state.payload : {};

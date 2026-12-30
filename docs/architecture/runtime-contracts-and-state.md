@@ -3,7 +3,7 @@
 - **Audience:** Maintainers, tool callers, and reviewers.
 - **Owner:** Aro Management maintainers.
 - **Status:** Current contracts; one documented routing gap remains.
-- **Source of truth:** `src/agentManager.js`, `src/phase2Cleanup.js`, `src/modelInventorySnapshot.js`, `src/capabilityTransfer.js`, and `package.json` tool descriptions.
+- **Source of truth:** `src/agent-manager.js`, `src/phase-2-cleanup.js`, `src/model-inventorySnapshot.js`, `src/capability-transfer.js`, and `package.json` tool descriptions.
 - **Related links:** [Technical overview](../technical-overview.md), [Model routing](../models/model-routing.md), [Missing-agent requests](../requests/missing-agent-requests.md), [Approved execution flow](../approved-execution-flow.md), [Roadmap](../self-improvement-roadmap.md).
 
 ## Identity and lifecycle contracts
@@ -32,7 +32,7 @@ worker or Judge actually returns. See the
 | Model capabilities | Global/workspace state as implemented by settings flow | Exact model/domain declarations |
 | Domain quality evaluations | Global state, key `aro-mgmt.modelDomainScores.v1` | Schema 1 supplied records per model/domain/suite version; unknown schemas are not overwritten |
 | Domain benchmark suitability | Global state, key `aro-mgmt.modelDomainSuitability.v1` | Schema 1 attested external evidence, reference only, never a routing input; unknown schemas are not overwritten. See [Model capabilities and domain evidence](../models/model-capability-research.md#domain-benchmark-suitability) |
-| Model inventory snapshot | Workspace state, key `aro-mgmt.modelInventorySnapshot.v1` | Schema 1, ISO `checkedAt`, identity-only models, 60-second freshness |
+| Model inventory snapshot | Workspace state, key `aro-mgmt.model-inventorySnapshot.v1` | Schema 1, ISO `checkedAt`, identity-only models, 60-second freshness |
 | Dispatch coordinator | Workspace state, key `aro-mgmt.dispatchCoordinator.v1` | Stable prepared records and completion deduplication |
 | Routing/Judge/feedback | Workspace/global Memento | Separate histories; attribution is not runtime verification |
 | Missing-agent requests | Workspace state | Schema 2 envelope `{schemaVersion:2, records:[], quarantine?}`; unknown or future forms are read-only |
@@ -92,6 +92,6 @@ configured/capability fallbacks.
 models order by user-confirmed local quality, then comparable benchmark evidence
 no older than 180 days, then credits.
 Unevaluated scores are unavailable. Quality evidence is a separate bounded
-`globalState` store (`aro-mgmt.qualityEvidence.v1`). See
+`globalState` store (`aro-mgmt.quality-evidence.v1`). See
 [Model routing](../models/model-routing.md#candidate-order).
 

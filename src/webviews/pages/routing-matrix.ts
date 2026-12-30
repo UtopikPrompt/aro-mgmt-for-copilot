@@ -4,7 +4,7 @@ import { AroLitPage, isRecord, pageStyles } from "./shared";
 
 @customElement("aro-routing-matrix-page")
 export class AroRoutingMatrixPage extends AroLitPage {
-  protected readonly pageId = "routing-matrix" as const;
+  protected readonly pageId = "routingMatrix" as const;
 
   static override styles = [pageStyles, css`
     .scope, .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }

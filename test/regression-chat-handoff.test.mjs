@@ -9,7 +9,7 @@ const {
   ARO_CHAT_MODE,
   CHAT_MODE,
   createRegressionChatHandoff,
-} = require("../dist/host/regressionChatHandoff.cjs");
+} = require("../dist/host/regression-chat-handoff.cjs");
 
 test("production contributes Aro as the contributed Chat agent", () => {
   const packageJson = JSON.parse(readFileSync(
@@ -22,7 +22,7 @@ test("production contributes Aro as the contributed Chat agent", () => {
 
 test("handoff does not inject @Aro or use a generic language-model fallback", () => {
   const source = readFileSync(
-    fileURLToPath(new URL("../dist/host/regressionChatHandoff.cjs", import.meta.url)),
+    fileURLToPath(new URL("../dist/host/regression-chat-handoff.cjs", import.meta.url)),
     "utf8",
   );
   assert.doesNotMatch(source, /@Aro|vscode\.lm|sendRequest/);

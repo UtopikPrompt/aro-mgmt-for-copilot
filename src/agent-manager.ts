@@ -2,12 +2,12 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
 import * as crypto from "node:crypto";
-import { rankDomainCandidates } from "./domainScore";
-import { getAroMarketplacePluginNames } from "./marketplaceCatalog";
-import { normalizeComplexity, normalizeSignal, normalizeEvidenceStore, summarizeModelQuality } from "./qualityEvidence";
-import { POLICY_SCHEMA_VERSION, migrateLegacyWorkspacePolicy } from "./policyMigration";
-import type { ComplexityProfile, QualityEvidenceStore } from "./qualityEvidence";
-import type { DomainEvaluationRecord } from "./domainScore";
+import { rankDomainCandidates } from "./domain-score";
+import { getAroMarketplacePluginNames } from "./marketplace-catalog";
+import { normalizeComplexity, normalizeSignal, normalizeEvidenceStore, summarizeModelQuality } from "./quality-evidence";
+import { POLICY_SCHEMA_VERSION, migrateLegacyWorkspacePolicy } from "./policy-migration";
+import type { ComplexityProfile, QualityEvidenceStore } from "./quality-evidence";
+import type { DomainEvaluationRecord } from "./domain-score";
 
 interface JsonRecord {
   [key: string]: unknown;

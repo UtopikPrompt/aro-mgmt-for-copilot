@@ -1,4 +1,4 @@
-import { isLiveModelInventory } from "./modelInventorySnapshot";
+import { isLiveModelInventory } from "./model-inventory-snapshot";
 
 interface GenerationHealth {
   readonly state?: "ACTIVE" | "PENDING_LATE_ALLOWED" | "REJECTED" | string | undefined;

@@ -1,5 +1,5 @@
 import * as path from "node:path";
-import { createRegressionStatusView } from "../regressionStatusView";
+import { createRegressionStatusView } from "../regression-status-view";
 import { isRecord, normalizeError } from "./shared";
 
 export interface RegressionOrchestrationOptions {
@@ -42,9 +42,9 @@ export async function createRegressionOrchestration(
   let view: { show: () => Promise<void>; refresh: () => Promise<void> } | null = null;
 
   if (contributionsLoaded) {
-    const { createRegressionRunner } = await import("../regressionRunner");
-    const { createRegressionChatHandoff } = await import("../regressionChatHandoff");
-    const { createRegressionView } = await import("../regressionView");
+    const { createRegressionRunner } = await import("../regression-runner");
+    const { createRegressionChatHandoff } = await import("../regression-chat-handoff");
+    const { createRegressionView } = await import("../regression-view");
     const openRegressionChat = createRegressionChatHandoff(vscode);
     runner = createRegressionRunner({
       stateStore: context.workspaceState,

@@ -1,0 +1,138 @@
+{
+  "schemaVersion": 1,
+  "developmentOnly": true,
+  "records": [
+    {
+      "id": "sample:agent:new:dependency-review",
+      "category": "Agent",
+      "type": "New",
+      "name": "Sample Dependency Change Reviewer",
+      "purpose": "Review synthetic dependency upgrades for compatibility and rollback risk.",
+      "scope": "Synthetic review scenarios only; no workspace files or user content are represented.",
+      "existingCoverage": "No existing sample specialist covers dependency upgrade review.",
+      "evidence": "Synthetic aggregate: 4 fixture scenarios exposed a dependency-risk review gap.",
+      "impact": "Demonstrates a New Agent candidate in Aro Evolution.",
+      "currentBehavior": "The sample route falls back to a general review workflow.",
+      "proposedBehavior": "Route synthetic dependency changes to a focused review specialist.",
+      "tools": ["read", "search"],
+      "sourceRequestId": null,
+      "createdAt": "2026-12-29T09:00:00.000Z",
+      "updatedAt": "2026-12-29T09:00:00.000Z"
+    },
+    {
+      "id": "sample:skill:new:release-hygiene",
+      "category": "Skill",
+      "type": "New",
+      "name": "Sample Release Hygiene Skill",
+      "purpose": "Check a synthetic release plan for version, notes, and verification completeness.",
+      "scope": "Generated fixture checklist; excludes repository history and identity data.",
+      "existingCoverage": "No fixture release-hygiene skill currently exists.",
+      "evidence": "Synthetic aggregate: 3 fixture release plans needed the same structured checklist.",
+      "impact": "Demonstrates an approved New Skill candidate.",
+      "currentBehavior": "The sample plans require manual checklist assembly.",
+      "proposedBehavior": "Apply a reusable release-hygiene checklist to synthetic plans.",
+      "tools": ["read", "validate"],
+      "sourceRequestId": null,
+      "createdAt": "2026-12-29T09:10:00.000Z",
+      "updatedAt": "2026-12-29T09:10:00.000Z"
+    },
+    {
+      "id": "sample:agent:update:migration-review",
+      "category": "Agent",
+      "type": "Update",
+      "name": "Sample Migration Reviewer",
+      "purpose": "Add rollback checkpoints to an existing synthetic migration reviewer.",
+      "scope": "Sample migration scenarios and instructions only.",
+      "existingCoverage": "Synthetic migration reviewer exists but omits rollback verification.",
+      "evidence": "Synthetic aggregate: 2 of 5 fixture checks missed explicit rollback criteria.",
+      "impact": "Demonstrates a dismissed Update candidate.",
+      "currentBehavior": "The sample review reports forward migration risks only.",
+      "proposedBehavior": "Require a rollback path in synthetic review evidence.",
+      "tools": ["read", "search"],
+      "sourceRequestId": null,
+      "createdAt": "2026-12-29T09:20:00.000Z",
+      "updatedAt": "2026-12-29T09:20:00.000Z"
+    },
+    {
+      "id": "sample:skill:update:incident-triage",
+      "category": "Skill",
+      "type": "Update",
+      "name": "Sample Incident Triage Skill",
+      "purpose": "Improve a synthetic incident checklist with evidence-preservation steps.",
+      "scope": "Generated incident summaries with no service names, people, or secrets.",
+      "existingCoverage": "A fixture triage skill exists but does not capture evidence order.",
+      "evidence": "Synthetic aggregate: 6 fixture runs showed inconsistent evidence ordering.",
+      "impact": "Demonstrates an Update Skill that needs review.",
+      "currentBehavior": "The sample checklist records conclusions before evidence.",
+      "proposedBehavior": "Capture evidence, then classify impact and recommended next actions.",
+      "tools": ["read", "write"],
+      "sourceRequestId": null,
+      "createdAt": "2026-12-29T09:30:00.000Z",
+      "updatedAt": "2026-12-29T09:30:00.000Z"
+    },
+    {
+      "id": "sample:agent:publication:workspace-review",
+      "category": "Agent",
+      "type": "Publication",
+      "name": "Sample Workspace Review Agent",
+      "purpose": "Evaluate a synthetic, consistently useful review agent for Marketplace publication.",
+      "scope": "Publication review simulation; opening a real draft is disabled for this sample.",
+      "existingCoverage": "The fixture agent completed 8 synthetic review scenarios.",
+      "evidence": "Synthetic aggregate: 8 of 8 scenarios passed with 2 positive fixture reviews.",
+      "impact": "Demonstrates a Publishing candidate without generating marketplace content.",
+      "currentBehavior": "The sample agent remains local to the fixture.",
+      "proposedBehavior": "After real human review, consider a separately authored publication.",
+      "tools": [],
+      "sourceRequestId": null,
+      "createdAt": "2026-12-29T09:40:00.000Z",
+      "updatedAt": "2026-12-29T09:40:00.000Z"
+    }
+  ],
+  "metadata": [
+    {
+      "id": "sample:agent:new:dependency-review",
+      "status": "review",
+      "capabilityFingerprint": "sha256:58f4275202cd6a5bc5be884385db19e1d4d26ecd1d332dda1ba806cd1cdad7db",
+      "evidencePrivacy": "Synthetic aggregate only; contains no prompts, paths, user identity, repository data, or secrets.",
+      "usage": 4,
+      "successRate": null,
+      "positiveFeedback": null
+    },
+    {
+      "id": "sample:skill:new:release-hygiene",
+      "status": "approved",
+      "capabilityFingerprint": "sha256:4a8f6036f681e679c30e54331a9cab2bb7b4414874daa488be5250132aa450e0",
+      "evidencePrivacy": "Synthetic aggregate only; contains no release names, repository data, or identities.",
+      "usage": 3,
+      "successRate": 1,
+      "positiveFeedback": 1
+    },
+    {
+      "id": "sample:agent:update:migration-review",
+      "status": "dismissed",
+      "capabilityFingerprint": "sha256:eaa77a317ad3909311b16887fcf9bc42dd31c06117a8af5318f022e3a214eb6e",
+      "evidencePrivacy": "Synthetic aggregate only; no database names, schema text, file paths, or user data.",
+      "usage": 5,
+      "successRate": 0.6,
+      "positiveFeedback": 0
+    },
+    {
+      "id": "sample:skill:update:incident-triage",
+      "status": "review",
+      "capabilityFingerprint": "sha256:ee623aa05a0cb989db1a0052d4ab329c368df936b8470e0928c22a2123e63700",
+      "evidencePrivacy": "Synthetic aggregate only; contains no service identifiers, people, incidents, or secrets.",
+      "usage": 6,
+      "successRate": 0.8333333333333334,
+      "positiveFeedback": 1
+    },
+    {
+      "id": "sample:agent:publication:workspace-review",
+      "status": "review",
+      "capabilityFingerprint": "sha256:ce344e06e7a42bde3f373bd16fd49bcf753b5ecf85e79286f1bb09e3c48cdc8a",
+      "evidencePrivacy": "Synthetic aggregate only; no real workspace, publication, feedback, or identity data.",
+      "usage": 8,
+      "successRate": 1,
+      "positiveFeedback": 2
+    }
+  ]
+}

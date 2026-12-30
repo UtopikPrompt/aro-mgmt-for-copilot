@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import test from "node:test";
 
 const require = createRequire(import.meta.url);
-const { hashUtf8Payload, registerPayloadHashTool } = require("../dist/host/payloadHash.cjs");
+const { hashUtf8Payload, registerPayloadHashTool } = require("../dist/host/payload-hash.cjs");
 const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const extensionSource = readFileSync(new URL("../src/extension.ts", import.meta.url), "utf8");
 const aroAgent = readFileSync(new URL("../agents/Aro.agent.md", import.meta.url), "utf8");
@@ -105,7 +105,7 @@ test("hash tool is activated, contributed, allowlisted, and documented", () => {
   assert.equal(tool.inputSchema.properties.payload.type, "string");
   assert.equal(tool.inputSchema.additionalProperties, false);
   assert.ok(manifest.activationEvents.includes("onLanguageModelTool:aroHashPayload"));
-  assert.match(extensionSource, /from "\.\/payloadHash"/);
+  assert.match(extensionSource, /from "\.\/payload-hash"/);
   assert.match(
     extensionSource,
     /registerPayloadHashTool\(vscode, createLanguageModelToolResult\)/,

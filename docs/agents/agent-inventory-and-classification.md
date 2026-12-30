@@ -3,7 +3,7 @@
 - **Audience:** Maintainers and users managing agent visibility and policy domains.
 - **Owner:** Aro Management maintainers.
 - **Status:** Current.
-- **Source of truth:** `src/agentManager.js`, `src/extension.js`, `package.json`, and contributed `agents/*.agent.md`.
+- **Source of truth:** `src/agent-manager.js`, `src/extension.js`, `package.json`, and contributed `agents/*.agent.md`.
 - **Related links:** [Aro UX and provenance contract](../architecture/aro-ux-contract.md), [Technical overview](../technical-overview.md), [System architecture](../architecture/system-architecture.md), [Model routing](../models/model-routing.md), [Approved execution flow](../approved-execution-flow.md), [Roadmap](../self-improvement-roadmap.md).
 
 ## Discovery

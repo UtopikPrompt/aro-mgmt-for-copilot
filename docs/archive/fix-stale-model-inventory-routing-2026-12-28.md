@@ -1,5 +1,10 @@
 # Plan: Fix Stale Model Inventory Routing
 
+> **Archived plan — 2026-12-28.** The behavior described here was implemented.
+> **Superseded by:** [Model routing](../models/model-routing.md),
+> [Runtime contracts and state](../architecture/runtime-contracts-and-state.md),
+> and [Routing observability and feedback](../operations/routing-observability-and-feedback.md).
+
 **Plan ID:** `fix-stale-model-inventory-routing-2026-12-28`  
 **Date:** 2026-12-28  
 **Status:** Read-only specification — no implementation  
@@ -88,7 +93,7 @@ The current model inventory management system lacks explicit handling for the st
 
 ## Exact Files and Changes
 
-### 1. `src/modelInventorySnapshot.js`
+### 1. `src/model-inventorySnapshot.js`
 
 **Current exports:**
 - `readFreshModelInventorySnapshot()` — currently blocks stale snapshots entirely
@@ -223,7 +228,7 @@ function refreshModelInventorySnapshot({ token, force = false, explicitRefresh =
 **Current behavior:**
 ```javascript
 } else if (terminalModelInventoryGeneration?.state === "REJECTED" || inventory.inventoryStatus === "unavailable") {
-  modelInventoryStatusBar.text = `${aroStatusIcon} Unavailable`;
+  model-inventoryStatusBar.text = `${aroStatusIcon} Unavailable`;
   ...
 }
 ```
@@ -236,13 +241,13 @@ function refreshModelInventorySnapshot({ token, force = false, explicitRefresh =
 **Pseudocode:**
 ```javascript
 if (terminalModelInventoryGeneration?.state === "SUCCEEDED") {
-  modelInventoryStatusBar.text = `${aroStatusIcon} Live`;
-  modelInventoryStatusBar.tooltip = "Live model inventory is cached from successful refresh.";
+  model-inventoryStatusBar.text = `${aroStatusIcon} Live`;
+  model-inventoryStatusBar.tooltip = "Live model inventory is cached from successful refresh.";
 } else if (inventory.inventoryStatus === "cached-stale" && !terminalModelInventoryGeneration?.state) {
-  modelInventoryStatusBar.text = `${aroStatusIcon} Stale`;
-  modelInventoryStatusBar.tooltip = "Model inventory is stale; consider refreshing.";
+  model-inventoryStatusBar.text = `${aroStatusIcon} Stale`;
+  model-inventoryStatusBar.tooltip = "Model inventory is stale; consider refreshing.";
 } else if (terminalModelInventoryGeneration?.state === "REJECTED" || inventory.inventoryStatus === "unavailable") {
-  modelInventoryStatusBar.text = `${aroStatusIcon} Unavailable`;
+  model-inventoryStatusBar.text = `${aroStatusIcon} Unavailable`;
   ...
 }
 ```
@@ -311,7 +316,7 @@ if (!usableLiveInventory && !usableStaleInventory && !hasRejectedInventory) {
 }
 ```
 
-### 3. `src/agentManager.js`
+### 3. `src/agent-manager.js`
 
 **Review required:** No changes expected.  
 **Verification:** Confirm that `resolveEffectiveModelAssignment()` and dispatch callers handle stale inventory status without changing ranking or candidate semantics.
@@ -320,7 +325,7 @@ if (!usableLiveInventory && !usableStaleInventory && !hasRejectedInventory) {
 
 ## Test Cases
 
-### Unit Tests (in `test/modelRouting.test.mjs` or new file)
+### Unit Tests (in `test/model-routing.test.mjs` or new file)
 
 #### TC-1: Successful terminal is preserved while snapshot is stale
 
@@ -435,7 +440,7 @@ test("Status bar displays 'Live' when terminal SUCCEEDED, regardless of snapshot
   // Snapshot is stale
   // updateModelInventoryStatusBar()
   
-  // Assert: modelInventoryStatusBar.text includes "Live"
+  // Assert: model-inventoryStatusBar.text includes "Live"
   // Assert: tooltip references "cached from successful refresh"
 });
 ```
@@ -512,7 +517,7 @@ Expected:
 | --- | --- | --- |
 | **Stale models become unavailable during deployment** | Dispatch selects outdated models after provider release | Stale inventory is marked clearly in diagnostics; routing caller can decide to block or use. User can force refresh via UI. |
 | **REJECTED state blocks all routing indefinitely** | Extension becomes unusable until restart or explicit action | UI offers clear "Retry" button in Model Policy panel; user can manually trigger refresh. Consider timeout in future (e.g., 24-hour expiry). |
-| **Snapshot writes fail silently, no terminal SUCCEEDED recorded** | Stale + no terminal → stale inventory used forever | Existing write-queue retry already handles transient failures. Monitor `modelInventorySnapshotWriteQueue` in diagnostics. |
+| **Snapshot writes fail silently, no terminal SUCCEEDED recorded** | Stale + no terminal → stale inventory used forever | Existing write-queue retry already handles transient failures. Monitor `model-inventorySnapshotWriteQueue` in diagnostics. |
 | **Active refresh + stale + no terminal → routing chooses outdated model** | User experience: outdated ranking in rare window | Explicitly marked as stale in diagnostics; acceptable transient state during refresh. User can retry once refresh completes. |
 | **Callers mishandle stale inventory without testing** | Integration bugs in dispatch/routing paths | All test cases must pass; code review focuses on stale handling paths. |
 
@@ -530,7 +535,7 @@ Expected:
    - Add `inventoryAge`, `inventoryAgeMs` to routing result
    - Block routing on REJECTED terminal; offer fallback
 
-3. **Phase 3: Tests (test/modelRouting.test.mjs)**
+3. **Phase 3: Tests (test/model-routing.test.mjs)**
    - Add unit tests TC-1 through TC-8
    - Add integration tests IT-1, IT-2
    - Verify ranking order unchanged
@@ -544,10 +549,10 @@ Expected:
 
 ## Related Documentation
 
-- [Runtime contracts and state](docs/architecture/runtime-contracts-and-state.md) — Model inventory snapshot schema and TTL
-- [Model routing](docs/models/model-routing.md) — Candidate ranking, decision table, exclusions
-- [Approved execution flow](docs/approved-execution-flow.md#4-model-and-worker-routing) — Dispatch lifecycle and fallback logic
-- [Routing observability and feedback](docs/operations/routing-observability-and-feedback.md) — Telemetry and diagnostics
+- [Runtime contracts and state](../architecture/runtime-contracts-and-state.md) — Model inventory snapshot schema and TTL
+- [Model routing](../models/model-routing.md) — Candidate ranking, decision table, exclusions
+- [Approved execution flow](../approved-execution-flow.md#4-model-and-worker-routing) — Dispatch lifecycle and fallback logic
+- [Routing observability and feedback](../operations/routing-observability-and-feedback.md) — Telemetry and diagnostics
 
 ---
 

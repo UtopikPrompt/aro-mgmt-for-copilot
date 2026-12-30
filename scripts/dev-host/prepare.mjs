@@ -24,6 +24,12 @@ export const fragmentPath = path.join(
   "dev-host",
   "regression-contributions.json",
 );
+export const evolutionSamplesPath = path.join(
+  repositoryRoot,
+  "scripts",
+  "dev-host",
+  "evolution-samples.json",
+);
 
 function clone(value) {
   return structuredClone(value);
@@ -197,6 +203,11 @@ export async function prepareOverlay({ live = false } = {}) {
     await fs.cp(path.join(repositoryRoot, "media"), path.join(staged, "media"), {
       recursive: true,
     });
+    await fs.mkdir(path.join(staged, "dev-data"));
+    await fs.copyFile(
+      evolutionSamplesPath,
+      path.join(staged, "dev-data", "evolution-samples.json"),
+    );
     await fs.mkdir(path.join(staged, "agents"));
     for (const directory of [path.join(repositoryRoot, "agents")]) {
       let entries;

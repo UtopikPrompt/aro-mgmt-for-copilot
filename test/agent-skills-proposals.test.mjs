@@ -6,253 +6,194 @@ const require = createRequire(import.meta.url);
 const {
   normalizeProposalStore,
   serializeProposalStore,
-  createProposal,
-  updateProposal,
-  deleteProposal,
-  findProposalForRequest,
-  buildProposalFormValues,
-  buildProposalSeedFromRequest,
+  buildDashboardProposals,
+  buildUsageProposals,
   buildUpstreamIssuePreview,
-} = require("../dist/host/agentSkillsProposals.cjs");
+} = require("../dist/host/agent-skills-proposals.cjs");
 
 const NOW = "2026-12-28T10:00:00.000Z";
-const LATER = "2026-12-28T11:00:00.000Z";
 
-function agentInput(overrides = {}) {
+function route(index, outcome = "approved") {
   return {
-    type: "New",
-    name: "Security Reviewer",
-    purpose: "Review security-sensitive changes.",
-    scope: "Auth and secrets handling",
-    existingCoverage: "General code review only",
-    evidence: "Two reviews missed a token leak",
-    impact: "No routing changes",
-    tools: "read, search, read",
-    currentBehavior: "",
-    proposedBehavior: "",
-    ...overrides,
+    timestamp: `2026-12-${String(index + 10).padStart(2, "0")}T10:00:00.000Z`,
+    requestId: `request-${index}`,
+    agentId: "workspace-reviewer",
+    workerName: "Workspace Reviewer",
+    domain: "Code",
+    outcome,
   };
 }
 
-function createOrThrow(records, input, options = {}) {
-  const outcome = createProposal(records, input, {
-    id: options.id ?? `proposal-${records.length + 1}`,
-    category: options.category ?? "Agent",
-    sourceRequestId: options.sourceRequestId ?? null,
-    now: NOW,
-  });
-  assert.equal(outcome.ok, true, outcome.error);
-  return outcome;
-}
-
-test("create stores a validated proposal with its upstream category and timestamps", () => {
-  const { proposal, records } = createOrThrow([], agentInput());
-
-  assert.equal(proposal.id, "proposal-1");
-  assert.equal(proposal.category, "Agent");
-  assert.equal(proposal.name, "Security Reviewer");
-  assert.deepEqual(proposal.tools, ["read", "search"]);
-  assert.equal(proposal.sourceRequestId, null);
-  assert.equal(proposal.createdAt, NOW);
-  assert.equal(proposal.updatedAt, NOW);
-  assert.equal(records.length, 1);
-});
-
-test("duplicate protection ignores case and spacing within a category only", () => {
-  const { records } = createOrThrow([], agentInput());
-
-  const sameCategory = createProposal(records, agentInput({ name: "  security   REVIEWER " }), {
-    id: "proposal-2",
-    category: "Agent",
-    now: LATER,
-  });
-  assert.equal(sameCategory.ok, false);
-  assert.match(sameCategory.error, /already named "Security Reviewer"/);
-
-  const otherCategory = createProposal(records, agentInput(), {
-    id: "proposal-3",
-    category: "Skill",
-    now: LATER,
-  });
-  assert.equal(otherCategory.ok, true);
-});
-
-test("one Aro request seeds at most one proposal", () => {
-  const first = createOrThrow([], agentInput(), { sourceRequestId: "request-7" });
-  const second = createProposal(first.records, agentInput({ name: "Other Name" }), {
-    id: "proposal-2",
-    category: "Agent",
-    sourceRequestId: "request-7",
-    now: LATER,
-  });
-
-  assert.equal(second.ok, false);
-  assert.match(second.error, /already has a proposal/);
-  assert.equal(findProposalForRequest(first.records, "request-7").id, "proposal-1");
-});
-
-test("update edits fields while preserving identity, category, and origin", () => {
-  const { records } = createOrThrow([], agentInput(), { sourceRequestId: "request-7" });
-  const outcome = updateProposal(records, "proposal-1", agentInput({
-    purpose: "Review auth and secret handling changes.",
-    tools: ["read", "search", "execute"],
-  }), { now: LATER });
-
-  assert.equal(outcome.ok, true);
-  assert.equal(outcome.proposal.id, "proposal-1");
-  assert.equal(outcome.proposal.category, "Agent");
-  assert.equal(outcome.proposal.sourceRequestId, "request-7");
-  assert.equal(outcome.proposal.createdAt, NOW);
-  assert.equal(outcome.proposal.updatedAt, LATER);
-  assert.equal(outcome.proposal.purpose, "Review auth and secret handling changes.");
-  assert.deepEqual(outcome.proposal.tools, ["read", "search", "execute"]);
-});
-
-test("update rejects renaming onto another proposal and reports missing proposals", () => {
-  const first = createOrThrow([], agentInput());
-  const second = createOrThrow(first.records, agentInput({ name: "Release Writer" }), { id: "proposal-2" });
-
-  const rename = updateProposal(second.records, "proposal-2", agentInput({ name: "security reviewer" }), {
-    now: LATER,
-  });
-  assert.equal(rename.ok, false);
-  assert.match(rename.error, /already named/);
-
-  const missing = updateProposal(second.records, "proposal-404", agentInput(), { now: LATER });
-  assert.equal(missing.ok, false);
-  assert.match(missing.error, /no longer exists/);
-});
-
-test("delete removes only the selected proposal and rejects unknown IDs", () => {
-  const first = createOrThrow([], agentInput());
-  const second = createOrThrow(first.records, agentInput({ name: "Release Writer" }), { id: "proposal-2" });
-
-  const outcome = deleteProposal(second.records, "proposal-1");
-  assert.equal(outcome.ok, true);
-  assert.deepEqual(outcome.records.map((record) => record.id), ["proposal-2"]);
-
-  const missing = deleteProposal(outcome.records, "proposal-1");
-  assert.equal(missing.ok, false);
-});
-
-test("validation requires behaviour for Update proposals and rejects unsafe input", () => {
-  const update = createProposal([], agentInput({ type: "Update" }), {
-    id: "proposal-1",
-    category: "Agent",
-    now: NOW,
-  });
-  assert.equal(update.ok, false);
-  assert.match(update.error, /Current behavior is required/);
-
-  const tooLong = createProposal([], agentInput({ name: "x".repeat(121) }), {
-    id: "proposal-1",
-    category: "Agent",
-    now: NOW,
-  });
-  assert.equal(tooLong.ok, false);
-  assert.match(tooLong.error, /120 characters or fewer/);
-
-  const secret = createProposal([], agentInput({ evidence: "api_key = sk-abcdefghijklmnop123456" }), {
-    id: "proposal-1",
-    category: "Agent",
-    now: NOW,
-  });
-  assert.equal(secret.ok, false);
-  assert.match(secret.error, /looks like it contains a secret/);
-});
-
-test("a missing store is empty and writable while unknown shapes are read-only", () => {
-  assert.deepEqual(normalizeProposalStore(undefined), {
-    records: [],
-    readOnly: false,
-    reason: null,
-    action: null,
-  });
-
-  const future = normalizeProposalStore({ schemaVersion: 9, records: [] });
-  assert.equal(future.readOnly, true);
-  assert.match(future.reason, /newer schema version 9/);
-
-  const malformed = normalizeProposalStore({ schemaVersion: 1, records: "nope" });
-  assert.equal(malformed.readOnly, true);
-  assert.match(malformed.reason, /malformed/);
-
-  const { records } = createOrThrow([], agentInput());
-  const duplicated = normalizeProposalStore({
-    schemaVersion: 1,
-    records: [...records, { ...records[0], id: "proposal-2" }],
-  });
-  assert.equal(duplicated.readOnly, true);
-  assert.match(duplicated.reason, /duplicate proposal names/);
-});
-
-test("serialized proposals reload as the same records", () => {
-  const first = createOrThrow([], agentInput(), { sourceRequestId: "request-7" });
-  const second = createOrThrow(first.records, agentInput({ name: "Release Writer", type: "Update",
-    currentBehavior: "Drafts notes by hand", proposedBehavior: "Drafts notes from merged PRs" }), {
-    id: "proposal-2",
-    category: "Skill",
-  });
-  const stored = JSON.parse(JSON.stringify(serializeProposalStore(second.records)));
-
-  const reloaded = normalizeProposalStore(stored);
-  assert.equal(reloaded.readOnly, false);
-  assert.deepEqual(reloaded.records, second.records);
-});
-
-test("seeding from an Aro request maps its details without changing the request", () => {
+test("routing requests become real New agent proposals in the review dashboard", () => {
   const request = {
     id: "missing-1",
-    status: "review",
-    requestedTask: "Review database migrations for rollback safety.",
+    requestedTask: "Review database migrations.",
     suggestedRole: "Migration Reviewer",
-    reason: "No specialist covers migrations.",
-    evidence: "Two migrations shipped without rollback notes.",
-    acceptanceCriteria: "Flags destructive statements.",
-    scopeExclusions: "Application code review.",
+    reason: "No specialist was available.",
+    evidence: "Two migration requests could not be routed.",
+    acceptanceCriteria: "Rollback safety is reviewed.",
     attemptedSpecialists: ["Code Review"],
     searchedSpecialists: ["Database"],
-    requiredTools: ["read", "search"],
+    requiredTools: ["read"],
+    createdAt: NOW,
+    updatedAt: NOW,
   };
-  const before = structuredClone(request);
 
-  const seed = buildProposalSeedFromRequest(request);
+  const proposals = buildDashboardProposals([], [request], {
+    routing: [],
+    judges: [],
+    observations: [],
+  });
 
-  assert.deepEqual(request, before);
-  assert.equal(seed.name, "Migration Reviewer");
-  assert.equal(seed.purpose, "Review database migrations for rollback safety.");
-  assert.equal(seed.tools, "read, search");
-  assert.match(seed.scope, /Excludes: Application code review/);
-  assert.match(seed.existingCoverage, /Attempted: Code Review/);
-  assert.equal(seed.type, "New");
+  assert.equal(proposals.length, 1);
+  assert.deepEqual(
+    {
+      type: proposals[0].type,
+      category: proposals[0].category,
+      source: proposals[0].source,
+      reason: proposals[0].reason,
+      status: proposals[0].status,
+      destination: proposals[0].destination,
+    },
+    {
+      type: "New",
+      category: "Agent",
+      source: "Aro routing request",
+      reason: "No specialist was available.",
+      status: "review",
+      destination: "UtopikPrompt/aro-agents-for-copilot",
+    },
+  );
+  assert.match(proposals[0].evidence, /migration requests/i);
 });
 
-test("buildProposalFormValues round-trips a stored proposal into editable fields", () => {
-  const { proposal } = createOrThrow([], agentInput({ type: "Update",
-    currentBehavior: "Basic review", proposedBehavior: "Security review" }));
+test("stored Improve and Optimization proposals normalize to the Update type on read", () => {
+  const records = ["Improve", "Optimization"].map((type, index) => ({
+    id: `proposal-${index}`,
+    category: "Skill",
+    type,
+    name: `Skill ${type}`,
+    purpose: "Update an existing workflow skill.",
+    scope: "Existing skill only.",
+    existingCoverage: "Current skill exists.",
+    evidence: "Recorded failures.",
+    impact: "Better completion.",
+    currentBehavior: "Current behavior.",
+    proposedBehavior: "Updated behavior.",
+    tools: ["read"],
+    sourceRequestId: null,
+    createdAt: NOW,
+    updatedAt: NOW,
+  }));
+  const store = normalizeProposalStore({ schemaVersion: 1, records });
+  const proposals = buildDashboardProposals(store.records, [], {
+    routing: [],
+    judges: [],
+    observations: [],
+  });
 
-  const values = buildProposalFormValues(proposal);
-
-  assert.equal(values.tools, "read, search");
-  assert.equal(values.currentBehavior, "Basic review");
-  assert.equal(values.proposedBehavior, "Security review");
+  assert.equal(store.readOnly, false);
+  assert.deepEqual(store.records.map(({ type }) => type), ["Update", "Update"]);
+  assert.deepEqual(proposals.map(({ type }) => type), ["Update", "Update"]);
+  assert.ok(proposals.every((proposal) =>
+    proposal.source && proposal.reason && proposal.evidence && proposal.status));
 });
 
-test("upstream preview routes by category and carries only proposal content", () => {
-  const { proposal } = createOrThrow([], agentInput({ type: "Update",
-    currentBehavior: "Basic review", proposedBehavior: "Security review" }), { sourceRequestId: "request-7" });
-  const agentPreview = buildUpstreamIssuePreview(proposal);
+test("proposal stores serialize legacy Improve records as Update on write", () => {
+  const serialized = serializeProposalStore([{
+    id: "proposal-update",
+    category: "Agent",
+    type: "Improve",
+    name: "Existing Agent",
+    purpose: "Update an existing agent.",
+    scope: "",
+    existingCoverage: "",
+    evidence: "Repeated failures.",
+    impact: "Better outcomes.",
+    currentBehavior: "",
+    proposedBehavior: "",
+    tools: [],
+    sourceRequestId: null,
+    createdAt: NOW,
+    updatedAt: NOW,
+  }]);
+  assert.equal(serialized.records[0].type, "Update");
+  assert.doesNotMatch(JSON.stringify(serialized), /"Improve"/);
+});
 
-  assert.equal(agentPreview.repository, "UtopikPrompt/aro-agents-for-copilot");
-  assert.equal(agentPreview.title, "Update: Security Reviewer");
-  assert.match(agentPreview.body, /### Current behavior\n\nBasic review/);
-  assert.match(agentPreview.body, /### Proposed behavior\n\nSecurity review/);
-  assert.doesNotMatch(agentPreview.body, /proposal-1|request-7/);
-  const url = new URL(agentPreview.url);
-  assert.equal(url.origin + url.pathname, "https://github.com/UtopikPrompt/aro-agents-for-copilot/issues/new");
-  assert.equal(url.searchParams.get("title"), agentPreview.title);
-  assert.equal(url.searchParams.get("body"), agentPreview.body);
+test("low repeated success generates an Update proposal without fabricated evidence", () => {
+  const routing = [
+    ...Array.from({ length: 3 }, (_, index) => route(index, "approved")),
+    ...Array.from({ length: 3 }, (_, index) => route(index + 3, "needs_revision")),
+  ];
+  const [proposal] = buildUsageProposals({ routing, judges: [], observations: [] });
 
-  const skill = { ...proposal, category: "Skill", type: "New" };
-  assert.equal(buildUpstreamIssuePreview(skill).repository, "UtopikPrompt/aro-skills-for-copilot");
+  assert.equal(proposal.type, "Update");
+  assert.equal(proposal.usage, 6);
+  assert.equal(proposal.successRate, 0.5);
+  assert.equal(proposal.positiveFeedback, 0);
+  assert.match(proposal.evidence, /3 successful outcomes \(50%\)/);
+  assert.match(proposal.id, /^update:/);
+});
+
+test("review drafts normalize legacy proposal types to Update", () => {
+  const preview = buildUpstreamIssuePreview({
+    category: "Skill",
+    type: "Optimization",
+    name: "Workflow Skill",
+    purpose: "Update the workflow.",
+    evidence: "Repeated failures were recorded.",
+  });
+
+  assert.equal(preview.title, "Update: Workflow Skill");
+  assert.match(preview.body, /Type: Update/);
+  assert.doesNotMatch(preview.body, /Type: Optimization/);
+});
+
+test("marketplace publication requires frequent strong results and real positive feedback", () => {
+  const routing = Array.from({ length: 6 }, (_, index) => route(index));
+  const judges = [{
+    judgedAgentId: "workspace-reviewer",
+    verdict: "approved",
+  }];
+  const observations = [{
+    requestId: "request-0",
+    rating: 5,
+  }];
+
+  const [proposal] = buildUsageProposals({ routing, judges, observations });
+  assert.equal(proposal.type, "Publication");
+  assert.equal(proposal.usage, 6);
+  assert.equal(proposal.successRate, 1);
+  assert.equal(proposal.positiveFeedback, 2);
+  assert.match(proposal.reason, /positive user or judge feedback/);
+  assert.match(proposal.evidence, /1 approved judge reviews; 1 positive user ratings/);
+
+  assert.equal(buildUsageProposals({
+    routing,
+    judges: [],
+    observations: [{ requestId: "request-0", rating: 2 }],
+  }).filter((entry) => entry.type === "Publication").length, 0);
+});
+
+test("publication never auto-publishes and drafts route to the real category repository", () => {
+  const [proposal] = buildUsageProposals({
+    routing: Array.from({ length: 5 }, (_, index) => route(index)),
+    judges: [{ judgedAgentId: "workspace-reviewer", verdict: "approved" }],
+    observations: [],
+  });
+  const preview = buildUpstreamIssuePreview(proposal);
+
+  assert.equal(preview.repository, "UtopikPrompt/aro-agents-for-copilot");
+  assert.equal(preview.title, "Publication: Workspace Reviewer");
+  assert.match(preview.body, /Marketplace publication/);
+  assert.match(preview.body, /Status: review/);
+  assert.equal(new URL(preview.url).pathname, "/UtopikPrompt/aro-agents-for-copilot/issues/new");
+});
+
+test("unsupported proposal stores are read-only rather than reinterpreted as live data", () => {
+  const store = normalizeProposalStore({ schemaVersion: 2, records: [] });
+  assert.equal(store.readOnly, true);
+  assert.deepEqual(store.records, []);
+  assert.match(store.reason, /unsupported or malformed/);
 });

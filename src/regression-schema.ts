@@ -1,5 +1,5 @@
 import * as crypto from "node:crypto";
-import { COMPLEXITY_FACTORS, complexityTotal, normalizeComplexity } from "./qualityEvidence";
+import { COMPLEXITY_FACTORS, complexityTotal, normalizeComplexity } from "./quality-evidence";
 
 const REGRESSION_SCHEMA_VERSION = 3;
 const REGRESSION_STATES = Object.freeze([

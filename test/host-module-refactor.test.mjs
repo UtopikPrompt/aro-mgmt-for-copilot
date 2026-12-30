@@ -6,7 +6,7 @@ test("extension host delegates lifecycle and orchestration to focused modules", 
   const source = fs.readFileSync("src/extension.ts", "utf8");
   for (const module of [
     "./host/shared",
-    "./host/modelInventory",
+    "./host/model-inventory",
     "./host/dispatch",
     "./host/diagnostics",
     "./host/regression",
@@ -15,7 +15,7 @@ test("extension host delegates lifecycle and orchestration to focused modules", 
   }
   assert.ok(fs.existsSync("src/host/panels.ts"));
   assert.ok(fs.existsSync("src/host/shared.ts"));
-  assert.ok(fs.existsSync("src/host/modelInventory.ts"));
+  assert.ok(fs.existsSync("src/host/model-inventory.ts"));
   assert.ok(fs.existsSync("src/host/dispatch.ts"));
   assert.ok(fs.existsSync("src/host/diagnostics.ts"));
   assert.ok(fs.existsSync("src/host/regression.ts"));

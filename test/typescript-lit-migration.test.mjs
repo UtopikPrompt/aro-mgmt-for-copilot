@@ -8,9 +8,9 @@ test("all host sources are TypeScript and webviews are Lit TypeScript entries", 
   assert.deepEqual(jsHostFiles, []);
 
   const pageEntries = [
-    "agentCatalog", "capabilityImport", "controlCenter", "diagnostics", "evolution",
-    "judgeMetrics", "regressionRunner", "regressionStatus", "routingHealth",
-    "routingInsights", "routingMatrix",
+    "agent-catalog", "capability-import", "control-center", "diagnostics", "evolution",
+    "judge-metrics", "regression-runner", "regression-status", "routing-health",
+    "routing-insights", "routing-matrix",
   ];
   for (const page of pageEntries) {
     assert.ok(fs.existsSync(`src/webviews/pages/${page}.ts`), `missing Lit entry ${page}`);
@@ -25,8 +25,8 @@ test("all host sources are TypeScript and webviews are Lit TypeScript entries", 
 
 test("capability import Lit entry has a compiled webview bundle", () => {
   const buildSource = fs.readFileSync("scripts/build-webviews.mjs", "utf8");
-  const pageSource = fs.readFileSync("src/webviews/pages/capabilityImport.ts", "utf8");
-  assert.match(buildSource, /name === "capabilityImport" \? "capability-import"/);
+  const pageSource = fs.readFileSync("src/webviews/pages/capability-import.ts", "utf8");
+  assert.match(buildSource, /outfile: path\.join\("media", `\$\{base\}\.js`\)/);
   assert.match(pageSource, /Capability Import/);
   assert.match(pageSource, /exportCapabilities/);
   assert.match(pageSource, /importCapabilities/);
@@ -61,8 +61,8 @@ test("all Lit pages restore the shared Aro layout inside shadow roots", () => {
   assert.match(sharedSource, /@media \(max-width: 760px\)/);
 
   const overridePages = [
-    "agentCatalog", "diagnostics", "evolution", "judgeMetrics",
-    "regressionRunner", "routingMatrix",
+    "agent-catalog", "diagnostics", "evolution", "judge-metrics",
+    "regression-runner", "routing-matrix",
   ];
   for (const page of overridePages) {
     const source = fs.readFileSync(`src/webviews/pages/${page}.ts`, "utf8");

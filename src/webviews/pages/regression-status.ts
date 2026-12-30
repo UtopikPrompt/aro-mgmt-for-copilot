@@ -4,7 +4,7 @@ import { AroLitPage } from "./shared";
 
 @customElement("aro-regression-status-page")
 export class AroRegressionStatusPage extends AroLitPage {
-  protected readonly pageId = "regression-status" as const;
+  protected readonly pageId = "regressionStatus" as const;
 
   override render(): TemplateResult {
     return this.renderPage("Regression", html`

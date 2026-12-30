@@ -1378,11 +1378,11 @@ function isHostToWebviewMessage(value) {
   return value.type === "loading";
 }
 
-// src/webviews/pages/capabilityImport.ts
+// src/webviews/pages/capability-import.ts
 var AroCapabilityImportPage = class extends AroLitPage {
   constructor() {
     super(...arguments);
-    this.pageId = "capability-import";
+    this.pageId = "capabilityImport";
   }
   render() {
     const payload = isRecord(this.state.payload) ? this.state.payload : {};

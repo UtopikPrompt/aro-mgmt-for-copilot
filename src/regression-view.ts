@@ -1,5 +1,9 @@
 import * as path from "node:path";
-import { setAroWebviewHtml } from "./host/panels";
+import {
+  replaceAroWorkbenchMessageListener,
+  showAroWorkbench,
+  switchAroWorkbenchPage,
+} from "./host/panels";
 
 export function createRegressionView(options: {
   readonly vscode: typeof import("vscode");
@@ -45,25 +49,27 @@ export function createRegressionView(options: {
     }
     await panel.webview.postMessage({
       type: "state",
-      page: "regression-runner",
+      page: "regressionRunner",
       payload: { status: { runs, batches }, catalog },
     });
   }
 
   async function show(): Promise<void> {
+    const extensionUri = vscode.Uri.file(path.join(__dirname, ".."));
     if (panel) {
+      switchAroWorkbenchPage(panel, extensionUri, "regressionRunner", "Regression");
       panel.reveal(vscode.ViewColumn.Active);
       await render();
       return;
     }
-    panel = vscode.window.createWebviewPanel(
-      "aro-mgmt.regressionRunner",
-      "Regression",
-      vscode.ViewColumn.Active,
-      { enableScripts: true, retainContextWhenHidden: true },
-    );
+    panel = showAroWorkbench({
+      vscode,
+      extensionUri,
+      page: "regressionRunner",
+      title: "Regression",
+    });
     panel.onDidDispose(() => { panel = null; });
-    panel.webview.onDidReceiveMessage(async (message: unknown) => {
+    replaceAroWorkbenchMessageListener(panel, async (message: unknown) => {
       if (typeof message !== "object" || message === null || !("type" in message)) return;
       const messageRecord = message as Record<string, unknown>;
       if (message.type === "refresh") {
@@ -174,8 +180,6 @@ export function createRegressionView(options: {
         await render();
       }
     });
-    const extensionUri = vscode.Uri.file(path.join(__dirname, ".."));
-    setAroWebviewHtml(panel, extensionUri, "regression-runner");
     await render();
   }
 

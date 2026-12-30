@@ -7,6 +7,13 @@
 **Scope:** Four-repository platform plus workspace-local integration  
 **Implementation:** Not authorized by this document
 
+> The [Aro Evolution lifecycle, privacy, and UX specification](aro-evolution-scopes-and-ux.md)
+> is authoritative for proposal types, transient request analysis, capability
+> fingerprints, aggregate evidence, the review-only dashboard, the one shared
+> editor tab, consent/deletion controls, and the explicit no-auto-publish
+> boundary. This roadmap remains authoritative for future service ownership,
+> extension split, releases, and activation/rollback.
+
 ## Implementation handoff
 
 An implementation agent must treat this document as the authority for repository

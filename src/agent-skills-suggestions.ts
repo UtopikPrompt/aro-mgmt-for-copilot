@@ -1,8 +1,7 @@
 export interface AgentSkillsSuggestionState {
-  activeTab: "Agents" | "Skills";
+  activeTab: "Agents" | "Skills" | "Publishing";
   selectedId: string | null;
   detailOpen: boolean;
-  editor: null;
 }
 
 export function createAgentSkillsSuggestionState(): AgentSkillsSuggestionState {
@@ -10,6 +9,5 @@ export function createAgentSkillsSuggestionState(): AgentSkillsSuggestionState {
     activeTab: "Agents",
     selectedId: null,
     detailOpen: false,
-    editor: null,
   };
 }

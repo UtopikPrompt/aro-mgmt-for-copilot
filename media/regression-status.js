@@ -1378,11 +1378,11 @@ function isHostToWebviewMessage(value) {
   return value.type === "loading";
 }
 
-// src/webviews/pages/regressionStatus.ts
+// src/webviews/pages/regression-status.ts
 var AroRegressionStatusPage = class extends AroLitPage {
   constructor() {
     super(...arguments);
-    this.pageId = "regression-status";
+    this.pageId = "regressionStatus";
   }
   render() {
     return this.renderPage("Regression", b2`

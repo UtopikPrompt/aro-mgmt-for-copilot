@@ -1,15 +1,15 @@
 export type PageId =
-  | "agent-catalog"
-  | "capability-import"
-  | "control-center"
+  | "agentCatalog"
+  | "capabilityImport"
+  | "controlCenter"
   | "diagnostics"
   | "evolution"
-  | "judge-metrics"
-  | "regression-runner"
-  | "regression-status"
-  | "routing-health"
-  | "routing-insights"
-  | "routing-matrix";
+  | "judgeMetrics"
+  | "regressionRunner"
+  | "regressionStatus"
+  | "routingHealth"
+  | "routingInsights"
+  | "routingMatrix";
 
 export interface WebviewRegressionPreflight {
   readonly confirmed: boolean;
@@ -55,17 +55,13 @@ export type WebviewToHostMessage =
   | { type: "rerunBatch"; batchId: string; onFailPolicy: string; preflight: WebviewRegressionPreflight }
   | { type: "deleteBatch"; batchId: string }
   | { type: "resetState" }
-  | { type: "setTab"; tab: "Agents" | "Skills" }
+  | { type: "setTab"; tab: "Agents" | "Skills" | "Publishing" }
   | { type: "selectItem"; id: string }
   | { type: "closeDetail" }
-  | { type: "newProposal"; category: "Agent" | "Skill" }
-  | { type: "seedProposal"; id: string }
-  | { type: "editProposal"; id: string }
-  | { type: "saveProposal"; values: Record<string, unknown> }
-  | { type: "cancelEditor"; dirty: boolean }
-  | { type: "deleteProposal"; id: string }
+  | { type: "approveProposal"; id: string }
+  | { type: "dismissProposal"; id: string }
+  | { type: "restoreProposal"; id: string }
   | { type: "previewUpstream"; id: string }
-  | { type: "installAroSkills" }
   | { type: "feedbackAction"; action: "ignore" | "restore" | "delete"; id: string }
   | { type: "unknownCommand"; command: string };
 

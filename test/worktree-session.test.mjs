@@ -12,7 +12,7 @@ const {
   createSessionWorktree,
   listRegisteredSessions,
   normalizeSessionId,
-} = require("../dist/host/worktreeSession.cjs");
+} = require("../dist/host/worktree-session.cjs");
 
 function git(repoRoot, ...args) {
   return childProcess.execFileSync("git", ["-C", repoRoot, ...args], {

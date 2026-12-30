@@ -60,6 +60,10 @@ unregistered, or already-absent worktrees are not forcibly removed.
 - **Model capabilities** — Declare model strengths and transfer capability declarations by provider.
 - **Routing Insights** — Review routing outcomes and optional user feedback under Operations.
 - **Regression status** — Production exposes an Operations status page with development setup instructions. The development-only runner opens real Copilot Chat in the contributed Aro mode and advances a selected batch only after Aro's validated completion callback. Reload never resumes it. See [the runner guide](docs/testing/regression-runner.md).
+- **Evolution** — Review New, Update, and Publication candidates from
+  aggregate, privacy-safe evidence. The agreed dashboard is review-only;
+  approved local drafting uses one shared Aro editor, and publication is never
+  automatic. See the [authoritative Evolution specification](docs/aro-evolution-scopes-and-ux.md).
 - **Requests** — Review privacy-safe `NO_RIGHT_FIT` and missing-agent requests. GitHub actions are click-gated, and nothing is created, submitted, or commented on automatically. See [Missing-agent requests](docs/technical-overview.md#missing-agent-requests).
 - **Built-in diagnostics** — Check extension setup and quickly share diagnostic information.
 - **Marketplace** — Install, reinstall, or update Aro Agents, Aro Skills, and Aro Agent Monitor directly from the Agents view through the canonical repository `UtopikPrompt/aro-marketplace`. The [Aro Agent Monitor repository](https://github.com/UtopikPrompt/aro-canvas-for-copilot) is available as an item link.
@@ -78,9 +82,12 @@ assignments.
 ## Documentation
 
 - [Documentation hub](docs/README.md) — focused architecture, model, operations, security, and testing guides.
+- [Aro Evolution lifecycle, privacy, and UX](docs/aro-evolution-scopes-and-ux.md)
+  — authoritative proposal types, transient analysis, aggregate evidence,
+  review workflow, shared editor, storage boundaries, and no-auto-publish rule.
 - [Aro ecosystem services](docs/ecosystem-services.md) — canonical service ownership, status, activation, publication, and sharing boundaries.
 - [Aro UX and provenance contract](docs/architecture/aro-ux-contract.md) — automatic behavior, cross-page provenance states, optional validation, and accessibility.
 - [Regression runner](docs/testing/regression-runner.md) — production status, real Copilot Chat/Aro handoff, callback completion, and safety boundaries.
 - [Technical overview](docs/technical-overview.md) — concise status landing page and documentation map.
 - [Approved Aro execution flow](docs/approved-execution-flow.md) — authoritative planning, approval, routing, execution, and completion workflow.
-- [Aro Evolution roadmap](docs/self-improvement-roadmap.md) — complete implementation plan for governed agent evolution, memory, MCP, knowledge sharing, fine-tuning, and rollback.
+- [Aro Evolution roadmap](docs/self-improvement-roadmap.md) — complete implementation plan for governed agent evolution, memory, MCP, knowledge sharing, fine-tuning, and rollback. The [Evolution specification](docs/aro-evolution-scopes-and-ux.md) owns the detailed lifecycle, privacy, and UX contract.

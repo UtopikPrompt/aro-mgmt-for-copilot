@@ -4,7 +4,7 @@ import { AroLitPage, isRecord, pageStyles } from "./shared";
 
 @customElement("aro-judge-metrics-page")
 export class AroJudgeMetricsPage extends AroLitPage {
-  protected readonly pageId = "judge-metrics" as const;
+  protected readonly pageId = "judgeMetrics" as const;
   static override styles = [pageStyles, css`
     .model-chart { display: grid; gap: 14px; padding: 14px; border: 1px solid var(--vscode-panel-border); border-radius: 6px; background: var(--vscode-editor-background); }
     .model-chart-label { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 5px; }
